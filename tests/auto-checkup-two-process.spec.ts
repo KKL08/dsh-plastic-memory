@@ -17,6 +17,7 @@ import { AutoCheckupSettingStore } from '../src/governance/auto-checkups.ts'
 import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, checkupViewSchema } from '../src/gui/contract.ts'
 import { record } from './helpers/record.ts'
 import { DAY, NOW } from './helpers/clock.ts'
+import { canPauseProcess } from './helpers/platform.ts'
 
 // 自动体检的跨进程认领（测试切入点 2 的跨进程部分）：两个独立的 Node 子进程各跑一份调度，共用一个记忆根。
 // 子进程脚本见 helpers/auto-checkup-worker.ts；时钟、计时服务和模型调用由测试经 stdin 推进，不靠 sleep。
@@ -30,7 +31,7 @@ beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pm-auto-two-proc-'
 afterEach(async () => {
   for (const child of workers.splice(0)) {
     if (child.exitCode === null && child.signalCode === null) {
-      child.kill('SIGCONT')
+      if (canPauseProcess) child.kill('SIGCONT')
       child.kill('SIGKILL')
       await once(child, 'exit')
     }
@@ -171,7 +172,7 @@ describe('自动体检：两个宿主进程共用一个记忆根', () => {
     expect((await readView()).scopes[0]).toMatchObject({ isInProgress: false, isDue: false })
   }, 30_000)
 
-  it('持有者卡住不刷新：60 秒内别人接不了，60 秒后另一个接手；旧持有者恢复后发现认领不是自己的了，停下、不再提交', async () => {
+  it.skipIf(!canPauseProcess)('持有者卡住不刷新：60 秒内别人接不了，60 秒后另一个接手；旧持有者恢复后发现认领不是自己的了，停下、不再提交', async () => {
     const t = await seedDueGlobal()
     // a 的模型会报一个冲突，b 的什么都不报：a 要是提交了，账本里会多出这张卡
     const [a, b] = await Promise.all([startHost('conflict'), startHost('none')])

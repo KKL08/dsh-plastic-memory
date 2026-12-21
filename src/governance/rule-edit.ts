@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { open, realpath, rename, unlink, type FileHandle } from 'node:fs/promises'
+import { open, realpath, unlink, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import type { RuleEditBlockReason, RuleEditWriteFailure } from '../contract-codes.ts'
 import { SECRET_MASK, secretHits } from '../secrets.ts'
 import { GLOBAL_SCOPE_KEY } from '../scope.ts'
+import { renameFile } from '../rename-file.ts'
 import { ruleId as ruleIdOf, splitRuleBlocks, type RuleBlock } from './instruction-rules.ts'
 import { INSTRUCTION_SOURCE_MAX_BYTES, instructionText, sourceOf, type ReadInstructions } from './instructions.ts'
 
@@ -104,7 +105,8 @@ async function readSource(read: ReadInstructions, layer: string, file: string, d
   return parsed === undefined ? fail('file-unsupported') : { read: evidence, ...parsed }
 }
 
-/** 解析真实路径，打开后先取属性再读内容；普通文件、只有一个硬链接、属主是当前用户且可写、不超过上限才给。读不了为 undefined。 */
+/** 解析真实路径，打开后先取属性再读内容；普通文件、只有一个硬链接、属主是当前用户且可写、不超过上限才给。读不了为 undefined。
+ * Windows 没有 process.getuid，stat 的 uid 恒为 0，没有属主可比，这一项不查。 */
 async function readEvidence(discoveredPath: string): Promise<ReadEvidence | undefined> {
   let real: string
   let handle: FileHandle
@@ -116,7 +118,7 @@ async function readEvidence(discoveredPath: string): Promise<ReadEvidence | unde
   }
   try {
     const s = await handle.stat()
-    if (!s.isFile() || s.nlink !== 1 || s.uid !== process.getuid!() || (s.mode & 0o200) === 0 || s.size > INSTRUCTION_SOURCE_MAX_BYTES) return undefined
+    if (!s.isFile() || s.nlink !== 1 || (process.getuid !== undefined && s.uid !== process.getuid()) || (s.mode & 0o200) === 0 || s.size > INSTRUCTION_SOURCE_MAX_BYTES) return undefined
     const bytes = await handle.readFile()
     if (bytes.length > INSTRUCTION_SOURCE_MAX_BYTES) return undefined
     return { bytes, discoveredPath, realPath: real, dev: s.dev, ino: s.ino, uid: s.uid, gid: s.gid, mode: s.mode, nlink: s.nlink }
@@ -366,7 +368,7 @@ export async function replaceRuleLine(read: ReadEvidence, lines: readonly FileLi
     await handle.chmod(read.mode & 0o7777)
     await handle.close()
     handle = undefined
-    await rename(temp, read.realPath)
+    await renameFile(temp, read.realPath)
     return { ok: true }
   } catch {
     await handle?.close().catch(() => undefined)

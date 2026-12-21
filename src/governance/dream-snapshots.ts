@@ -13,7 +13,7 @@ import type { DreamsRecord } from '../storage/schema.ts'
 import { memberKey, readIndex, topicsNamed, UNSORTED_TITLE, withoutMemberKeys, type IndexFiles } from '../topic-index.ts'
 import { isSameRecord } from '../commit-change.ts'
 import { editedPages, undoTopicOps } from './restore-topics.ts'
-import { conflictFingerprint, type PendingDecisionsStore } from './decisions.ts'
+import { conflictFingerprint, sameMembers, type PendingDecisionsStore } from './decisions.ts'
 import { memberScanFingerprints } from './checkup-plan.ts'
 import type { SnapshotStore } from './snapshots.ts'
 import { kindOf, TIER_FINDING_KINDS, type PendingDecision } from './schema.ts'
@@ -74,7 +74,7 @@ export interface DreamSnapshotsOptions {
   dir: string
   store: RestoreStore
   /** 账本：一串做完时看有没有回执，清扫时看说明里的运行还在不在撤销期。 */
-  decisions: Pick<PendingDecisionsStore, 'listSettledChecked' | 'listAllChecked'>
+  decisions: Pick<PendingDecisionsStore, 'listSettledChecked' | 'listAllChecked' | 'list' | 'dropResolvedFinding'>
   /** 原子写（存储层的 atomicWrite：临时文件按原子写的命名，崩溃留下的由清扫按遗弃判定清掉）。 */
   atomicWrite: (path: string, text: string) => Promise<void>
   /** 保留期（毫秒），每次用时现读（同 retention.days）。 */
@@ -871,7 +871,7 @@ export class DreamSnapshots {
    * - rollback（做到一半的还原）：注入档位回到包里的；主题索引换回包里的，包的索引里没有、此刻在索引里的记忆（还原之后新存的）换完后放回原来的主题，
    *   那个主题在包的索引里没有时留在「未整理」。
    * - undo（做完的还原）：注入档位在还原之后又改过的留现值；主题索引按三方比对（见 undoTopicOps），只改回还原之后没人动过的。
-   * 最后清掉各串的 restoredAt、意见原文和连带的运行，删掉这次还原写下的下次运行的注意事项（还没被用掉时），删掉还原记录和还原前包。
+   * 最后收掉还原时重新挂出的卡（见 dropReraised），清掉各串的 restoredAt、意见原文和连带的运行，删掉这次还原写下的下次运行的注意事项（还没被用掉时），删掉还原记录和还原前包。
    */
   private async revert(scope: Scope, record: RestoreRecord, mode: 'rollback' | 'undo', signal: AbortSignal | undefined): Promise<void> {
     const { store } = this.opts
@@ -936,6 +936,7 @@ export class DreamSnapshots {
     }
     signal?.throwIfAborted()
     await store.maintain(scope)
+    await this.dropReraised(scope, record)
     await this.markRestored(scope, record.chains, undefined)
     await this.inSection(async () => {
       // 先前那次还原写下、这次没替换掉的注意事项不是这次的，留着
@@ -1171,6 +1172,17 @@ export class DreamSnapshots {
         ...(finding.kind !== 'conflict' ? { kind: finding.kind } : {}), memoryIds: [...finding.memoryIds], summary: finding.summary,
         workspaces: finding.memoryIds.map(() => label), fingerprint: conflictFingerprint(records), memberScanFingerprints: memberScanFingerprints(records),
       }, this.opts.now())
+    }
+  }
+
+  /** 收掉还原时重新挂出的矛盾（见 reraiseFindings）：记忆又回到梦境处理过的样子。同一对在还原之前就挂着的、已经裁决的不动。 */
+  private async dropReraised(scope: Scope, record: RestoreRecord): Promise<void> {
+    const label = ledgerLabel(scope)
+    const raised = (record.findings ?? []).map(f => ({ memoryIds: f.memoryIds, workspaces: f.memoryIds.map(() => label) }))
+    if (raised.length === 0) return
+    const kinds: readonly string[] = TIER_FINDING_KINDS
+    for (const entry of await this.opts.decisions.list()) {
+      if (kinds.includes(kindOf(entry)) && entry.firstSeenAt >= record.startedAt && raised.some(f => sameMembers(entry, f))) await this.opts.decisions.dropResolvedFinding(entry.id)
     }
   }
 

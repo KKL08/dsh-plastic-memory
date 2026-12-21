@@ -12,6 +12,7 @@ import { INDEX_DIR, INDEX_TOPICS_DIR } from '../src/storage/index-store.ts'
 import { GLOBAL_DIR, HISTORY_DIR, workspaceDirName } from '../src/storage/paths.ts'
 import { env, ok, root, SESSION_WS } from './helpers/gui-command-env.ts'
 import { record } from './helpers/record.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 记忆查看「时间线」的只读命令 timeline：按主题分泳道，每条记忆的段、空当、锚由历史版本切出来。
 // 真实临时目录上的文件表和侧表，宿主那一侧（借来的会话、会话标题）换成测试桩。
@@ -133,7 +134,7 @@ describe('timeline', () => {
     expect(laneOf(await timelineOf(e, scopeAt(WS)), keeper.id)).toEqual(during)
   })
 
-  it('一条记忆的历史目录读不出：那条泳道标部分历史读不到、不画空当，别的泳道照常', async () => {
+  it.skipIf(!canDenyAccess)('一条记忆的历史目录读不出：那条泳道标部分历史读不到、不画空当，别的泳道照常', async () => {
     const e = env()
     const m = ws({ id: 'mem_a', content: '一' })
     const other = ws({ id: 'mem_b', content: '甲' })
@@ -151,7 +152,7 @@ describe('timeline', () => {
     }
   })
 
-  it('主题索引读不出：回 unreadable，不画成没有主题', async () => {
+  it.skipIf(!canDenyAccess)('主题索引读不出：回 unreadable，不画成没有主题', async () => {
     const e = env()
     await e.store.create(g({ id: 'mem_a' }))
     await assign(e, GLOBAL, ['mem_a'], '发版')

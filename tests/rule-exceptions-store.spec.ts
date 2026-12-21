@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { CheckupCache, readExceptionRows, type RuleExceptionRow } from '../src/storage/checkup-cache.ts'
 import { CHECKUP_CACHE_FILE } from '../src/storage/paths.ts'
 import type { SqliteModule } from '../src/storage/root-lock.ts'
+import { removeTree } from './helpers/remove-tree.ts'
 
 // 例外表：体检结果库里的派生表。真 node:sqlite、临时目录
 
@@ -15,7 +16,7 @@ const opened: Array<{ close(): void }> = []
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'pm-rule-exceptions-')) })
 afterEach(async () => {
   for (const db of opened.splice(0)) db.close()
-  await rm(dir, { recursive: true, force: true })
+  removeTree(dir)
 })
 
 const path = () => join(dir, CHECKUP_CACHE_FILE)
@@ -98,7 +99,9 @@ describe('例外表的存取', () => {
     old.close()
     const first = open()
     expect(first.cache.replaceExceptions(W, [ruleRow()])).toBe(true)
-    expect((raw().prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(2)
+    const check = new DatabaseSync(path())
+    expect((check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(2)
+    check.close()
     first.cache.close()
     // 上一版打开：版本对不上，删库重建成第 1 版
     for (const suffix of ['', '-wal', '-shm']) rmSync(path() + suffix, { force: true })

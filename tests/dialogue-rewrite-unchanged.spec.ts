@@ -127,10 +127,12 @@ describe('整词列没变的行不写', () => {
       expect(writes).toBe(changed)
       expect(rewriteAfter(store)).toBeUndefined()
 
-      // 参照：每一行都写
+      // 参照：每一行都写。放进一个事务：逐行提交每次都要落盘，落盘慢的机器上会超时
       onDb(reference, db => {
+        db.exec('BEGIN')
         const update = db.prepare('UPDATE messages_fts SET w = ? WHERE rowid = ?')
         ref.ids.forEach((id, i) => update.run(fresh[i]!, id))
+        db.exec('COMMIT')
       })
       expect(ftsRows(path)).toEqual(ftsRows(reference))
       onDb(path, db => db.exec("INSERT INTO messages_fts(messages_fts, rank) VALUES ('integrity-check', 1)"))

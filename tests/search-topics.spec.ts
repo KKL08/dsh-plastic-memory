@@ -25,6 +25,7 @@ import { InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { indexTree } from './helpers/topic-index.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { breakTopicIndex, removeTopicIndex, writeTopicIndex } from './helpers/topic-fixture.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 import { toolSummary } from '../client/chat/tool-summary.ts'
 
 // memory_search 的主题检索：只给主题按索引顺序列出成员行并翻页；关键词检索的每条结果带所属主题和「同主题还有 N 条」，
@@ -949,7 +950,7 @@ describe('没有索引文件的作用域', () => {
 })
 
 describe('索引读不全（补充）', () => {
-  it('项目目录读不出：只给主题时说读不到本项目的主题索引，不说没有；全局照常列出并说明', async () => {
+  it.skipIf(!canDenyAccess)('项目目录读不出：只给主题时说读不到本项目的主题索引，不说没有；全局照常列出并说明', async () => {
     await standard()
     const e = env()
     expect(rowIds(await e.search({ topic: '发版流程', scope: 'workspace' }))).toEqual(['w_rel1', 'w_rel2'])

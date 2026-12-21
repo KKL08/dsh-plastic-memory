@@ -12,6 +12,7 @@ import { FIXED_SUGGESTION, createHttpFixture, createHttpFixtureConfig, type Http
 import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
 import { generateSuggestion } from '../src/gui/model-suggestion.ts'
 import { record } from './helpers/record.ts'
+import { hasFileModes } from './helpers/platform.ts'
 
 describe('宿主契约的 HTTP 替身', () => {
   it('每次生成独立的合成凭据和原文哨兵', () => {
@@ -84,11 +85,10 @@ describe('宿主契约的 HTTP 替身', () => {
       const patch = join(dir, 'patch.yml')
       const configPath = join(dir, 'fixture.json')
       // 子进程的系统临时目录要和这里建 dir 的一致：夹具只往系统临时目录里写，空环境下 macOS 的 os.tmpdir() 会回落到 /tmp
-      const prepared = spawnSync(process.execPath, [fileURLToPath(moduleUrl), dir, '1', state, patch, configPath], { env: { TMPDIR: tmpdir() }, encoding: 'utf8' })
+      const prepared = spawnSync(process.execPath, [fileURLToPath(moduleUrl), dir, '1', state, patch, configPath], { env: { TMPDIR: tmpdir(), TEMP: tmpdir() }, encoding: 'utf8' })
       expect(prepared.status, prepared.stderr).toBe(0)
       const config = JSON.parse(readFileSync(configPath, 'utf8'))
       expect(parse(readFileSync(join(dir, '.credentials.yaml'), 'utf8'))).toEqual({ version: 1, refs: { HOST_CONTRACT_HTTP_KEY: config.credential }, records: {} })
-      expect(statSync(join(dir, '.credentials.yaml')).mode & 0o777).toBe(0o600)
       expect(JSON.parse(readFileSync(state, 'utf8'))).toEqual({ kind: 'official' })
       expect(parse(readFileSync(patch, 'utf8'))).toEqual([
         { id: 'llm-deepseek', config: { apiKeyEnv: 'HOST_CONTRACT_HTTP_KEY', baseURL: config.baseUrl } },
@@ -103,6 +103,18 @@ describe('宿主契约的 HTTP 替身', () => {
       `], { env: { HOST_CONTRACT_HTTP_FIXTURE: configPath, NODE_OPTIONS: `--import=${moduleUrl}` }, encoding: 'utf8' })
       expect(loaded.status, loaded.stderr).toBe(0)
       expect(JSON.parse(loaded.stdout)).toEqual({ status: 401, count: 1 })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(!hasFileModes)('无凭据环境生成的凭据文件只有属主能读写', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pm-http-fixture-'))
+    const script = fileURLToPath(new URL('../scripts/host-contract/http-fixture.ts', import.meta.url))
+    try {
+      const prepared = spawnSync(process.execPath, [script, dir, '1', join(dir, 'state.json'), join(dir, 'patch.yml'), join(dir, 'fixture.json')], { env: { TMPDIR: tmpdir(), TEMP: tmpdir() }, encoding: 'utf8' })
+      expect(prepared.status, prepared.stderr).toBe(0)
+      expect(statSync(join(dir, '.credentials.yaml')).mode & 0o777).toBe(0o600)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -123,7 +135,7 @@ describe('HTTP 夹具命令行写前自检', () => {
     mkdirSync(outside)
     const targets = { home: join(tmp, 'home'), state: join(tmp, 'state.json'), patch: join(tmp, 'patch.yml'), config: join(tmp, 'fixture.json') }
     mkdirSync(targets.home)
-    const prepare = (t: typeof targets) => spawnSync(process.execPath, [script, t.home, '1', t.state, t.patch, t.config], { env: { TMPDIR: tmp }, encoding: 'utf8' })
+    const prepare = (t: typeof targets) => spawnSync(process.execPath, [script, t.home, '1', t.state, t.patch, t.config], { env: { TMPDIR: tmp, TEMP: tmp }, encoding: 'utf8' })
     /** 四个目标文件里实际写出来的（按 lstat 看叶子本身，链接目标另查）。 */
     const written = (t: typeof targets) => [t.config, t.state, join(t.home, '.credentials.yaml'), t.patch].filter(path => existsSync(path) && !lstatSync(path).isSymbolicLink())
     return { base, tmp, outside, targets, prepare, written }

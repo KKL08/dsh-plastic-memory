@@ -1,9 +1,10 @@
 import { chmod, chown, link, lstat, mkdtemp, readdir, readFile, readlink, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { ruleId } from '../src/governance/instruction-rules.ts'
 import { composeRuleEdit, locateRuleLine, replaceRuleLine, type RuleEdit } from '../src/governance/rule-edit.ts'
 import { listingOf, projectFile } from './helpers/rule-edit-world.ts'
+import { canDenyAccess, hasFileModes } from './helpers/platform.ts'
 
 async function edit(read: Parameters<typeof locateRuleLine>[0], target: Parameters<typeof locateRuleLine>[1], replacement: string): Promise<RuleEdit> {
   const line = await locateRuleLine(read, target)
@@ -16,7 +17,8 @@ async function edit(read: Parameters<typeof locateRuleLine>[0], target: Paramete
 const write = (e: RuleEdit) => replaceRuleLine(e.read, e.lines, e.hasBom, e.lineIndex, e.afterLine)
 const temps = async (dir: string) => (await readdir(dir)).filter(name => name.endsWith('.tmp'))
 
-const groups = [...new Set(process.getgroups!())]
+/** 当前用户所属的组；Windows 没有组，换组的用例都造不出。 */
+const groups = [...new Set(process.getgroups?.() ?? [])]
 
 /** 在目录里新建一个文件，看它默认得到哪个组（macOS 随目录，Linux 随进程的主组），看完删掉。 */
 async function defaultGid(dir: string): Promise<number> {
@@ -44,6 +46,29 @@ const foreignGid = await (async (): Promise<number | undefined> => {
 })()
 
 describe('替换指令文件里的一行', () => {
+  describe('属主', () => {
+    const getuid = Object.getOwnPropertyDescriptor(process, 'getuid')
+    const setGetuid = (value: (() => number) | undefined) => Object.defineProperty(process, 'getuid', { value, configurable: true, writable: true })
+    afterEach(() => {
+      if (getuid === undefined) delete process.getuid
+      else Object.defineProperty(process, 'getuid', getuid)
+    })
+
+    it('系统没有属主概念（Windows 没有 process.getuid）：照常定位、替换', async () => {
+      setGetuid(undefined)
+      const w = await projectFile('- 用 npm 安装依赖\n')
+      expect(await write(await edit(w.read, w.target('- 用 npm 安装依赖'), '用 pnpm 安装依赖'))).toEqual({ ok: true })
+      expect(await readFile(w.path, 'utf8')).toBe('- 用 pnpm 安装依赖\n')
+    })
+
+    it('属主不是当前用户：不能改', async () => {
+      const w = await projectFile('- 用 npm 安装依赖\n')
+      const { uid } = await stat(w.path)
+      setGetuid(() => uid + 1)
+      expect(await locateRuleLine(w.read, w.target('- 用 npm 安装依赖'))).toEqual({ ok: false, reason: 'file-unsupported' })
+    })
+  })
+
   it.each([
     ['普通行', '# 包管理\n\n用 npm 安装依赖\n', '用 npm 安装依赖', '# 包管理\n\n用 pnpm 安装依赖\n'],
     ['列表项', '- 先跑测试\n- 用 npm 安装依赖\n', '- 用 npm 安装依赖', '- 先跑测试\n- 用 pnpm 安装依赖\n'],
@@ -57,9 +82,10 @@ describe('替换指令文件里的一行', () => {
   ])('%s：只换这一行，BOM、各行行尾、权限位不变', async (_, text, rule, expected) => {
     const w = await projectFile(text)
     await chmod(w.path, 0o640)
+    const { mode } = await stat(w.path)
     expect(await write(await edit(w.read, w.target(rule), '用 pnpm 安装依赖'))).toEqual({ ok: true })
     expect(await readFile(w.path, 'utf8')).toBe(expected)
-    expect((await stat(w.path)).mode & 0o7777).toBe(0o640)
+    expect((await stat(w.path)).mode).toBe(mode)
     expect(await temps(w.project)).toEqual([])
   })
 
@@ -89,7 +115,7 @@ describe('替换指令文件里的一行', () => {
       expect(await readFile(w.path, 'utf8')).toBe(`${ORIGINAL}- 新加的\n`)
     })
 
-    it('权限位变了（仍可写）', async () => {
+    it.skipIf(!hasFileModes)('权限位变了（仍可写）', async () => {
       const w = await projectFile(ORIGINAL)
       const e = await edit(w.read, w.target(RULE), '用 pnpm 安装依赖')
       const { mode } = await stat(w.path)
@@ -100,11 +126,11 @@ describe('替换指令文件里的一行', () => {
     })
 
     // 要换到当前用户所属的另一个组，用户只属于一个组时造不出这种变化
-    it.skipIf(new Set(process.getgroups!()).size < 2)('组变了', async () => {
+    it.skipIf(groups.length < 2)('组变了', async () => {
       const w = await projectFile(ORIGINAL)
       const e = await edit(w.read, w.target(RULE), '用 pnpm 安装依赖')
       const { gid } = await stat(w.path)
-      await chown(w.path, process.getuid!(), process.getgroups!().find(g => g !== gid)!)
+      await chown(w.path, process.getuid!(), groups.find(g => g !== gid)!)
       expect(await write(e)).toEqual({ ok: false, reason: 'changed' })
       expect(await readFile(w.path, 'utf8')).toBe(ORIGINAL)
       expect(await temps(w.project)).toEqual([])
@@ -187,7 +213,7 @@ describe('替换指令文件里的一行', () => {
     })
   })
 
-  it('建不了临时文件时报读写出错、原文件不动、不留临时文件', async () => {
+  it.skipIf(!canDenyAccess)('建不了临时文件时报读写出错、原文件不动、不留临时文件', async () => {
     const w = await projectFile('- 用 npm 安装依赖\n')
     const e = await edit(w.read, w.target('- 用 npm 安装依赖'), '用 pnpm 安装依赖')
     await chmod(w.project, 0o555)

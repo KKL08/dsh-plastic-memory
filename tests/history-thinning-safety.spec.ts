@@ -18,6 +18,7 @@ import { MemoryStore } from '../src/store.ts'
 import { record } from './helpers/record.ts'
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 import { spawnWorker } from './helpers/spawn-worker.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 疏化删除前的核对：读不全、认不出、扫描途中有变化、跨进程锁退化，一律这次不疏化（整条记忆或整层推迟），记 warn。
 // 进程边界：文件系统。reads / lists 里的路径读、列的时候报权限错；readOnce 里的路径只在第 n 次读时报一次权限错（偶发）；
@@ -147,7 +148,7 @@ const deferredReasons = (outcome: ThinOutcome) => outcome.deferred.map(d => d.re
 const thinWarns = () => warns.filter(w => w.includes('历史版本'))
 
 describe('读不全：认不出是不是记忆的条目', () => {
-  it.each(['._decision.md', '.#decision.md'])('文件名像伴生文件的决定读不出（%s）：这次不疏化，被引用的版本留着，记 warn', async name => {
+  it.skipIf(!canDenyAccess).each(['._decision.md', '.#decision.md'])('文件名像伴生文件的决定读不出（%s）：这次不疏化，被引用的版本留着，记 warn', async name => {
     const e = env()
     await withChain(e, 'mem_s')
     const path = await placeDecision(globalDir(), name)

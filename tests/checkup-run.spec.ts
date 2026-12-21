@@ -25,6 +25,7 @@ import type { SectionLock } from '../src/root-lock.ts'
 import { createRootLock } from '../src/storage/root-lock.ts'
 import { RootLockTimeoutError } from '../src/errors.ts'
 import { fireUntilSettled, manualTimers } from './helpers/manual-timers.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 一次体检：真实临时目录（FileTable + .state 侧表 + 视图文件），体检核心用真的；
 // 只把进程边界换掉：宿主模型（假 llm）、心跳计时（手动触发）、时钟、文件系统故障。
@@ -630,7 +631,7 @@ describe('没做成', () => {
 describe('收集与记录出错不挡体检', () => {
   const log = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() })
 
-  it('提交之后清理过期条目出错（账本目录不可写）：自动体检照常算做完，不记失败，记一条日志', async () => {
+  it.skipIf(!canDenyAccess)('提交之后清理过期条目出错（账本目录不可写）：自动体检照常算做完，不记失败，记一条日志', async () => {
     const l = log()
     const e = env({ log: l })
     await seedScopes(e)

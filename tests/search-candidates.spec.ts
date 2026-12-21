@@ -127,7 +127,8 @@ async function goldenOutput(): Promise<string> {
   cache.setWorkspacePath(session, WS)
   await cache.assemble(session)
   for (const args of [{ query: '数据库' }, { query: '测试' }, { query: 'mem_db_mock' }] satisfies SearchArgs[]) await run(`冻结快照的会话 ${JSON.stringify(args)}`, args, session)
-  return blocks.join('\n\n') + '\n'
+  // 基准里的文件路径是正斜杠；Windows 上渲染文本里是反斜杠，结构化结果的 JSON 里还多转义了一层
+  return (blocks.join('\n\n') + '\n').replace(/\\+in-memory\\\S*?\.md/g, path => path.replace(/\\+/g, '/'))
 }
 
 describe('memory_search 的输出对照', () => {

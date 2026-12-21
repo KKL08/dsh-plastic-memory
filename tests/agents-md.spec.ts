@@ -5,6 +5,7 @@ import { tmpdir, homedir } from 'node:os'
 import { agentsMdPath, createAgentsMdWriter } from '../src/storage/agents-md.ts'
 import { createCrossProcessLock } from '../src/storage/root-lock.ts'
 import { WriteSection } from '../src/storage/write-section.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 describe('agentsMdPath', () => {
   afterEach(() => {
@@ -13,7 +14,7 @@ describe('agentsMdPath', () => {
 
   it('独立解析 $DSH_HOME/AGENTS.md，不随自定义 memoryRoot 反推到别处', () => {
     vi.stubEnv('DSH_HOME', '/custom/dshhome')
-    expect(agentsMdPath()).toBe('/custom/dshhome/AGENTS.md')
+    expect(agentsMdPath()).toBe(join('/custom/dshhome', 'AGENTS.md'))
   })
 
   it('未设 DSH_HOME 时回落 ~/.dsh/AGENTS.md', () => {
@@ -49,7 +50,7 @@ describe('createAgentsMdWriter.append', () => {
     expect(inner).toContain('- 测试不 mock 数据库')
   })
 
-  it('读取报权限错误：append 失败，文件原文一字不变、不留 .tmp- 残留', async () => {
+  it.skipIf(!canDenyAccess)('读取报权限错误：append 失败，文件原文一字不变、不留 .tmp- 残留', async () => {
     const original = '# 用户手写区\n不能丢的内容\n'
     await writeFile(file, original, 'utf8')
     await chmod(file, 0o000)

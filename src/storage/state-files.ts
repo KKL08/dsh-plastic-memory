@@ -1,5 +1,6 @@
-import { readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { linkExclusive } from './exclusive-link.ts'
+import { renameFile } from '../rename-file.ts'
 
 /**
  * `.state/` 下文件的共用写法：tmp + rename 原子写、排他创建、锁文件（持有者、残留判定、清残留）。
@@ -34,7 +35,7 @@ export function tmpPathFor(path: string): string {
 export async function atomicWrite(path: string, text: string): Promise<void> {
   const tmp = tmpPathFor(path)
   await writeFile(tmp, text, 'utf8')
-  await rename(tmp, path)
+  await renameFile(tmp, path)
 }
 
 /** 原子排他创建：先写 tmp，再 link 到目标（目标已存在则 EEXIST，不覆盖），最后删 tmp。
@@ -80,7 +81,7 @@ export function isStaleLock(text: string, now: number, staleMs: number): boolean
 export async function breakStaleLock(lockPath: string, held: string): Promise<void> {
   const grave = tmpPathFor(lockPath)
   try {
-    await rename(lockPath, grave)
+    await renameFile(lockPath, grave)
   } catch (err) {
     if (errnoCode(err) === 'ENOENT') return // 别人先清掉了
     throw err

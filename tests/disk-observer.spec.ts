@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { promises as realFs } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import {
   assertSerialEquivalent, diskState, interleavedFs, leftoverTmp, listFiles, phasedScheduler, withTempRoot,
 } from './helpers/interleave.ts'
@@ -41,8 +41,8 @@ describe('盘面观测读取失败', () => {
     await expect(assertSerialEquivalent(subject(false), phasedScheduler([]), ['write', 'write']))
       .rejects.toThrow('与任何一种串行顺序都不一致')
     await expect(assertSerialEquivalent(subject(true), phasedScheduler([]), ['write', 'write']))
-      .rejects.toMatchObject({ message: expect.stringContaining('/.hidden'), cause: readError })
-    expect(failedPath).toMatch(/\/.hidden$/)
+      .rejects.toMatchObject({ message: expect.stringContaining(`${sep}.hidden`), cause: readError })
+    expect(failedPath).toMatch(/[\\/]\.hidden$/)
   })
 
   for (const observe of [listFiles, leftoverTmp, diskState]) {

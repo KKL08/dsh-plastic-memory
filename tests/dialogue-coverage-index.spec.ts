@@ -9,6 +9,7 @@ import {
   type DialogueCoverage, type DialogueRecordStoreOptions, type DialogueSegmentInput, type DialogueVersions,
 } from '../src/storage/dialogue-records.ts'
 import { sqliteProbe } from './helpers/sqlite-probe.ts'
+import { secondConnection } from './helpers/second-connection.ts'
 
 // 检索前追赶收尾的覆盖情况（coverage）：结果和原来的算法逐项相同；查「库里最晚一段的时刻」不扫这一代的全部段。
 // 「原来的算法」是下面 coverageByScan 里的三条查询原样，在同一个库文件上另开一个连接执行，当对照。
@@ -37,7 +38,7 @@ function open(extra: Partial<DialogueRecordStoreOptions> = {}) {
 }
 
 function rawOf() {
-  const raw = new DatabaseSync(storePath())
+  const raw = secondConnection(storePath())
   raws.push(raw)
   return raw
 }
@@ -84,8 +85,7 @@ const PREVIOUS_SCHEMA = [
 
 /** 补索引之前留下的库：建好的一代，一个会话、segmentCount 条单段消息，最晚一段在 segmentCount * 10。 */
 function previousVersionStore(segmentCount: number): void {
-  const raw = new DatabaseSync(storePath())
-  raw.exec('PRAGMA journal_mode = TRUNCATE')
+  const raw = secondConnection(storePath())
   for (const sql of PREVIOUS_SCHEMA) raw.exec(sql)
   raw.exec('PRAGMA user_version = 2')
   raw.prepare("INSERT INTO meta(key, value) VALUES ('session_store', ?), ('last_gen', '1')").run(HOME)

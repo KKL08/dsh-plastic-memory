@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { ParseCache, type FileSignature } from '../src/storage/parse-cache.ts'
 import type { FileLocation } from '../src/storage/frontmatter.ts'
 
-const DIR = '/root/global'
+const DIR = join('/root', 'global')
 const PATH = join(DIR, 'a.md')
 const GLOBAL: FileLocation = { scope: 'global' }
 const T0 = 1_700_000_000_000

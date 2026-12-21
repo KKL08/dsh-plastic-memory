@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -7,9 +7,10 @@ import { apply, Config } from '../src/index.ts'
 import type { executeSearch } from '../src/tools/search.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { readUserTurn, USER_TURN_BOUNDARY } from './helpers/session-log.ts'
+import { removeTree } from './helpers/remove-tree.ts'
 
 const dirs: string[] = []
-afterEach(async () => { await Promise.all(dirs.splice(0).map(d => rm(d, { recursive: true, force: true }))) })
+afterEach(async () => { for (const d of dirs.splice(0)) removeTree(d) })
 
 it('成功压缩只清本会话账本，失败压缩和单独裁剪保留账本', async () => {
   const root = await mkdtemp(join(tmpdir(), 'search-ledger-'))

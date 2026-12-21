@@ -4,6 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { OpJournal, type OpJournalOptions, type PendingOp } from '../src/storage/op-journal.ts'
+import { canDenyAccess, canDenyFileWrite } from './helpers/platform.ts'
 
 // 操作日志库：真 node:sqlite、临时目录。「另一个进程」用同一路径上的第二个实例模拟（各有自己的连接）。
 
@@ -167,7 +168,7 @@ describe('操作日志库', () => {
         expect(sidecars().some(existsSync)).toBe(false)
       }
 
-      it.skipIf(process.getuid?.() === 0)('结构齐全的 WAL 库、主库文件只读：两条打开路径都不打开它，不多出附属文件；改回后记一条读得出', async () => {
+      it.skipIf(!canDenyFileWrite)('结构齐全的 WAL 库、主库文件只读：两条打开路径都不打开它，不多出附属文件；改回后记一条读得出', async () => {
         seed()
         await chmod(journalPath(), 0o444)
         const { journal } = open()
@@ -182,7 +183,7 @@ describe('操作日志库', () => {
         expect(journal.changesSince(['global'], 0)!.rows.map(row => row.memoryId)).toEqual(['mem_a'])
       })
 
-      it.skipIf(process.getuid?.() === 0)('跳过打开期间库里留着一条待完成：恢复后第一次打开把它销掉，告警写明条数，读待完成得到空', async () => {
+      it.skipIf(!canDenyFileWrite)('跳过打开期间库里留着一条待完成：恢复后第一次打开把它销掉，告警写明条数，读待完成得到空', async () => {
         seed()
         await chmod(journalPath(), 0o444)
         const { journal, warnings } = open()
@@ -196,7 +197,7 @@ describe('操作日志库', () => {
         expect(other.pending()).toEqual([])
       })
 
-      it.skipIf(process.getuid?.() === 0)('跳过打开期间两个范围的改动没记进去：恢复后这两个范围的清理序号等于当前最大序号，并越过了跳过前读到的位置；别的范围不变', async () => {
+      it.skipIf(!canDenyFileWrite)('跳过打开期间两个范围的改动没记进去：恢复后这两个范围的清理序号等于当前最大序号，并越过了跳过前读到的位置；别的范围不变', async () => {
         seed()
         const { journal } = open()
         journal.recordChange({ op: 'op_c2', scope: 'ws-b', memoryId: 'mem_b', change: 'content', at: 2 })
@@ -217,7 +218,7 @@ describe('操作日志库', () => {
         expect(journal.changesSince(['ws-a'], after.latestSeq)!.rows.map(row => row.memoryId)).toEqual(['mem_c'])
       })
 
-      it.skipIf(process.getuid?.() === 0)('主库文件不可读：不可用，库文件还在；恢复权限后同一个实例重新可用，记一条读得出；原来那条待完成被销掉，变化通知和使用信号还在', async () => {
+      it.skipIf(!canDenyFileWrite)('主库文件不可读：不可用，库文件还在；恢复权限后同一个实例重新可用，记一条读得出；原来那条待完成被销掉，变化通知和使用信号还在', async () => {
         seed()
         await chmod(journalPath(), 0o000)
         const { journal, warnings } = open()
@@ -232,7 +233,7 @@ describe('操作日志库', () => {
         expect(journal.readUsage('global', ['mem_a'])!.get('mem_a')!.confirms).toBe(1)
       })
 
-      it.skipIf(process.getuid?.() === 0)('WAL 模式、缺一张后加的表、主库文件只读：不可用，库文件还在，不多出附属文件；只把主库文件改回可写后重新可用，记一条读得出', async () => {
+      it.skipIf(!canDenyFileWrite)('WAL 模式、缺一张后加的表、主库文件只读：不可用，库文件还在，不多出附属文件；只把主库文件改回可写后重新可用，记一条读得出', async () => {
         seed()
         const { DatabaseSync } = await import('node:sqlite')
         const db = new DatabaseSync(journalPath())
@@ -255,7 +256,7 @@ describe('操作日志库', () => {
         expect(journal.readUsage('global', ['mem_a'])!.get('mem_a')!.confirms).toBe(1)
       })
 
-      it.skipIf(process.getuid?.() === 0)('主库文件可写、一个附属文件只读：不可用，库不动，告警里点名这个附属文件', async () => {
+      it.skipIf(!canDenyFileWrite)('主库文件可写、一个附属文件只读：不可用，库不动，告警里点名这个附属文件', async () => {
         // 另一个实例开着连接，附属文件一直在
         const { journal: holder } = open()
         holder.begin(op('op_1'))
@@ -270,7 +271,7 @@ describe('操作日志库', () => {
         expect(holder.pending().map(row => row.op)).toEqual(['op_1'])
       })
 
-      it.skipIf(process.getuid?.() === 0)('既读写不了又是垃圾内容：按读写不了处理，不删库、不换新库', async () => {
+      it.skipIf(!canDenyFileWrite)('既读写不了又是垃圾内容：按读写不了处理，不删库、不换新库', async () => {
         const garbage = Buffer.alloc(8192, 'x')
         await mkdir(dirname(journalPath()), { recursive: true })
         await writeFile(journalPath(), garbage)
@@ -282,7 +283,7 @@ describe('操作日志库', () => {
         expect(warnings.some(w => w.includes('已换新库'))).toBe(false)
       })
 
-      it.skipIf(process.getuid?.() === 0)('同一个原因连续打开失败只告警一次，两条路径交替也只一次；原因变了再告警；锁外路径打开成功之后同一原因再告警一次', async () => {
+      it.skipIf(!canDenyFileWrite)('同一个原因连续打开失败只告警一次，两条路径交替也只一次；原因变了再告警；锁外路径打开成功之后同一原因再告警一次', async () => {
         const { journal: holder } = open()
         holder.begin(op('op_1'))
         const [wal] = sidecars()
@@ -320,7 +321,7 @@ describe('操作日志库', () => {
         expect(unwritableWarnings(warnings)).toHaveLength(4)
       })
 
-      it.skipIf(process.getuid?.() === 0)('写锁内跳过、权限恢复之后，先读待完成（锁外也会这样问）：回空，不做恢复清理；之后问「有没有待补做」或记一条时才清理', async () => {
+      it.skipIf(!canDenyFileWrite)('写锁内跳过、权限恢复之后，先读待完成（锁外也会这样问）：回空，不做恢复清理；之后问「有没有待补做」或记一条时才清理', async () => {
         seed()
         await chmod(journalPath(), 0o444)
         const { journal, warnings } = open()
@@ -337,7 +338,7 @@ describe('操作日志库', () => {
         expect(warnings.filter(w => w.includes('1 条'))).toHaveLength(1)
       })
 
-      it.skipIf(process.getuid?.() === 0)('主库文件可写不可读：按读写不了处理，不删库；恢复后原来的变化通知还在', async () => {
+      it.skipIf(!canDenyAccess)('主库文件可写不可读：按读写不了处理，不删库；恢复后原来的变化通知还在', async () => {
         seed()
         await chmod(journalPath(), 0o200)
         const { journal, warnings } = open()
@@ -348,7 +349,7 @@ describe('操作日志库', () => {
         expect(journal.changesSince(['global'], 0)!.rows.map(row => row.memoryId)).toEqual(['mem_a'])
       })
 
-      it.skipIf(process.getuid?.() === 0)('跳过期间漏记了改动、库里没有待完成行：恢复后清理序号照样提上去', async () => {
+      it.skipIf(!canDenyFileWrite)('跳过期间漏记了改动、库里没有待完成行：恢复后清理序号照样提上去', async () => {
         const { journal } = open()
         journal.recordChange({ op: 'op_c1', scope: 'global', memoryId: 'mem_a', change: 'content', at: 1 })
         const before = journal.latestChangeSeq()!
@@ -362,7 +363,7 @@ describe('操作日志库', () => {
         expect(after.prunedThrough.global).toBe(after.latestSeq)
       })
 
-      it.skipIf(process.getuid?.() === 0)('恢复清理没做成：这一次不可用、有告警，待完成行原样留着；下一次打开完成清理', async () => {
+      it.skipIf(!canDenyFileWrite)('恢复清理没做成：这一次不可用、有告警，待完成行原样留着；下一次打开完成清理', async () => {
         const sqlite = await import('node:sqlite')
         const control = { isSettleFailing: false }
         class FailingSettle extends sqlite.DatabaseSync {
@@ -389,7 +390,7 @@ describe('操作日志库', () => {
         expect(warnings.filter(w => w.includes('1 条'))).toHaveLength(1)
       })
 
-      it.skipIf(process.getuid?.() === 0)('只在锁外的打开跳过过一次：恢复后写锁内打开，库里原有的待完成行还在，没有作废告警', async () => {
+      it.skipIf(!canDenyFileWrite)('只在锁外的打开跳过过一次：恢复后写锁内打开，库里原有的待完成行还在，没有作废告警', async () => {
         seed()
         await chmod(journalPath(), 0o444)
         const { journal, warnings } = open()
@@ -401,7 +402,7 @@ describe('操作日志库', () => {
         expect(warnings.some(w => w.includes('已作废'))).toBe(false)
       })
 
-      it.skipIf(process.getuid?.() === 0)('写锁内的打开因读写不了跳过之后，实例没有放弃：恢复后锁外的读取照常读得出', async () => {
+      it.skipIf(!canDenyFileWrite)('写锁内的打开因读写不了跳过之后，实例没有放弃：恢复后锁外的读取照常读得出', async () => {
         seed()
         await chmod(journalPath(), 0o000)
         const { journal } = open()

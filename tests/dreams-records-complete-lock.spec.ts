@@ -9,6 +9,7 @@ import { DreamsStore } from '../src/governance/dreams-records.ts'
 import { SidecarStore } from '../src/storage/sidecar.ts'
 import { createRootLock } from '../src/storage/root-lock.ts'
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
+import { posixPath } from './helpers/posix-path.ts'
 
 const hook = vi.hoisted(() => ({ afterRead: undefined as undefined | ((path: string) => Promise<void>), writes: [] as string[] }))
 vi.mock('node:fs/promises', async original => {
@@ -81,7 +82,7 @@ it('旧运行核对后新运行排队，旧运行先完成且最终基线属于�
     expect(await next.complete(GLOBAL, { runId: 'next', startedAt: 200, endedAt: 250 }, { mem_a: 'new' }, last('next'))).toBe(true)
   }))
   hook.afterRead = async path => {
-    if (!path.includes('/dreams/') || !path.endsWith('.json')) return
+    if (!posixPath(path).includes('/dreams/') || !path.endsWith('.json')) return
     hook.afterRead = undefined
     hasReadIdentity = true
   }

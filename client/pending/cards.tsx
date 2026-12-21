@@ -193,7 +193,7 @@ export function projectNameOf(session: BorrowedSession): (memory: MemoryCardData
 
 /** 记忆文件全文 → 正文（去掉 frontmatter）。 */
 function bodyOf(text: string): string {
-  const m = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(text)
+  const m = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(text)
   return (m === null ? text : text.slice(m[0].length)).trim()
 }
 

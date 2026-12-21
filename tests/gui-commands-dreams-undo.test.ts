@@ -15,6 +15,7 @@ import { allEntries, env, err, ok, NOW, root, SESSION_WS } from './helpers/gui-c
 import { markAdopted } from './helpers/adopted-ops.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 记忆梦境运行的撤销：删除不碰运行记录、有成员已彻底删除的组撤不了、主题整理不随撤销还原、报告预先算能不能撤。
 // 撤销只收用户采纳的稿留下的回执（按 op 一条一条撤），整批请求和梦境自动整理的回执都回参数不合法（退回整次运行走「还原到这次运行之前」）；
@@ -219,7 +220,7 @@ describe('删除梦境动过的记忆之后的运行记录', () => {
     expect((await resultOf(e, 'g1'))?.blockReason).not.toBe('member-deleted')
   })
 
-  it('全局的最近删除目录读不了（目录说明）：报告不标 member-deleted', async () => {
+  it.skipIf(!canDenyAccess)('全局的最近删除目录读不了（目录说明）：报告不标 member-deleted', async () => {
     const e = env({ withDreams: true })
     await seedRun(e)
     ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_b', layer: G }))

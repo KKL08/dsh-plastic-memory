@@ -20,6 +20,7 @@ import type { ViewWriter } from '../src/gui/view-writer.ts'
 import { record } from './helpers/record.ts'
 import { writeTopicIndex } from './helpers/topic-fixture.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 彻底删除、密钥硬删之后清运行前包和还原前包里的原文：走界面命令和执行器，真实临时目录、真拍包。
 
@@ -277,7 +278,7 @@ describe('清包失败', () => {
   /** 快照目录只读：清包写不进临时文件。 */
   const readOnly = <T>(scope: Scope, fn: () => Promise<T>) => withMode(dirOf(scope), 0o555, 0o755, fn)
 
-  it('界面上彻底删除、清包写不进去：删除照常报成功，视图照常重写，每份包各写一条告警', async () => {
+  it.skipIf(!canDenyAccess)('界面上彻底删除、清包写不进去：删除照常报成功，视图照常重写，每份包各写一条告警', async () => {
     const w = watching()
     const e = world({ log: w.log, wrapViews: w.wrapViews })
     await seed(e, G)
@@ -290,7 +291,7 @@ describe('清包失败', () => {
     expect(packWarns(w.warns)).toHaveLength(2)
   })
 
-  it('裁决删掉含高危密钥的败方、清包写不进去：裁决照常报成功，每份包各写一条告警', async () => {
+  it.skipIf(!canDenyAccess)('裁决删掉含高危密钥的败方、清包写不进去：裁决照常报成功，每份包各写一条告警', async () => {
     const w = watching()
     const e = world({ log: w.log })
     await seed(e, G, { content: `甲的原文 ${FAKE_SECRET.sk}` })
@@ -300,7 +301,7 @@ describe('清包失败', () => {
     expect(packWarns(w.warns)).toHaveLength(2)
   })
 
-  it('memory_forget 硬删、一个范围的包清不成：照常返回硬删结果，告警，别的范围的包照清', async () => {
+  it.skipIf(!canDenyAccess)('memory_forget 硬删、一个范围的包清不成：照常返回硬删结果，告警，别的范围的包照清', async () => {
     const w = watching()
     const e = world({ log: w.log })
     await seed(e, G, { content: `甲的原文 ${FAKE_SECRET.sk}` })
@@ -365,7 +366,7 @@ describe('清包失败', () => {
     expect(await traces(join(dirOf(G), 'run_1.tgz'), 'mem_a')).toEqual([])
   })
 
-  it('一个范围的快照目录列不出：那个范围这次不清并告警，别的范围照清', async () => {
+  it.skipIf(!canDenyAccess)('一个范围的快照目录列不出：那个范围这次不清并告警，别的范围照清', async () => {
     const w = watching()
     const e = world({ log: w.log })
     await seed(e, G, { content: `甲的原文 ${FAKE_SECRET.sk}` })
@@ -382,7 +383,7 @@ describe('清包失败', () => {
     for (const name of await packFiles(W)) expect(await traces(join(dirOf(W), name), 'mem_a')).toEqual([])
   })
 
-  it('一个范围的快照目录在找到范围之后才变得列不出：那个范围这次不清并告警，接着清别的范围', async () => {
+  it.skipIf(!canDenyAccess)('一个范围的快照目录在找到范围之后才变得列不出：那个范围这次不清并告警，接着清别的范围', async () => {
     const w = watching()
     const e = world({ log: w.log })
     await seed(e, G, { content: `甲的原文 ${FAKE_SECRET.sk}` })
@@ -405,7 +406,7 @@ describe('清包失败', () => {
     for (const name of await packFiles(W)) expect(await traces(join(dirOf(W), name), 'mem_a')).toEqual([])
   })
 
-  it('快照目录整个列不出：删除照常报成功，写一条告警', async () => {
+  it.skipIf(!canDenyAccess)('快照目录整个列不出：删除照常报成功，写一条告警', async () => {
     const w = watching()
     const e = world({ log: w.log })
     await seed(e, G)

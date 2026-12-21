@@ -2,7 +2,7 @@ import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rename, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, join, sep } from 'node:path'
 import { FileTable, type FileTableOptions } from '../src/storage/file-table.ts'
 import { DerivedIndex } from '../src/storage/derived-index.ts'
 import { encodeRecord } from '../src/storage/frontmatter.ts'
@@ -15,6 +15,7 @@ import { writesDuring } from './helpers/fs-writes.ts'
 import { indexText, indexTree, indexedIds, indexedIdsMatchDisk, isIndexPath, projectedCount } from './helpers/topic-index.ts'
 import { INDEX_DIR, INDEX_TOPICS_DIR } from '../src/storage/index-store.ts'
 import { UNSORTED_PAGE } from '../src/topic-index.ts'
+import { posixPath } from './helpers/posix-path.ts'
 
 // 写入路径的开销：写完不做整目录维护，也不碰主题索引和 MEMORY.md（留到维护点）；按 id 找文件先看派生库的提示。
 // 真文件系统、真 node:sqlite。reads：tracing 期间记下 readFile 读过的路径（看定位读了哪些文件的内容）。
@@ -98,7 +99,7 @@ async function contentReads(fn: () => Promise<unknown>): Promise<string[]> {
   reads.listed = []
   reads.tracing = true
   try { await fn() } finally { reads.tracing = false }
-  return reads.paths.filter(p => p.endsWith('.md') && !p.endsWith(INDEX_FILE)).map(p => p.slice(root.length + 1)).sort()
+  return reads.paths.filter(p => p.endsWith('.md') && !p.endsWith(INDEX_FILE)).map(p => posixPath(p.slice(root.length + 1))).sort()
 }
 
 const callPath = (call: string) => call.replace(/^\w+\(/, '').replace(/\)$/, '')
@@ -154,7 +155,7 @@ describe('写入只处理自己动到的文件', () => {
       let writes: string[]
       try { writes = await writesDuring(step) } finally { reads.tracing = false }
       const affected = what === '过期' ? [] : movedFrom === undefined ? [globalDir()] : dirs
-      const inAffected = (path: string) => affected.some(dir => path.startsWith(join(dir, INDEX_DIR) + '/'))
+      const inAffected = (path: string) => affected.some(dir => path.startsWith(join(dir, INDEX_DIR) + sep))
       expect(writes.map(callPath).filter(p => isIndexPath(p) && !inAffected(p)), `${what}：写调用`).toEqual([])
       expect(reads.paths.filter(p => isIndexPath(p) && !inAffected(p)), `${what}：读调用`).toEqual([])
       if (movedFrom !== undefined) expect(await indexedIds(movedFrom.dir), `${what}：来源目录的索引`).not.toContain(movedFrom.id)

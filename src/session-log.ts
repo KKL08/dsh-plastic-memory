@@ -313,28 +313,36 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 /** 参数里的路径先还原成常见写法：JSON 里转义的斜杠 \/ 还原成 /，/./ 折成 /。 */
 const normalizePaths = (args: string) => args.replace(/\\\//g, '/').replace(/\/(?:\.\/)+/g, '/')
 
+/** Windows 参数里的路径：JSON 里双写的反斜杠（命令里再转义一层就是四个）先换成 /，连着的 / 折成一个，再按 normalizePaths 还原。 */
+const normalizeWindowsPaths = (args: string) => normalizePaths(args.replace(/\\[\\/]/g, '/').replace(/\/{2,}/g, '/'))
+
 /**
  * 不算工具证据的调用：本插件的工具；参数里提到记忆根目录的调用，读文件、shell 都一样。
  * 认得的写法：绝对路径；家目录下的 ~、$HOME、${HOME} 写法；记忆根相对家目录的那一段（如 .dsh/memories），
  * 出现在路径边界处（行首、空白、引号、=、/ 之后）也算，所以别的目录下同名的 .dsh/memories 同样排除，不加区分。
  * 路径后面只要不是名字里能有的字符（字母数字、下划线、点、连字符）就算到头，同名前缀的别的目录（memories-backup）照常算。
+ * 记忆根或家目录写成反斜杠的（Windows）：两边的分隔符都换成 / 再比，不分大小写。POSIX 上反斜杠是转义符，不换。
  * 认不了的：符号链接、cwd 在记忆根里面时的相对路径、shell 里拼出来的路径。这里只做字符串比对，不碰文件系统。
  */
 export function excludesPluginEvidence(opts: { toolNames: readonly string[]; memoryRoot: string; homeDir?: string }): (call: ToolCallInfo) => boolean {
-  const root = opts.memoryRoot.replace(/\/+$/, '')
+  const isWindows = [opts.memoryRoot, opts.homeDir].some(path => path?.includes('\\'))
+  const cleaned = (path: string) => (isWindows ? path.replace(/[\\/]+/g, '/') : path).replace(/\/+$/, '')
+  const root = cleaned(opts.memoryRoot)
   const forms = [escapeRegExp(root)]
   if (opts.homeDir !== undefined) {
-    const home = opts.homeDir.replace(/\/+$/, '')
-    if (home !== '' && root.startsWith(`${home}/`)) {
+    const home = cleaned(opts.homeDir)
+    const isUnderHome = isWindows ? root.toLowerCase().startsWith(`${home}/`.toLowerCase()) : root.startsWith(`${home}/`)
+    if (home !== '' && isUnderHome) {
       const rel = escapeRegExp(root.slice(home.length + 1))
       forms.push(`(?:~|\\$HOME|\\$\\{HOME\\})/${rel}`)
       // 参数是 JSON 字符串，命令里的换行落成 \n 两个字符，也当行首
       forms.push(`(?:^|(?<=[\\s"'=/])|(?<=\\\\[nrt]))${rel}`)
     }
   }
-  const mentionsRoot = new RegExp(`(?:${forms.join('|')})(?![\\w.-])`, 'm')
+  const mentionsRoot = new RegExp(`(?:${forms.join('|')})(?![\\w.-])`, isWindows ? 'im' : 'm')
+  const normalize = isWindows ? normalizeWindowsPaths : normalizePaths
   const names = new Set(opts.toolNames)
-  return call => names.has(call.name) || (root !== '' && mentionsRoot.test(normalizePaths(call.arguments)))
+  return call => names.has(call.name) || (root !== '' && mentionsRoot.test(normalize(call.arguments)))
 }
 
 /** 保存时记进锚的事实。initiator、evidence 读不到日志时缺省；startTime 是锚起点事件的时间。 */

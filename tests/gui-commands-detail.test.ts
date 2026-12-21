@@ -22,6 +22,7 @@ import { allEntries, env, err, memoryTree, ok, OTHER_WS, root, SESSION_WS } from
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { instructionFixture, noInstructions } from './helpers/instructions.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 记忆详情的两条只读命令：memory-detail 读这条记忆的历史版本和一层链接，read-version 读一版。
 // 真实临时目录上的文件表和侧表，宿主那一侧（借来的会话）换成测试桩。
@@ -425,17 +426,22 @@ describe('memory-detail：历史版本', () => {
     expect(err(await env().run({ cmd: 'memory-detail', memoryId: 'mem_nowhere', layer: scopeAt(WS) })).code).toBe('not-found')
   })
 
-  it('这个作用域没读全时找不到这一条：回读不出（failed），不说已经不在；文件头坏掉、目录读不了两种都是', async () => {
+  it('这个作用域没读全时找不到这一条：回读不出（failed），不说已经不在（文件头坏掉）', async () => {
     const broken = env()
     await broken.store.create(ws({ id: 'mem_other' }))
     await writeFile(join(root, workspaceDirName(WS), '坏掉的.md'), '---\nid: [没有闭合\n---\n正文\n')
     for (const command of [{ cmd: 'memory-detail', memoryId: 'mem_lost', layer: scopeAt(WS) }, { cmd: 'read-version', memoryId: 'mem_lost', layer: scopeAt(WS), versionId: '20260101T000000000Z' }] as const) {
       expect(err(await broken.run(command)).code).toBe('failed')
     }
+  })
+
+  it.skipIf(!canDenyAccess)('这个作用域的目录读不了：回读不出（failed），不说已经不在', async () => {
+    const e = env()
+    await e.store.create(ws({ id: 'mem_other' }))
     const dir = join(root, workspaceDirName(WS))
     await chmod(dir, 0o000)
     try {
-      expect(err(await broken.run({ cmd: 'memory-detail', memoryId: 'mem_other', layer: scopeAt(WS) })).code).toBe('failed')
+      expect(err(await e.run({ cmd: 'memory-detail', memoryId: 'mem_other', layer: scopeAt(WS) })).code).toBe('failed')
     } finally {
       await chmod(dir, 0o755)
     }

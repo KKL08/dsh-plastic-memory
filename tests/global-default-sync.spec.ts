@@ -19,6 +19,7 @@ import { editFingerprint } from '../src/governance/snapshots.ts'
 import { executeUndo, restoreDeleted } from '../src/tools/undo.ts'
 import { executeForget } from '../src/tools/forget.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 体检收尾按整张例外表同步「几个项目另有规定」卡：真文件的记忆、真 SQLite 的体检结果库、账本和记忆表共用一把记忆根写锁。
 // 交错用读表、账本写入上的停点固定先后，不靠等待
@@ -80,16 +81,24 @@ describe('挂卡和快照', () => {
     expect(await cards(w)).toEqual([])
   })
 
-  it('项目记忆改过、读全了不在、项目目录读不了：这一项还在，原话为空', async () => {
-    const { w, A, B, C, g } = await setup()
+  it('项目记忆改过、读全了不在：这一项还在，原话为空', async () => {
+    const { w, A, B, g } = await setup()
     const pa = await w.put({ id: 'mem_pa', scope: 'workspace', workspacePath: A, content: '原来的说法' })
     await w.put({ ...pa, content: '改过的说法', updatedAt: pa.updatedAt + 1 })
     await w.put({ id: 'mem_pb', scope: 'workspace', workspacePath: B, content: '留着一条，目录在' })
+    rows(w, { [A]: [memoryRow(A, g, pa)], [B]: [memoryRow(B, g, { id: 'mem_gone' }, 'fp-gone')] })
+    await sync(w)
+    expect(await projectsOf(w)).toEqual([A, B].map(W => project(W, [{ kind: 'memory', quote: '' }])))
+  })
+
+  it.skipIf(!canDenyAccess)('项目目录读不了：这一项还在，原话为空', async () => {
+    const { w, A, C, g } = await setup()
+    const pa = await w.put({ id: 'mem_pa', scope: 'workspace', workspacePath: A, content: '读得到', summary: '读得到的摘要' })
     const pc = await w.put({ id: 'mem_pc', scope: 'workspace', workspacePath: C, content: '读不到' })
-    rows(w, { [A]: [memoryRow(A, g, pa)], [B]: [memoryRow(B, g, { id: 'mem_gone' }, 'fp-gone')], [C]: [memoryRow(C, g, pc)] })
+    rows(w, { [A]: [memoryRow(A, g, pa)], [C]: [memoryRow(C, g, pc)] })
     await w.lock(join(w.e.memoryRoot, workspaceDirName(C)))
     await sync(w)
-    expect(await projectsOf(w)).toEqual([A, B, C].map(W => project(W, [{ kind: 'memory', quote: '' }])))
+    expect(await projectsOf(w)).toEqual([project(A, [{ kind: 'memory', quote: '读得到的摘要' }]), project(C, [{ kind: 'memory', quote: '' }])])
   })
 
   it('规则来源在账本里找不到：原话为空', async () => {

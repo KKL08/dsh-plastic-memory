@@ -1,6 +1,6 @@
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { join, relative, basename } from 'node:path'
 import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { anchorsOf, type MemoryRecord } from '../src/record-schema.ts'
@@ -419,7 +419,7 @@ describe('降回 0.2.0', () => {
     expect([...before.keys()].filter(p => p.includes(INDEX_DIR)).length).toBeGreaterThanOrEqual(2)
     expect([...before.keys()].filter(p => p.includes(HISTORY_DIR))).toHaveLength(2)
     expect([...before.keys()].filter(p => p.startsWith(STATE_DIR))).toHaveLength(6)
-    expect([...before.keys()].filter(p => p.includes(DREAM_SNAPSHOTS_DIR)).map(p => p.split('/').pop()).sort()).toEqual(['run_2.json', 'run_2.tgz'])
+    expect([...before.keys()].filter(p => p.includes(DREAM_SNAPSHOTS_DIR)).map(p => basename(p)).sort()).toEqual(['run_2.json', 'run_2.tgz'])
 
     const old = await openRelease020Runtime({ root, now: () => NOW + 1 })
     const fromOld = record({ name: '降级后写的' })
@@ -473,7 +473,7 @@ describe('降回 0.2.0', () => {
       return out
     }
     const before = await snapshotFiles()
-    expect([...before.keys()].map(p => p.split('/').pop()).sort()).toEqual([RESTORE_FILE, RESTORE_PACK_FILE, 'run_1.json', 'run_1.tgz', 'run_2.json', 'run_2.tgz'])
+    expect([...before.keys()].map(p => basename(p)).sort()).toEqual([RESTORE_FILE, RESTORE_PACK_FILE, 'run_1.json', 'run_1.tgz', 'run_2.json', 'run_2.tgz'])
 
     const old = await openRelease020Runtime({ root, now: () => NOW + 1 })
     await old.table.create(record({ name: '降级后写的' }))

@@ -1,10 +1,11 @@
 import { readFile, readdir } from 'node:fs/promises'
-import { join, sep } from 'node:path'
+import { join } from 'node:path'
 import { readIndex } from '../../src/topic-index.ts'
 import { INDEX_DIR, readIndexFiles } from '../../src/storage/index-store.ts'
 import { INDEX_FILE } from '../../src/storage/paths.ts'
 import type { FileTable } from '../../src/storage/file-table.ts'
 import { isPendingDelegated } from '../../src/record-schema.ts'
+import { posixPath } from './posix-path.ts'
 
 /**
  * 测试里看一个记忆目录的主题索引：成员 id、各文件全文、MEMORY.md 里的条数。
@@ -47,8 +48,8 @@ export async function indexTree(dir: string): Promise<Record<string, string> | u
 
 /** 路径落在主题索引目录里，或是 MEMORY.md：写调用、读调用的记录里按它挑出碰了索引的。 */
 export function isIndexPath(path: string): boolean {
-  return path.includes(`${sep}${INDEX_DIR}${sep}`) || path.endsWith(`${sep}${INDEX_DIR}`) || path.endsWith(`${sep}${INDEX_FILE}`)
-    || path.includes(`${sep}${INDEX_FILE}.tmp-`)
+  const p = posixPath(path)
+  return p.includes(`/${INDEX_DIR}/`) || p.endsWith(`/${INDEX_DIR}`) || p.endsWith(`/${INDEX_FILE}`) || p.includes(`/${INDEX_FILE}.tmp-`)
 }
 
 /**

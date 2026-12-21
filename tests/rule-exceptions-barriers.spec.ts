@@ -9,6 +9,7 @@ import { spawnWorker, type LineWorker } from './helpers/spawn-worker.ts'
 import { prereadSnapshot } from '../src/runtime.ts'
 import { scanContentFingerprint } from '../src/governance/changeset.ts'
 import { CheckupCache, type RuleExceptionRow } from '../src/storage/checkup-cache.ts'
+import { canReplaceOpenDatabase } from './helpers/platform.ts'
 
 // 同步的确定性屏障：锁外读完、进锁、取锁内证据、提交替换这几个点之间插入别的操作
 
@@ -146,7 +147,7 @@ describe('版本交替', () => {
     expect(w.rows(W)).toHaveLength(1)
   })
 
-  it('留着连接期间库被别处删掉重建、补回了行：之后规则删掉再同步，路径上的库没有这一行，冻结不再标', async () => {
+  it.skipIf(!canReplaceOpenDatabase)('留着连接期间库被别处删掉重建、补回了行：之后规则删掉再同步，路径上的库没有这一行，冻结不再标', async () => {
     const { w, W, g, target } = await setup()
     await w.entry(ruleEntryOf('rule-conflict', g, target, settledAs('exception')))
     await w.scan(ws(W))
@@ -166,7 +167,7 @@ describe('版本交替', () => {
     }
   })
 
-  it('打开连接、做完结构检查之后路径上的库被换成另一份：这一次按库不可用返回，下一次连到换上的那份；之后规则删掉再同步，路径上的库没有这一行', async () => {
+  it.skipIf(!canReplaceOpenDatabase)('打开连接、做完结构检查之后路径上的库被换成另一份：这一次按库不可用返回，下一次连到换上的那份；之后规则删掉再同步，路径上的库没有这一行', async () => {
     const { w, W, g, target } = await setup()
     await w.entry(ruleEntryOf('rule-conflict', g, target, settledAs('exception')))
     await w.scan(ws(W))
@@ -217,7 +218,7 @@ describe('版本交替', () => {
     }
   })
 
-  it('打开的是上一版的库、判出版本不符时路径上已换成一份好库：不删它，这一次按库不可用返回，下一次连到它', async () => {
+  it.skipIf(!canReplaceOpenDatabase)('打开的是上一版的库、判出版本不符时路径上已换成一份好库：不删它，这一次按库不可用返回，下一次连到它', async () => {
     const { w, W, g, target } = await setup()
     await w.entry(ruleEntryOf('rule-conflict', g, target, settledAs('exception')))
     await w.scan(ws(W))

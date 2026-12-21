@@ -3,10 +3,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
 import { VectorLayer } from '../src/vector/lifecycle.ts'
 import { vectorPath } from '../src/vector/identity.ts'
 import { VectorStore } from '../src/vector/store.ts'
+import { canReplaceOpenDatabase } from './helpers/platform.ts'
+import { removeTree } from './helpers/remove-tree.ts'
+import { secondConnection } from './helpers/second-connection.ts'
 
 const source = { enabled: true, baseUrl: 'https://embed.test', model: 'test' }
 const mode = { dimensions: 2, sendDimensions: false }
@@ -32,12 +35,12 @@ afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
   fetcher.mockReset()
-  rmSync(dir, { recursive: true, force: true })
+  removeTree(dir)
 })
 
 function seed(write: (db: DatabaseSync) => void, dimensions = 2) {
   store.setMode({ ...mode, dimensions })
-  const db = new DatabaseSync(path)
+  const db = secondConnection(path)
   try { write(db) } finally { db.close() }
 }
 
@@ -113,7 +116,7 @@ it('关开关或换来源只删自己的上一个文件，重启和改等价地�
   expect(fetcher).not.toHaveBeenCalled()
 })
 
-it.each(['关闭', '换模型再换回', '原路径换文件'])('%s 后迟到的查询不排名，也不重建旧文件', async action => {
+it.each(['关闭', '换模型再换回', ...(canReplaceOpenDatabase ? ['原路径换文件'] : [])])('%s 后迟到的查询不排名，也不重建旧文件', async action => {
   memories()
   store.close()
   fetcher.mockImplementationOnce(async () => {
@@ -153,7 +156,7 @@ it('后台写入按实际输入算指纹，拒收按内容记住，内容变了�
   expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).input)).toEqual([
     ['[已隐藏]', '拒收', '原话'], ['[已隐藏]'], ['拒收', '原话'], ['拒收'], ['原话'], ['改了'],
   ])
-  const db = new DatabaseSync(path)
+  const db = secondConnection(path)
   try {
     const sha = (text: string) => createHash('sha256').update(text).digest('hex')
     expect(db.prepare('SELECT copy_key, fingerprint, vec FROM memory_vectors ORDER BY copy_key').all()).toEqual([
@@ -165,7 +168,7 @@ it('后台写入按实际输入算指纹，拒收按内容记住，内容变了�
   } finally { db.close() }
 })
 
-it.each(['关闭再开启', '换源', '换文件'])('%s 后后台迟到的结果不写库', async action => {
+it.each(['关闭再开启', '换源', ...(canReplaceOpenDatabase ? ['换文件'] : [])])('%s 后后台迟到的结果不写库', async action => {
   fetcher.mockImplementationOnce(async () => {
     if (action === '关闭再开启') {
       layer.configure({ ...source, enabled: false })
@@ -185,7 +188,7 @@ it('查询不可用时和零命中区分开，失败状态只记录原因和时�
   try {
     fetcher.mockResolvedValueOnce(new Response('正文', { status: 429 }))
     expect(await layer.search('查询', { memories: copies }, 1)).toBeUndefined()
-    const db = new DatabaseSync(path)
+    const db = secondConnection(path)
     try {
       expect(db.prepare('SELECT * FROM status').all()).toEqual([{ reason: JSON.stringify({ kind: 'http', code: 429 }), failed_at: 123456 }])
     } finally { db.close() }
@@ -255,7 +258,7 @@ it('扫描按乘加次数让出，取向量和扫描共用查询时限，到点�
   } finally { now.mockRestore() }
 })
 
-it('文件被移走后才到的失败回包也不能写状态或重建文件', async () => {
+it.skipIf(!canReplaceOpenDatabase)('文件被移走后才到的失败回包也不能写状态或重建文件', async () => {
   memories()
   store.close()
   fetcher.mockImplementationOnce(async () => {
@@ -272,7 +275,7 @@ it('暂停期间保留上一次真实请求的失败原因', async () => {
   fetcher.mockImplementation(async () => new Response(null, { status: 503 }))
   for (let i = 0; i < 3; i++) await layer.search('查询', { memories: copies }, 1)
   expect(fetcher).toHaveBeenCalledTimes(2)
-  const db = new DatabaseSync(path)
+  const db = secondConnection(path)
   try {
     expect(db.prepare('SELECT reason FROM status').get()?.reason).toBe(JSON.stringify({ kind: 'http', code: 503 }))
   } finally { db.close() }

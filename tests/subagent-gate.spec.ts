@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -14,6 +14,7 @@ import { isPendingDelegated, type MemoryRecord } from '../src/record-schema.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { writesDuring } from './helpers/fs-writes.ts'
 import { readUserTurn, USER_TURN_BOUNDARY } from './helpers/session-log.ts'
+import { removeTree } from './helpers/remove-tree.ts'
 
 // 子 agent 只读门：宿主子 agent 会话的 header 带 delegationDepth（父深度 + 1），主会话缺省。
 // 经 apply() 注册后的真实工具定义走一遍，宿主对象只按最小结构伪造（进程边界）。
@@ -37,7 +38,7 @@ async function makeTmp(): Promise<string> {
   return dir
 }
 afterEach(async () => {
-  await Promise.all(tmpDirs.splice(0).map(d => rm(d, { recursive: true, force: true })))
+  for (const d of tmpDirs.splice(0)) removeTree(d)
 })
 
 /** 递归列出目录项（相对路径，目录与文件都计，含 .state/）。 */

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { exceptionWorld, GLOBAL, pairEntryOf, worldModel, ws, type ExceptionWorld, type WorldFinding } from './helpers/rule-exception-world.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 import { DreamsStore } from '../src/governance/dreams-records.ts'
 import { createRootLock } from '../src/storage/root-lock.ts'
 import { SidecarStore } from '../src/storage/sidecar.ts'
@@ -339,7 +340,7 @@ describe('记忆这次读不全时不直接忽略', () => {
     lockedDirs.splice(lockedDirs.indexOf(dir), 1)
   }
 
-  it('全局的归档目录读不了：已有的例外卡保持未决，新报的照常出卡；恢复后再体检才记成已忽略', async () => {
+  it.skipIf(!canDenyAccess)('全局的归档目录读不了：已有的例外卡保持未决，新报的照常出卡；恢复后再体检才记成已忽略', async () => {
     const s = await setup()
     await s.w.scan(ws(s.W), worldModel([TWO_GLOBALS]))
     const card = (await entryOf(s.w, 'mem_g+mem_g2'))!
@@ -361,7 +362,7 @@ describe('记忆这次读不全时不直接忽略', () => {
     expect(await entryOf(s.w, 'mem_g+mem_p')).toMatchObject({ settled: { verdict: 'dismiss' } })
   })
 
-  it('全局读全、项目的归档目录读不了：一全局一项目的例外保持未决；恢复后再体检才记成已忽略', async () => {
+  it.skipIf(!canDenyAccess)('全局读全、项目的归档目录读不了：一全局一项目的例外保持未决；恢复后再体检才记成已忽略', async () => {
     const s = await setup()
     await s.dreams.setEnabled('all', true)
     await lockArchive(s, s.W)
@@ -376,7 +377,7 @@ describe('记忆这次读不全时不直接忽略', () => {
     expect(await entryOf(s.w, 'mem_g+mem_p')).toMatchObject({ id: card.id, settled: { verdict: 'dismiss' } })
   })
 
-  it('读不全时其余挂账照旧：重报合进已有的卡，命中用户的忽略不重挂', async () => {
+  it.skipIf(!canDenyAccess)('读不全时其余挂账照旧：重报合进已有的卡，命中用户的忽略不重挂', async () => {
     const s = await setup()
     await s.w.scan(ws(s.W), worldModel([TWO_GLOBALS, HORIZONTAL]))
     const open = (await entryOf(s.w, 'mem_g+mem_g2'))!

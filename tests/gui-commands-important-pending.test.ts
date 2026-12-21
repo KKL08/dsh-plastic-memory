@@ -14,6 +14,7 @@ import { scopeCacheKey } from '../src/scope.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { OTHER_WS, SESSION_WS, env, err, memoryTree, ok, registry, root, type EnvOpts } from './helpers/gui-command-env.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 import { collectGlobalViews } from '../src/gui/view-writer.ts'
 
 // 「重要、等你定」（记忆梦境核实过、交给用户的一对）在处理视图里的样子，界面 resolve 命令收采纳（adopt），
@@ -353,7 +354,7 @@ describe('处理视图：账本读不全', () => {
     expect(heldOf(view)).toBeDefined()
   })
 
-  it('账本目录读不了：按读不全写出，0 条也不当成读全了', async () => {
+  it.skipIf(!canDenyAccess)('账本目录读不了：按读不全写出，0 条也不当成读全了', async () => {
     const e = env()
     await pair(e)
     const dir = join(root, STATE_DIR, 'pending')

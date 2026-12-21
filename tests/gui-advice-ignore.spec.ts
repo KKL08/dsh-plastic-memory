@@ -29,6 +29,7 @@ import { executeScan, renderScanResult, type SingleScanResult } from '../src/too
 import { fakeExec } from './helpers/exec.ts'
 import { record } from './helpers/record.ts'
 import { noInstructions } from './helpers/instructions.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 建议整理的忽略与取消忽略：真实临时目录（FileTable + .state 侧表 + 视图文件），宿主那一侧（借来的会话、模型）换成测试桩。
 // 断言命令结果、写出的视图、忽略表的终态，以及 memory_health / memory_scan 的输出与界面一致。
@@ -356,7 +357,7 @@ describe('清理点', () => {
     expect((await e.ignores.list()).map(i => i.ignoredAt)).toEqual([NOW + 1])
   })
 
-  it('清理出错不挡视图：照常生成视图，记一条日志', async () => {
+  it.skipIf(!canDenyAccess)('清理出错不挡视图：照常生成视图，记一条日志', async () => {
     const e = env()
     await seedBloat(e)
     ok(await e.ignore('bloat', ['mem_long']))

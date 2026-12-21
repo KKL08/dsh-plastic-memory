@@ -28,6 +28,7 @@ import { candidate, record } from './helpers/record.ts'
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 import { writeTopicIndex } from './helpers/topic-fixture.ts'
 import { applied, entryOf, membersOf, placement, rowOf, expectedRow } from './helpers/topic-placement.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 const T0 = 1_700_000_000_000
 const MINUTE = 60_000
@@ -137,7 +138,7 @@ describe('保存时归主题的边界', () => {
     expect(codes(r)).toContain('link-only-params-ignored')
   })
 
-  it('只改主题写页失败时清掉没有确认且不待补做的账本条目', async () => {
+  it.skipIf(!canDenyAccess)('只改主题写页失败时清掉没有确认且不待补做的账本条目', async () => {
     const e = env()
     await seed(e)
     const topics = join(dir(), INDEX_DIR, INDEX_TOPICS_DIR)

@@ -11,6 +11,7 @@ describe('client 项目的家目录隔离', () => {
     const home = join(root!, 'home')
     expect({
       HOME: process.env.HOME,
+      USERPROFILE: process.env.USERPROFILE,
       CFFIXED_USER_HOME: process.env.CFFIXED_USER_HOME,
       XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
       XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
@@ -20,6 +21,7 @@ describe('client 项目的家目录隔离', () => {
       DSH_HOME: process.env.DSH_HOME,
     }).toEqual({
       HOME: home,
+      USERPROFILE: home,
       CFFIXED_USER_HOME: home,
       XDG_CONFIG_HOME: join(home, '.config'),
       XDG_CACHE_HOME: join(home, '.cache'),

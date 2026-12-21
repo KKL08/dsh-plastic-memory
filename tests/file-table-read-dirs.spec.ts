@@ -12,6 +12,7 @@ import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { writesDuring } from './helpers/fs-writes.ts'
 import { exitedPid } from './helpers/pids.ts'
 import { indexedIds, isIndexPath } from './helpers/topic-index.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 从磁盘读记忆目录的行为（0.2.0 起没有加载期：每个读方法直接读目录；清扫、索引核对、tmp 清理只在维护点）。
 // 本文件默认造那条"包管理用 pnpm"的 global preference（编解码/去重断言的固定样本）。
@@ -142,7 +143,7 @@ it('紧邻的外部编辑也立即可见（没有节流、没有指纹）', asyn
   expect(((await t.locate('mem_a', {}))?.record)!.content).toBe('改动1')
 })
 
-it('root 变得不可读：读方法不抛，按空返回并带 dir-unreadable 说明', async () => {
+it.skipIf(!canDenyAccess)('root 变得不可读：读方法不抛，按空返回并带 dir-unreadable 说明', async () => {
   await seedGlobal('a.md', record({ id: 'mem_a' }))
   const t = open()
   expect((await t.locate('mem_a', {}))?.record).toBeDefined()
@@ -165,7 +166,7 @@ it('root 不存在：构造与读都不抛、不建目录（加载期零 I/O）'
   await expect(stat(missing)).rejects.toThrow()
 })
 
-it('单个 workspace 目录不可读 → 该目录记录缺失，其余目录记录不受影响', async () => {
+it.skipIf(!canDenyAccess)('单个 workspace 目录不可读 → 该目录记录缺失，其余目录记录不受影响', async () => {
   await seedGlobal('a.md', record({ id: 'mem_g' }))
   await seedWorkspace('/home/dev/unreadable-ws', 'b.md',
     record({ id: 'mem_w', scope: 'workspace', workspacePath: '/home/dev/unreadable-ws' }))

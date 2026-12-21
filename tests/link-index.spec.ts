@@ -21,6 +21,7 @@ import { commitChange } from '../src/commit-change.ts'
 import { isCurrentPremise, premiseDigest } from '../src/links.ts'
 import { sortLinkRefs } from '../src/storage/table.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 链接反向索引：派生库记下谁经前提、相关、取代指向谁。真文件系统、真 node:sqlite。
 
@@ -335,7 +336,7 @@ describe('写锁内的按目标查', () => {
     expect((await store.indexedLinksTo(page.id, scopeAt(WS))).refs).toEqual([{ sourceId: 'mem_decision', kind: 'premise', digest: premiseDigest(page), sourceDir: wsDir() }])
   })
 
-  it('整份核对时有文件读不出：不记核对过，原来记着的也作废，按被引用算', async () => {
+  it.skipIf(!canDenyAccess)('整份核对时有文件读不出：不记核对过，原来记着的也作废，按被引用算', async () => {
     const { index, store } = open()
     const page = record({ id: 'mem_page', name: '状态页' })
     await store.create(page)
@@ -355,7 +356,7 @@ describe('写锁内的按目标查', () => {
     expect(await isCurrentPremise(store, page)).toBe(true)
   })
 
-  it('归档目录里的文件取不到签名（目录没有进入权限）：这一层不算读全，按被引用算', async () => {
+  it.skipIf(!canDenyAccess)('归档目录里的文件取不到签名（目录没有进入权限）：这一层不算读全，按被引用算', async () => {
     const { index, store } = open()
     const page = record({ id: 'mem_page', name: '状态页' })
     await store.create(page)

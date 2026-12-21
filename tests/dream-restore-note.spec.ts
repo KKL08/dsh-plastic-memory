@@ -201,7 +201,7 @@ describe('还原时写下不满意的地方', () => {
     ok(await restore(e, chain, NOTE))
     const path = join(restoreDir(G), NEXT_RUN_NOTE_FILE)
     await writeFile(path, '{坏的')
-    expect(JSON.stringify(err(await undoRestore(e)))).toContain(`下次运行的注意事项读不出：${path}`)
+    expect(JSON.stringify(err(await undoRestore(e)))).toContain(`下次运行的注意事项读不出：${JSON.stringify(path).slice(1, -1)}`)
   })
 
   it('还原中断后「继续还原」：照还原记录里的原文写下注意事项', async () => {
@@ -303,6 +303,28 @@ describe('梦境处理掉的矛盾：还原后重新挂卡', () => {
     expect(ok(await e.run({ cmd: 'restore-dreams-run', scope: WS, chain, preview: true, option: 'full' })).dreamsRestoreFull).toMatchObject({ findings: 1 })
     ok(await e.run({ cmd: 'restore-dreams-run', scope: WS, chain, option: 'full' }))
     expect((await openCards(e)).map(c => [c.memoryIds, c.workspaces])).toEqual([[['mem_b', 'mem_a'], ['/proj/findings', '/proj/findings']]])
+  })
+
+  it('撤回这次还原：还原时重新挂出的卡一起收掉，别的卡留着', async () => {
+    const e = world()
+    await seed(e)
+    const chain = await resolveRun(e)
+    ok(await restore(e, chain))
+    const { entry: other } = await e.decisions.upsert({ memoryIds: ['mem_c', 'mem_d'], summary: '另一对说法对不上', workspaces: ['global', 'global'] }, e.clock.now + 1)
+    ok(await undoRestore(e))
+    expect((await must(e, 'mem_a')).content).toBe('梦境改正的甲。')
+    expect((await openCards(e)).map(c => c.id)).toEqual([other.id])
+  })
+
+  it('还原之前就挂着的同一对：撤回还原不收', async () => {
+    const e = world()
+    await seed(e)
+    const chain = await resolveRun(e)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_b', 'mem_a'], summary: '改正之后又发现对不上', workspaces: ['global', 'global'] }, e.clock.now)
+    e.clock.now += 10
+    ok(await restore(e, chain))
+    ok(await undoRestore(e))
+    expect((await openCards(e)).map(c => c.id)).toEqual([entry.id])
   })
 
   it('升级前的运行（结果里没有发现描述和成员顺序）：还原照常做，不挂卡，确认框不报', async () => {

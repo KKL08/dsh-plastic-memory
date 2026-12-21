@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -17,6 +17,7 @@ import { fakeExec } from './helpers/exec.ts'
 import { record } from './helpers/record.ts'
 import { readUserTurn, USER_TURN_BOUNDARY } from './helpers/session-log.ts'
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
+import { removeTree } from './helpers/remove-tree.ts'
 
 // 保留规则的接线：经 apply() 注册的真实工具和发送点走一遍，配置照用户写的给，宿主对象只按最小结构伪造（进程边界）。
 // 保留天数接到工具结果；历史保留规则接到快照冻结点（冻结之后在后台清理）。
@@ -30,7 +31,7 @@ async function makeTmp(): Promise<string> {
   return dir
 }
 afterEach(async () => {
-  await Promise.all(tmpDirs.splice(0).map(d => rm(d, { recursive: true, force: true })))
+  for (const d of tmpDirs.splice(0)) removeTree(d)
 })
 
 const log = { info() {}, warn() {}, error() {} }
@@ -43,7 +44,7 @@ vi.mock('node:fs/promises', async importOriginal => {
     ...real,
     rm: async (...args: Parameters<typeof real.rm>) => {
       const path = String(args[0])
-      if (io.gate === undefined || !path.includes('/.history/')) return real.rm(...args)
+      if (io.gate === undefined || !/[\\/]\.history[\\/]/.test(path)) return real.rm(...args)
       io.entered?.()
       await io.gate
       await real.rm(...args)

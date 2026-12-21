@@ -24,13 +24,14 @@ import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { writesDuring } from './helpers/fs-writes.ts'
 import { exitedPid } from './helpers/pids.ts'
 import { indexText, indexedIds, isIndexPath, projectedCount } from './helpers/topic-index.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 import { INDEX_DIR } from '../src/storage/index-store.ts'
 import { PROJECTION_NOTE, UNSORTED_PAGE, memberLine } from '../src/topic-index.ts'
 
 // 维护点（写路径末尾与快照冻结时的目录整理）。只测 FileTable 专属的磁盘效应；
 // 双后端一致的语义在 table-conformance.spec.ts。全部用真实目录，不 mock 自己的模块。
 // 「零写入」看 node:fs/promises 的写调用记录（透传，见 helpers/fs-writes.ts），不比 mtime。
-// renameFault：设了就让下一次改名到匹配路径的 rename 失败一次（维护点写盘失败），平时原样透传。
+// renameFault：设了就让下一次改名到匹配路径的 rename 报磁盘满（维护点写盘失败；拒绝访问类的错在 Windows 上会重试），平时原样透传。
 // listFault：设了就让列这个目录的下一次 readdir 失败一次（目录暂时列不出、随后恢复），平时原样透传。
 const { renameFault, listFault } = vi.hoisted(() => ({
   renameFault: { when: undefined as ((to: string) => boolean) | undefined },
@@ -41,7 +42,7 @@ vi.mock('node:fs/promises', async importOriginal => {
   const rename = async (...args: Parameters<typeof actual.rename>) => {
     if (renameFault.when?.(String(args[1]))) {
       renameFault.when = undefined
-      throw Object.assign(new Error('EACCES: injected failure, rename'), { code: 'EACCES' })
+      throw Object.assign(new Error('ENOSPC: injected failure, rename'), { code: 'ENOSPC' })
     }
     return actual.rename(...args)
   }
@@ -279,7 +280,7 @@ describe.each([
     locked.splice(locked.indexOf(dir), 1)
   }
 
-  it('顶层列不出、归档可读：同 id 到期的归档副本不清，在用那份的召回统计留着；目录恢复后照常清', async () => {
+  it.skipIf(!canDenyAccess)('顶层列不出、归档可读：同 id 到期的归档副本不清，在用那份的召回统计留着；目录恢复后照常清', async () => {
     const now = Date.now()
     await writeMem(globalDir(), 'live.md', record({ id: 'mem_a', name: '在用那份' }))
     await writeMem(archiveOf(globalDir()), 'old.md', record({ id: 'mem_a', name: '归档那份', status: 'deleted', deletedAt: now - DELETED_RETENTION_MS - DAY }))
@@ -374,6 +375,18 @@ describe('维护点动作 ④：手建 / 手编文件回写', () => {
     const before = await treeEntries(root)
     expect(await writesDuring(() => table.maintain([globalDir()]))).toEqual([])
     expect(await treeEntries(root)).toEqual(before)
+  })
+
+  it('编辑器手改正文时在开头加了 BOM：按手改处理，维护后内容和字段都在、文件不再带 BOM；再维护不再动', async () => {
+    const original = record({ id: 'mem_bom', name: '记事本改的', content: '原文', summary: '摘要', tags: ['甲'] })
+    const path = await writeMem(globalDir(), 'bom.md', original)
+    await writeFile(path, `\uFEFF${(await readFile(path, 'utf8')).replace('原文', '改过的正文')}`)
+    const { table } = open()
+    await table.maintain([globalDir()])
+    expect(await mds(globalDir())).toEqual(['bom.md'])
+    expect((await table.locate('mem_bom', {}))!.record).toMatchObject({ name: '记事本改的', content: '改过的正文', summary: '摘要', tags: ['甲'], createdAt: original.createdAt })
+    expect((await readFile(path, 'utf8')).startsWith('---\n')).toBe(true)
+    expect(await writesDuring(() => table.maintain([globalDir()]))).toEqual([])
   })
 
   it('frontmatter 含保留键的手写文件不回写：键和值原样留着，读取照常报保留键说明', async () => {
@@ -682,7 +695,7 @@ describe('快照冻结是维护点', () => {
     expect(renameFault.when).toBeUndefined()   // 故障确实在维护点回写时触发
     expect(h.cache.injectedCore(s)).toBeDefined()
     expect(h.log.error).toHaveBeenCalledTimes(1)
-    expect(h.log.error.mock.calls[0]![1]).toMatchObject({ code: 'EACCES' })   // 记下的就是注入的那次失败
+    expect(h.log.error.mock.calls[0]![1]).toMatchObject({ code: 'ENOSPC' })   // 记下的就是注入的那次失败
   })
 })
 

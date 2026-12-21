@@ -6,7 +6,7 @@ import { sidecarSchemas, createPluginEnv } from './plugin-env.ts'
 import { afterEach, beforeEach, expect } from 'vitest'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
 import type { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import type { LegacyKvTables } from '../../src/storage/legacy-kv-import.ts'
@@ -30,13 +30,15 @@ import type { ReadEventFn } from '../../src/tools/source.ts'
 import { record } from './record.ts'
 import { instructionsOf } from './instructions.ts'
 import type { ReadInstructions } from '../../src/governance/instructions.ts'
+import { posixPath } from './posix-path.ts'
 
 // /memory 命令处理器：真实临时目录（FileTable + .state 侧表 + 视图文件），只把宿主那一侧
 // （借来的会话：workspace、子 agent 深度、模型、基线）换成测试桩。断言账本、记忆文件、快照与视图的终态。
 
 const NOW = 10 * RETENTION_MS
-const SESSION_WS = '/tmp/pm-cmd-session'
-const OTHER_WS = '/tmp/pm-cmd-other'
+// 走 resolve：命令会把目标项目的路径规范成本机写法（Windows 上带盘符），夹具要和它一致
+const SESSION_WS = resolve('/tmp/pm-cmd-session')
+const OTHER_WS = resolve('/tmp/pm-cmd-other')
 const registry = buildTypeRegistry({ template: 'coding', customTypes: {} })
 
 let root: string
@@ -215,7 +217,7 @@ const allEntries = async (e: ReturnType<typeof env>) => [...await e.decisions.li
 /** Map relative paths to contents outside the side-table directory. */
 async function memoryTree(): Promise<Record<string, string>> {
   const entries = await readdir(root, { recursive: true, withFileTypes: true })
-  const files = entries.filter(d => d.isFile()).map(d => join(d.parentPath, d.name).slice(root.length + 1)).filter(rel => !rel.startsWith(`${STATE_DIR}/`)).sort()
+  const files = entries.filter(d => d.isFile()).map(d => posixPath(join(d.parentPath, d.name).slice(root.length + 1))).filter(rel => !rel.startsWith(`${STATE_DIR}/`)).sort()
   return Object.fromEntries(await Promise.all(files.map(async rel => [rel, await readFile(join(root, rel), 'utf8')] as const)))
 }
 

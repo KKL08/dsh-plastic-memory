@@ -31,6 +31,7 @@ import { candidate, record } from './helpers/record.ts'
 import { noInstructions } from './helpers/instructions.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
+import { canDenyAccess, canRenameDirInUse } from './helpers/platform.ts'
 
 // 历史版本跟着记忆走：软删、恢复、取代不动；彻底删除、到期清扫、密钥硬删连目录一起删；提升、移到项目、撤销搬家随迁；
 // 整份核对时，记忆已不在这一层的历史目录先按 id 到各处找，找到就迁过去，找不到才清。真实临时目录上的文件表和侧表。
@@ -204,7 +205,7 @@ describe('物理删除连目录一起删', () => {
     expect(await versionsIn(e, wsDir(), m.id)).toEqual(['第一版'])
   })
 
-  it('有历史目录删不掉：彻底删除报错，记忆文件还在', async () => {
+  it.skipIf(!canDenyAccess)('有历史目录删不掉：彻底删除报错，记忆文件还在', async () => {
     const e = env()
     const m = await withVersion(e, inWs)
     const moved = await movedToGlobalLeavingHistory(e, m)
@@ -219,7 +220,7 @@ describe('物理删除连目录一起删', () => {
     }
   })
 
-  it('记忆根目录列不出来、分不出它以前住过哪些层：彻底删除报错，记忆文件还在', async () => {
+  it.skipIf(!canDenyAccess)('记忆根目录列不出来、分不出它以前住过哪些层：彻底删除报错，记忆文件还在', async () => {
     const e = env()
     const m = await withVersion(e, inWs)
     const moved = await movedToGlobalLeavingHistory(e, m)
@@ -246,7 +247,7 @@ describe('物理删除连目录一起删', () => {
     expect(await exists(historyDir(wsDir(), m.id))).toBe(false)
   })
 
-  it('到期清扫时以前住过的那层历史删不掉：不报错，这条记忆这次先不清；能删了再维护一次，记忆和历史一起清掉', async () => {
+  it.skipIf(!canDenyAccess)('到期清扫时以前住过的那层历史删不掉：不报错，这条记忆这次先不清；能删了再维护一次，记忆和历史一起清掉', async () => {
     const e = env()
     const m = await withVersion(e, inWs)
     const moved = await movedToGlobalLeavingHistory(e, m)
@@ -432,7 +433,7 @@ describe('整份核对：记忆已不在这一层的历史目录', () => {
     expect(await versionsIn(e, wsDir(), m.id)).toEqual(['第一版'])
   })
 
-  it('全局目录读不了：不清，记忆可能搬到了那里', async () => {
+  it.skipIf(!canDenyAccess)('全局目录读不了：不清，记忆可能搬到了那里', async () => {
     const e = env()
     const m = await withVersion(e, inWs)
     await movedToGlobalLeavingHistory(e, m)
@@ -475,7 +476,7 @@ describe('整份核对：记忆已不在这一层的历史目录', () => {
     expect(await versionsIn(e, wsDir(), m.id)).toEqual(['第一版'])
   })
 
-  it('一个历史目录处理出错不挡别的：维护照常走完，别的孤儿照常清掉', async () => {
+  it.skipIf(!canDenyAccess)('一个历史目录处理出错不挡别的：维护照常走完，别的孤儿照常清掉', async () => {
     const e = env()
     const stuck = await withVersion(e, inWs)
     const gone = await withVersion(e, { ...inWs, name: '另一条' })
@@ -1058,7 +1059,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
       /** 保留方在哪个项目；缺省 WS。keeperGlobal：保留方在全局、被替代方在 WS（全局目录那一例）。 */
       ws?: string
       keeperGlobal?: true
-      /** 靠改权限弄坏：以 root 运行时权限不生效，跳过。 */
+      /** 靠改权限弄坏：权限拦不住读写的地方跳过。 */
       isChmod?: true
       breakIt: (at: { dir: string; keeperFile: string }) => Promise<Broken>
     }
@@ -1180,7 +1181,6 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
       return { keeper, gone, keeperFile, keeperDir, goneDir }
     }
 
-    const isRoot = process.getuid?.() === 0
     async function stillThere(fx: Fixture) {
       const warns: string[] = []
       const e = env({ log: { ...quiet, warn: (message: string) => { warns.push(message) } } })
@@ -1202,7 +1202,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
       expect(await mergedIn(broken.home, keeper.id)).toEqual([[gone.id, '（新）乙一']])
     }
     it.each(fixtures.filter(fx => fx.isChmod !== true))('$name', stillThere)
-    it.skipIf(isRoot).each(fixtures.filter(fx => fx.isChmod === true))('$name', stillThere)
+    it.skipIf(!canDenyAccess).each(fixtures.filter(fx => fx.isChmod === true))('$name', stillThere)
 
     // 同一项目另有一个标着它、读得全、里面没有保留方的改名目录：经清单找到了它，标准目录名那里照样要确实什么都没有
     const withCleanRenamed = ['标准目录的标记改成别的路径', '标准目录是断掉的符号链接', '项目路径点开头、它的标准目录丢了标记', '标准目录名是指向自己的符号链接', '标准目录名指向一个普通文件下面']
@@ -1244,7 +1244,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
       expect(await mergedIn(join(root, 'renamed'), keeper.id)).toEqual([])
     })
 
-    it.skipIf(isRoot)('别的项目的目录列不出（标记读得到）不挡：保留方的项目只剩一个改名目录、保留方已彻底删除时被替代方照常清，什么都不放', async () => {
+    it.skipIf(!canDenyAccess)('别的项目的目录列不出（标记读得到）不挡：保留方的项目只剩一个改名目录、保留方已彻底删除时被替代方照常清，什么都不放', async () => {
       const e = env()
       const { keeper, gone } = await crossVersioned(e, {})
       await e.store.hardDelete(keeper, { at: scopeAt(WS) })
@@ -1305,14 +1305,16 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
       expect(await exists(historyDir(globalDir(), vanished.gone.id))).toBe(false)
     })
 
-    it.each(['maintain', 'hard-delete'] as const)('读到被替代方之后记忆根被换成断链（%s）：这条这次不清；恢复后清掉，那一版放进保留方名下', async via => {
+    it.skipIf(!canRenameDirInUse).each(['maintain', 'hard-delete'] as const)('读到被替代方之后记忆根被换成断链（%s）：这条这次不清；恢复后清掉，那一版放进保留方名下', async via => {
       const warns: string[] = []
       let lists = 0
       let armed = false
       const away = `${root}-away`
+      let swapped = false
       const swapRoot = async () => {
         await rename(root, away)
         await symlink(`${root}-missing`, root)
+        swapped = true
       }
       // 第一次读召回统计是读到被替代方的那次读取，第二次是按作用域找保留方：在第二次读完之后把记忆根换成断链
       const e = env({
@@ -1330,12 +1332,12 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
         else await expect(e.store.hardDelete(gone, { at: GLOBAL, isHistoryCarried: true })).rejects.toThrow()
       } finally {
         armed = false
-        if (lists >= 2) {
+        if (swapped) {
           await unlink(root)
           await rename(away, root)
         }
       }
-      expect(lists).toBeGreaterThanOrEqual(2)
+      expect(swapped).toBe(true)
       expect((await e.store.get(gone.id, GLOBAL))!.status).toBe('deleted')
       expect(await versionsIn(e, globalDir(), gone.id)).toEqual(['乙一'])
       expect(await mergedIn(keeperDir, keeper.id)).toEqual([])
@@ -1345,7 +1347,7 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
       expect(await mergedIn(keeperDir, keeper.id)).toEqual([[gone.id, '（新）乙一']])
     })
 
-    it('保留方在全局、已彻底删除，读完全局目录之后记忆根被换成断链：这条这次不清；恢复后清掉，什么都不放', async () => {
+    it.skipIf(!canRenameDirInUse)('保留方在全局、已彻底删除，读完全局目录之后记忆根被换成断链：这条这次不清；恢复后清掉，什么都不放', async () => {
       const warns: string[] = []
       const away = `${root}-away`
       let armed = false
@@ -1356,9 +1358,9 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
         override retain(dir: string, names: ReadonlySet<string>): void {
           super.retain(dir, names)
           if (armed && !swapped && dir === join(globalDir(), ARCHIVE_DIR) && new Error().stack!.includes('carryHistory')) {
-            swapped = true
             renameSync(root, away)
             symlinkSync(`${root}-missing`, root)
+            swapped = true
           }
         }
       }

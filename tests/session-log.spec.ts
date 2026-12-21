@@ -411,6 +411,57 @@ describe('excludesPluginEvidence：认出记忆根目录的各种写法', () => 
   })
 })
 
+describe('excludesPluginEvidence：Windows 路径', () => {
+  const isExcluded = excludesPluginEvidence({ toolNames: ['memory_save'], memoryRoot: 'C:\\Home\\me\\.dsh\\memories', homeDir: 'C:\\Home\\me' })
+  const viaArgs = (args: object) => isExcluded({ name: 'tool', arguments: JSON.stringify(args) })
+
+  it.each([
+    ['反斜杠绝对路径', { path: 'C:\\Home\\me\\.dsh\\memories\\a.md' }],
+    ['正斜杠绝对路径', { path: 'C:/Home/me/.dsh/memories/a.md' }],
+    ['两种分隔符混用', { path: 'C:\\Home\\me/.dsh/memories\\a.md' }],
+    ['命令里反斜杠又转义了一层', { command: 'node -e "read(\'C:\\\\Home\\\\me\\\\.dsh\\\\memories\\\\a.md\')"' }],
+    ['盘符和目录名大小写不同', { path: 'c:\\home\\ME\\.dsh\\Memories\\a.md' }],
+    ['~ 写法', { command: 'type ~\\.dsh\\memories\\a.md' }],
+    ['$HOME 写法', { command: 'cat $HOME/.dsh/memories/a.md' }],
+    ['%USERPROFILE% 写法', { command: 'type %USERPROFILE%\\.dsh\\memories\\a.md' }],
+    ['路径里夹着 \\.\\', { path: 'C:\\Home\\me\\.dsh\\.\\memories\\a.md' }],
+    ['家目录下的相对写法（在命令的第二行行首）', { command: 'cd ~\n.dsh\\memories\\run.cmd' }],
+    ['根目录在参数末尾', { path: 'C:\\Home\\me\\.dsh\\memories' }],
+  ])('%s：排除', (_label, args) => {
+    expect(viaArgs(args)).toBe(true)
+  })
+
+  it.each([
+    ['同名前缀的备份目录', { path: 'C:\\Home\\me\\.dsh\\memories-backup\\a.md' }],
+    ['项目里的文件', { path: 'C:\\Home\\me\\proj\\memories\\a.md' }],
+    ['相对写法前面连着别的字符', { path: 'my.dsh\\memories\\a.md' }],
+  ])('%s：照常算证据', (_label, args) => {
+    expect(viaArgs(args)).toBe(false)
+  })
+
+  it('记忆根和家目录只差盘符大小写：~ 写法照样认', () => {
+    const exclude = excludesPluginEvidence({ toolNames: [], memoryRoot: 'c:\\Home\\me\\.dsh\\memories', homeDir: 'C:\\Home\\me' })
+    expect(exclude({ name: 'Bash', arguments: JSON.stringify({ command: 'type ~\\.dsh\\memories\\a.md' }) })).toBe(true)
+  })
+
+  it('记忆根不在家目录下：按绝对路径认', () => {
+    const exclude = excludesPluginEvidence({ toolNames: [], memoryRoot: 'D:\\mem\\', homeDir: 'C:\\Home\\me' })
+    expect(exclude({ name: 'Read', arguments: JSON.stringify({ path: 'D:\\mem\\a.md' }) })).toBe(true)
+    expect(exclude({ name: 'Read', arguments: JSON.stringify({ path: 'D:\\memo\\a.md' }) })).toBe(false)
+  })
+
+  it('记忆根在网络共享上：按 \\\\ 开头的路径认', () => {
+    const exclude = excludesPluginEvidence({ toolNames: [], memoryRoot: '\\\\srv\\share\\mem', homeDir: 'C:\\Home\\me' })
+    expect(exclude({ name: 'Read', arguments: JSON.stringify({ path: '\\\\srv\\share\\mem\\a.md' }) })).toBe(true)
+  })
+})
+
+it('excludesPluginEvidence：POSIX 记忆根下，参数里的反斜杠是转义符，不当分隔符', () => {
+  const isExcluded = excludesPluginEvidence({ toolNames: [], memoryRoot: '/home/u/.dsh/memories', homeDir: '/home/u' })
+  expect(isExcluded({ name: 'tool', arguments: JSON.stringify({ command: 'cat .dsh\\memories' }) })).toBe(false)
+  expect(isExcluded({ name: 'tool', arguments: JSON.stringify({ path: '/home/u/.DSH/memories/a.md' }) })).toBe(false)
+})
+
 describe('anchorFactsOf：保存时记进锚的事实', () => {
   const exclude = excludesPluginEvidence({ toolNames: ['memory_save'], memoryRoot: '/m' })
 

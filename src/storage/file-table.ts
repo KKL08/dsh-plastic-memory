@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile, rename, rm, stat } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile, rm, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { classifyChange, currentWriteSession, RECENT_CHANGE_STEP, type RecentChangeInput } from './recent-changes.ts'
 import { ConcurrentModificationError, RecordNotFoundError } from '../errors.ts'
@@ -25,6 +25,7 @@ import {
 } from './paths.ts'
 import { linkExclusive } from './exclusive-link.ts'
 import { absoluteLinkTarget, probePath, type PathProbe } from './path-probe.ts'
+import { renameFile } from '../rename-file.ts'
 import { classifyRootEntries, type RootEntry } from './root-entries.ts'
 import { FileVersionHistory, carryMergedHistory, layerOf, type VersionHistory } from './history.ts'
 import { maskDiagnostic, maskSecrets } from '../secrets.ts'
@@ -1824,7 +1825,7 @@ export class FileTable implements MemoryTable {
   protected async atomicWrite(filePath: string, text: string): Promise<void> {
     const tmp = `${filePath}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
     await writeFile(tmp, text, 'utf8')
-    await rename(tmp, filePath)
+    await renameFile(tmp, filePath)
     this.parseCache.evict(filePath)
   }
 
@@ -1904,7 +1905,7 @@ export class FileTable implements MemoryTable {
         } else if (name !== fullIdName) continue
         // 文件名由 name 派生、可能带密钥，报错只给目录和占着的 id
         else if (onDisk !== null) throw new NameTakenError(`候选文件名都被别的记忆占着，没有写入：${dirname(path)}（占着的 id：${onDisk.id}）`)
-        await rename(tmp, path)
+        await renameFile(tmp, path)
         this.parseCache.evict(path)
         return { path, ino }
       }

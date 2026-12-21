@@ -30,6 +30,7 @@ import { fakeExec } from './helpers/exec.ts'
 import { FAKE_SECRET, generatePrivateKeyPem } from './helpers/secrets.ts'
 import { SECRET_MASK } from '../src/secrets.ts'
 import { noInstructions } from './helpers/instructions.ts'
+import { canMakeFifo } from './helpers/platform.ts'
 
 // 进程边界：记下每次 rename 的目标路径（视图写入是 tmp + rename，一次 rename 就是一次文件替换）；
 // readFailures 里的路径读时报对应的错误码（权限、I/O 这类读错）。其余原样透传。
@@ -290,7 +291,7 @@ describe('待处理视图：断掉的链接、不是普通文件的路径', () =
     expect(unreadableItems(off.pending).map(i => i.kind === 'unreadable-file' && i.filePath)).toEqual([link])
   })
 
-  it('命名管道、指向命名管道的链接：各出一张卡，原因是「不是普通文件」', async () => {
+  it.skipIf(!canMakeFifo)('命名管道、指向命名管道的链接：各出一张卡，原因是「不是普通文件」', async () => {
     const h = harness()
     await h.store.create(w({ id: 'mem_a', name: 'A' }))
     const pipe = join(wsDir(), 'pipe.md')

@@ -29,6 +29,7 @@ import { InMemoryBatchKvTable, InMemoryKvTable } from './helpers/in-memory-kv.ts
 import { record } from './helpers/record.ts'
 import { messageFrom } from './helpers/session-log.ts'
 import { markAdopted } from './helpers/adopted-ops.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 下钻补全的三处补充：单撤后只剩读不到的锚时条目的去留、整批撤销连同报告移出、边界未知的会话开窗时按时间重新定位。
 // 真文件、真操作日志、真写锁；宿主会话和模型是边界上的替身。
@@ -358,7 +359,7 @@ describe('撤销补回的版本：找不全时不拿掉回执', () => {
     expect((await entryOf('run_1'))!.recoveredVersions ?? []).toEqual([])
   })
 
-  it('找那一版时版本文件读不了、确认之前又读得了：照样找到删掉，回执拿掉', async () => {
+  it.skipIf(!canDenyAccess)('找那一版时版本文件读不了、确认之前又读得了：照样找到删掉，回执拿掉', async () => {
     await recoverPage()
     const loc = (await store.locate('mem_p', GLOBAL))!
     const [version] = await recoveredIn(GLOBAL)

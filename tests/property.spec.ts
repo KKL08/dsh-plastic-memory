@@ -1,5 +1,5 @@
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
-import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, expect } from 'vitest'
@@ -30,6 +30,7 @@ import { CheckupRecordStore } from '../src/governance/checkup-records.ts'
 import { AutoCheckupSettingStore } from '../src/governance/auto-checkups.ts'
 import { noInstructions } from './helpers/instructions.ts'
 import { openUserTurn, readUserTurn, USER_TURN_BOUNDARY } from './helpers/session-log.ts'
+import { removeTree } from './helpers/remove-tree.ts'
 
 // Names mixing filesystem-forbidden chars, whitespace and CJK, long enough to
 // exercise the 40-char truncation path in slugifyName.
@@ -259,7 +260,7 @@ describe('子 agent 记忆的生命周期', () => {
       return out
     }
     const cleanup = async () => {
-      await Promise.all([memoryRoot, ws].map(d => rm(d, { recursive: true, force: true })))
+      for (const d of [memoryRoot, ws]) removeTree(d)
     }
     return { ws, main, children, call, editMemory, freeze, readAll, cleanup }
   }

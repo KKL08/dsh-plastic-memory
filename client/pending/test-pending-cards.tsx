@@ -327,6 +327,14 @@ describe('待处理：密钥误报', () => {
   const crossOfMemory = (id: string) => within(document.querySelector(`[data-memory-id="${id}"]`)!.closest('article')!).getByRole('button', { name: '这是误报' })
   const consequence = () => dialog().querySelector('.pm-misreport-consequence')?.textContent
 
+  it('记忆文件开头带 BOM：「显示原文」照样只显示正文', async () => {
+    const only = secretOf('s1', { workspacePath: '/w/app' })
+    setup([only], { files: { '/m/s1.md': '\uFEFF---\nname: 密钥-s1\n---\n部署 token 不是密钥的一串\n' } })
+    fireEvent.click(crossAt(0))
+    await act(async () => { fireEvent.click(within(dialog()).getByRole('button', { name: '显示原文' })) })
+    expect(within(dialog()).getByText('部署 token 不是密钥的一串')).toBeInTheDocument()
+  })
+
   it('叉打开模态确认框：标题、这条记忆（照旧打码，可显示原文）、后果、小字；按钮「取消」「确认是误报」，初始焦点在「取消」', async () => {
     const only = secretOf('s1', { workspacePath: '/w/app' })
     setup([only], { files: { '/m/s1.md': '---\nname: 密钥-s1\n---\n部署 token 不是密钥的一串\n' } })

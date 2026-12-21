@@ -19,6 +19,7 @@ import type { Scope } from '../src/scope.ts'
 import { checkupEnv, stubModel, type CheckupEnv } from './helpers/checkup-env.ts'
 import { depthLock } from './helpers/depth-lock.ts'
 import { record } from './helpers/record.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 前提修好之后，体检收尾收掉已挂的「依据已变」（测试切入点：体检核心 runScan，记忆是临时目录里真的文件）。
 // 一条决定 mem_d 依据 mem_p；mem_p 之后改过，规则层挂出一条依据已变，再按不同方式把前提修好、重新体检。
@@ -130,7 +131,7 @@ describe('前提在原作用域确实不在了、或已不在用', () => {
 })
 
 describe('拿不准的都不收', () => {
-  it('前提所在的目录读不了：不收', async () => {
+  it.skipIf(!canDenyAccess)('前提所在的目录读不了：不收', async () => {
     const e = await env()
     const entry = await seedChanged(e, inP, { target: scopeP })
     expect(await e.store.hardDelete({ id: 'mem_p', workspacePath: P })).toBe(true)
@@ -191,7 +192,7 @@ describe('拿不准的都不收', () => {
     expect(await premiseOpen(e)).toEqual([entry])
   })
 
-  it('项目这一轮里全局没读全（决定和前提都在项目里、已修好）：不收', async () => {
+  it.skipIf(!canDenyAccess)('项目这一轮里全局没读全（决定和前提都在项目里、已修好）：不收', async () => {
     const e = await env()
     const entry = await seedChanged(e, inP, { target: scopeP })
     await edit(e, 'mem_p', { content: '容量 10' }, inP)

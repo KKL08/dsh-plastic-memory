@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DialogueRecordStore } from '../src/storage/dialogue-records.ts'
@@ -199,7 +199,7 @@ it.each(['不回看', '读不出清单', '移出', '同代重收', '关闭收录
   append('b', [['同批的另一条']])
   resolveKey.mockImplementationOnce(async () => {
     if (change === '不回看') await noReview.mark('a', Date.now())
-    if (change === '读不出清单') await writeFile(join(root, STATE_DIR, 'no-review'), '目录无法读取')
+    if (change === '读不出清单') await symlink(join(root, STATE_DIR, 'no-review'), join(root, STATE_DIR, 'no-review'))
     if (change === '移出' || change === '同代重收') store.removeSession('a')
     if (change === '同代重收') append('a', [['另一个版本']])
     if (change === '关闭收录') enabled = false

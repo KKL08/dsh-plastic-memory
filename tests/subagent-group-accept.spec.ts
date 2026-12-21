@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -13,6 +13,7 @@ import { ARCHIVE_DIR } from '../src/storage/paths.ts'
 import { isPendingDelegated, type MemoryRecord } from '../src/record-schema.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { readUserTurn, USER_TURN_BOUNDARY } from './helpers/session-log.ts'
+import { removeTree } from './helpers/remove-tree.ts'
 
 // 子 agent 报上来一批待确认记录，主会话用 memory_confirm 的 memoryIds 一次接受，再用现有工具分步合并重叠的几条。
 // 经 apply() 注册后的真实工具走一遍：宿主对象只按最小结构伪造（进程边界），模型服务是数调用次数的替身。
@@ -34,7 +35,7 @@ async function makeTmp(): Promise<string> {
   return dir
 }
 afterEach(async () => {
-  await Promise.all(tmpDirs.splice(0).map(d => rm(d, { recursive: true, force: true })))
+  for (const d of tmpDirs.splice(0)) removeTree(d)
 })
 
 /** 起插件：最小宿主 ctx（工具注册、事件、模型与 sessionQuery 服务），治理开着；模型服务数每次调用。 */

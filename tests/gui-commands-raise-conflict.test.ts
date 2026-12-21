@@ -13,6 +13,7 @@ import { pendingViewSchema, type PendingItem } from '../src/gui/contract.ts'
 import { NOW, SESSION_WS, env, err, ok, memoryTree, root, type EnvOpts } from './helpers/gui-command-env.ts'
 import { cardBase, createMemory } from './helpers/held.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 「这两条互相矛盾」（raise-conflict）：用户在记忆查看里选两条，建一张由用户点名的冲突卡、当场补一次建议。
 // 真实临时目录（记忆文件 + .state 账本 + 视图），模型在进程边界用桩；并发和交错用账本表、视图写入器上的停点固定先后。
@@ -813,7 +814,7 @@ describe('失败与零写入', () => {
     await symlink(join(pendingDir(), 'nowhere.json'), join(pendingDir(), 'pd_dangling.json'))
     return undefined
   }, 'ledger-incomplete'))
-  it('账本目录读不了（能建认领、列不出条目）：ledger-incomplete', async () => {
+  it.skipIf(!canDenyAccess)('账本目录读不了（能建认领、列不出条目）：ledger-incomplete', async () => {
     const { counter, wrapViews } = countingViews()
     const e = env({ llm: scripted(said('keep-a')).llm, wrapViews })
     const [a, b] = await pair(e)

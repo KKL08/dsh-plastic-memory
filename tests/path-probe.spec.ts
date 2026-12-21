@@ -5,6 +5,7 @@ import type { Stats } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { probePath } from '../src/storage/path-probe.ts'
+import { canDenyAccess, canMakeFifo, reportsNotDirectory } from './helpers/platform.ts'
 
 // 路径探测：真实临时目录里造目录、符号链接、命名管道，不换掉文件系统。
 
@@ -51,13 +52,13 @@ describe('probePath', () => {
     expect(stats.isSymbolicLink()).toBe(false)
   })
 
-  it('指向命名管道的符号链接：回「存在」，带回的类型是管道', async () => {
+  it.skipIf(!canMakeFifo)('指向命名管道的符号链接：回「存在」，带回的类型是管道', async () => {
     execFileSync('mkfifo', [join(dir, 'pipe')])
     await symlink('pipe', join(dir, 'pipe-link'))
     expect((await presentStats(join(dir, 'pipe-link'))).isFIFO()).toBe(true)
   })
 
-  it.skipIf(process.getuid?.() === 0)('父目录没有进入权限：lstat 报 EACCES，原样抛出，不归进三种结果', async () => {
+  it.skipIf(!canDenyAccess)('父目录没有进入权限：lstat 报 EACCES，原样抛出，不归进三种结果', async () => {
     const parent = join(dir, 'locked')
     await mkdir(parent)
     await symlink('gone', join(parent, 'link'))
@@ -88,14 +89,14 @@ describe('probePath', () => {
     await expect(probePath(join(dir, 'self'))).rejects.toMatchObject({ code: 'ELOOP' })
   })
 
-  it('路径经过普通文件（file/x）：报 ENOTDIR，原样抛出，不当成不存在或断链', async () => {
+  it.skipIf(!reportsNotDirectory)('路径经过普通文件（file/x）：报 ENOTDIR，原样抛出，不当成不存在或断链', async () => {
     await writeFile(join(dir, 'file'), '')
     await symlink('file/x', join(dir, 'through-file'))
     await expect(probePath(join(dir, 'file', 'x'))).rejects.toMatchObject({ code: 'ENOTDIR' })
     await expect(probePath(join(dir, 'through-file'))).rejects.toMatchObject({ code: 'ENOTDIR' })
   })
 
-  it.skipIf(process.getuid?.() === 0)('链接指向没有进入权限的目录里的文件：stat 报 EACCES，原样抛出，不当成断链', async () => {
+  it.skipIf(!canDenyAccess)('链接指向没有进入权限的目录里的文件：stat 报 EACCES，原样抛出，不当成断链', async () => {
     const locked = join(dir, 'locked')
     await mkdir(locked)
     await writeFile(join(locked, 'target'), '')

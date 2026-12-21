@@ -39,6 +39,7 @@ import { instructionsOf, noInstructions } from './helpers/instructions.ts'
 import type { ReadInstructions } from '../src/governance/instructions.ts'
 import type { MemoryLogger } from '../src/store.ts'
 import { breakModelSelection } from './helpers/model-selection-file.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 自动体检调度（测试切入点 2）：真实记忆根（FileTable + .state 侧表 + 视图文件），只在进程边界换成假的：
 // 时钟、宿主计时服务、宿主默认模型选择和宿主 llm 服务（按宿主真实的流形状回 text-delta / usage / finish）。
@@ -474,8 +475,7 @@ describe('自动体检调度：选用的模型', () => {
     if (how === 'bad-json') expect(await readFile(broken.path, 'utf8')).toBe(broken.text)
   }
   it('选的模型读不出（bad-json）：不调任何模型、不退回默认模型，记一次失败（1 小时后再试）；选择文件原样留着', () => pickedUnreadable('bad-json'))
-  // root 读得了没有读权限的文件
-  it.skipIf(process.getuid?.() === 0)('选的模型读不出（no-permission）：不调任何模型、不退回默认模型，记一次失败（1 小时后再试）；选择文件原样留着', () => pickedUnreadable('no-permission'))
+  it.skipIf(!canDenyAccess)('选的模型读不出（no-permission）：不调任何模型、不退回默认模型，记一次失败（1 小时后再试）；选择文件原样留着', () => pickedUnreadable('no-permission'))
 
   it('选的提供方被删了：同样退回默认模型、照常体检并说明', async () => {
     const e = env({ llm: fakeHostLlm({ catalog: CATALOG }) })

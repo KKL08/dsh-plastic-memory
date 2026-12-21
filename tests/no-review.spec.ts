@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { NoReviewList } from '../src/storage/no-review.ts'
 import { sessionFacts } from '../src/tools/session-access.ts'
+import { reportsNotDirectory } from './helpers/platform.ts'
 
 let root: string
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pm-no-review-')) })
@@ -47,9 +48,12 @@ describe('「不回看」清单', () => {
     await expect(list.sessionIds()).rejects.toThrow()
   })
 
-  it('清单读不了（目录的位置上是别的东西）：抛错，不当成没标', async () => {
+  it.each([
+    ...(reportsNotDirectory ? [['普通文件', () => writeFile(dir(), 'not a directory')]] as const : []),
+    ['指向自己的链接', () => symlink(dir(), dir())],
+  ] as const)('清单读不了（目录的位置上是%s）：抛错，不当成没标', async (_name, block) => {
     await mkdir(join(root, '.state'), { recursive: true })
-    await writeFile(dir(), 'not a directory')
+    await block()
     const list = new NoReviewList(root)
     await expect(list.isMarkedNoReview('s1')).rejects.toThrow()
     await expect(list.sessionIds()).rejects.toThrow()

@@ -15,6 +15,7 @@ import { executeUndo } from '../src/tools/undo.ts'
 import { executeHealth, type SingleHealthResult } from '../src/tools/health.ts'
 import { resolveHealthThresholds } from '../src/governance/health-presets.ts'
 import { fakeExec } from './helpers/exec.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
 import type { InstructionFiles } from '../src/governance/instructions.ts'
 import type { MemorySnapshot, PendingDecision } from '../src/governance/schema.ts'
@@ -367,7 +368,7 @@ describe('不够证据时留着', () => {
     expect((await w.ruleEntries()).map(d => d.id)).toEqual([entry.id])
   })
 
-  it('文件不在发现结果里、但上级目录读不了：不算文件不在了', async () => {
+  it.skipIf(!canDenyAccess)('文件不在发现结果里、但上级目录读不了：不算文件不在了', async () => {
     const { w, W, m, entry } = await projectWorld((w, W) => [w.file(W, '统一用 pnpm', { path: join(W, 'sub', 'AGENTS.md') })])
     await mkdir(join(W, 'sub'))
     await w.lock(join(W, 'sub'))
@@ -669,11 +670,8 @@ describe('项目不在了：全库体检清掉归属这个项目的规则条冲�
     expect(await w.cells()).toEqual([])
   })
 
-  it.each([
-    ['记忆根下有缺标记的目录', 'marker'],
-    ['记忆根下有读不了的项目目录', 'unreadable'],
-    ['记忆根下有符号链接', 'symlink'],
-  ] as const)('%s：目录清单有盲区，不清', async (_, kind) => {
+  /** 项目不在了、目录清单有盲区时的这一条（kind 是盲区的造法）。 */
+  const keptWithBlindSpot = async (kind: 'marker' | 'unreadable' | 'symlink') => {
     const { w, m, remove } = await goneWorld()
     await remove()
     const other = join(w.e.memoryRoot, 'other-12345678')
@@ -688,7 +686,12 @@ describe('项目不在了：全库体检清掉归属这个项目的规则条冲�
     }
     await w.scan('checkup', m)
     expect(await w.cells()).toHaveLength(2)
-  })
+  }
+  it.each([
+    ['记忆根下有缺标记的目录', 'marker'],
+    ['记忆根下有符号链接', 'symlink'],
+  ] as const)('%s：目录清单有盲区，不清', (_, kind) => keptWithBlindSpot(kind))
+  it.skipIf(!canDenyAccess)('记忆根下有读不了的项目目录：目录清单有盲区，不清', () => keptWithBlindSpot('unreadable'))
 
   it('扫描开始时目录清单里有缺标记的目录、模型返回时它没了：按开始时的清单判有盲区，不清', async () => {
     const { w, m, remove } = await goneWorld()

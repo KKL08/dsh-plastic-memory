@@ -1,4 +1,5 @@
-import { constants, copyFile, link, lstat, rename } from 'node:fs/promises'
+import { constants, copyFile, link, lstat } from 'node:fs/promises'
+import { renameFile } from '../rename-file.ts'
 
 /** 卷不支持硬链接时 link 的报错码（exFAT/FAT、部分网络盘与 FUSE 挂载）。 */
 const NO_HARDLINK_CODES = new Set(['ENOTSUP', 'EPERM', 'ENOSYS'])
@@ -22,7 +23,7 @@ export async function linkExclusive(tmp: string, target: string, isOnlyWriter = 
       return true
     }
     if (await exists(target)) throw Object.assign(new Error(`EEXIST: file already exists, rename '${tmp}' -> '${target}'`), { code: 'EEXIST' })
-    await rename(tmp, target)
+    await renameFile(tmp, target)
     return false
   }
 }

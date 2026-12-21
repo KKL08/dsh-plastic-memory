@@ -1,9 +1,11 @@
 import { promises as realFs } from 'node:fs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { tmpdir } from 'node:os'
-import { join, relative, sep } from 'node:path'
+import { join, relative } from 'node:path'
 import fc from 'fast-check'
 import { afterAll } from 'vitest'
+import { removeTree } from './remove-tree.ts'
+import { posixPath } from './posix-path.ts'
 
 /**
  * 交错测试夹具：让 fast-check 的调度器决定文件系统调用的全序。
@@ -75,7 +77,7 @@ const currentOp = new AsyncLocalStorage<OpContext>()
 
 function pathLabel(control: Control, arg: unknown): string {
   if (typeof arg !== 'string' || control.root === undefined) return '?'
-  return relative(control.root, arg).replace(TMP_RE, '.tmp-*')
+  return posixPath(relative(control.root, arg)).replace(TMP_RE, '.tmp-*')
 }
 
 /** 记下操作新落盘的名字里的随机 id 是谁生成的（受调度、直通两种模式都记）。 */
@@ -218,7 +220,7 @@ export async function withTempRoot<T>(fn: (root: string) => Promise<T>): Promise
     } finally {
       try {
         await settle()
-        await realFs.rm(root, { recursive: true, force: true })
+        removeTree(root)
       } finally {
         checkActive()
       }
@@ -237,7 +239,9 @@ const WRITE_OP_ID_RE = /\bop_[a-z0-9]{6,}/g
  * 时间戳不动（各测试注入确定的时钟），引用关系（谁引用谁、几次、在哪）原样保留。认不出出处的随机 id 原样留着，比较时自然不等。
  */
 export function normalizeText(text: string, root: string, ids: ReadonlyMap<string, string> = new Map()): string {
-  return text.split(root).join('<root>').replace(TMP_RE, '.tmp-*').replace(WRITE_STAMP_RE, 'lastWriteOp: *').replace(WRITE_OP_ID_RE, 'op_*').replace(RANDOM_ID_RE, id => ids.get(id) ?? id)
+  // JSON 文本里 Windows 路径的反斜杠是双写的，两种写法都换
+  const plain = text.split(JSON.stringify(root).slice(1, -1)).join('<root>').split(root).join('<root>')
+  return plain.replace(TMP_RE, '.tmp-*').replace(WRITE_STAMP_RE, 'lastWriteOp: *').replace(WRITE_OP_ID_RE, 'op_*').replace(RANDOM_ID_RE, id => ids.get(id) ?? id)
 }
 
 /** 本次世界里随机 id 的出处表：`snap_…` → `snap@op1#0`。 */
@@ -261,7 +265,7 @@ async function walk(dir: string, out: string[]): Promise<void> {
 export async function listFiles(root: string): Promise<string[]> {
   const out: string[] = []
   await walk(root, out)
-  return out.map(p => relative(root, p).split(sep).join('/')).sort()
+  return out.map(p => posixPath(relative(root, p))).sort()
 }
 
 /** 残留的原子写临时文件；根目录须存在，读取失败就抛错。 */
@@ -354,7 +358,7 @@ async function observe<W, Op>(subject: Subject<W, Op>, w: W, root: string, outco
 const templates = new Map<string, Promise<string>>()
 let templateParentReady: Promise<string> | undefined
 afterAll(async () => {
-  if (templateParentReady !== undefined) await realFs.rm(await templateParentReady, { recursive: true, force: true })
+  if (templateParentReady !== undefined) removeTree(await templateParentReady)
 })
 
 async function templateFor<W, Op>(subject: Subject<W, Op>, key: string): Promise<string> {

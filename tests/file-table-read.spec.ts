@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import fc from 'fast-check'
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileTable } from '../src/storage/file-table.ts'
@@ -15,6 +15,7 @@ import { MemoryStore } from '../src/store.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { writesDuring } from './helpers/fs-writes.ts'
 import { indexedIds } from './helpers/topic-index.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 读侧内核：磁盘是唯一真相、读路径零写入、
 // 预筛是超集、加载期零 I/O。只测 FileTable；双后端一致的语义在 table-conformance.spec.ts。
@@ -274,6 +275,19 @@ describe('文件形态', () => {
     expect((await t.locate('mem_crlf', {}))!.filePath).toBe(join(globalDir(), 'crlf.md'))
   })
 
+  it('开头带 BOM 的文件照常读出、能按 id 定位，读不改文件', async () => {
+    await mkdir(globalDir(), { recursive: true })
+    const path = join(globalDir(), 'bom.md')
+    const text = '\uFEFF---\r\nid: mem_bom\r\nname: 记事本存的\r\ntype: knowledge\r\n---\r\n\r\n正文\r\n'
+    await writeFile(path, text)
+    const t = open()
+    const read = await t.readScope([globalDir()])
+    expect(read.quarantined).toEqual([])
+    expect(read.records.map(r => [r.record.id, r.record.name, r.record.content])).toEqual([['mem_bom', '记事本存的', '正文']])
+    expect((await t.locate('mem_bom', {}))!.filePath).toBe(path)
+    expect(await readFile(path, 'utf8')).toBe(text)
+  })
+
   it('id 带引号与两侧空白（id: "mem_x" / id: \'mem_y\'  ）也能定位', async () => {
     await mkdir(globalDir(), { recursive: true })
     await writeFile(join(globalDir(), 'q.md'), '---\nid: "mem_x"\nname: n\ntype: knowledge\n---\n\nc\n')
@@ -306,23 +320,28 @@ describe('加载期零 I/O', () => {
 })
 
 describe('目录级说明与目录名确定性', () => {
-  it('缺标记 / 空标记 / 不可读目录进说明，不进清单；.state/ 与隐藏目录永远不当 workspace 目录', async () => {
+  it('缺标记 / 空标记目录进说明，不进清单；.state/ 与隐藏目录永远不当 workspace 目录', async () => {
     await mkdir(join(root, 'no-marker'), { recursive: true })
     await mkdir(join(root, 'empty-marker'), { recursive: true })
     await writeFile(join(root, 'empty-marker', WORKSPACE_MARKER), '\n')
     await mkdir(join(root, STATE_DIR, 'snapshots'), { recursive: true })
     await mkdir(join(root, '.hidden'), { recursive: true })
+    const listing = await open().listWorkspaceDirs()
+    expect(listing.entries).toEqual([])
+    expect(listing.directoryNotes.map(n => [n.code, n.path]).sort()).toEqual([
+      ['marker-missing', join(root, 'empty-marker')],
+      ['marker-missing', join(root, 'no-marker')],
+    ].sort())
+  })
+
+  it.skipIf(!canDenyAccess)('不可读目录进说明，不进清单', async () => {
     await seedWorkspace('/home/dev/locked', 'a.md', record({ id: 'mem_l', scope: 'workspace', workspacePath: '/home/dev/locked' }))
     await chmod(wsDir('/home/dev/locked'), 0o000)
     try {
       const t = open()
       const listing = await t.listWorkspaceDirs()
       expect(listing.entries).toEqual([])
-      expect(listing.directoryNotes.map(n => [n.code, n.path]).sort()).toEqual([
-        ['dir-unreadable', wsDir('/home/dev/locked')],
-        ['marker-missing', join(root, 'empty-marker')],
-        ['marker-missing', join(root, 'no-marker')],
-      ].sort())
+      expect(listing.directoryNotes.map(n => [n.code, n.path])).toEqual([['dir-unreadable', wsDir('/home/dev/locked')]])
       const read = await t.readScope([wsDir('/home/dev/locked')])
       expect(read.records).toEqual([])
       expect(read.directoryNotes.map(n => n.code)).toEqual(['dir-unreadable'])
@@ -369,14 +388,14 @@ describe('resolveDuplicates 的五级规则', () => {
   const oth = (file: string, r: Partial<MemoryRecord> = {}) => at('/r/other', file, { scope: 'workspace', workspacePath: '/other', ...r })
 
   it('updatedAt → 当前 workspace → global → 其他项目 → 路径字典序；保持首次出现的顺序', () => {
-    expect(resolveDuplicates([cur('a.md', { updatedAt: 1 }), oth('a.md', { updatedAt: 2 })], hint)[0].filePath).toBe('/r/other/a.md')
-    expect(resolveDuplicates([glb('a.md', { updatedAt: 1 }), cur('a.md', { updatedAt: 1 })], hint)[0].filePath).toBe('/r/cur/a.md')
-    expect(resolveDuplicates([oth('a.md', { updatedAt: 1 }), glb('a.md', { updatedAt: 1 })], hint)[0].filePath).toBe('/r/global/a.md')
-    expect(resolveDuplicates([oth('a.md', { updatedAt: 1 }), cur('a.md', { updatedAt: 1 })], hint)[0].filePath).toBe('/r/cur/a.md')
-    expect(resolveDuplicates([oth('z.md', { updatedAt: 1 }), oth('b.md', { updatedAt: 1 })], hint)[0].filePath).toBe('/r/other/b.md')
+    expect(resolveDuplicates([cur('a.md', { updatedAt: 1 }), oth('a.md', { updatedAt: 2 })], hint)[0].filePath).toBe(join('/r/other/a.md'))
+    expect(resolveDuplicates([glb('a.md', { updatedAt: 1 }), cur('a.md', { updatedAt: 1 })], hint)[0].filePath).toBe(join('/r/cur/a.md'))
+    expect(resolveDuplicates([oth('a.md', { updatedAt: 1 }), glb('a.md', { updatedAt: 1 })], hint)[0].filePath).toBe(join('/r/global/a.md'))
+    expect(resolveDuplicates([oth('a.md', { updatedAt: 1 }), cur('a.md', { updatedAt: 1 })], hint)[0].filePath).toBe(join('/r/cur/a.md'))
+    expect(resolveDuplicates([oth('z.md', { updatedAt: 1 }), oth('b.md', { updatedAt: 1 })], hint)[0].filePath).toBe(join('/r/other/b.md'))
     // 无提示：没有"当前 workspace"这一级
-    expect(resolveDuplicates([cur('a.md', { updatedAt: 1 }), glb('a.md', { updatedAt: 1 })])[0].filePath).toBe('/r/global/a.md')
+    expect(resolveDuplicates([cur('a.md', { updatedAt: 1 }), glb('a.md', { updatedAt: 1 })])[0].filePath).toBe(join('/r/global/a.md'))
     const kept = resolveDuplicates([glb('a.md', { id: 'mem_1', updatedAt: 1 }), glb('b.md', { id: 'mem_2' }), glb('c.md', { id: 'mem_1', updatedAt: 9 })])
-    expect(kept.map(k => [k.record.id, k.filePath])).toEqual([['mem_1', '/r/global/c.md'], ['mem_2', '/r/global/b.md']])
+    expect(kept.map(k => [k.record.id, k.filePath])).toEqual([['mem_1', join('/r/global/c.md')], ['mem_2', join('/r/global/b.md')]])
   })
 })

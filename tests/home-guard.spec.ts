@@ -34,10 +34,10 @@ async function nestedRun(dir: string, configBody: string, specs: Record<string, 
   const probeHome = join(dir, 'probe-home')
   await mkdir(join(dir, 'tmp'))
   await mkdir(probeHome)
-  await symlink(join(REPO, 'node_modules'), join(dir, 'node_modules'))
+  await symlink(join(REPO, 'node_modules'), join(dir, 'node_modules'), 'junction')
   await writeFile(join(dir, 'vitest.config.mts'), `export default ${configBody}\n`)
   for (const [name, body] of Object.entries(specs)) await writeFile(join(dir, name), body)
-  const env = { ...process.env, ...isolatedEnv(probeHome), TMPDIR: join(dir, 'tmp'), ...extraEnv }
+  const env = { ...process.env, ...isolatedEnv(probeHome), TMPDIR: join(dir, 'tmp'), TEMP: join(dir, 'tmp'), TMP: join(dir, 'tmp'), ...extraEnv }
   const run = spawnSync(process.execPath, [join(REPO, 'node_modules/vitest/vitest.mjs'), 'run', '--config', join(dir, 'vitest.config.mts')], {
     cwd: dir, env, encoding: 'utf8', timeout: 50_000,
   })
@@ -50,6 +50,7 @@ describe('启动前门禁', () => {
     const home = join(root, 'home')
     expect({
       HOME: process.env.HOME,
+      USERPROFILE: process.env.USERPROFILE,
       CFFIXED_USER_HOME: process.env.CFFIXED_USER_HOME,
       XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
       XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
@@ -58,6 +59,7 @@ describe('启动前门禁', () => {
       DSH_AGENTS_HOME: process.env.DSH_AGENTS_HOME,
     }).toEqual({
       HOME: home,
+      USERPROFILE: home,
       CFFIXED_USER_HOME: home,
       XDG_CONFIG_HOME: join(home, '.config'),
       XDG_CACHE_HOME: join(home, '.cache'),

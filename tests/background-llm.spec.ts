@@ -11,6 +11,7 @@ import {
 import type { ModelSelection } from '../src/gui/contract.ts'
 import { sidecarSchemas } from './helpers/plugin-env.ts'
 import { breakModelSelection } from './helpers/model-selection-file.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 后台模型的选择：真实的选择表（.state 侧表文件），只把宿主 llm 服务（列提供方、列模型、模型详情、调模型）换成假的。
 
@@ -272,8 +273,7 @@ describe('选择文件在、却读不出', () => {
     if (how === 'bad-json') expect(await readFile(broken.path, 'utf8')).toBe(broken.text)
   }
   it('自动体检的选择读不出（bad-json）：抛读不出，不退回默认模型、不建任何模型调用；选择文件原样留着', () => checkupUnreadable('bad-json'))
-  // root 读得了没有读权限的文件
-  it.skipIf(process.getuid?.() === 0)('自动体检的选择读不出（no-permission）：抛读不出，不退回默认模型、不建任何模型调用；选择文件原样留着', () => checkupUnreadable('no-permission'))
+  it.skipIf(!canDenyAccess)('自动体检的选择读不出（no-permission）：抛读不出，不退回默认模型、不建任何模型调用；选择文件原样留着', () => checkupUnreadable('no-permission'))
 
   it('梦境自己的选择读不出：不跟随自动体检选的，也不退回默认模型', async () => {
     const s = counted()
@@ -290,8 +290,7 @@ describe('选择文件在、却读不出', () => {
     expect(s.calls).toEqual({ llmFor: 0, defaultLlm: 0, fallback: 0, catalog: 0 })
   })
 
-  // root 读得了没有读权限的文件
-  it.skipIf(process.getuid?.() === 0)('调用方自给退回目标、链上的选择读不出：不退到调用方给的退回目标', async () => {
+  it.skipIf(!canDenyAccess)('调用方自给退回目标、链上的选择读不出：不退到调用方给的退回目标', async () => {
     const s = counted()
     await breakModelSelection(root, 'dreams', 'no-permission')
     await expect(resolveSelection(['dreams'], s.deps, s.fallback)).rejects.toBeInstanceOf(ModelSelectionUnreadable)

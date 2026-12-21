@@ -10,6 +10,7 @@ import { stalenessNote } from '../src/record-freshness.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { record as baseRecord } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 import { join } from 'node:path'
 import { workspaceDirName } from '../src/storage/paths.ts'
 import type { OverflowLevel } from '../src/contract-codes.ts'
@@ -119,7 +120,7 @@ describe('只加在全局那份上', () => {
 })
 
 describe('预读不完整', () => {
-  it('有目录读不出：冻结和超限重算都不调标注读取器', async () => {
+  it.skipIf(!canDenyAccess)('有目录读不出：冻结和超限重算都不调标注读取器', async () => {
     const { w, W } = await setup({ recall: 'search' })
     await w.put({ id: 'mem_own', scope: 'workspace', workspacePath: W, content: '项目自己的一条' })
     await w.lock(join(w.e.memoryRoot, workspaceDirName(W)))
