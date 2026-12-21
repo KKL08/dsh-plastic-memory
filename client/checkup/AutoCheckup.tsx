@@ -1,10 +1,10 @@
 /**
- * 自动体检菜单（DESIGN.md Auto Checkup Menu）：作用于左栏选中的范围。「全部」的菜单分两节列出不按默认频率走的范围
+ * 自动体检频率的菜单按钮，在顶部概况的「治理策略」一格里，每个页签都能改；作用于左栏选中的范围。「全部」的菜单分两节列出不按默认频率走的范围
  * （各带个数、每节先列 3 个，其余点「还有 N 个」在原处展开）：单独设置了的，每行能「改回跟随」，点了这一行消失、菜单不关；
  * 开了记忆梦境的，每行「去看」切到那个范围的记忆梦境视图。两节只列有记忆的范围（dreams-duty.ts）。
  * 按钮和菜单只按体检视图显示，命令成功后服务端重写体检视图，各窗口读到同一份。
  */
-import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type Ref } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type Ref, type RefObject } from 'react'
 import {
   AUTO_CHECKUP_FOLLOW, AUTO_CHECKUP_MAX_DAYS, checkupKey, resolveAutoCheckup, SCOPE_KEYS,
   type AutoCheckupFrequency, type CheckupView, type Scope,
@@ -18,8 +18,7 @@ import { parsePositiveInt } from '../settings/config.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { offDefaultScopes } from './dreams-duty.ts'
 import { frequencyText } from './frequency.ts'
-import { Check, MenuOption } from './ScopeMenu.tsx'
-import { SettingRow } from './SettingRow.tsx'
+import { Check, MenuOption, ScopeMenu } from './ScopeMenu.tsx'
 
 /** 「每 N 天」输入框起始的天数（当前不是每 N 天时）。 */
 const DEFAULT_DAYS = 7
@@ -47,11 +46,24 @@ export function effectiveFrequency(view: CheckupView, scope: PageScope): { frequ
   return resolveAutoCheckup(settings, scope)
 }
 
+/** 一个范围的自动体检叫什么：「app 的自动体检」；总览是默认频率。菜单标题、按钮的读屏名、总览概览卡共用。 */
+export function autoCheckupTitle(scope: PageScope, t: Translate): string {
+  return scope.kind === 'all' ? t('checkup.auto.title.all') : scope.kind === 'global' ? t('checkup.auto.title.global')
+    : t('checkup.auto.title.workspace', { name: baseName(scope.workspacePath) })
+}
+
 /**
- * 体检设置里「自动体检」那一行：行尾的值框写实际生效的频率，点开菜单改。总览（「全部」）这一行叫「自动体检的默认频率」，值是默认值；
+ * 「治理策略」一格里的频率按钮：写实际生效的频率（「自动体检 每 7 天」，仅手动写「手动体检」），点开菜单改。总览写的、改的是默认值；
  * 全局记忆和项目的第一项是「跟随默认（当前值）」，选具体值就是单独设置（和默认值相同也算）。改了就发 set-auto-checkup。
  */
-export function AutoCheckup({ scope, nav, session, view }: { scope: PageScope; nav: NavStore; session: BorrowedSession; view: CheckupView }) {
+export function AutoCheckup({ scope, nav, session, view, triggerRef }: {
+  scope: PageScope
+  nav: NavStore
+  session: BorrowedSession
+  view: CheckupView
+  /** 按钮，从别处跳来时焦点落在它上面。 */
+  triggerRef: RefObject<HTMLButtonElement>
+}) {
   const t = useT()
   const gateway = useGateway()
   const menuId = useId()
@@ -59,7 +71,7 @@ export function AutoCheckup({ scope, nav, session, view }: { scope: PageScope; n
   const [isDirty, setDirty] = useState(false)
   /** 刚点了「改回跟随」的范围键：视图跟上之前先藏起来，命令没成功（含结果不明）再放回，按视图显示。 */
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set())
-  /** 最近一次 set-auto-checkup 没成功时按钮旁那一句（没存上，或连接断了、结果不明）；下一次成功或关菜单后收起。 */
+  /** 最近一次 set-auto-checkup 没成功时按钮下面那一句（没存上，或连接断了、结果不明）；关菜单不收，下次打开菜单或存上时收起。 */
   const [note, setNote] = useState<LocaleKey>()
   /** 刚点了「改回跟随」的那一行在「单独设置的」里排第几、在哪个菜单里：这一行藏掉之后据此挪焦点。 */
   const refocus = useRef<{ index: number; menu: HTMLElement } | null>(null)
@@ -88,8 +100,7 @@ export function AutoCheckup({ scope, nav, session, view }: { scope: PageScope; n
     setHidden(prev => prev.size === 0 ? prev : new Set([...prev].filter(key => view.scopes.some(s => s.isOwn && checkupKey(s.scope) === key))))
   }, [view])
 
-  const title = isAll ? t('checkup.auto.title.all') : scope.kind === 'global' ? t('checkup.auto.title.global')
-    : t('checkup.auto.title.workspace', { name: baseName(scope.workspacePath) })
+  const title = autoCheckupTitle(scope, t)
   const value = frequencyText(frequency, t)
   const aria = t(isAll ? 'checkup.auto.aria' : isOwn ? 'checkup.auto.aria.own' : 'checkup.auto.aria.follow', { title, value })
 
@@ -203,24 +214,27 @@ export function AutoCheckup({ scope, nav, session, view }: { scope: PageScope; n
         )
   }
   return (
-    <SettingRow
-      label={isAll ? t('checkup.auto.title.all') : t('checkup.auto')}
-      menu={{
-        value,
-        aria,
-        title,
-        foot: t('checkup.auto.foot', { scope: foot, model: modelFootText(t, view) }),
-        failedNote: note === undefined ? undefined : t(note),
-        onOpen: () => {
+    <>
+      <ScopeMenu
+        {...(frequency === 'manual'
+          ? { value: t(isAll ? 'checkup.overview.defaultManual' : 'checkup.overview.manual') }
+          : { label: t(isAll ? 'checkup.overview.defaultAuto' : 'checkup.auto'), value })}
+        aria={aria}
+        title={title}
+        foot={t('checkup.auto.foot', { scope: foot, model: modelFootText(t, view) })}
+        triggerRef={triggerRef}
+        onOpen={() => {
+          setNote(undefined)
           setDraft(typeof frequency === 'number' && frequency > 1 ? String(frequency) : String(DEFAULT_DAYS))
           setDirty(false)
-        },
+        }}
         // 点菜单外、焦点离开菜单：改过的合法天数生效（失焦生效）
-        onDismiss: () => { if (isDirty && days !== undefined) void send(scope, days) },
-        onClose: () => { setNote(undefined) },
-        children: menu,
-      }}
-    />
+        onDismiss={() => { if (isDirty && days !== undefined) void send(scope, days) }}
+      >
+        {menu}
+      </ScopeMenu>
+      {note === undefined ? null : <p className="pm-auto-failed" role="status">{t(note)}</p>}
+    </>
   )
 }
 

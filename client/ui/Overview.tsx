@@ -1,13 +1,15 @@
 /**
  * 概况条：一块灰底圆角条，并排几格，格间一条细竖线；每格一个 13px 小标题，下面一行 14px 内容。
- * 只放信息、不放控件，所以没有悬停、焦点、不可用几种样子；格里的内容由调用方按读取中、读不到、空各自写成一句。
+ * 格里的内容由调用方给：读取中、读不到、空各自写成一句；要放菜单按钮的，悬停、焦点由按钮自己画，这里只把它的文字和小标题左对齐。
  * 记忆页主区（容器 pm-main）640 以下改成上下排，格间换成横线。
  */
-import type { ReactNode } from 'react'
+import type { ReactNode, Ref } from 'react'
 
 /** 概况条的一格：小标题和一行内容。 */
 export interface OverviewCell {
   title: string
+  /** 要把焦点落到小标题上时传（这一格没有控件可落）。 */
+  titleRef?: Ref<HTMLParagraphElement> | undefined
   body: ReactNode
 }
 
@@ -15,9 +17,9 @@ export interface OverviewCell {
 export function Overview({ label, cells }: { label: string; cells: readonly OverviewCell[] }) {
   return (
     <section className="pm-overview" aria-label={label}>
-      {cells.map(({ title, body }) => (
+      {cells.map(({ title, titleRef, body }) => (
         <div key={title} className="pm-overview-cell">
-          <p className="pm-overview-title">{title}</p>
+          <p ref={titleRef} className="pm-overview-title" tabIndex={titleRef === undefined ? undefined : -1}>{title}</p>
           <div className="pm-overview-body">{body}</div>
         </div>
       ))}
@@ -35,6 +37,10 @@ export const overviewCss = `
 .pm-overview-soft { color: var(--pm-text-2); }
 /* 补充的一句另起一行 */
 .pm-overview-sub { flex-basis: 100%; }
+/* 格里的菜单按钮：悬停底色往外伸，文字和小标题对齐，行高和别的格一致；没存上的提示另起一行 */
+.pm-overview .pm-auto { margin: -2px 0 -3px -8px; }
+.pm-overview .pm-auto-trigger { height: 26px; padding: 0 6px 0 8px; font-size: 14px; color: var(--pm-text); }
+.pm-overview .pm-auto-failed { order: 1; flex-basis: 100%; }
 .pm-overview-tier { display: inline-flex; align-items: center; gap: 5px; margin-right: 12px; }
 .pm-overview-tier b { font-weight: 600; font-variant-numeric: tabular-nums; }
 @container pm-main (max-width: 640px) {

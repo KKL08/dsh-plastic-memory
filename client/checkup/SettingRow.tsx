@@ -1,43 +1,27 @@
 /**
- * 设置行：体检设置、梦境设置共用的一行。左边名称（可带一句说明），右边一个下拉（菜单本体是 ScopeMenu）；
- * 不能改时右边是同样的值框，透明度 .4、带 aria-disabled 和原因，点了不开菜单。说明跟在名称后面，放不下时折到下一行。
+ * 设置行：梦境设置的一行。左边名称（可带一句说明），右边一个下拉（菜单本体是 ScopeMenu）。说明跟在名称后面，放不下时折到下一行。
  * 整行是一个入口的（打开会话清单）用 SettingLink：整行能点，右边一个箭头。几行叠在同一块灰底里，行间一条细线。
  */
-import { useId, type ReactNode, type Ref } from 'react'
+import type { ReactNode, Ref } from 'react'
 import { Icon } from '../ui/Icon.tsx'
 import { ScopeMenu, type ScopeMenuProps } from './ScopeMenu.tsx'
 
-export function SettingRow({ label, description, menu, locked, children }: {
+export function SettingRow({ label, description, menu, children }: {
   label: string
   /** 名称下面的一句说明。 */
   description?: string | undefined
   /** 右边的下拉。 */
   menu?: Omit<ScopeMenuProps, 'label' | 'isField'>
-  /** 不能改：值框写的值、不能改的原因（悬停可见，读屏念出）。 */
-  locked?: { value: string; aria: string; reason: string }
   /** 右边放别的控件（没有下拉时）。 */
   children?: ReactNode
 }) {
-  const reasonId = useId()
   return (
     <div className="pm-pref-row">
       <div className="pm-pref-text">
         <span className="pm-pref-label">{label}</span>
         {description !== undefined ? <span className="pm-pref-description">{description}</span> : null}
       </div>
-      {menu !== undefined
-        ? <ScopeMenu {...menu} isField />
-        : locked !== undefined
-          ? (
-            <span className="pm-auto">
-              <button type="button" className="pm-auto-trigger pm-auto-trigger--field" aria-label={locked.aria} aria-disabled="true" aria-describedby={reasonId} title={locked.reason}>
-                <span className="pm-auto-value">{locked.value}</span>
-                <Icon name="chevronsUpDown" size={14} />
-              </button>
-              <span id={reasonId} className="pm-sr-only">{locked.reason}</span>
-            </span>
-          )
-          : children}
+      {menu !== undefined ? <ScopeMenu {...menu} isField /> : children}
     </div>
   )
 }

@@ -13,10 +13,11 @@ import { APP, BLOG, GLOBAL, NOW, checkups, overview, renderDreams, reportResult,
 
 /** 概览卡。 */
 const card = () => document.querySelector<HTMLElement>('.pm-summary')!
-/** 概览卡的三项状态：名 → 值。 */
-const stats = () => Object.fromEntries(Array.from(card().querySelectorAll('.pm-summary-stat')).map(s => [s.querySelector('dt')!.textContent, s.querySelector('dd')!.textContent]))
-/** 概览卡状态格下面的小字。 */
-const foot = () => card().querySelector<HTMLElement>('.pm-summary-foot')
+const cardTitle = () => within(card()).getByRole('heading').textContent
+/** 标题下的小字，一行一项：第一行是条数和用量，下面是运行状态那几句。 */
+const lineEls = () => [...card().querySelectorAll('p')]
+const lines = () => lineEls().map(p => p.textContent)
+const WEEK = '本周用量约 48,000 / 2,000,000 token'
 const dreamsButton = () => screen.getByRole('button', { name: /(的记忆梦境|记忆梦境的默认设置)：/ })
 const reviewButton = () => screen.getByRole('button', { name: /(的回看补记|回看补记的默认设置)：/ })
 const menu = () => screen.getByRole('menu')
@@ -96,20 +97,19 @@ describe('概览卡', () => {
     expect(screen.queryByRole('button', { name: '立即运行' })).toBeNull()
   })
 
-  it('体检关了：设置照常能改，立即运行置灰，卡上说也不运行，下次运行不写日子', () => {
+  it('体检关了：设置照常能改，立即运行置灰，卡上说也不运行，标题写已停用', () => {
     renderDreams({ view: checkups({ governanceEnabled: false }) })
-    expect(foot()).toHaveTextContent('体检已在配置文件里关闭，记忆梦境也不运行。')
-    expect(stats()['下次运行']).toBe('—')
+    expect(cardTitle()).toBe('记忆梦境已停用')
+    expect(lines()).toEqual([WEEK, '体检已在配置文件里关闭，记忆梦境也不运行。'])
     expect(screen.getByRole('button', { name: '立即运行' })).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(dreamsButton())
     expect(within(dreamsGroup()).getByRole('menuitemradio', { name: '关' })).toBeEnabled()
   })
 
-  it('开着、没跑过：标题和上次运行写还没运行过，没有小字', () => {
+  it('开着、没跑过：标题写还没运行过，小字只有本周用量', () => {
     renderDreams()
-    expect(within(card()).getByRole('heading')).toHaveTextContent(/^还没运行过$/)
-    expect(stats()['上次运行']).toBe('还没运行过')
-    expect(foot()).toBeNull()
+    expect(cardTitle()).toBe('还没运行过')
+    expect(lines()).toEqual([WEEK])
   })
 
   it('梦境设置下面写配置里的自动运行间隔天数；读不到间隔时不写天数', () => {
@@ -124,38 +124,45 @@ describe('概览卡', () => {
     expect(settingsFoot()).toHaveTextContent('没有会话在跑、记忆有变化时自动运行。')
   })
 
-  it('进行中：立即运行换成「运行中…」并禁用，上次运行写正在运行', () => {
+  it('进行中：立即运行换成「运行中…」并禁用，标题写正在运行', () => {
     renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'running', at, entryId: 'pd_run1' } }) } }) })
-    expect(foot()).toHaveTextContent('记忆梦境正在运行，有会话开始时会停下。')
-    expect(stats()['上次运行']).toBe('正在运行')
-    expect(stats()['下次运行']).toBe('—')
+    expect(cardTitle()).toBe('正在运行')
+    expect(lines()).toEqual([WEEK, '记忆梦境正在运行，有会话开始时会停下。'])
     expect(screen.getByRole('button', { name: '运行中…' })).toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('做完了：上次运行写时刻和用量，下次运行写最早哪天，没有小字', () => {
-    renderDreams({ view: checkups({ dreams: overview({ minIntervalDays: 3 }), scopes: { '/w/app': scopeDreams(APP, { run: { state: 'completed', at, usageTokens: 12_300 } }) } }) })
-    expect(stats()['上次运行']).toBe('10 月 17 日 08:00 · 用了约 12,300 token')
-    expect(stats()['下次运行']).toBe('最早 10 月 20 日')
-    expect(foot()).toBeNull()
+  it('做完了：标题写上次运行完成，用量是这次的和本周的', () => {
+    renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'completed', at, usageTokens: 12_300 } }) } }) })
+    expect(cardTitle()).toBe('上次运行完成')
+    expect(lines()[0]).toBe(`用了约 12,300 token·${WEEK}`)
   })
 
-  const cases: Array<[string, Parameters<typeof scopeDreams>[1], string]> = [
-    ['让路', { run: { state: 'yielded', at } }, '上次运行 10 月 17 日 08:00，有会话开始了，先停下，空闲后接着做。'],
-    ['出错，连续几次', { run: { state: 'failed', at, failureCount: 3 } }, '上次运行 10 月 17 日 08:00 没做完，连续 3 次。下次满足条件时再试。'],
-    ['被接手', { run: { state: 'lost', at } }, '上次运行 10 月 17 日 08:00 中途停了（进程退出或被另一个窗口接手），下次接着做。'],
-    ['模型用不了', { run: { state: 'model-unavailable', at } }, '模型现在用不了，记忆梦境先暂停。'],
-    ['换了模型', { run: { state: 'completed', at, modelFallback: { to: 'checkup', reason: 'x' } } }, '选的模型用不了，这次用了自动体检的模型。'],
-    ['补记没读完', { run: { state: 'completed', at }, hasReviewTail: true }, '回看补记这次没读完，下次接着读。'],
+  const cases: Array<[string, Parameters<typeof scopeDreams>[1], string, string]> = [
+    ['让路', { run: { state: 'yielded', at } }, '上次运行 10 月 17 日 08:00，有会话开始了，先停下，空闲后接着做。', '上次运行中途停了'],
+    ['出错，连续几次', { run: { state: 'failed', at, failureCount: 3 } }, '上次运行 10 月 17 日 08:00 没做完，连续 3 次。下次满足条件时再试。', '上次运行没做完'],
+    ['被接手', { run: { state: 'lost', at } }, '上次运行 10 月 17 日 08:00 中途停了（进程退出或被另一个窗口接手），下次接着做。', '上次运行中途停了'],
+    ['模型用不了', { run: { state: 'model-unavailable', at } }, '模型现在用不了，记忆梦境先暂停。', '记忆梦境已暂停'],
+    ['换了模型', { run: { state: 'completed', at, modelFallback: { to: 'checkup', reason: 'x' } } }, '选的模型用不了，这次用了自动体检的模型。', '上次运行完成'],
+    ['补记没读完', { run: { state: 'completed', at }, hasReviewTail: true }, '回看补记这次没读完，下次接着读。', '上次运行完成'],
   ]
-  for (const [name, dreams, text] of cases) {
+  for (const [name, dreams, text, title] of cases) {
     it(name, () => {
-      renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, dreams) } }) })
-      expect(foot()).toHaveTextContent(text)
+      renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { ...dreams, run: { ...dreams!.run!, usageTokens: 900 } }) } }) })
+      expect(cardTitle()).toBe(title)
+      expect(lines()).toContain(text)
+      // 只有做完了的那次写它用了多少
+      expect(lines()[0]).toBe(title === '上次运行完成' ? `用了约 900 token·${WEEK}` : WEEK)
     })
   }
 
+  it('以后版本写下的状态：标题说结果读不出，小字不重复', () => {
+    renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'unknown', at } }) } }) })
+    expect(cardTitle()).toBe('上次运行的结果读不出')
+    expect(lines()).toEqual([WEEK])
+  })
+
   describe('没做完、模型用不了的原因', () => {
-    const line = () => foot()!.querySelector('p')!
+    const line = () => lineEls()[1]!
     const causeCases: Array<[string, Parameters<typeof scopeDreams>[1], string, string | undefined]> = [
       ['被限流：写原因和连续次数，悬停是原话',
         { run: { state: 'failed', at, failureCount: 2, cause: { step: 'ask', kind: 'model-error', hostCode: 'RATE_LIMIT', message: '429 too many requests' } } },
@@ -220,19 +227,18 @@ describe('概览卡', () => {
 
     it('英文界面：原因嵌在句中', () => {
       renderDreams({ locale: 'en', view: checkups({ scopes: { '/w/app': scopeDreams(APP, { run: { state: 'failed', at, failureCount: 2, cause: { kind: 'model-error', hostCode: 'RATE_LIMIT' } } }) } }) })
-      expect(screen.getByText(/didn't finish/)).toHaveTextContent("didn't finish: rate limited (2 in a row). It retries when conditions are met.")
+      expect(cardTitle()).toBe("Last run didn't finish")
+      expect(line()).toHaveTextContent("didn't finish: rate limited (2 in a row). It retries when conditions are met.")
     })
   })
 
-  it('用量：正常写已用和上限；上限 0 写不设上限；到顶写已到上限，小字说到期后再运行，下次运行不写日子', () => {
+  it('用量：正常写已用和上限；上限 0 写不设上限；到顶写回落后再运行，不再另起一行', () => {
     const { rerender } = renderDreams()
-    expect(stats()['本周用量']).toBe('约 48,000 / 2,000,000 token')
+    expect(lines()).toEqual([WEEK])
     rerender(checkups({ dreams: overview({ weekCap: 0 }) }))
-    expect(stats()['本周用量']).toBe('约 48,000 token（不设上限）')
+    expect(lines()).toEqual(['本周用量约 48,000 token（不设上限）'])
     rerender(checkups({ dreams: overview({ weekTokens: 2_000_000 }) }))
-    expect(stats()['本周用量']).toBe('已到上限（约 2,000,000 token）')
-    expect(stats()['下次运行']).toBe('—')
-    expect(foot()).toHaveTextContent('本周用量已到上限（约 2,000,000 token），到期后再运行。')
+    expect(lines()).toEqual(['本周用量已到上限（约 2,000,000 token），回落后再运行'])
   })
 })
 
@@ -500,8 +506,8 @@ describe('跨范围排队', () => {
   const at = NOW - 60_000
   const runningIn = (scope: Scope) => scopeDreams(scope, { run: { state: 'running', at, entryId: 'pd_other' } })
   const GLOBAL_QUEUED = '排队中：一次只运行一个范围。全局记忆正在运行，轮到这里时自动开始。'
-  /** 概览卡小字第一行（没有小字时为 null）。 */
-  const firstLine = () => foot()?.querySelector('p') ?? null
+  /** 概览卡用量下面那一行（没有时为 undefined）。 */
+  const statusLine = () => lineEls()[1]
   /** run-dreams 一直在途，调 settle 才回来。 */
   function heldRun() {
     let settle!: (result: MemoryCommandResult) => void
@@ -509,15 +515,16 @@ describe('跨范围排队', () => {
     return { promise, settle: async (result: MemoryCommandResult) => { await act(async () => { settle(result) }) } }
   }
 
-  it('全局在跑，在 app 点「立即运行」、命令没回来：按钮「排队中…」并禁用，悬停是排队说明；小字第一行写全局那句，三项状态照旧', () => {
+  it('全局在跑，在 app 点「立即运行」、命令没回来：按钮「排队中…」并禁用，悬停是排队说明；标题写排队等待运行，小字写全局那句，本周用量照旧', () => {
     const held = heldRun()
     renderDreams({ view: checkups({ scopes: { global: runningIn(GLOBAL) } }), respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
     const button = screen.getByRole('button', { name: '排队中…' })
     expect(button).toHaveAttribute('aria-disabled', 'true')
     expect(button).toHaveAttribute('title', GLOBAL_QUEUED)
-    expect(firstLine()).toHaveTextContent(GLOBAL_QUEUED)
-    expect(stats()['本周用量']).toBe('约 48,000 / 2,000,000 token')
+    expect(statusLine()!).toHaveTextContent(GLOBAL_QUEUED)
+    expect(cardTitle()).toBe('排队等待运行')
+    expect(lines()[0]).toBe(WEEK)
   })
 
   it('项目 blog 在跑，在全局点：小字写项目那句，点名 blog', () => {
@@ -525,14 +532,14 @@ describe('跨范围排队', () => {
     renderDreams({ scope: GLOBAL, view: checkups({ scopes: { '/w/blog': runningIn(BLOG) } }), respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
     expect(screen.getByRole('button', { name: '排队中…' })).toHaveAttribute('aria-disabled', 'true')
-    expect(firstLine()).toHaveTextContent('排队中：一次只运行一个范围。blog 正在运行，轮到这里时自动开始。')
+    expect(statusLine()!).toHaveTextContent('排队中：一次只运行一个范围。blog 正在运行，轮到这里时自动开始。')
   })
 
   it('全局和 blog 都写着在跑（别的进程也在跑）：排队说明点名视图里排第一个的全局', () => {
     const held = heldRun()
     renderDreams({ view: checkups({ scopes: { global: runningIn(GLOBAL), '/w/blog': runningIn(BLOG) } }), respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
-    expect(firstLine()).toHaveTextContent(GLOBAL_QUEUED)
+    expect(statusLine()!).toHaveTextContent(GLOBAL_QUEUED)
   })
 
   it('排队中，视图改成 app 自己在跑（全局仍写着在跑）：按钮「运行中…」，小字写正在运行，排队说明消失', () => {
@@ -542,7 +549,7 @@ describe('跨范围排队', () => {
     expect(screen.getByRole('button', { name: '排队中…' })).toBeInTheDocument()
     rerender(checkups({ scopes: { global: runningIn(GLOBAL), '/w/app': runningIn(APP) } }))
     expect(screen.getByRole('button', { name: '运行中…' })).toHaveAttribute('aria-disabled', 'true')
-    expect(firstLine()).toHaveTextContent('记忆梦境正在运行，有会话开始时会停下。')
+    expect(statusLine()!).toHaveTextContent('记忆梦境正在运行，有会话开始时会停下。')
     expect(document.body).not.toHaveTextContent('排队中')
   })
 
@@ -568,22 +575,22 @@ describe('跨范围排队', () => {
     renderDreams({ respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
     expect(screen.getByRole('button', { name: '运行中…' })).toHaveAttribute('aria-disabled', 'true')
-    expect(stats()['上次运行']).toBe('还没运行过')
-    expect(firstLine()).toBeNull()
+    expect(cardTitle()).toBe('还没运行过')
+    expect(statusLine()).toBeUndefined()
     expect(document.body).not.toHaveTextContent('排队中')
   })
 
   it('没点立即运行、别的范围在跑：按钮「立即运行」能点，没有排队说明', () => {
     renderDreams({ view: checkups({ scopes: { global: runningIn(GLOBAL) } }) })
     expect(screen.getByRole('button', { name: '立即运行' })).not.toHaveAttribute('aria-disabled')
-    expect(firstLine()).toBeNull()
+    expect(statusLine()).toBeUndefined()
     expect(document.body).not.toHaveTextContent('排队中')
   })
 
   it('英文界面：按钮「Queued…」，全局、项目两句', () => {
     const held = heldRun()
     const respond = (c: MemoryCommand) => c.cmd === 'run-dreams' ? held.promise : undefined
-    const statusEn = () => firstLine()!
+    const statusEn = () => statusLine()!
     renderDreams({ locale: 'en', view: checkups({ scopes: { global: runningIn(GLOBAL) } }), respond })
     fireEvent.click(screen.getByRole('button', { name: 'Run now' }))
     expect(screen.getByRole('button', { name: 'Queued…' })).toHaveAttribute('aria-disabled', 'true')

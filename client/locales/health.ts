@@ -7,6 +7,7 @@ export const healthZh = {
   'health.tier.amber': '需要留意',
   'health.tier.red': '有问题',
   'health.unscored': '还没体检过，体检后打分',
+  'health.unscored.partial': '体检查完后打分',
 } as const
 
 export type HealthLocaleKey = keyof typeof healthZh
@@ -18,4 +19,5 @@ export const healthEn: Record<HealthLocaleKey, string> = {
   'health.tier.amber': 'Needs attention',
   'health.tier.red': 'Has problems',
   'health.unscored': 'Not checked yet; scored after a checkup',
+  'health.unscored.partial': 'Scored once a checkup is complete',
 }

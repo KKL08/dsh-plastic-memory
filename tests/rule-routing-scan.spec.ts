@@ -549,9 +549,7 @@ describe('覆盖文字', () => {
     expect(coverageText(c)).not.toContain('太长被截断')
     const zh = '指令文件未读全或规则超过发送上限，只对照了其中一部分'
     const en = 'Some instruction files could not be read in full, or rules exceeded the send limit; only part of the rules was compared.'
-    expect(checkupZh['checkup.status.coverage.baselineTruncated']).toBe(zh)
     expect(checkupZh['checkup.result.note.baselineTruncated']).toBe(`${zh}。`)
-    expect(checkupEn['checkup.status.coverage.baselineTruncated']).toBe(en)
     expect(checkupEn['checkup.result.note.baselineTruncated']).toBe(en)
   })
 })

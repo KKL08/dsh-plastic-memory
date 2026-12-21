@@ -1,5 +1,5 @@
 /**
- * 记忆梦境页的部件：立即运行、概览卡的状态格和小字、梦境设置、没开时的开启入口。
+ * 记忆梦境页的部件：立即运行、概览卡里运行状态那几句和用量、梦境设置、没开时的开启入口。
  * - 立即运行只在项目和全局、梦境开着时有；体检在配置文件里关了置灰。有会话在跑时服务端不运行、回 sessions-running，
  *   原位问一句，「仍然运行」带 force 重发。命令状态和没运行时那句原因由记忆页按范围记（useRunNowState），切范围、切视图再回来，
  *   在途的仍算在途，原因照样显示。
@@ -14,19 +14,16 @@ import { CommandFeedback } from '../command/confirm.tsx'
 import { isOutcomeUnknown } from '../command/protocol.ts'
 import { useCommandRunner, type CommandRunner } from '../command/useCommandRunner.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
-import { baseName, formatDay, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
+import { baseName, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { scopeLabel, type PageScope } from '../nav.ts'
 import { RunIcon } from '../checkup/RunCheckup.tsx'
 import { MenuOption, OwnList } from '../checkup/ScopeMenu.tsx'
 import { SettingLink, SettingRow } from '../checkup/SettingRow.tsx'
 import { Button } from '../ui/Button.tsx'
-import type { SummaryStat } from '../ui/SummaryCard.tsx'
 import { isCapped, type DreamsSetting } from './report.ts'
 import { dreamsCauseText } from './cause-text.ts'
 import { ReviewSessions } from './ReviewSessions.tsx'
-
-const DAY = 86_400_000
 
 type Switch = 'dreams' | 'review'
 
@@ -277,26 +274,23 @@ function failedKey(cause: DreamsCause): LocaleKey {
   return cause.hostCode === 'NO_ADAPTER' ? 'dreams.status.failed.noAdapter' : 'dreams.status.failed.credential'
 }
 
-/** 概览卡状态格下面的一行小字：title 是悬停（没做完、模型用不了时的原话，已遮盖；没有原话时是原因码）。 */
+/** 概览卡里的一行小字：title 是悬停（没做完、模型用不了时的原话，已遮盖；没有原话时是原因码）。 */
 interface StatusLine { text: string; title?: string | undefined }
 
 /**
- * 概览卡状态格下面的小字：体检关了、排队中、运行状态不是「做完了」「还没跑过」时那一句（做完了、没跑过由标题和状态格说），
- * 换了模型、补记没读完、本周到上限。读不到设置时不写（标题已说）。
+ * 概览卡里运行状态那几句：体检关了、排队中、运行状态不是「做完了」「还没跑过」时的原因和接下来怎样（做完没有由标题说），
+ * 换了模型、补记没读完。读不到设置时不写（标题已说）；本周用量到没到上限由用量那一段说。
  */
 export function statusLines(t: Translate, scope: PageScope, setting: DreamsSetting, isGovernanceEnabled: boolean, queued: string | undefined, now: number): StatusLine[] {
   if (setting.kind === 'unreadable') return []
   const lines: StatusLine[] = []
-  const { run, overview } = setting
+  const { run } = setting
   const time = run?.at === undefined ? '' : formatDayTime(run.at, now, t)
   if (!isGovernanceEnabled) lines.push({ text: t('dreams.status.governanceOff') })
   if (scope.kind !== 'all' && setting.enabled) {
     // 排队说明占运行状态那一句的位置
     if (queued !== undefined) lines.push({ text: queued })
     else switch (run?.state ?? 'never') {
-      case 'never':
-      case 'completed':
-        break
       case 'running': lines.push({ text: t('dreams.status.running') }); break
       case 'yielded': lines.push({ text: t('dreams.status.yielded', { time }) }); break
       case 'failed': {
@@ -314,41 +308,17 @@ export function statusLines(t: Translate, scope: PageScope, setting: DreamsSetti
           title: run?.cause?.message ?? run?.cause?.code,
         })
         break
-      default: lines.push({ text: t('dreams.status.unknown') })
+      // 没运行过、做完了、结果读不出：标题已经说了
+      default:
     }
     if (run?.modelFallback !== undefined) lines.push({ text: t(run.modelFallback.to === 'checkup' ? 'dreams.status.fallback.checkup' : 'dreams.status.fallback.default') })
     if (setting.hasReviewTail) lines.push({ text: t('dreams.status.reviewTail') })
   }
-  if (isCapped(overview)) lines.push({ text: t('dreams.status.week.capped', { cap: formatNumber(overview.weekCap) }) })
   return lines
 }
 
-/**
- * 单个范围的三项状态：上次运行（时刻，做完了带这次的用量；正在跑写正在运行）、下次运行（做完了且知道间隔天数时写最早哪天，
- * 其余写满足条件时；正在跑、到上限、体检关了写「—」）、本周用量。
- */
-export function runStats(t: Translate, setting: Extract<DreamsSetting, { kind: 'ready' }>, isGovernanceEnabled: boolean, now: number): SummaryStat[] {
-  const { run, overview } = setting
-  const none = t('checkup.page.none')
-  const state = run?.state ?? 'never'
-  const last = state === 'never' ? t('dreams.page.title.never')
-    : state === 'running' ? t('dreams.page.last.running')
-      : run?.at === undefined ? none
-        : state === 'completed' && run.usageTokens !== undefined ? t('dreams.page.last.usage', { time: formatDayTime(run.at, now, t), n: formatNumber(run.usageTokens) })
-          : formatDayTime(run.at, now, t)
-  const earliest = state === 'completed' && run?.at !== undefined && overview.minIntervalDays !== undefined ? run.at + overview.minIntervalDays * DAY : undefined
-  const next = !isGovernanceEnabled || state === 'running' || isCapped(overview) ? none
-    : earliest !== undefined && earliest > now ? t('dreams.page.next.at', { date: formatDay(earliest, now, t) })
-      : t('dreams.page.next.whenReady')
-  return [
-    { label: t('dreams.page.stat.last'), value: last },
-    { label: t('dreams.page.stat.next'), value: next },
-    { label: t('dreams.page.stat.week'), value: weekStat(t, overview) },
-  ]
-}
-
-/** 本周用量那一格：已用和上限；上限 0 写不设上限；到顶写已到上限。 */
-export function weekStat(t: Translate, overview: DreamsOverview): string {
+/** 本周用量：已用和上限；上限 0 写不设上限；到顶写已到上限、回落后再运行。 */
+export function weekText(t: Translate, overview: DreamsOverview): string {
   return isCapped(overview) ? t('dreams.page.week.capped', { cap: formatNumber(overview.weekCap) })
     : overview.weekCap === 0 ? t('dreams.page.week.noCap', { a: formatNumber(overview.weekTokens) })
       : t('dreams.page.week', { a: formatNumber(overview.weekTokens), cap: formatNumber(overview.weekCap) })

@@ -2,13 +2,13 @@
  * 按范围设一个值的菜单（自动体检、记忆梦境共用，DESIGN.md Auto Checkup Menu）：菜单外壳 ScopeMenu、能选的一项 MenuOption、
  * 「单独设置的」一节 OwnList，以及它们的样式。
  */
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type FocusEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { checkupKey, type Scope } from '../../src/gui/contract.ts'
 import { useT } from '../i18n.tsx'
 import { scopeLabel } from '../nav.ts'
 import { Icon } from '../ui/Icon.tsx'
 
-/** 菜单宽度与离视口左缘的最小距离：右对齐会伸出左缘时（窄窗口里控件折到第二行）改成左对齐。 */
+/** 菜单宽度与离主区左缘的最小距离：右对齐会伸出左缘时（窄窗口里控件折到第二行、概况条上下排）改成左对齐，免得压到左栏下面。 */
 const MENU_WIDTH = 272
 export const EDGE = 8
 /** 菜单和按钮之间的空隙，同样式里的 calc(100% + 4px)。 */
@@ -81,6 +81,8 @@ export interface ScopeMenuProps {
   align?: 'start' | 'end'
   /** 按钮画成设置行行尾的值框（白底细描边），不是透明按钮。 */
   isField?: boolean
+  /** 要从外面给触发按钮焦点时传。 */
+  triggerRef?: RefObject<HTMLButtonElement>
   onOpen?: () => void
   onDismiss?: () => void
   onClose?: () => void
@@ -90,15 +92,16 @@ export interface ScopeMenuProps {
 /**
  * 按范围设一个值的菜单外壳（自动体检、记忆梦境共用，DESIGN.md Auto Checkup Menu）：按钮写当前值（可带名称），点开菜单；
  * 打开时焦点落在选中项，上下键在项间移动、回车空格当场选中、Esc 关并把焦点放回按钮，点菜单外或焦点离开时收起（先调 onDismiss）。
- * 缺省右对齐，会伸出视口左缘时改左对齐；align 给 start 时一律左对齐（按钮在所在区域左侧时用）。下方放不下、上方更宽时往上开。菜单内容由 children 画，拿到关菜单和列出菜单项的函数。
+ * 缺省右对齐，会伸出主区左缘时改左对齐；align 给 start 时一律左对齐（按钮在所在区域左侧时用）。下方放不下、上方更宽时往上开。菜单内容由 children 画，拿到关菜单和列出菜单项的函数。
  */
-export function ScopeMenu({ label, value, aria, title, foot, failedNote, align = 'end', isField = false, onOpen, onDismiss, onClose, children }: ScopeMenuProps) {
+export function ScopeMenu({ label, value, aria, title, foot, failedNote, align = 'end', isField = false, triggerRef, onOpen, onDismiss, onClose, children }: ScopeMenuProps) {
   const menuId = useId()
   const [isOpen, setOpen] = useState(false)
   const [isStartAligned, setStartAligned] = useState(false)
   const [isUp, setUp] = useState(false)
   const root = useRef<HTMLDivElement>(null)
-  const trigger = useRef<HTMLButtonElement>(null)
+  const ownTrigger = useRef<HTMLButtonElement>(null)
+  const trigger = triggerRef ?? ownTrigger
   const menu = useRef<HTMLDivElement>(null)
   /** 菜单开着：收起之后迟到的失焦、点击不再生效（免得同一个草稿发两次）。 */
   const isOpenNow = useRef(false)
@@ -143,7 +146,8 @@ export function ScopeMenu({ label, value, aria, title, foot, failedNote, align =
   const toggle = () => {
     if (isOpen) { dismiss(); return }
     onOpen?.()
-    setStartAligned(align === 'start' || (trigger.current?.getBoundingClientRect().right ?? Infinity) - MENU_WIDTH < EDGE)
+    const mainLeft = root.current?.closest('.pm-main')?.getBoundingClientRect().left ?? 0
+    setStartAligned(align === 'start' || (trigger.current?.getBoundingClientRect().right ?? Infinity) - MENU_WIDTH < mainLeft + EDGE)
     isOpenNow.current = true
     setOpen(true)
   }
@@ -244,11 +248,6 @@ export const scopeMenuCss = `
 /* 设置行行尾的值框：白底细描边，按下、展开时同悬停 */
 .pm-auto-trigger--field { height: 28px; gap: 4px; padding: 0 6px 0 10px; border: .5px solid var(--pm-line-input); background: var(--pm-bg); }
 .pm-auto-trigger--field:hover, .pm-auto-trigger--field[aria-expanded='true'] { background: var(--pm-hover); }
-.pm-auto-trigger--field[aria-disabled='true'] { opacity: .4; cursor: default; }
-.pm-auto-trigger--field[aria-disabled='true']:hover { background: var(--pm-bg); }
-/* 不能改的值框被键盘聚焦：整块恢复不透明，焦点框不跟着变淡，只把值和箭头调淡（同不可用按钮） */
-.pm-auto-trigger--field[aria-disabled='true']:focus-visible { opacity: 1; }
-.pm-auto-trigger--field[aria-disabled='true']:focus-visible > * { opacity: .4; }
 .pm-auto-menu { width: 272px; padding: 6px; display: flex; flex-direction: column; }
 /* 菜单长过可视区域时在菜单里滚动（max-height 由打开时按菜单位置量出） */
 .pm-auto-menu[role='menu'] { overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }

@@ -5,10 +5,10 @@
  * 3. 体检视图里 isInProgress 的（别的窗口或自动体检认领着这个范围）。
  * 本窗口发起、还在跑的「全部」让各范围都算进行中；「全部」回了 busy 只算「全部」自己（它没在查，是别处在查某个范围，
  * 那个范围由体检视图的 isInProgress 说明）；「全部」在任一范围进行中时都算。命令回别的错误（拿不到模型等）不算进行中，
- * 回 busy 却带了原因的（这个范围的记忆梦境还原没做完，没有别处在体检）也不算，都记成这个范围的「没做成」，体检页结果行读它；再发起一次、或体检视图里这个范围出现晚于失败的完成（别处体检成功了）就清掉。
- * 状态挂在记忆页这一层，切范围、切视图都不丢；体检按钮和结果行读同一份。
+ * 回 busy 却带了原因的（这个范围的记忆梦境还原没做完，没有别处在体检）也不算，都记成这个范围的「没做成」，体检页概览卡读它；再发起一次、或体检视图里这个范围出现晚于失败的完成（别处体检成功了）就清掉。
+ * 状态挂在记忆页这一层，切范围、切视图都不丢；体检按钮和概览卡读同一份。
  * 整理索引和体检共用范围认领，体检视图分不出是谁占着：本窗口的整理（organize.ts，同样挂在这一层）算进行中，
- * 体检按钮和结果行按整理说；这个范围本窗口在体检时仍按体检说。别的窗口发起的整理仍按体检说。
+ * 体检按钮和概览卡按整理说；这个范围本窗口在体检时仍按体检说。别的窗口发起的整理仍按体检说。
  */
 import { useEffect, useRef, useState } from 'react'
 import { checkupKey, sameScope, type BusyReason, type CheckupView, type GuiErrorCode, type MemoryCommand } from '../../src/gui/contract.ts'
@@ -28,14 +28,14 @@ export interface CheckupRuns {
   run(scope: PageScope, opts?: { isFullRecheck?: boolean }): void
   /** 本窗口发起的体检占着这个范围（还没回来、或回了 busy 等视图）。 */
   isChecking(scope: PageScope): boolean
-  /** 本窗口正在整理这个范围的索引、这个范围本窗口又没在体检（busyScope 给出的范围）：体检按钮和结果行按整理说。 */
+  /** 本窗口正在整理这个范围的索引、这个范围本窗口又没在体检（busyScope 给出的范围）：体检按钮和概览卡按整理说。 */
   isOrganizing(scope: PageScope): boolean
   /** 本窗口的整理索引和撤销。 */
   organize: OrganizeRuns
 }
 
 /**
- * 占着这个范围的是记忆梦境：体检视图里这个范围的梦境正在运行（体检按钮和结果行共用）。
+ * 占着这个范围的是记忆梦境：体检视图里这个范围的梦境正在运行（体检按钮和概览卡共用）。
  * 范围认领是体检和梦境共用的；上一次进程中途退出留下没收尾的运行时可能误认。
  */
 export function isDreamsHolding(view: CheckupView | undefined, busy: PageScope): boolean {

@@ -1,10 +1,10 @@
 /**
- * 「新」和结果行「看过」的本地记录，存在浏览器本地（localStorage）：桌面版和 web 版各存各的，同一条新条目两边各标一次。
- * 按体检标识存：这次体检新增的条目里显示过的（条目身份 pendingItemKey）、看过这次结果行的范围（体检键 checkupKey）。
+ * 「新」和「看过这次结果」的本地记录，存在浏览器本地（localStorage）：桌面版和 web 版各存各的，同一条新条目两边各标一次。
+ * 按体检标识存：这次体检新增的条目里显示过的（条目身份 pendingItemKey）、看过这次结果的范围（体检键 checkupKey）。
  * 只留体检视图里还在的那几次体检（各范围最近一次结果和「全部」那条），每次写入时清掉别的。
- * 读写都包 try/catch：存储不可用时当作什么都没看过、什么都记不下，页面照常显示（「新」和结果行每次进来都在）。
+ * 读写都包 try/catch：存储不可用时当作什么都没看过、什么都记不下，页面照常显示（「新」和概览卡上的新增每次进来都在）。
  * 「离开再回来」：进入一个范围（换范围、重开记忆页）时读一份快照（useVisitSeen），停在这个范围期间按快照显示，
- * 页签之间来回切换不算新的一次；显示过的随即写进记录，下次进入这个范围再读就不标了。结果行在待处理页签里看过就算看过（unseenResults）。
+ * 页签之间来回切换不算新的一次；显示过的随即写进记录，下次进入这个范围再读就不标了。在待处理页签里看过就算看过这次结果（unseenResults）。
  */
 import { useMemo, useState } from 'react'
 import { z } from 'zod'
@@ -30,7 +30,7 @@ export function readSeen(): Seen {
   }
 }
 
-/** 一条记录：这次体检里显示过的条目，和 / 或看过结果行的范围。 */
+/** 一条记录：这次体检里显示过的条目，和 / 或看过结果的范围。 */
 export interface SeenMark { checkupId: string; keys?: readonly string[]; scope?: string }
 
 /** 记下 marks；只留 view 里还在的体检。内容没变不写。 */
@@ -115,7 +115,7 @@ export function useNewItems(checkups: CheckupView | undefined, seen: Seen): {
 }
 
 /**
- * 这个范围的结果行此刻显示的、还没看过的结果，记成「看过」要写的几条。项目和全局：这个范围最近一次结果；
+ * 这个范围的概览卡此刻显示的、还没看过的结果，记成「看过」要写的几条。项目和全局：这个范围最近一次结果；
  * 「全部」：「全部」那次体检的结果，和合计那一行里的各次自动体检（有新增才出那一行）。
  */
 export function unseenResults(scope: Scope | { kind: 'all' }, seen: Seen, view: CheckupView): SeenMark[] {
