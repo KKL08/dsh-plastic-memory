@@ -775,8 +775,7 @@ describe('记忆查看：单条修改', () => {
   const generate = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: '生成修改' })) }) }
   const apply = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: '应用' })) }) }
 
-  beforeEach(() => { localStorage.clear() })
-  afterEach(() => { vi.useRealTimers(); localStorage.clear() })
+  afterEach(() => { vi.useRealTimers() })
 
   it('行尾依次是「修改」（小号次按钮）·「详情」「删除」（幽灵）·「打开文件」（纯图标，读屏名称和悬停提示都是「打开文件」）', () => {
     const { gateway } = setup()
@@ -1119,9 +1118,6 @@ describe('记忆查看：多选', () => {
   const bar = () => screen.getByRole('group', { name: '多选操作' })
   const tidy = () => within(bar()).getByRole('button', { name: '处理所选…' })
 
-  beforeEach(() => { localStorage.clear() })
-  afterEach(() => { localStorage.clear() })
-
   it('项目和全局范围的搜索框右侧有「选择」（次按钮）；「总览」范围没有', () => {
     const { utils } = setup()
     const search = screen.getByRole('searchbox', { name: '搜索记忆' }).closest('.pm-search')!
@@ -1392,9 +1388,6 @@ describe('记忆查看：整理所选的应用与撤销', () => {
     if (confirm !== null) await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: '确认应用' })) })
   }
   const resultBar = () => document.querySelector<HTMLElement>('.pm-lib-tidied')
-
-  beforeEach(() => { localStorage.clear() })
-  afterEach(() => { localStorage.clear() })
 
   it('有删除项时「应用全部」先原位确认；确认后发 apply-edits，按计划顺序带改写四个面和删除的承接，承接到不改写的那条进 keep', async () => {
     const { commands } = setup()

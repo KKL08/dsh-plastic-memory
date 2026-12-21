@@ -1,6 +1,6 @@
 // 回看补记读哪些会话：从梦境设置「选择读哪些会话」那一行打开的弹层；清单的各种状态、勾选标「不回看」。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { MemoryCommand, MemoryCommandResult, ReviewSessions } from '../../src/gui/contract.ts'
 import { useGateway } from '../gateway.ts'
 import { createTranslator } from '../i18n.tsx'
@@ -191,7 +191,6 @@ describe('勾选', () => {
 })
 
 describe('勾选时连接断了、结果不明（真网关，只假宿主的传输）', () => {
-  afterEach(() => { localStorage.clear() })
   const UNKNOWN = '连接中断，这次操作可能已经完成，以页面上显示的为准。'
 
   function Dialog() {

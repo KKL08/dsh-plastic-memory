@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { type MemoryCommand, type MemoryCommandResult, type PendingItem, type Suggestion } from '../../src/gui/contract.ts'
+import { type MemoryCommand, type MemoryCommandResult, type PendingItem, type RequestedProposal, type Suggestion } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
@@ -1059,7 +1059,7 @@ describe('生成建议期间整张卡不发命令', () => {
 
 describe('「其他处理」展开区按 Esc 收起', () => {
   const pair: PendingItem = { kind: 'advice', level: 'advice', type: 'redundancy', memories: [memory({ id: 'r1', name: 'pg-real', digest: 'sha1:r1' }), memory({ id: 'r2', name: 'pg-mock', digest: 'sha1:r2' })] }
-  const keepAProposal = { action: 'keep-a', reason: '你要以 A 为准。', ops: [{ kind: 'keep', memoryId: 'a' }, { kind: 'forget', memoryId: 'b' }] }
+  const keepAProposal: RequestedProposal = { action: 'keep-a', reason: '你要以 A 为准。', basis: { conflictFingerprint: 'cf', memories: [] }, ops: [{ kind: 'keep', memoryId: 'a' }, { kind: 'forget', memoryId: 'b' }] }
   /** 点开卡上的「其他处理」（像真实点击一样先让它拿到焦点），返回展开区。 */
   const openPanel = (el: HTMLElement) => {
     const button = within(el).getByRole('button', { name: '其他处理' })
@@ -1098,7 +1098,7 @@ describe('「其他处理」展开区按 Esc 收起', () => {
     esc(within(panel).getByRole('button', { name: '停止' }))
     expect(itemOf(horizontal.summary).querySelector('.pm-edit')).toBeNull()
     await waitFor(() => { expect(within(itemOf(horizontal.summary)).getByRole('button', { name: '其他处理' })).toHaveFocus() })
-    await act(async () => { finish({ ok: true, cmd: 'draft-proposal', proposal: keepAProposal, model: 'deepseek-v4-flash' } as unknown as MemoryCommandResult) })
+    await act(async () => { finish({ ok: true, cmd: 'draft-proposal', proposal: keepAProposal, model: 'deepseek-v4-flash' }) })
     expect(itemOf(horizontal.summary).querySelector('.pm-edit')).toBeNull()
     expect(rowLabels(itemOf(horizontal.summary))).toEqual(['其他处理', '按建议处理'])
   })
@@ -1106,7 +1106,7 @@ describe('「其他处理」展开区按 Esc 收起', () => {
   it('点了「应用」、命令在途时按 Esc 不收起（同「取消」不可用）', async () => {
     setup([card({ suggestion: keepA })], {
       ...MODEL,
-      respond: c => (c.cmd === 'draft-proposal' ? { ok: true, cmd: c.cmd, proposal: keepAProposal, model: 'deepseek-v4-flash' } as unknown as MemoryCommandResult : new Promise<MemoryCommandResult>(() => {})),
+      respond: c => (c.cmd === 'draft-proposal' ? { ok: true, cmd: c.cmd, proposal: keepAProposal, model: 'deepseek-v4-flash' } : new Promise<MemoryCommandResult>(() => {})),
     })
     const panel = openPanel(itemOf(horizontal.summary))
     fireEvent.change(within(panel).getByRole('textbox'), { target: { value: '以 A 为准' } })

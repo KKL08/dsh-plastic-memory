@@ -302,6 +302,16 @@ describe('待处理：各类卡', () => {
     expect(gateway.executed).toEqual([])
   })
 
+  it('超限：宿主没写进上限时，卡上写没保存成功，卡留着、上限框还在，可以再保存', async () => {
+    const { gateway } = setup([overflow], { configOk: false })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('没有保存成功，再试一次。')
+    expect(gateway.configWrites).toEqual([{ field: 'snapshotTokenBudget', value: 6000 }])
+    expect(screen.queryByText('上限已调到 6,000')).toBeNull()
+    expect(screen.getByRole('textbox', { name: /调高上限/ })).toHaveValue('6000')
+    expect(screen.getByRole('button', { name: '保存' })).not.toHaveAttribute('aria-disabled', 'true')
+  })
+
   it('超限：还没读到设置时「保存」的提示写正在读取设置，不写缺数字的「填一个比  大的整数」', () => {
     setup([overflow], { config: undefined })
     expect(screen.getByRole('button', { name: '保存' })).toHaveAttribute('title', '正在读取设置…')

@@ -117,7 +117,6 @@ describe('apply', () => {
   })
 
   it('左栏图标与记忆页共用一个网关：借会话要 memoryRoot 只发一次 info', () => {
-    localStorage.clear()
     const { registered, ctx } = setup()
     const Icon = registered.find(r => r.options.name === 'sidebar.panellist')!.component as ComponentType<RootStandardProps & { size: number; active: boolean }>
     const Page = registered.find(r => r.options.name === 'main')!.component as ComponentType<RootStandardProps>
@@ -132,7 +131,6 @@ describe('apply', () => {
   })
 
   it('记忆页、输入框按钮、右侧栏 tab、设置页共用一个网关：一次页面加载只发一次 info 和一次 refresh-views（设置页另列一次能选的模型、取一次对话记录库的状态）', async () => {
-    localStorage.clear()
     const { registered, ctx } = setup()
     const info = JSON.stringify({ ok: true, cmd: 'info', info: { memoryRoot: '/home/me/.dsh/memories', viewDir: '/home/me/.dsh/memories/.state/gui', views: { pending: '', health: '', library: '', deleted: '' }, version: 1 } })
     vi.mocked(ctx.remote.commands.execute).mockImplementation(async (_sid, line) => ({
@@ -151,7 +149,6 @@ describe('apply', () => {
   })
 
   it('浏览器缓存了根：几个插槽根同时挂上，只有记忆页打开时那一次 refresh-views，不发 info', async () => {
-    localStorage.clear()
     localStorage.setItem(MEMORY_ROOT_KEY, '/home/me/.dsh/memories')
     // 缓存时配置里的 memoryRoot 也记着（空 = 默认位置），和当前配置一致，不重新问 info
     localStorage.setItem(MEMORY_ROOT_CONFIG_KEY, '')

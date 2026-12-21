@@ -1,11 +1,11 @@
 // 记忆梦境页的概览卡和梦境设置：立即运行、各种运行状态和用量、「记忆梦境」「回看补记」两个下拉。
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { MemoryCommand, MemoryCommandResult, Scope } from '../../src/gui/contract.ts'
 import { useGateway } from '../gateway.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
-import { gatewayWithViews } from '../test-utils.tsx'
+import { gatewayWithViews, stubPrototype } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { DreamsSettings } from './DreamsControls.tsx'
 import { dreamsSetting } from './report.ts'
@@ -400,7 +400,7 @@ describe('立即运行', () => {
 
   it('做完了：运行记录里这次展开并滚进视野；同一批次折起后再跑一次也重新展开', async () => {
     const scrolled: Element[] = []
-    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    stubPrototype(Element.prototype, 'scrollIntoView', { value: function (this: Element) { scrolled.push(this) } })
     renderDreams({
       report: reportResult([run({ entryId: 'pd_new', at: NOW }), run({ entryId: 'pd_run1' })]),
       respond: c => c.cmd === 'run-dreams' ? { ok: true, cmd: 'run-dreams', dreams: { kind: 'completed', usageTokens: 0 }, decisionId: 'pd_run1' } : undefined,
@@ -416,12 +416,11 @@ describe('立即运行', () => {
     expect(toggleOf(records()[1]!)).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
     await waitFor(() => { expect(toggleOf(records()[1]!)).toHaveAttribute('aria-expanded', 'true') })
-    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
   })
 
   it('做完的这次是一串里的续跑：合成的那一项展开并滚进视野', async () => {
     const scrolled: Element[] = []
-    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    stubPrototype(Element.prototype, 'scrollIntoView', { value: function (this: Element) { scrolled.push(this) } })
     renderDreams({
       report: reportResult([run({ entryId: 'pd_new', at: NOW }), run({ entryId: 'pd_run2', chain: 'pd_run1' }), run({ entryId: 'pd_run1', chain: 'pd_run1', at: NOW - 7_200_000 })]),
       respond: c => c.cmd === 'run-dreams' ? { ok: true, cmd: 'run-dreams', dreams: { kind: 'completed', usageTokens: 0 }, decisionId: 'pd_run2' } : undefined,
@@ -433,7 +432,6 @@ describe('立即运行', () => {
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
     await waitFor(() => { expect(toggleOf(records()[1]!)).toHaveAttribute('aria-expanded', 'true') })
     expect(scrolled).toContain(records()[1])
-    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
   })
 
   it('没有会话在跑：发 run-dreams，回来后重取报告', async () => {
@@ -598,7 +596,6 @@ describe('跨范围排队', () => {
 })
 
 describe('梦境设置：保存时连接断了、结果不明（真网关，只假宿主的传输）', () => {
-  afterEach(() => { localStorage.clear() })
   const UNKNOWN = '连接中断，这次操作可能已经完成，以页面上显示的为准。'
   const FAILED = '没存上，再试一次。'
 

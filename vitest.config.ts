@@ -26,7 +26,12 @@ export default defineConfig({
       { extends: true, test: { name: 'node', include: ['tests/**/*.spec.ts', 'tests/gui-commands-*.test.ts'], setupFiles: [homeGuard, ...shiftClock, ...isolateHome] } },
       {
         extends: true,
-        test: { name: 'client', include: ['client/**/*.spec.{ts,tsx}'], environment: 'jsdom', setupFiles: [homeGuard, ...shiftClock, 'client/test-setup.ts'] },
+        test: {
+          name: 'client', include: ['client/**/*.spec.{ts,tsx}'], environment: 'jsdom', setupFiles: [homeGuard, ...shiftClock, 'client/test-setup.ts'],
+          // 每条用例开始前还原 vi.spyOn 的替身、撤掉 vi.stubGlobal 的全局（3.x 的还原也会清掉 vi.fn 的调用记录和后设的实现）；计时器、本地存储见 client/test-setup.ts
+          restoreMocks: true,
+          unstubGlobals: true,
+        },
       },
     ],
     // Coverage stays opt-in (`pnpm test:coverage`); the plain `test` run never

@@ -576,8 +576,8 @@ describe('「其他处理」面板：每种卡填的内容', () => {
     expect(groupLabels('常用要求')).toEqual(labels)
   })
 
-  it('重要、等你定的来源不认识：模型出不了任何结论，不配常用要求', async () => {
-    setup([{ ...held, fromKind: 'something-new' } as unknown as PendingItem], MODEL)
+  it('重要、等你定的来源不认识（故意喂不合契约的视图）：模型出不了任何结论，不配常用要求', async () => {
+    setup([{ ...held, fromKind: 'something-new' } as unknown as PendingItem], { ...MODEL, offContract: true })
     await click('其他处理', cardOf('重要记忆有变化，等你定'))
     expect(screen.queryByRole('group', { name: '常用要求' })).toBeNull()
   })

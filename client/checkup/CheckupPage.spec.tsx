@@ -126,7 +126,6 @@ function deferred() {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(NOW)
-  localStorage.clear()
 })
 afterEach(() => {
   delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView

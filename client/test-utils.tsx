@@ -1,7 +1,7 @@
 // 组件测试的渲染入口：真实的面板外壳 + 内存假网关 + 中文字典，和宿主里组件拿到的上下文同构；另有只假宿主传输的真网关夹具。
 import type { ReactElement } from 'react'
 import { render } from '@testing-library/react'
-import { expect, vi } from 'vitest'
+import { expect, onTestFinished, vi } from 'vitest'
 import {
   MEMORY_RPC_PING, parseMemoryCommand, type MemoryCard, type MemoryCommand, type MemoryCommandResult,
 } from '../src/gui/contract.ts'
@@ -17,7 +17,20 @@ export function renderInShell(ui: ReactElement, gateway: FakeGateway = createFak
 }
 
 /**
- * jsdom 不排版：让记忆卡原文（.pm-mc-text）报告内容高度超出可见高度，好测长记忆折叠。用完 vi.restoreAllMocks()。
+ * 在原型上装替身（jsdom 缺的方法如 `Element.prototype.scrollIntoView`，或只读属性如 `scrollWidth`），这条用例结束时还原：
+ * 原来有自有描述符的放回原描述符，原来没有的删掉。在用例或 beforeEach 里调，不能在 beforeAll 里调。
+ */
+export function stubPrototype(proto: object, key: string, descriptor: PropertyDescriptor) {
+  const original = Object.getOwnPropertyDescriptor(proto, key)
+  Object.defineProperty(proto, key, { configurable: true, ...descriptor })
+  onTestFinished(() => {
+    if (original === undefined) Reflect.deleteProperty(proto, key)
+    else Object.defineProperty(proto, key, original)
+  })
+}
+
+/**
+ * jsdom 不排版：让记忆卡原文（.pm-mc-text）报告内容高度超出可见高度，好测长记忆折叠。
  */
 export function mockMemoryTextOverflow(isLong = true) {
   vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
@@ -109,7 +122,6 @@ const VIEW_ROOT = '/h/memories'
  * 真网关，只假宿主的传输，视图文件可读可改：记忆根预先记进本地存储（不发 info），视图文件按 views 读，资源版本固定，
  * 挂着的视图只因读取触发（命令做成、结果不明）重读；setView 改文件内容，下一次触发时读到。
  * 探活通着；每条命令交给 respond，回契约结果，或抛错（请求发出后连接断了）。sent 按到达顺序记下命令。会话 s1 在 /w/app。
- * 本地存储由调用方清。
  */
 export function gatewayWithViews(
   respond: (command: MemoryCommand) => MemoryCommandResult | Promise<MemoryCommandResult>,

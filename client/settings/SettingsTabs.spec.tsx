@@ -1,5 +1,5 @@
 // 设置页的分页和检索、对话原文记录库、模型选择读不出：页内顶部标签、每页的小节、新加的几项设置的读写和说明。
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { GUI_VIEW_VERSION, type CheckupView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type ModelChoices, type PendingView, type SelectionRead, RETENTION_MS } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGateway } from '../gateway.fake.ts'
@@ -766,7 +766,6 @@ describe('对话原文记录库的布局', () => {
 })
 
 describe('删除对话原文记录库时连接断了、结果不明（真网关，只假宿主的传输）', () => {
-  afterEach(() => { localStorage.clear() })
   const UNKNOWN = '连接中断，这次操作可能已经完成，以页面上显示的为准。'
 
   /** 库已建好；delete-dialogue-records 发出后，isDone 时库变成没建，然后抛错。 */

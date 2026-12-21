@@ -923,7 +923,6 @@ describe('体检用的模型', () => {
   })
 
   describe('存选择时连接断了、结果不明（真网关，只假宿主的传输）', () => {
-    afterEach(() => { localStorage.clear() })
     const UNKNOWN = '连接中断，这次操作可能已经完成，以页面上显示的为准。'
     const X = { provider: 'provider-x', model: 'model-x' }
 
