@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type PendingItem, type Suggestion } from '../../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, type LibraryView, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type PendingItem, type Suggestion } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
@@ -443,7 +443,7 @@ describe('统一排法：放错层（全局→项目）', () => {
   })
 
   it('有多个项目：按建议处理先打开移动面板，选好再移', async () => {
-    const library = { version: GUI_VIEW_VERSION, layers: [{ layer: { kind: 'global' }, items: [] }, { layer: { kind: 'workspace', workspacePath: '/w/docs' }, items: [] }] } as never
+    const library: LibraryView = { version: GUI_VIEW_VERSION, memoryRoot: '/m', directoryIssues: [], layers: [{ layer: { kind: 'global' }, items: [] }, { layer: { kind: 'workspace', workspacePath: '/w/docs' }, items: [] }] }
     const { commands } = setup([toProject], { views: { pending: view(toProject), health: scannedHealth(NOW), library } })
     await click('按建议处理', cardOf('放错层'))
     expect(commands()).toEqual([])

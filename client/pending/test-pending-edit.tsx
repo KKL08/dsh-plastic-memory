@@ -759,11 +759,11 @@ describe('待处理：放错层只给挪层', () => {
   })
 
   it('项目同名时加上一级目录区分；面板的文字和悬停提示里都没有绝对路径', () => {
-    const layer = (workspacePath: string) => ({ layer: { kind: 'workspace', workspacePath }, items: [] })
+    const layer = (workspacePath: string) => ({ layer: { kind: 'workspace' as const, workspacePath }, items: [] })
     setupMove([toProject], {
       views: {
         pending: view(toProject), health: scannedHealth(NOW),
-        library: { version: GUI_VIEW_VERSION, layers: [{ layer: { kind: 'global' }, items: [] }, layer('/w/clients/web'), layer('/w/admin/web')] } as never,
+        library: { version: GUI_VIEW_VERSION, memoryRoot: '/m', directoryIssues: [], layers: [{ layer: { kind: 'global' }, items: [] }, layer('/w/clients/web'), layer('/w/admin/web')] },
       },
     })
     openPicker()
@@ -779,7 +779,7 @@ describe('待处理：放错层只给挪层', () => {
       currentWorkspace: '/w/blog',
       views: {
         pending: view(toProject), health: scannedHealth(NOW),
-        library: { version: GUI_VIEW_VERSION, layers: [{ layer: { kind: 'global' }, items: [] }, { layer: { kind: 'workspace', workspacePath: '/w/docs' }, items: [] }] } as never,
+        library: { version: GUI_VIEW_VERSION, memoryRoot: '/m', directoryIssues: [], layers: [{ layer: { kind: 'global' }, items: [] }, { layer: { kind: 'workspace', workspacePath: '/w/docs' }, items: [] }] },
       },
     }, null)
     openPicker()

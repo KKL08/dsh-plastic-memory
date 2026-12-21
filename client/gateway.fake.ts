@@ -3,8 +3,9 @@
  * 测试设定会话两态与视图内容，断言组件渲染出什么、发出了哪些命令。
  */
 import { useEffect, useRef, useSyncExternalStore } from 'react'
-import type { MemoryCommand, MemoryCommandResult } from '../src/gui/contract.ts'
+import { encodeMemoryCommand, memoryCommandResultSchema, parseMemoryCommand, type MemoryCommand, type MemoryCommandResult } from '../src/gui/contract.ts'
 import { createDeletionStore } from './deletions.ts'
+import { COMMAND_PREFIX, parseView } from './gateway.ts'
 import type { BorrowedSession, CurrentWorkspace, HostCredentialState, MemoryGateway, ModelState, PluginConfig, ViewMap, ViewName, ViewState } from './gateway.ts'
 
 export interface FakeGatewayInit {
@@ -16,6 +17,13 @@ export interface FakeGatewayInit {
   respond?: (command: MemoryCommand) => MemoryCommandResult | Promise<MemoryCommandResult>
   /** openPath 的返回；缺省 true。 */
   openOk?: boolean
+  /** setConfig 的返回；缺省 true。false 模拟宿主表单拒绝写入。 */
+  configOk?: boolean
+  /**
+   * 不合契约的视图和回复原样交给界面，不判失败：只给测的就是「视图或回复坏了界面怎么办」的用例，用例名里写明。
+   * 界面发出的命令照样按契约检查。
+   */
+  offContract?: true
   /** 插件配置；缺省 undefined（宿主还没给出）。 */
   config?: PluginConfig
   /** readFile 能读到的文件（绝对路径 → 全文）。 */
@@ -67,14 +75,31 @@ function toState<V>(value: V | ViewState<V> | undefined): ViewState<V> {
   return { status: 'ready', data: value as V }
 }
 
+// 界面发出的命令、respond 给的回复不合契约时记在这里：调用方是组件，失败可能被组件自己接住，
+// 所以不靠抛错，由 test-setup 在每个用例结束时取走，有就让这个用例失败。
+const violations: string[] = []
+
+/** 取走并清空到目前为止记下的契约违规（界面发出服务端会拒收的命令、respond 给了真网关会判失败的回复）。 */
+export function takeContractViolations(): string[] {
+  return violations.splice(0)
+}
+
 export function createFakeGateway(init: FakeGatewayInit = {}): FakeGateway {
   const toCurrent = (value: string | undefined | { status: 'loading' }): CurrentWorkspace =>
     typeof value === 'object' ? value : { status: 'ready', workspacePath: value }
   let currentWorkspace = toCurrent(init.currentWorkspace)
   let session: BorrowedSession = init.session
     ?? { kind: 'ready', sessionId: 'fake-session', cwd: currentWorkspace.status === 'ready' ? currentWorkspace.workspacePath : undefined }
+  // 已读到的视图照真网关读文件那样过一遍契约（同一个 parseView）；读取中、没有、读坏了这几种状态不是文件内容，原样放行
+  const checkView = <N extends ViewName>(name: N, value: ViewMap[N] | ViewState<ViewMap[N]> | undefined): ViewState<ViewMap[N]> => {
+    const state = toState(value)
+    if (state.status !== 'ready' || init.offContract) return state
+    const parsed = parseView(name, JSON.stringify(state.data))
+    if (parsed.status === 'ready') return parsed
+    throw new Error(`假网关：${name} 视图不合契约，真网关会读成 ${parsed.status}${parsed.status === 'error' ? `：${parsed.message}` : '（版本不对）'}`)
+  }
   const views = new Map<ViewName, ViewState<unknown>>()
-  for (const [name, value] of Object.entries(init.views ?? {})) views.set(name as ViewName, toState(value))
+  for (const [name, value] of Object.entries(init.views ?? {})) views.set(name as ViewName, checkView(name as ViewName, value))
   let revision = 0
   const listeners = new Set<() => void>()
   const bump = () => { revision += 1; for (const fn of listeners) fn() }
@@ -150,7 +175,7 @@ export function createFakeGateway(init: FakeGatewayInit = {}): FakeGateway {
     },
     async setConfig(field, value) {
       configWrites.push({ field, value })
-      return true
+      return init.configOk ?? true
     },
     async readFile(_sessionId, path) {
       reads.push(path)
@@ -159,7 +184,7 @@ export function createFakeGateway(init: FakeGatewayInit = {}): FakeGateway {
     setSession(next) { session = next; bump() },
     setCurrentWorkspace(path) { currentWorkspace = toCurrent(path); bump() },
     setView(name, value) {
-      views.set(name, toState(value))
+      views.set(name, checkView(name, value))
       settle(name)
       bump()
     },
@@ -204,7 +229,22 @@ export function createFakeGateway(init: FakeGatewayInit = {}): FakeGateway {
     },
     async execute(sessionId, command) {
       executed.push({ sessionId, command })
-      const result = await (init.respond?.(command) ?? { ok: true, cmd: command.cmd })
+      // 照服务端：命令按整行文本解析，解析不过回 invalid-args，什么都不做
+      const sent = parseMemoryCommand(encodeMemoryCommand(command).slice(COMMAND_PREFIX.length))
+      if (!sent.ok) {
+        violations.push(`界面发出的 ${command.cmd} 服务端会拒收：${sent.detail}`)
+        return { ok: false, cmd: command.cmd, code: 'invalid-args', detail: sent.detail }
+      }
+      const raw = await (init.respond?.(command) ?? { ok: true, cmd: command.cmd })
+      if (init.offContract) {
+        deletions.record(command, raw)
+        return raw
+      }
+      // 照真网关的 decodeExecution：回复按 JSON 文本过契约，不合的当失败交回、原文进 detail。不直接调它，是因为这里还要记下哪个字段不合
+      const text = JSON.stringify(raw)
+      const decoded = memoryCommandResultSchema.safeParse(JSON.parse(text))
+      if (!decoded.success) violations.push(`respond 给 ${command.cmd} 的回复不合契约：${decoded.error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ')}`)
+      const result: MemoryCommandResult = decoded.success ? decoded.data : { ok: false, cmd: command.cmd, code: 'failed', detail: text }
       deletions.record(command, result)
       return result
     },

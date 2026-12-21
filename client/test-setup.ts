@@ -2,6 +2,7 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/react'
 import { afterEach } from 'vitest'
+import { takeContractViolations } from './gateway.fake.ts'
 
 afterEach(() => {
   cleanup()
@@ -11,4 +12,7 @@ afterEach(() => {
   for (const sheet of Array.from(document.styleSheets)) {
     if (sheet.ownerNode?.isConnected !== true) while (sheet.cssRules.length > 0) sheet.deleteRule(0)
   }
+  // 假网关记下的契约违规：界面发了服务端会拒收的命令，或测试喂了真网关会判失败的回复。组件可能自己接住了失败，在这里让用例失败
+  const violations = takeContractViolations()
+  if (violations.length > 0) throw new Error(`不合契约：\n${violations.join('\n')}`)
 })

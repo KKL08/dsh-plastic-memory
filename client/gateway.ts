@@ -239,7 +239,8 @@ interface RootState { memoryRoot?: string; error?: string; refreshes: number; is
 type RunLine = (sessionId: string, line: string, ownChannelOnly?: boolean) => Promise<RemoteResult<CommandExecution | undefined>>
 type RpcCaller = NonNullable<HostContext['connection']>['rpc']
 
-const COMMAND_PREFIX = `/${MEMORY_COMMAND_NAME}`
+/** 命令整行的开头（`/` 加命令名），后面接子命令和参数。 */
+export const COMMAND_PREFIX = `/${MEMORY_COMMAND_NAME}`
 
 /** 通道的返回 → 命令执行结果的形状（之后和借会话执行命令走同一套解码）。形状不对按失败。 */
 function decodeRpc(r: RemoteResult<unknown>): RemoteResult<CommandExecution | undefined> {
