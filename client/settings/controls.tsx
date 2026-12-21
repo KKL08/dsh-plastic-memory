@@ -7,18 +7,18 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useGateway } from '../gateway.ts'
+import type { Translate } from '../i18n.tsx'
+import type { LocaleKey } from '../locales.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { SettingsHint, useSettingsHintId } from '../ui/Settings.tsx'
 
-/** 文本输入；`error` 非空时描红并在下方就地写原因（替换说明和句末的「i」）。 */
-export function TextField({ id, value, onChange, error, hint, info, multiline = false, readOnly = false, disabled = false, inputMode, isSecret = false, label }: {
+/** 文本输入；`error` 非空时描红并在下方就地写原因（替换说明）。 */
+export function TextField({ id, value, onChange, error, hint, multiline = false, readOnly = false, disabled = false, inputMode, isSecret = false, label }: {
   id: string
   value: string
   onChange: (text: string) => void
   error?: string | undefined
   hint?: ReactNode
-  /** 说明句末的「i」（InfoPopover），不进输入框的读屏说明。 */
-  info?: ReactNode
   multiline?: boolean
   readOnly?: boolean
   disabled?: boolean
@@ -44,7 +44,7 @@ export function TextField({ id, value, onChange, error, hint, info, multiline = 
         : <input type={isSecret ? 'password' : 'text'} inputMode={inputMode} {...(isSecret ? { autoComplete: 'new-password' } : {})} {...props} onChange={(event) => { onChange(event.target.value) }} />}
       {error !== undefined
         ? <p id={messageId} className="pm-input-invalid" role="status">{error}</p>
-        : hint !== undefined ? <SettingsHint id={messageId} info={info}>{hint}</SettingsHint> : null}
+        : hint !== undefined ? <SettingsHint id={messageId}>{hint}</SettingsHint> : null}
     </>
   )
 }
@@ -94,12 +94,12 @@ const INFO_EDGE_PX = 8
 const INFO_VIEWPORT_PX = 12
 
 /**
- * 设置项说明句末的「i」：点开弹出一段背景说明，放在设置项的 info 里（SettingsItem / SettingsSwitchItem / TextField），
+ * 设置项说明句末的「i」：点开弹出一段背景说明，放在设置项的 info 里，
  * 不进控件的 aria-describedby。开合同宿主信息按钮的说明气泡：点击钉住、再点关；鼠标停 300ms 也打开，没钉住时移开就收；
  * 点外面、Esc、Tab 都关。Esc 关钉住的弹出时焦点回按钮；悬停打开时焦点本来不在这里，不抢。Tab 照常走到下一个控件。
  * 弹出在按钮正下方，左缘对齐按钮；出了所在设置卡（.pm-group-card，只用在设置卡里）就左右挪回卡里，不压住按钮，
- * 也不压住这一项的控件（控件在说明上方或行右端）。下方到窗口底边放不下、整个设置项上方放得下时翻到这一项的上边之上
- * （只能用在设置项 .pm-setting 里）。
+ * 也不压住这一项的控件：往下开会压到控件（窄处控件折到说明下面）、或下方到窗口底边放不下时，整个设置项上方放得下就翻到这一项的上边之上，
+ * 放不下照旧往下开（只能用在设置项 .pm-setting 里）。
  * @param label 按钮的读屏名（如「关于历史版本」）。
  * @param children 弹出的内容；分段时每段一个块级 span（弹出在说明的 p 里，不能放 p）。
  */
@@ -123,10 +123,13 @@ export function InfoPopover({ label, children }: { label: string; children: Reac
     if (shift !== 0) el.style.left = `${el.offsetLeft + shift}px`
     const anchor = button.current!.getBoundingClientRect()
     // 往上开时以整个设置项的上边为锚：项里「i」上面还有标签、控件（行右端的开关可能比「i」还高），只抬过按钮会盖住它们
-    const setting = el.closest('.pm-setting')!.getBoundingClientRect()
+    const item = el.closest('.pm-setting')!
+    const setting = item.getBoundingClientRect()
+    const control = item.querySelector('.pm-setting-control')?.getBoundingClientRect()
+    const isOverControl = control !== undefined && control.top < rect.bottom && control.bottom > rect.top && control.left < rect.right + shift && control.right > rect.left + shift
     const isShortBelow = rect.bottom > window.innerHeight - INFO_VIEWPORT_PX
     const fitsAbove = setting.top - (rect.top - anchor.bottom) - rect.height >= INFO_VIEWPORT_PX
-    if (isShortBelow && fitsAbove) {
+    if ((isShortBelow || isOverControl) && fitsAbove) {
       el.dataset.side = 'top'
       el.style.setProperty('--pm-info-lift', `${anchor.top - setting.top}px`)
     }
@@ -160,6 +163,11 @@ export function InfoPopover({ label, children }: { label: string; children: Reac
       {isOpen ? <span ref={pop} id={popId} className="pm-info-pop">{children}</span> : null}
     </span>
   )
+}
+
+/** 一项说明的「i」：读屏名是「关于」加项名，每个文案键一段。 */
+export function aboutInfo(t: Translate, label: LocaleKey, paragraphs: readonly LocaleKey[]): ReactNode {
+  return <InfoPopover label={t('settings.about', { label: t(label) })}>{paragraphs.map(key => <span key={key}>{t(key)}</span>)}</InfoPopover>
 }
 
 const TABBABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
@@ -304,9 +312,10 @@ body[data-ds-dark-theme] .pm-input:read-only:not(:disabled) { background: var(--
 @media (prefers-reduced-motion: reduce) { .pm-switch-thumb { transition: none; } }
 
 /* 说明句末的「i」：ghost 小按钮 20×20、图标 11px、caption 色（同宿主操作卡片那一行）；上下各收 2px，不把 18px 的说明行撑高。
-   左边距按句末标点分两种：全角标点自带右半边空白，往回收，和半角句号后看着一样远（见 SettingsHint 的 --fw-end） */
-.pm-info { position: relative; display: inline-flex; vertical-align: middle; margin: -2px 0 -2px 2px; }
-.pm-hint-text--fw-end + .pm-info { margin-left: -4px; }
+   左边距按句末标点分两种：全角标点自带右半边空白，往回收，和半角句号后看着一样远（见 SettingsHint 的 --fw-end）。
+   「i」用负边距占进说明右边留的空白（ui/Settings.tsx），自己不占行宽：文字刚好占满一行时「i」跟在末尾，不单独掉到下一行 */
+.pm-info { position: relative; display: inline-flex; vertical-align: middle; margin: -2px -22px -2px 2px; }
+.pm-hint-text--fw-end + .pm-info { margin-left: -4px; margin-right: -16px; }
 .pm-info-btn {
   display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 0;
   border-radius: var(--dsw-radius-sm, 8px); background: transparent; color: var(--pm-caption); cursor: pointer;

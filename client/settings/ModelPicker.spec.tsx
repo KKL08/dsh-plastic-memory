@@ -1,4 +1,4 @@
-// 模型选择器：「跟随」在第一项，按提供方分组列模型；选中的模型有推理强度时才出强度下拉；列表为空给说明；当前选的已经不在列表里时照样显示出来。
+// 模型选择器：「跟随」在第一项，按提供方分组列模型；选中的模型有推理强度时才出强度下拉；列表为空时只剩「跟随」；当前选的已经不在列表里时照样显示出来。
 import { describe, expect, it, vi } from 'vitest'
 import { useState } from 'react'
 import { fireEvent, screen, within } from '@testing-library/react'
@@ -81,15 +81,9 @@ describe('模型选择器', () => {
     expect(screen.queryByRole('combobox', { name: '推理强度' })).toBeNull()
   })
 
-  it('列表为空：只剩「跟随」，并说明要先在 DeepSeek Harness 里添加提供方或登录', () => {
+  it('列表为空：只剩「跟随」', () => {
     const { model } = setup(null, [])
     expect(optionTexts(model())).toEqual(['跟随默认模型'])
-    expect(screen.getByText(/DeepSeek Harness 里还没有能选的模型/)).toBeInTheDocument()
-  })
-
-  it('列表还在读：不写为空的说明', () => {
-    setup(null, 'loading')
-    expect(screen.queryByText(/还没有能选的模型/)).toBeNull()
   })
 
   it('当前选的模型已经不在列表里：照样显示为当前值并标明现在用不了，推理强度不出', () => {
@@ -151,11 +145,6 @@ describe('模型选择器', () => {
     const { model } = setup({ provider: 'provider-x', model: 'model-x' }, [CHOICES[0]!, { id: 'provider-x', name: 'Provider X', models: [], listFailed: true }])
     expect(selectedText(model())).toBe('model-x')
     expect(groupLabels(model())).toEqual(['DeepSeek'])
-  })
-
-  it('列表里只有没读到的提供方：不写 DeepSeek Harness 里没有模型的说明', () => {
-    setup(null, [{ id: 'provider-x', name: 'Provider X', models: [], listFailed: true }])
-    expect(screen.queryByText(/还没有能选的模型/)).toBeNull()
   })
 
   it('置灰时两个下拉都不能改', () => {

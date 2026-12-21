@@ -364,9 +364,11 @@ describe('模型、用量、入口', () => {
     expect(onOpenMemoryPage).toHaveBeenCalledWith({ view: 'dreams', scope: { kind: 'all' } })
   })
 
-  it('入口的说明写在那里按范围开启、别的窗口要装这一版插件；卡下没有脚注', () => {
+  it('入口的说明写在那里按范围开启，「i」里写别的窗口要装这一版插件；卡下没有脚注', () => {
     setup()
-    expect(within(part()).getByRole('button', { name: '去记忆页「记忆梦境」 ›' })).toHaveAccessibleDescription('在那里按范围开启，查看每次的报告。别的窗口里开着的会话，那个窗口也装了这一版插件才能被识别到。')
+    expect(within(part()).getByRole('button', { name: '去记忆页「记忆梦境」 ›' })).toHaveAccessibleDescription('在那里按范围开启，查看每次的报告。')
+    fireEvent.click(within(part()).getByRole('button', { name: '关于开启和查看报告' }))
+    expect(within(part()).getByText('别的窗口里开着的会话，那个窗口也装了这一版插件才能被识别到。')).toBeInTheDocument()
     expect(part().lastElementChild).toHaveClass('pm-group-card')
   })
 })
@@ -381,7 +383,9 @@ describe('每周用量上限', () => {
     for (let i = 0; i < 15; i += 1) fireEvent.click(capMore())
     expect(capGroup()).toHaveTextContent('10,000,000 token')
     expect(capMore()).toBeDisabled()
-    expect(capItem()).toHaveTextContent('记忆梦境最近 7 天用的 token 到了上限就暂停，手动运行也一样，等用量回落到上限以下再继续。可调 200 万到 1,000 万。')
+    expect(capGroup()).toHaveAccessibleDescription('最近 7 天的 token 用量达到上限后，暂停运行。')
+    fireEvent.click(within(capItem()).getByRole('button', { name: '关于每周用量上限' }))
+    expect(within(capItem()).getByText('手动运行同样受限，用量回落到上限以下后恢复。可调 200 万到 1,000 万。')).toBeInTheDocument()
   })
 
   it('保存确认写「每周用量上限：2,000,000 token → 2,500,000 token」，保存后写 brewingDreams.weeklyTokenCap', async () => {
@@ -462,19 +466,20 @@ describe('开启和查看报告：现在的默认值', () => {
   })
 })
 
-const LEAD = '距上次运行满了最短间隔，记忆变化或新消息任一项达到最少数量，并且空闲时间足够，才会自动运行。手动立即运行不受这些限制。'
+const CONDITIONS = '自动运行还需满足「更多运行条件」：记忆变化、新消息任一项达到下限，并且达到最短空闲时间。手动运行不受这些条件限制。'
+const MORE_HINT = '记忆变化最少、新消息最少、最短空闲时间'
 const intervalGroup = () => within(part()).getByRole('group', { name: '两次运行的最短间隔' })
 const intervalItem = () => intervalGroup().closest('.pm-setting') as HTMLElement
-const advanced = () => within(part()).getByRole('button', { name: '高级' })
+const more = () => within(part()).getByRole('button', { name: '更多运行条件' })
 const stepGroup = (name: string) => within(part()).getByRole('group', { name })
 const stepItem = (name: string) => stepGroup(name).closest('.pm-setting') as HTMLElement
 const stepButton = (group: string, name: string) => within(stepGroup(group)).getByRole('button', { name })
 const itemLabels = () => [...part().querySelectorAll('.pm-setting-label')].map(el => el.textContent)
 
 describe('两次运行的最短间隔', () => {
-  it('缺省 7 天，排在每周用量上限前面；读屏名少 1 天、多 1 天，一次走 1 天，1–30 天两端停住', () => {
+  it('缺省 7 天，排在每周用量上限后面、挨着「更多运行条件」；读屏名少 1 天、多 1 天，一次走 1 天，1–30 天两端停住', () => {
     setup()
-    expect(itemLabels().indexOf('两次运行的最短间隔')).toBe(itemLabels().indexOf('每周用量上限') - 1)
+    expect(itemLabels().slice(4, 7)).toEqual(['每周用量上限', '两次运行的最短间隔', '更多运行条件'])
     expect(intervalGroup()).toHaveTextContent('7 天')
     fireEvent.click(within(intervalGroup()).getByRole('button', { name: '多 1 天' }))
     expect(intervalGroup()).toHaveTextContent('8 天')
@@ -483,22 +488,28 @@ describe('两次运行的最短间隔', () => {
     expect(within(intervalGroup()).getByRole('button', { name: '少 1 天' })).toBeDisabled()
   })
 
-  it('说明第一行是四个条件怎么配合（折叠收起时也看得到），第二行是重试和可调范围', () => {
+  it('四个条件怎么配合写在间隔的「i」里，「更多运行条件」收起时也点得开；步进念到的只有正文', () => {
     setup()
-    expect(advanced()).toHaveAttribute('aria-expanded', 'false')
-    const hint = intervalItem().querySelector('.pm-setting-hint')!
-    expect(hint.innerHTML).toBe(`${LEAD}<br>运行出错后 1 小时重试；第二次还是凭据或网络问题，就等 24 小时再试；连续出错 3 次，等满这个天数再试。默认 7 天，可调 1–30 天。`)
-    expect(intervalGroup()).toHaveAccessibleDescription(`${LEAD}运行出错后 1 小时重试；第二次还是凭据或网络问题，就等 24 小时再试；连续出错 3 次，等满这个天数再试。默认 7 天，可调 1–30 天。`)
+    expect(more()).toHaveAttribute('aria-expanded', 'false')
+    expect(intervalGroup()).toHaveAccessibleDescription('上次运行完成后，再次自动运行前的最短间隔。')
+    expect(within(intervalItem()).queryByText(CONDITIONS)).toBeNull()
+    fireEvent.click(within(intervalItem()).getByRole('button', { name: '关于两次运行的最短间隔' }))
+    expect(within(intervalItem()).getByText(CONDITIONS)).toBeInTheDocument()
+    expect(intervalGroup()).toHaveAccessibleDescription('上次运行完成后，再次自动运行前的最短间隔。')
   })
 
-  it('英文界面：说明第一行同样在折叠区外、收起时看得到', () => {
+  it('英文界面：折叠行写出三项，间隔的「i」里写四个条件怎么配合', () => {
     const form = createFakeConfigForm()
     render(<PanelShell gateway={createFakeGateway({ views: { checkups: checkups(), library: library([]) } })} t={createTranslator(en)}><SettingsPage form={form} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
     fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: /^How to manage/ }))
     const group = screen.getByRole('group', { name: 'Minimum interval between runs' })
     expect(group).toHaveTextContent('7 days')
-    expect(screen.getByRole('button', { name: 'Advanced' })).toHaveAttribute('aria-expanded', 'false')
-    expect(group.closest('.pm-setting')).toHaveTextContent('Brewing Dreams runs on its own only after the minimum interval has passed since the last run, either the changed memories or the new messages reach their minimum, and the session has been idle long enough. Running it manually is not limited by these.')
+    const row = screen.getByRole('button', { name: 'More run conditions' })
+    expect(row).toHaveAttribute('aria-expanded', 'false')
+    expect(row).toHaveAccessibleDescription('Minimum changed memories, minimum new messages, minimum idle time')
+    const intervalRow = within(group.closest('.pm-setting') as HTMLElement)
+    fireEvent.click(intervalRow.getByRole('button', { name: 'About Minimum interval between runs' }))
+    expect(intervalRow.getByText("Automatic runs also have to meet More run conditions: either Minimum changed memories or Minimum new messages is reached, and Minimum idle time has passed. Manual runs aren't limited by these conditions.")).toBeInTheDocument()
   })
 
   it('配置文件里写 45 天：照实显示，加号置灰，减一次到 30 天；写 0.5 天照实显示，加一次到 1 天', () => {
@@ -536,54 +547,67 @@ function renderedWith(value: Record<string, unknown>, user?: Record<string, unkn
 
 const dreamsValue = (patch: Record<string, unknown>) => ({ brewingDreams: { ...DEFAULT_SECTION.brewingDreams, ...patch } })
 
-describe('记忆梦境的「高级」折叠区', () => {
-  it('默认收起，排在节末；里面三项不在读屏树里，没有改动时不写「已改」、按钮不带描述', () => {
+describe('记忆梦境的「更多运行条件」', () => {
+  it('默认收起，排在节末；里面三项不在读屏树里；整行一个按钮，描述写出三项，没有改动时不写「已改」', () => {
     setup()
-    expect(advanced()).toHaveAttribute('aria-expanded', 'false')
-    expect(advanced()).not.toHaveAttribute('aria-describedby')
+    expect(more()).toHaveAttribute('aria-expanded', 'false')
+    expect(more()).toHaveAccessibleDescription(MORE_HINT)
+    expect(more()).toHaveTextContent(MORE_HINT)
     expect(within(part()).queryByText(/^已改/)).toBeNull()
     for (const name of ['记忆变化最少', '新消息最少', '最短空闲时间']) expect(within(part()).queryByRole('group', { name })).toBeNull()
     // 折叠行后面紧跟收起的折叠区，两者是卡里最后两个元素
-    const row = advanced().closest('.pm-setting')!
+    const row = more()
     expect(row.parentElement).toBe(part().querySelector('.pm-group-card'))
     expect(row.nextElementSibling).toBe(row.parentElement!.lastElementChild)
     expect(row.nextElementSibling).toHaveAttribute('hidden')
   })
 
-  it('点开后依次是记忆变化最少、新消息最少、最短空闲时间，各显示缺省值、说明和可调范围；按钮指向折叠区，折叠区里不重复四个条件那句', () => {
+  it('点开后依次是记忆变化最少、新消息最少、最短空闲时间，各显示缺省值、说明，「i」里有可调范围；按钮指向折叠区，折叠区里不重复四个条件那句', () => {
     setup()
-    fireEvent.click(advanced())
-    expect(advanced()).toHaveAttribute('aria-expanded', 'true')
-    const body = document.getElementById(advanced().getAttribute('aria-controls')!)!
+    fireEvent.click(more())
+    expect(more()).toHaveAttribute('aria-expanded', 'true')
+    const body = document.getElementById(more().getAttribute('aria-controls')!)!
     expect([...body.querySelectorAll('.pm-setting-label')].map(el => el.textContent)).toEqual(['记忆变化最少', '新消息最少', '最短空闲时间'])
     expect(stepGroup('记忆变化最少')).toHaveTextContent('30 条')
     expect(stepGroup('新消息最少')).toHaveTextContent('50 条')
     expect(stepGroup('最短空闲时间')).toHaveTextContent('30 分钟')
-    expect(stepGroup('记忆变化最少')).toHaveAccessibleDescription('上次运行做完后，新增、删除或内容改过的记忆满这么多条。默认 30 条，可调 10–200 条。')
-    expect(stepGroup('新消息最少')).toHaveAccessibleDescription('项目里回看补记还没读过的消息，只数你自己发的，满这么多条。回看补记开着时才看这一项。默认 50 条，可调 10–500 条。')
-    expect(stepGroup('最短空闲时间')).toHaveAccessibleDescription('没有会话在运行，并且离最后一次会话活动满这么多分钟。默认 30 分钟，可调 5–120 分钟。')
-    expect(body).not.toHaveTextContent('手动立即运行不受这些限制')
-    expect(within(part()).getAllByText(LEAD, { exact: false })).toHaveLength(1)
-    fireEvent.click(advanced())
+    expect(stepGroup('记忆变化最少')).toHaveAccessibleDescription('上次运行完成后，新增、删除或修改的记忆数量下限。')
+    expect(stepGroup('新消息最少')).toHaveAccessibleDescription('回看补记尚未读取的用户消息数量下限。')
+    expect(stepGroup('最短空闲时间')).toHaveAccessibleDescription('相关项目的会话全部停止后，开始运行前的最短等待时间。')
+    const ranges: Array<[string, string]> = [['记忆变化最少', '默认 30 条，可调 10–200 条。'], ['新消息最少', '默认 50 条，可调 10–500 条。'], ['最短空闲时间', '默认 30 分钟，可调 5–120 分钟。']]
+    for (const [name, range] of ranges) {
+      fireEvent.click(within(stepItem(name)).getByRole('button', { name: `关于${name}` }))
+      expect(within(stepItem(name)).getByText(range)).toBeInTheDocument()
+    }
+    expect(body).not.toHaveTextContent('手动运行不受这些条件限制')
+    fireEvent.click(more())
     expect(within(part()).queryByRole('group', { name: '记忆变化最少' })).toBeNull()
+  })
+
+  it('整行都能点：点名称、说明一样展开收起', () => {
+    setup()
+    fireEvent.click(within(more()).getByText(MORE_HINT))
+    expect(more()).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(within(more()).getByText('更多运行条件'))
+    expect(more()).toHaveAttribute('aria-expanded', 'false')
   })
 
   it('切到别的页签再回来仍是展开的；重新打开设置页又收起', () => {
     const { unmount } = renderedWith({})
-    fireEvent.click(advanced())
+    fireEvent.click(more())
     fireEvent.click(group('怎么用'))
     fireEvent.click(group('怎么管'))
-    expect(advanced()).toHaveAttribute('aria-expanded', 'true')
+    expect(more()).toHaveAttribute('aria-expanded', 'true')
     unmount()
     setup()
-    expect(advanced()).toHaveAttribute('aria-expanded', 'false')
+    expect(more()).toHaveAttribute('aria-expanded', 'false')
   })
 
   it('两项和缺省不同：收起时写「已改 2 项」、按钮描述指向它；展开后这两项名后带「已改」', () => {
     renderedWith(dreamsValue({ idleMinutes: 60, minChanges: 20 }))
     expect(within(part()).getByText('已改 2 项')).toBeInTheDocument()
-    expect(advanced()).toHaveAccessibleDescription('已改 2 项')
-    fireEvent.click(advanced())
+    expect(more()).toHaveAccessibleDescription(`${MORE_HINT} 已改 2 项`)
+    fireEvent.click(more())
     expect(within(part()).getByText('已改 2 项')).toBeInTheDocument()
     expect(within(stepItem('记忆变化最少')).getByText('已改')).toHaveClass('pm-scene-tag')
     expect(within(stepItem('最短空闲时间')).getByText('已改')).toBeInTheDocument()
@@ -597,7 +621,7 @@ describe('记忆梦境的「高级」折叠区', () => {
     expect(within(part()).getByText('已改 1 项')).toBeInTheDocument()
     fireEvent.click(within(intervalGroup()).getByRole('button', { name: '多 1 天' }))
     expect(within(part()).getByText('已改 1 项')).toBeInTheDocument()
-    fireEvent.click(advanced())
+    fireEvent.click(more())
     fireEvent.click(stepButton('新消息最少', '多 10 条'))
     expect(within(part()).getByText('已改 2 项')).toBeInTheDocument()
     expect(within(stepItem('新消息最少')).getByText('已改')).toBeInTheDocument()
@@ -606,7 +630,7 @@ describe('记忆梦境的「高级」折叠区', () => {
     expect(within(stepItem('新消息最少')).queryByText('已改')).toBeNull()
     for (let i = 0; i < 6; i += 1) fireEvent.click(stepButton('最短空闲时间', '少 5 分钟'))
     expect(within(part()).queryByText(/^已改 \d+ 项$/)).toBeNull()
-    expect(advanced()).not.toHaveAttribute('aria-describedby')
+    expect(more()).toHaveAccessibleDescription(MORE_HINT)
   })
 
   it('配置里存成缺省值（用户层里 idleMinutes: 30）不算已改', () => {
@@ -620,7 +644,7 @@ describe('记忆梦境的「高级」折叠区', () => {
     const { form } = renderedWith(dreamsValue(bad), { brewingDreams: bad })
     expect(intervalGroup()).toHaveTextContent('7 天')
     expect(within(part()).queryByText(/^已改/)).toBeNull()
-    fireEvent.click(advanced())
+    fireEvent.click(more())
     expect(stepGroup('记忆变化最少')).toHaveTextContent('30 条')
     expect(stepGroup('新消息最少')).toHaveTextContent('50 条')
     fireEvent.click(stepButton('最短空闲时间', '多 5 分钟'))
@@ -632,7 +656,7 @@ describe('记忆梦境的「高级」折叠区', () => {
 
   it('三项的步进：整格上走一格、两端置灰；不在整格上落到相邻整格；范围外照实显示、一次回到最近一端', () => {
     renderedWith(dreamsValue({ minChanges: 25, minNewMessages: 1000, idleMinutes: 5 }))
-    fireEvent.click(advanced())
+    fireEvent.click(more())
     fireEvent.click(stepButton('记忆变化最少', '多 10 条'))
     expect(stepGroup('记忆变化最少')).toHaveTextContent('30 条')
     fireEvent.click(stepButton('记忆变化最少', '少 10 条'))
@@ -649,15 +673,15 @@ describe('记忆梦境的「高级」折叠区', () => {
     expect(stepButton('最短空闲时间', '多 5 分钟')).toBeDisabled()
   })
 
-  it('体检在配置文件里关了：折叠行不变灰、按钮能点开；四个门槛项置灰、说明换成原因，四个条件那句不显示', () => {
+  it('体检在配置文件里关了：折叠行不变灰、按钮能点开；四个门槛项置灰、说明换成原因，不出「i」', () => {
     setup({ value: { governance: { enabled: false, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global' } } })
-    expect(advanced().closest('.pm-setting')).not.toHaveClass('pm-setting--disabled')
-    expect(advanced()).toBeEnabled()
+    expect(more()).toHaveAccessibleDescription(MORE_HINT)
+    expect(more()).toBeEnabled()
     expect(intervalItem()).toHaveClass('pm-setting--disabled')
     expect(within(intervalGroup()).getByRole('button', { name: '多 1 天' })).toBeDisabled()
     expect(intervalGroup()).toHaveAccessibleDescription('体检已在配置文件里关闭')
-    expect(part()).not.toHaveTextContent('手动立即运行不受这些限制')
-    fireEvent.click(advanced())
+    expect(within(part()).queryByRole('button', { name: '关于两次运行的最短间隔' })).toBeNull()
+    fireEvent.click(more())
     for (const name of ['记忆变化最少', '新消息最少', '最短空闲时间']) {
       expect(stepItem(name)).toHaveClass('pm-setting--disabled')
       expect(stepGroup(name)).toHaveAccessibleDescription('体检已在配置文件里关闭')

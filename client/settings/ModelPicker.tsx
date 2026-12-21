@@ -24,7 +24,7 @@ export function ModelPicker({ id, label, followLabel, value: read, choices, disa
   followLabel: string
   /** 当前的选择；null = 跟随，unreadable = 存的选择读不出，loading、unknown = 还不知道存的是什么。 */
   value: PickerValue
-  /** 能选的模型；undefined = 还在读或读不到。带 listFailed 的提供方这次没读到（说明由调用方写）。 */
+  /** 能选的模型；undefined = 还在读或读不到。一个都没有、带 listFailed 的提供方这次没读到，说明都由调用方写。 */
   choices: ModelChoices | undefined
   disabled?: boolean
   onChange: (next: ModelSelection | null) => void
@@ -58,51 +58,48 @@ export function ModelPicker({ id, label, followLabel, value: read, choices, disa
     : undefined
 
   return (
-    <>
-      <div className="pm-model-picker">
-        <select
-          id={id}
-          aria-label={label}
-          aria-describedby={hintId}
-          className="pm-input pm-select"
-          value={isNotKnown ? NOT_KNOWN : isUnreadable ? UNREADABLE : value === null ? FOLLOW : optionValue(value.provider, value.model)}
-          disabled={disabled || isNotKnown}
-          onChange={onModel}
-        >
-          {isNotKnown ? <option value={NOT_KNOWN} disabled>{t(read === 'loading' ? 'settings.model.loading' : 'settings.model.unknown')}</option> : null}
-          {isUnreadable ? <option value={UNREADABLE} disabled>{t('settings.model.unreadable')}</option> : null}
-          <option value={FOLLOW}>{followLabel}</option>
-          {isUnread ? <option value={optionValue(value.provider, value.model)}>{value.model}</option> : null}
-          {isMissing ? <option value={optionValue(value.provider, value.model)}>{t('settings.model.unavailable', { model: value.model })}</option> : null}
-          {listed.map(provider => (
-            <optgroup key={provider.id} label={provider.name}>
-              {provider.models.map(model => <option key={model.id} value={optionValue(provider.id, model.id)}>{model.name}</option>)}
-            </optgroup>
-          ))}
-        </select>
-        {current !== undefined && (current.efforts.length > 0 || goneEffort !== undefined)
-          ? (
-            <select
-              aria-label={t('settings.model.effort')}
-              aria-describedby={hintId}
-              className="pm-input pm-select"
-              value={value?.reasoningEffort ?? FOLLOW}
-              disabled={disabled}
-              onChange={onEffort}
-            >
-              <option value={FOLLOW}>{defaultEffort === undefined ? t('settings.model.effortDefault') : t('settings.model.effortDefaultNamed', { name: defaultEffort.name })}</option>
-              {goneEffort !== undefined ? <option value={goneEffort}>{t('settings.model.effortUnavailable', { effort: goneEffort })}</option> : null}
-              {current.efforts.map(effort => <option key={effort.id} value={effort.id}>{effort.name}</option>)}
-            </select>
-          )
-          : null}
-      </div>
-      {choices !== undefined && choices.length === 0 ? <p className="pm-setting-hint">{t('settings.model.empty')}</p> : null}
-    </>
+    <div className="pm-model-picker">
+      <select
+        id={id}
+        aria-label={label}
+        aria-describedby={hintId}
+        className="pm-input pm-select"
+        value={isNotKnown ? NOT_KNOWN : isUnreadable ? UNREADABLE : value === null ? FOLLOW : optionValue(value.provider, value.model)}
+        disabled={disabled || isNotKnown}
+        onChange={onModel}
+      >
+        {isNotKnown ? <option value={NOT_KNOWN} disabled>{t(read === 'loading' ? 'settings.model.loading' : 'settings.model.unknown')}</option> : null}
+        {isUnreadable ? <option value={UNREADABLE} disabled>{t('settings.model.unreadable')}</option> : null}
+        <option value={FOLLOW}>{followLabel}</option>
+        {isUnread ? <option value={optionValue(value.provider, value.model)}>{value.model}</option> : null}
+        {isMissing ? <option value={optionValue(value.provider, value.model)}>{t('settings.model.unavailable', { model: value.model })}</option> : null}
+        {listed.map(provider => (
+          <optgroup key={provider.id} label={provider.name}>
+            {provider.models.map(model => <option key={model.id} value={optionValue(provider.id, model.id)}>{model.name}</option>)}
+          </optgroup>
+        ))}
+      </select>
+      {current !== undefined && (current.efforts.length > 0 || goneEffort !== undefined)
+        ? (
+          <select
+            aria-label={t('settings.model.effort')}
+            aria-describedby={hintId}
+            className="pm-input pm-select"
+            value={value?.reasoningEffort ?? FOLLOW}
+            disabled={disabled}
+            onChange={onEffort}
+          >
+            <option value={FOLLOW}>{defaultEffort === undefined ? t('settings.model.effortDefault') : t('settings.model.effortDefaultNamed', { name: defaultEffort.name })}</option>
+            {goneEffort !== undefined ? <option value={goneEffort}>{t('settings.model.effortUnavailable', { effort: goneEffort })}</option> : null}
+            {current.efforts.map(effort => <option key={effort.id} value={effort.id}>{effort.name}</option>)}
+          </select>
+        )
+        : null}
+    </div>
   )
 }
 
 export const modelPickerCss = `
-.pm-model-picker { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
+.pm-model-picker { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
 .pm-select { width: auto; min-width: 0; max-width: 100%; padding-right: 8px; }
 `

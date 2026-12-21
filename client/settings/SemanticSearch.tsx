@@ -1,5 +1,5 @@
 /**
- * 设置页「怎么用」里的「语义检索」一节：开关、接口地址（行尾「检测本机 Ollama」）、模型、API key、测试连接、进度。
+ * 设置页「怎么用 › 检索」里的语义检索：一行开关，开着时下面一个灰底块：接口地址（行尾「检测本机 Ollama」）、模型、API key、测试连接、向量化进度。
  * 开关、地址、模型进草稿，随保存行一起存；开启和开着时换地址，保存确认框里带一段外发提醒（SemanticNotice）。
  * key 立即生效：经宿主凭据库写、删、读状态，值不回传、不经 `/memory` 命令。
  * 换地址时先清掉凭据文件里的 key，确认框会提醒用户同名环境变量仍会生效。
@@ -13,7 +13,7 @@ import { OWN_CHANNEL_ONLY, useGateway, type Credential } from '../gateway.ts'
 import type { HostCredentialState } from '../host.ts'
 import { formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import { Button } from '../ui/Button.tsx'
-import { SettingsHinted, SettingsItem, SettingsSection, SettingsSwitchItem } from '../ui/Settings.tsx'
+import { SettingsHinted, SettingsItem, SettingsSwitchItem } from '../ui/Settings.tsx'
 import { semanticProblem, type SettingsFields } from './config.ts'
 import { Switch, TextField } from './controls.tsx'
 
@@ -109,14 +109,21 @@ export const isKeyDraftDirty = (draft: KeyDraft) => draft.text.trim() !== '' || 
 type TestPhase = Phase<SemanticTest> | { status: 'needSave' }
 
 /**
- * 「语义检索」一节。开关、地址、模型、key 都是草稿，整页保存时一起写；检测、测试是立即动作；进度只在已保存为开着时显示。
+ * 语义检索的开关和灰底块。开关、地址、模型、key 都是草稿，整页保存时一起写；检测、测试是立即动作；向量化进度只在已保存为开着时显示。
+ * 灰底块在开关开着时显示；关着时，地址不合要求（这时不让保存）或 isHeldOpen 也显示，免得把原因藏住。地址空着不算报错，由保存行写还没填。
  * lockedReason 有值时配置改不了（只读或正在保存），草稿项置灰、key 不能写，按钮悬停写这个原因。
  */
-export function SemanticSection({ id, fields: f, saved, edit, lockedReason, sessionId, credential, keyDraft, onKeyDraft, keyFailure, progress, onRefresh, isKeyNotCleared, now }: {
+export function SemanticItems({ id, fields: f, saved, edit, onToggle, isHeldOpen, onHoldOpen, lockedReason, sessionId, credential, keyDraft, onKeyDraft, keyFailure, progress, onRefresh, isKeyNotCleared, now }: {
   id: string
   fields: SettingsFields
   saved: SettingsFields
   edit: (patch: Partial<SettingsFields>) => void
+  /** 拨开关。 */
+  onToggle: (isOn: boolean) => void
+  /** 上一次保存 key 没写成、没清掉，或关着时在块里改过地址、模型：关着也显示灰底块。 */
+  isHeldOpen: boolean
+  /** 开关关着时在块里改了地址、模型：地址刚改对，块也不收起。 */
+  onHoldOpen: () => void
   lockedReason: string | undefined
   /** undefined = 没有会话，检测、测试、进度都做不了。 */
   sessionId: string | undefined
@@ -141,6 +148,9 @@ export function SemanticSection({ id, fields: f, saved, edit, lockedReason, sess
   useEffect(() => { testRun.current += 1; setTest({ status: 'idle' }) }, [f.semanticBaseUrl, f.semanticModel, draftKey])
   const locked = lockedReason !== undefined
   const problem = semanticProblem(f)
+  const isUrlInvalid = problem === 'baseUrl' && f.semanticBaseUrl.trim() !== ''
+  const labelId = `${id}-semantic-label`
+  const editInBlock = (patch: Partial<SettingsFields>) => { if (!f.semanticEnabled) onHoldOpen(); edit(patch) }
   const isChangingReceiver = isReceiverChanged(saved, f)
   const noSession = sessionId === undefined ? t('settings.semantic.noSession') : undefined
 
@@ -168,93 +178,99 @@ export function SemanticSection({ id, fields: f, saved, edit, lockedReason, sess
   const testBlocked = noSession ?? (parseEmbeddingUrl(f.semanticBaseUrl.trim()) === undefined || f.semanticModel.trim() === '' ? t('settings.semantic.testNeedInput') : undefined)
 
   return (
-    <SettingsSection title={t('settings.section.semantic')} description={t('settings.section.semanticDesc')}>
-      <SettingsSwitchItem label={t('settings.semantic.enabled')} htmlFor={`${id}-semantic-enabled`} hint={t('settings.semantic.enabledHint')}>
-        <Switch id={`${id}-semantic-enabled`} checked={f.semanticEnabled} disabled={locked} onChange={(semanticEnabled) => { edit({ semanticEnabled }) }} />
+    <>
+      <SettingsSwitchItem label={t('settings.semantic.enabled')} labelId={labelId} htmlFor={`${id}-semantic-enabled`} hint={t('settings.semantic.enabledHint')}>
+        <Switch id={`${id}-semantic-enabled`} checked={f.semanticEnabled} disabled={locked} onChange={onToggle} />
       </SettingsSwitchItem>
-      <SettingsItem
-        label={t('settings.semantic.baseUrl')}
-        htmlFor={`${id}-semantic-url`}
-        hint={t('settings.semantic.baseUrlHint')}
-        action={(
-          <SettingsHinted>
-            {hintId => (
-              <Button size="sm" aria-describedby={hintId} unavailable={noSession ?? (ollama.status === 'running' ? t('settings.semantic.ollama.detecting') : undefined)} onClick={() => { void detect() }}>
-                {t('settings.semantic.ollama.detect')}
-              </Button>
-            )}
-          </SettingsHinted>
-        )}
-      >
-        <TextField
-          id={`${id}-semantic-url`}
-          value={f.semanticBaseUrl}
-          disabled={locked}
-          onChange={(semanticBaseUrl) => { edit({ semanticBaseUrl }) }}
-          error={problem === 'baseUrl' ? t(f.semanticBaseUrl.trim() === '' ? 'settings.semantic.baseUrlRequired' : 'settings.semantic.baseUrlInvalid') : undefined}
-        />
-        <OllamaResult phase={ollama} lockedReason={lockedReason} onUse={(model) => { edit({ semanticBaseUrl: OLLAMA_BASE_URL, semanticModel: model }) }} />
-      </SettingsItem>
-      <SettingsItem label={t('settings.semantic.model')} htmlFor={`${id}-semantic-model`}>
-        <TextField
-          id={`${id}-semantic-model`}
-          value={f.semanticModel}
-          disabled={locked}
-          onChange={(semanticModel) => { edit({ semanticModel }) }}
-          error={problem === 'model' ? t('settings.semantic.modelRequired') : undefined}
-          hint={t('settings.semantic.modelHint')}
-        />
-      </SettingsItem>
-      <SettingsItem
-        label={t('settings.semantic.key')}
-        htmlFor={`${id}-semantic-key`}
-        hint={t('settings.semantic.keyHint')}
-        action={key !== undefined && isKeyClearable(key) && !isChangingReceiver
-          ? (
-            <SettingsHinted>
-              {hintId => (
-                <Button size="sm" variant="ghost" aria-describedby={hintId} unavailable={lockedReason} onClick={() => { onKeyDraft(keyDraft.isClearing ? NO_KEY_DRAFT : { text: '', isClearing: true }) }}>
-                  {t(keyDraft.isClearing ? 'settings.semantic.keyClearUndo' : 'settings.semantic.keyClear')}
-                </Button>
-              )}
-            </SettingsHinted>
-          )
-          : undefined}
-      >
-        <p className="pm-store-line" role="status"><span>{t('settings.records.statusPrefix')}</span><span className="pm-store-title">{keyLine}</span></p>
-        <TextField id={`${id}-semantic-key`} value={keyDraft.text} isSecret label={t('settings.semantic.keyAria')} disabled={!canWriteKey} onChange={(text) => { onKeyDraft({ text, isClearing: false }) }} />
-        {keyDraft.isClearing ? <p className="pm-setting-note" role="status">{t('settings.semantic.keyClearStaged')}</p> : null}
-        {isChangingReceiver && key?.configured === true && isKeyClearable(key) ? <p className="pm-setting-note" role="status">{t('settings.semantic.keyUrlChanged')}</p> : null}
-        {keyFailure === 'save' ? <p className="pm-input-invalid" role="status">{t('settings.semantic.keySaveFailed')}</p> : null}
-        {keyFailure === 'clear' ? <p className="pm-input-invalid" role="status">{t('settings.semantic.keyClearFailed')}</p> : null}
-        {isKeyNotCleared ? <p className="pm-input-invalid" role="status">{t('settings.semantic.keyNotCleared')}</p> : null}
-      </SettingsItem>
-      <SettingsItem
-        label={t('settings.semantic.test')}
-        hint={t('settings.semantic.testHint')}
-        action={(
-          <SettingsHinted>
-            {hintId => (
-              <Button size="sm" aria-describedby={hintId} unavailable={testBlocked ?? (test.status === 'running' ? t('settings.semantic.testRunning') : undefined)} onClick={() => { void runTest() }}>
-                {t('settings.semantic.testRun')}
-              </Button>
-            )}
-          </SettingsHinted>
-        )}
-      >
-        <TestResult phase={test} isKeyWithheld={isChangingReceiver && key?.configured === true && draftKey === ''} />
-      </SettingsItem>
-      {saved.semanticEnabled
+      {f.semanticEnabled || isUrlInvalid || isHeldOpen
         ? (
-          <SettingsItem
-            label={t('settings.semantic.status')}
-            action={<Button size="sm" variant="ghost" unavailable={noSession ?? (progress.status === 'loading' ? t('settings.semantic.statusLoading') : undefined)} onClick={onRefresh}>{t('settings.semantic.statusRefresh')}</Button>}
-          >
-            <ProgressLine progress={progress} noSession={noSession} now={now} />
-          </SettingsItem>
+          <div className="pm-semantic-block" role="group" aria-labelledby={labelId}>
+            <SettingsItem
+              label={t('settings.semantic.baseUrl')}
+              htmlFor={`${id}-semantic-url`}
+              hint={t('settings.semantic.baseUrlHint')}
+              action={(
+                <SettingsHinted>
+                  {hintId => (
+                    <Button size="sm" aria-describedby={hintId} unavailable={noSession ?? (ollama.status === 'running' ? t('settings.semantic.ollama.detecting') : undefined)} onClick={() => { void detect() }}>
+                      {t('settings.semantic.ollama.detect')}
+                    </Button>
+                  )}
+                </SettingsHinted>
+              )}
+            >
+              <TextField
+                id={`${id}-semantic-url`}
+                value={f.semanticBaseUrl}
+                disabled={locked}
+                onChange={(semanticBaseUrl) => { editInBlock({ semanticBaseUrl }) }}
+                error={isUrlInvalid ? t('settings.semantic.baseUrlInvalid') : undefined}
+              />
+              <OllamaResult phase={ollama} lockedReason={lockedReason} onUse={(model) => { editInBlock({ semanticBaseUrl: OLLAMA_BASE_URL, semanticModel: model }) }} />
+            </SettingsItem>
+            <SettingsItem label={t('settings.semantic.model')} htmlFor={`${id}-semantic-model`}>
+              <TextField
+                id={`${id}-semantic-model`}
+                value={f.semanticModel}
+                disabled={locked}
+                onChange={(semanticModel) => { editInBlock({ semanticModel }) }}
+                error={problem === 'model' ? t('settings.semantic.modelRequired') : undefined}
+                hint={t('settings.semantic.modelHint')}
+              />
+            </SettingsItem>
+            <SettingsItem
+              label={t('settings.semantic.key')}
+              htmlFor={`${id}-semantic-key`}
+              hint={t('settings.semantic.keyHint')}
+              action={key !== undefined && isKeyClearable(key) && !isChangingReceiver
+                ? (
+                  <SettingsHinted>
+                    {hintId => (
+                      <Button size="sm" variant="ghost" aria-describedby={hintId} unavailable={lockedReason} onClick={() => { onKeyDraft(keyDraft.isClearing ? NO_KEY_DRAFT : { text: '', isClearing: true }) }}>
+                        {t(keyDraft.isClearing ? 'settings.semantic.keyClearUndo' : 'settings.semantic.keyClear')}
+                      </Button>
+                    )}
+                  </SettingsHinted>
+                )
+                : undefined}
+            >
+              <p className="pm-store-line" role="status"><span>{t('settings.records.statusPrefix')}</span><span className="pm-store-title">{keyLine}</span></p>
+              <TextField id={`${id}-semantic-key`} value={keyDraft.text} isSecret label={t('settings.semantic.keyAria')} disabled={!canWriteKey} onChange={(text) => { onKeyDraft({ text, isClearing: false }) }} />
+              {keyDraft.isClearing ? <p className="pm-setting-note" role="status">{t('settings.semantic.keyClearStaged')}</p> : null}
+              {isChangingReceiver && key?.configured === true && isKeyClearable(key) ? <p className="pm-setting-note" role="status">{t('settings.semantic.keyUrlChanged')}</p> : null}
+              {keyFailure === 'save' ? <p className="pm-input-invalid" role="status">{t('settings.semantic.keySaveFailed')}</p> : null}
+              {keyFailure === 'clear' ? <p className="pm-input-invalid" role="status">{t('settings.semantic.keyClearFailed')}</p> : null}
+              {isKeyNotCleared ? <p className="pm-input-invalid" role="status">{t('settings.semantic.keyNotCleared')}</p> : null}
+            </SettingsItem>
+            <SettingsItem
+              label={t('settings.semantic.test')}
+              hint={t('settings.semantic.testHint')}
+              action={(
+                <SettingsHinted>
+                  {hintId => (
+                    <Button size="sm" aria-describedby={hintId} unavailable={testBlocked ?? (test.status === 'running' ? t('settings.semantic.testRunning') : undefined)} onClick={() => { void runTest() }}>
+                      {t('settings.semantic.testRun')}
+                    </Button>
+                  )}
+                </SettingsHinted>
+              )}
+            >
+              <TestResult phase={test} isKeyWithheld={isChangingReceiver && key?.configured === true && draftKey === ''} />
+            </SettingsItem>
+            {saved.semanticEnabled
+              ? (
+                <SettingsItem
+                  label={t('settings.semantic.status')}
+                  action={<Button size="sm" variant="ghost" unavailable={noSession ?? (progress.status === 'loading' ? t('settings.semantic.statusLoading') : undefined)} onClick={onRefresh}>{t('settings.semantic.statusRefresh')}</Button>}
+                >
+                  <ProgressLine progress={progress} noSession={noSession} now={now} />
+                </SettingsItem>
+              )
+              : null}
+          </div>
         )
         : null}
-    </SettingsSection>
+    </>
   )
 }
 
@@ -334,6 +350,7 @@ function ProgressLine({ progress, noSession, now }: { progress: SemanticLoad; no
 }
 
 export const semanticSearchCss = `
+.pm-semantic-block { margin-bottom: 14px; padding: 0 16px; border-radius: var(--dsw-radius-md, 12px); background: var(--pm-bg-block); }
 .pm-semantic-ollama, .pm-semantic-progress, .pm-semantic-notice { display: flex; flex-direction: column; gap: 4px; align-self: stretch; }
 .pm-semantic-ollama p, .pm-semantic-progress p { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text); }
 .pm-semantic-progress p:first-child { font-size: 13px; }

@@ -447,7 +447,7 @@ describe('设置页体检小节的说明', () => {
   it('小节说明写开了记忆梦境的范围不跑自动体检，「自动体检」一项写在哪里设频率', () => {
     const t = createTranslator(en)
     expect(t('settings.section.checkupDesc')).toBe("Checks memories for conflicts and staleness and reminds you when something's wrong. Scopes with Brewing Dreams on are tidied by it regularly and skip automatic checkups.")
-    expect(t('settings.autoCheckup.hint')).toBe('Set how often automatic checkups run for each scope under Checkup settings in the Memory page’s Checkup tab.')
+    expect(t('settings.autoCheckup.hint')).toBe('Set how often automatic checkups run for each scope under Upkeep at the top of the Memory page.')
   })
 })
 

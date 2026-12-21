@@ -654,7 +654,7 @@ export const STEP_RANGES: Readonly<Record<StepField, StepRange>> = {
 
 /**
  * keys 里哪几项「已改」（按 keys 的顺序）：读出的值（服务端实际用的值，或草稿里改了还没存的值）和缺省不同才算。
- * 配置里存成缺省值、写了坏值（读出来就是缺省）都不算。「高级」旁的「已改 N 项」和项名后的「已改」都用它。
+ * 配置里存成缺省值、写了坏值（读出来就是缺省）都不算。「更多运行条件」那一行的「已改 N 项」和项名后的「已改」都用它。
  */
 export function editedFields<K extends StepField>(fields: Pick<SettingsFields, StepField>, keys: readonly K[]): K[] {
   return keys.filter(key => fields[key] !== DEFAULTS[key])
@@ -859,7 +859,7 @@ function sameOverride(a: BuiltinTypeOverride | undefined, b: BuiltinTypeOverride
   return a !== undefined && Object.keys(a).length === Object.keys(b).length && BUILTIN_OVERRIDE_FIELDS.every(k => a[k] === b[k])
 }
 
-const SEMANTIC_FIELDS = ['semanticEnabled', 'semanticBaseUrl', 'semanticModel'] as const
+export const SEMANTIC_FIELDS = ['semanticEnabled', 'semanticBaseUrl', 'semanticModel'] as const
 
 /**
  * 语义检索那几项哪一项不能存：地址填了就要合要求（http、https，不带用户名密码、查询串和片段）；开启时地址、模型都不能空着。
