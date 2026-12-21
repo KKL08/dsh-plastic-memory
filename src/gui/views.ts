@@ -683,7 +683,9 @@ export function buildHealthView(input: ViewInput): HealthView {
         issues: FINDING_TYPES.filter(t => r.health.counts[t] > 0).map(type => ({ type, count: r.health.counts[type] })),
         lastCheckupAt: r.lastCheckupAt,
         // 上次体检后新增或改过的：更新时间晚于上次体检的（不用 editedSinceScan，它的基准是内容检查缓存的时刻）
-        ...(lastAt !== null ? { changedSinceCheckup: r.records.filter(rec => rec.updatedAt > lastAt).length } : {}),
+        ...(lastAt !== null
+          ? { changedSinceCheckup: r.records.filter(rec => rec.updatedAt > lastAt).length, createdSinceCheckup: r.records.filter(rec => rec.createdAt > lastAt).length }
+          : {}),
         ignored: ignoredOfScope(r.ignored, scopeView(input.data, scope).byId),
         deductions: deductionsOf(r.health),
         ...(r.coverage !== undefined ? { coverage: r.coverage } : {}),

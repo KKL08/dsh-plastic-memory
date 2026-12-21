@@ -860,7 +860,7 @@ describe('健康视图', () => {
     const global = health.layers.find(l => l.layer.kind === 'global')!
     expect(global).toMatchObject({ score: null, gate: { secret: true }, issues: [{ type: 'secret', count: 1 }] })
   })
-  it('上次体检后改过的条数：数本作用域自己在用的记忆里更新时间晚于上次体检的（新建的也算；手改文件不动更新时间的不算）；从没体检过不给', async () => {
+  it('上次体检后改过的条数：数本作用域自己在用的记忆里更新时间晚于上次体检的（新建的也算，另给新建了几条；手改文件不动更新时间的不算）；从没体检过不给', async () => {
     const h = harness()
     await h.store.create(w({ id: 'mem_before', updatedAt: T0 - 1 }))
     await h.store.create(w({ id: 'mem_edited', createdAt: T0 - 5, updatedAt: T0 + 1 }))
@@ -869,6 +869,7 @@ describe('健康视图', () => {
     await h.store.create(g({ id: 'mem_global', updatedAt: T0 + 3 }))
     const never = (await h.views()).health.layers.find(l => l.layer.kind === 'workspace')!
     expect(never).not.toHaveProperty('changedSinceCheckup')
+    expect(never).not.toHaveProperty('createdSinceCheckup')
     const key = scopeCacheKey({ kind: 'workspace', workspacePath: WS })
     // 体检时记下的指纹和现在不同（体检后有人直接改了文件，更新时间没动）：这个数只看更新时间，不算它
     const hand = (await h.store.get('mem_hand'))!
@@ -876,7 +877,7 @@ describe('健康视图', () => {
     const { health } = await h.views()
     expect(healthViewSchema.parse(health)).toEqual(health)
     const ws = health.layers.find(l => l.layer.kind === 'workspace')!
-    expect(ws).toMatchObject({ lastCheckupAt: T0, changedSinceCheckup: 2 })
+    expect(ws).toMatchObject({ lastCheckupAt: T0, totalMemories: 4, changedSinceCheckup: 2, createdSinceCheckup: 1 })
   })
   /** 本项目每类扣分原因各至少一条：密钥、过期、读不出的文件、冲突（缓存 + 账本）、内容重复、放错层、表述不清。 */
   async function seedEveryIssue(h: ReturnType<typeof harness>, { withSecret = true } = {}) {

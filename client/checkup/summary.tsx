@@ -266,7 +266,7 @@ function autoFailedRest(input: SummaryInput & { scope: Scope; entry: ScopeEntry 
 function finishedLines(input: SummaryInput & { scope: Scope; entry: ScopeEntry; layer: ScopeHealth }, latest: LatestCheckup, isUnseen: boolean): SummaryLine[] {
   const { scope, entry, layer, nav, canOpenSettings, isPendingIncomplete, t } = input
   const { result, coverage } = latest
-  const total = layer.totalMemories
+  const total = layer.totalMemories - (layer.createdSinceCheckup ?? 0)
   const unchecked = coverage === undefined ? 0 : uncheckedCount(coverage)
   const changed = isDreamsScope(entry.checkupDuty) || (result !== undefined && !hasRecord(result)) ? 0 : layer.changedSinceCheckup ?? 0
   const pairs = coverage?.pairs?.pending ?? 0

@@ -145,6 +145,11 @@ describe('单个范围：最近一次体检做完了', () => {
     expect(lines()).toEqual(['查了 44 条记忆·没有发现新问题'])
   })
 
+  it('体检之后新建了记忆：查了几条不算新建的，改动的照算', () => {
+    openApp({ lastResult: result() }, { totalMemories: 47, changedSinceCheckup: 5, createdSinceCheckup: 3 })
+    expect(lines()).toEqual(['查了 44 条记忆·没有发现新问题·之后有 5 条新增或改动'])
+  })
+
   it('手动体检没看过、看过都写「体检完成」', () => {
     openApp({ lastResult: result({ by: 'manual' }) })
     expect(title()).toBe('体检完成')
