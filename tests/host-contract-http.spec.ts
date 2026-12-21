@@ -84,11 +84,12 @@ describe('宿主契约的 HTTP 替身', () => {
       const patch = join(dir, 'patch.yml')
       const configPath = join(dir, 'fixture.json')
       // 子进程的系统临时目录要和这里建 dir 的一致：夹具只往系统临时目录里写，空环境下 macOS 的 os.tmpdir() 会回落到 /tmp
-      const prepared = spawnSync(process.execPath, [fileURLToPath(moduleUrl), dir, '1', state, patch, configPath], { env: { TMPDIR: tmpdir() }, encoding: 'utf8' })
+      const prepared = spawnSync(process.execPath, [fileURLToPath(moduleUrl), dir, '1', state, patch, configPath], { env: { TMPDIR: tmpdir(), TEMP: tmpdir() }, encoding: 'utf8' })
       expect(prepared.status, prepared.stderr).toBe(0)
       const config = JSON.parse(readFileSync(configPath, 'utf8'))
       expect(parse(readFileSync(join(dir, '.credentials.yaml'), 'utf8'))).toEqual({ version: 1, refs: { HOST_CONTRACT_HTTP_KEY: config.credential }, records: {} })
-      expect(statSync(join(dir, '.credentials.yaml')).mode & 0o777).toBe(0o600)
+      // Windows 没有属主、组这样的权限位
+      if (process.platform !== 'win32') expect(statSync(join(dir, '.credentials.yaml')).mode & 0o777).toBe(0o600)
       expect(JSON.parse(readFileSync(state, 'utf8'))).toEqual({ kind: 'official' })
       expect(parse(readFileSync(patch, 'utf8'))).toEqual([
         { id: 'llm-deepseek', config: { apiKeyEnv: 'HOST_CONTRACT_HTTP_KEY', baseURL: config.baseUrl } },

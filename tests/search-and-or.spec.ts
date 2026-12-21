@@ -337,8 +337,8 @@ describe('逐条命中标注', () => {
       expect(text).toContain(head)
     }
     // 次序：陈旧说明 → 命中说明 → 路径
-    expect(text).toMatch(/｜部分（[^）]*可能过时） · 匹配：alpha、beta · \/\S+\.md\n/)
-    expect(text).toMatch(/｜子串（[^）]*可能过时） · 仅子串命中 · \/\S+\.md\n/)
+    expect(text).toMatch(/｜部分（[^）]*可能过时） · 匹配：alpha、beta · (?:[A-Z]:)?[\\/]\S+\.md\n/)
+    expect(text).toMatch(/｜子串（[^）]*可能过时） · 仅子串命中 · (?:[A-Z]:)?[\\/]\S+\.md\n/)
     // 纯函数渲染：路径在命中说明之后
     const hit = { id: 'mem_x', type: 'knowledge', summary: 's', content: 'c', sourceNote: '', stalenessNote: ' · 陈旧', matchNote: ' · 匹配：a', path: '/m/x.md' }
     expect(renderSearchResult({ hits: [hit] })).toBe('[mem_x] knowledge｜s · 陈旧 · 匹配：a · /m/x.md\nc')
@@ -364,7 +364,7 @@ describe('逐条命中标注', () => {
       expect(r.hits[0]!.id).toBe('mem_target')
       expect(r.hits[0]!.matchNote).toBe('')
       expect('matchedTerms' in r.hits[0]!).toBe(false)
-      expect(renderSearchResult(r)).toMatch(/^\[mem_target\] knowledge｜摘要（[^）]*可能过时） · \/\S+\.md\n/)
+      expect(renderSearchResult(r)).toMatch(/^\[mem_target\] knowledge｜摘要（[^）]*可能过时） · (?:[A-Z]:)?[\\/]\S+\.md\n/)
     }
     // 不是 id 直达的部分命中照常标
     expect((await run(store, 'mem_target')).hits.find(h => h.id === 'mem_part')!.matchNote).toMatch(/^ · /)

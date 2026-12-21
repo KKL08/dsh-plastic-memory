@@ -13,7 +13,7 @@ describe('agentsMdPath', () => {
 
   it('独立解析 $DSH_HOME/AGENTS.md，不随自定义 memoryRoot 反推到别处', () => {
     vi.stubEnv('DSH_HOME', '/custom/dshhome')
-    expect(agentsMdPath()).toBe('/custom/dshhome/AGENTS.md')
+    expect(agentsMdPath()).toBe(join('/custom/dshhome', 'AGENTS.md'))
   })
 
   it('未设 DSH_HOME 时回落 ~/.dsh/AGENTS.md', () => {

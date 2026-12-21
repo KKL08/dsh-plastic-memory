@@ -958,10 +958,10 @@ describe('draft-proposal 与按要求应用（补充要求）', () => {
 
 describe('垂直冲突（记忆和指令文件）用处理卡', () => {
   const LATER = NOW + 1000
-  const PROJECT_TEXT = 'Instructions from: /tmp/pm-cmd-session/AGENTS.md\n前端统一用 pnpm'
+  const PROJECT_TEXT = `Instructions from: ${join(SESSION_WS, 'AGENTS.md')}\n前端统一用 pnpm`
   const BASELINE = instructionFixture(PROJECT_TEXT).texts
   /** 记忆所在项目（SESSION_WS）的指令文件；另一个项目、全局层各有自己的一份。 */
-  const FILES = { [SESSION_WS]: PROJECT_TEXT, [OTHER_WS]: 'Instructions from: /tmp/pm-cmd-other/AGENTS.md\n统一用 yarn', global: '全局：注释用英文' }
+  const FILES = { [SESSION_WS]: PROJECT_TEXT, [OTHER_WS]: `Instructions from: ${join(OTHER_WS, 'AGENTS.md')}\n统一用 yarn`, global: '全局：注释用英文' }
   const DRAFT = { content: '脚本仓用 npm；前端按 AGENTS.md 用 pnpm', summary: '脚本仓的包管理器', name: '脚本仓包管理器', tags: ['npm'] }
   const said = (action: string, extra: object = {}) => JSON.stringify({ action, reason: `模型说 ${action}`, ...extra })
   function scripted(...answers: string[]) {

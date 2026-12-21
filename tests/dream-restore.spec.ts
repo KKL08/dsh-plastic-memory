@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
-import { join, relative } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { deriveFileId, DREAM_SNAPSHOTS_DIR, GLOBAL_DIR, HISTORY_DIR, STATE_DIR, WORKSPACE_MARKER } from '../src/storage/paths.ts'
 import { applyChangeset } from '../src/tools/changeset.ts'
 import { basisOf, type ChangeOp } from '../src/governance/changeset.ts'
@@ -44,6 +44,9 @@ vi.mock('node:fs/promises', async importOriginal => {
 })
 
 const G: Scope = { kind: 'global' }
+/** 「移到项目」会把目标路径规范成本机写法（Windows 上带盘符），夹具要和它一致。 */
+const PROJ_A = resolve('/proj/a')
+const PROJ_FULL = resolve('/proj/full')
 const quiet = { info() {}, warn() {}, error() {} }
 type Env = ReturnType<typeof env>
 
@@ -292,18 +295,18 @@ describe('默认还原：之后又改过、换了位置、删了的', () => {
   })
 
   it('梦境改过、之后被用户删掉的跳过并列出；之后移到别的范围的跳过并列出；从别的范围移进来的不动', async () => {
-    const e = world({ workspacePath: '/proj/a' })
-    const WS: Scope = { kind: 'workspace', workspacePath: '/proj/a' }
-    const ws = { scope: 'workspace' as const, workspacePath: '/proj/a' }
+    const e = world({ workspacePath: PROJ_A })
+    const WS: Scope = { kind: 'workspace', workspacePath: PROJ_A }
+    const ws = { scope: 'workspace' as const, workspacePath: PROJ_A }
     for (const id of ['mem_x', 'mem_y']) await e.store.create(record({ id, name: id, ...ws, createdAt: e.clock.now - 10, updatedAt: e.clock.now - 10 }))
     await e.store.create(record({ id: 'mem_g', name: '全局的', createdAt: e.clock.now - 10, updatedAt: e.clock.now - 10 }))
     const chain = await dream(e, 'run_1', async run => {
       await apply(e, run, [editOp(await must(e, 'mem_x', WS), 'o-x', { summary: '梦境改的' })])
       await apply(e, run, [editOp(await must(e, 'mem_y', WS), 'o-y', { summary: '梦境改的' })])
     }, WS)
-    await e.store.softDelete({ id: 'mem_x', workspacePath: '/proj/a' }, { at: WS })
+    await e.store.softDelete({ id: 'mem_x', workspacePath: PROJ_A }, { at: WS })
     ok(await e.run({ cmd: 'promote-memory', memoryId: 'mem_y', layer: WS }))
-    ok(await e.run({ cmd: 'move-memory', memoryId: 'mem_g', workspacePath: '/proj/a' }))
+    ok(await e.run({ cmd: 'move-memory', memoryId: 'mem_g', workspacePath: PROJ_A }))
     const moved = await get(e, 'mem_g', WS)
     const r = ok(await restore(e, chain, WS)).dreamsRestore!
     expect(r).toMatchObject({ restored: 0, skipped: 2 })
@@ -1898,11 +1901,11 @@ describe('撤回时的主题：只改回还原之后没人动过的', () => {
 })
 
 describe('完整还原', () => {
-  const WS: Scope = { kind: 'workspace', workspacePath: '/proj/full' }
-  const ws = { scope: 'workspace' as const, workspacePath: '/proj/full' }
+  const WS: Scope = { kind: 'workspace', workspacePath: PROJ_FULL }
+  const ws = { scope: 'workspace' as const, workspacePath: PROJ_FULL }
   const full = (e: Env, chain: string) => e.run({ cmd: 'restore-dreams-run', scope: WS, chain, option: 'full' })
   const layerOf = async (e: Env) => ({ dir: (await e.store.scopeDirs(WS))[0]!, loc: ws })
-  const fullWorld = () => world({ workspacePath: '/proj/full' })
+  const fullWorld = () => world({ workspacePath: PROJ_FULL })
 
   /** 运行前「杂项」里有戊，还原前戊在「未整理」。「留空」两次都在。 */
   async function restoredTopics() {
@@ -1991,8 +1994,8 @@ describe('完整还原', () => {
     e.clock.now += 1
     for (const id of ['mem_later1', 'mem_later2']) await e.store.create(record({ id, name: id, ...ws, createdAt: e.clock.now, updatedAt: e.clock.now }))
     await e.store.applyIndexOp(WS, { kind: 'assign', memoryIds: ['mem_later1', 'mem_later2'], from: UNSORTED_TITLE, to: '发版' }, { maxTopics: 30 })
-    await e.store.update({ id: 'mem_later1', workspacePath: '/proj/full' }, r => ({ ...r, content: '新存之后又改的。' }), WS)
-    await e.store.update({ id: 'mem_b', workspacePath: '/proj/full' }, r => ({ ...r, content: '手改的乙。' }), WS)
+    await e.store.update({ id: 'mem_later1', workspacePath: PROJ_FULL }, r => ({ ...r, content: '新存之后又改的。' }), WS)
+    await e.store.update({ id: 'mem_b', workspacePath: PROJ_FULL }, r => ({ ...r, content: '手改的乙。' }), WS)
     expect(ok(await full(e, chain)).dreamsRestore).toMatchObject({ restored: 4, created: 3, skipped: 0 })
     expect((await stateOf(e, ['mem_b'], WS)).records).toEqual(before.records)
     expect([(await get(e, 'mem_later1', WS))?.status, (await get(e, 'mem_later2', WS))?.status]).toEqual(['deleted', 'deleted'])
@@ -2009,10 +2012,10 @@ describe('完整还原', () => {
       await apply(e, run, [editOp(await must(e, 'mem_x', WS), 'o-x', { summary: '梦境改的' })])
       await apply(e, run, [editOp(await must(e, 'mem_y', WS), 'o-y', { summary: '梦境改的' })])
     }, WS)
-    await e.store.update({ id: 'mem_x', workspacePath: '/proj/full' }, r => ({ ...r, locked: true }), WS)
-    await e.store.softDelete({ id: 'mem_x', workspacePath: '/proj/full' }, { at: WS })
+    await e.store.update({ id: 'mem_x', workspacePath: PROJ_FULL }, r => ({ ...r, locked: true }), WS)
+    await e.store.softDelete({ id: 'mem_x', workspacePath: PROJ_FULL }, { at: WS })
     ok(await e.run({ cmd: 'promote-memory', memoryId: 'mem_y', layer: WS }))
-    ok(await e.run({ cmd: 'move-memory', memoryId: 'mem_g', workspacePath: '/proj/full' }))
+    ok(await e.run({ cmd: 'move-memory', memoryId: 'mem_g', workspacePath: PROJ_FULL }))
     const moved = await get(e, 'mem_g', WS)
     const r = ok(await full(e, chain)).dreamsRestore!
     expect(r).toMatchObject({ restored: 1, created: 0, skipped: 1 })
@@ -2079,7 +2082,7 @@ describe('完整还原', () => {
     expect(items.map(i => i.memoryId)).not.toContain('mem_c')
     expect(await stateOf(e, ['mem_a', 'mem_c'], WS)).toEqual(preRun)
     e.clock.now += 10
-    await e.store.update({ id: 'mem_c', workspacePath: '/proj/full' }, r => ({ ...r, content: '还原之后改的丙。', updatedAt: e.clock.now }), WS)
+    await e.store.update({ id: 'mem_c', workspacePath: PROJ_FULL }, r => ({ ...r, content: '还原之后改的丙。', updatedAt: e.clock.now }), WS)
     const edited = await must(e, 'mem_c', WS)
     ok(await e.run({ cmd: 'undo-dreams-restore', scope: WS }))
     expect(await stateOf(e, ['mem_a'], WS)).toEqual(mid)

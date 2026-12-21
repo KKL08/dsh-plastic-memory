@@ -201,7 +201,7 @@ describe('还原时写下不满意的地方', () => {
     ok(await restore(e, chain, NOTE))
     const path = join(restoreDir(G), NEXT_RUN_NOTE_FILE)
     await writeFile(path, '{坏的')
-    expect(JSON.stringify(err(await undoRestore(e)))).toContain(`下次运行的注意事项读不出：${path}`)
+    expect(JSON.stringify(err(await undoRestore(e)))).toContain(`下次运行的注意事项读不出：${JSON.stringify(path).slice(1, -1)}`)
   })
 
   it('还原中断后「继续还原」：照还原记录里的原文写下注意事项', async () => {

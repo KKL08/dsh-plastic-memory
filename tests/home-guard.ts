@@ -9,9 +9,9 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 /** 本轮隔离根所在的环境变量：globalSetup 建根后写进去，worker 继承，守卫和 dsh-home.setup.ts 从它取根。 */
 export const ISOLATION_ROOT_ENV = 'PM_TEST_ISOLATION_ROOT'
 
-/** 守卫核对的家目录变量：dsh 和插件、宿主、包管理器找家目录时读的几项。 */
+/** 守卫核对的家目录变量：dsh 和插件、宿主、包管理器找家目录时读的几项。USERPROFILE 是 Windows 上 os.homedir() 看的那一项。 */
 export const HOME_VARS = [
-  'HOME', 'CFFIXED_USER_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'DSH_AGENTS_HOME', 'DSH_HOME',
+  'HOME', 'USERPROFILE', 'CFFIXED_USER_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'DSH_AGENTS_HOME', 'DSH_HOME',
 ] as const
 
 /**
@@ -22,6 +22,7 @@ export function isolatedEnv(root: string): Record<(typeof HOME_VARS)[number], st
   const home = join(root, 'home')
   return {
     HOME: home,
+    USERPROFILE: home,
     CFFIXED_USER_HOME: home,
     XDG_CONFIG_HOME: join(home, '.config'),
     XDG_CACHE_HOME: join(home, '.cache'),

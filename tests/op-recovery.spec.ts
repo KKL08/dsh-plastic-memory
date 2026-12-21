@@ -13,6 +13,7 @@ import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { record } from './helpers/record.ts'
 import { openRelease020Table } from './helpers/release-020.ts'
 import { removeTree } from './helpers/remove-tree.ts'
+import { posixPath } from './helpers/posix-path.ts'
 
 // 写入中途进程退出：在进程边界（node:fs/promises 的写调用）注入。第 k 次写调用之前「进程没了」，
 // 这之后它的写调用一律不落盘（真退出时 catch、finally 也不会跑）。然后换一个新实例（新连接、新锁）进一次写入段，看补做的结果。
@@ -228,7 +229,7 @@ describe('写入中途进程退出后的补做', () => {
     const copies = await copiesOf('mem_a')
     expect(copies).toHaveLength(2)
     expect(await readFile(before!, 'utf8')).toContain('别处改过的第一版')
-    expect(copies.some(p => p.includes(`${ARCHIVE_DIR}/`))).toBe(true)
+    expect(copies.some(p => posixPath(p).includes(`${ARCHIVE_DIR}/`))).toBe(true)
     expect(next.ran.map(r => r.op)).toEqual([op.id])
     expect(next.journal!.pending()).toEqual([])
   })

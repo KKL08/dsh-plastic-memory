@@ -12,6 +12,7 @@ import { executeSave, type SaveArgs, type SaveToolDeps } from '../src/tools/save
 import { fakeExec } from './helpers/exec.ts'
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 import { messageFrom } from './helpers/session-log.ts'
+import { posixPath } from './helpers/posix-path.ts'
 
 // 不带 messageRef 的保存和加这个参数之前逐字节相同：同一组输入、同一时钟、同一串随机数，把落盘的记忆文件和历史版本整理成文本，
 // 和加参数之前那一版代码跑同一流程写下的文本（tests/fixtures/save-without-message-ref.txt）比对。
@@ -46,7 +47,7 @@ async function writtenFiles(): Promise<string> {
     }
   }
   await walk(root)
-  const parts = await Promise.all(files.sort().map(async f => `== ${relative(root, f)} ==\n${await readFile(f, 'utf8')}`))
+  const parts = await Promise.all(files.sort().map(async f => `== ${posixPath(relative(root, f))} ==\n${await readFile(f, 'utf8')}`))
   return parts.join('\n')
 }
 

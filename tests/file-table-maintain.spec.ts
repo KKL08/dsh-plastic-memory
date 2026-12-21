@@ -30,7 +30,7 @@ import { PROJECTION_NOTE, UNSORTED_PAGE, memberLine } from '../src/topic-index.t
 // 维护点（写路径末尾与快照冻结时的目录整理）。只测 FileTable 专属的磁盘效应；
 // 双后端一致的语义在 table-conformance.spec.ts。全部用真实目录，不 mock 自己的模块。
 // 「零写入」看 node:fs/promises 的写调用记录（透传，见 helpers/fs-writes.ts），不比 mtime。
-// renameFault：设了就让下一次改名到匹配路径的 rename 失败一次（维护点写盘失败），平时原样透传。
+// renameFault：设了就让下一次改名到匹配路径的 rename 报磁盘满（维护点写盘失败；拒绝访问类的错在 Windows 上会重试），平时原样透传。
 // listFault：设了就让列这个目录的下一次 readdir 失败一次（目录暂时列不出、随后恢复），平时原样透传。
 const { renameFault, listFault } = vi.hoisted(() => ({
   renameFault: { when: undefined as ((to: string) => boolean) | undefined },
@@ -41,7 +41,7 @@ vi.mock('node:fs/promises', async importOriginal => {
   const rename = async (...args: Parameters<typeof actual.rename>) => {
     if (renameFault.when?.(String(args[1]))) {
       renameFault.when = undefined
-      throw Object.assign(new Error('EACCES: injected failure, rename'), { code: 'EACCES' })
+      throw Object.assign(new Error('ENOSPC: injected failure, rename'), { code: 'ENOSPC' })
     }
     return actual.rename(...args)
   }
@@ -682,7 +682,7 @@ describe('快照冻结是维护点', () => {
     expect(renameFault.when).toBeUndefined()   // 故障确实在维护点回写时触发
     expect(h.cache.injectedCore(s)).toBeDefined()
     expect(h.log.error).toHaveBeenCalledTimes(1)
-    expect(h.log.error.mock.calls[0]![1]).toMatchObject({ code: 'EACCES' })   // 记下的就是注入的那次失败
+    expect(h.log.error.mock.calls[0]![1]).toMatchObject({ code: 'ENOSPC' })   // 记下的就是注入的那次失败
   })
 })
 

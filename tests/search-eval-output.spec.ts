@@ -13,6 +13,7 @@ import { encodeRecord } from '../src/storage/frontmatter.ts'
 import { GLOBAL_DIR } from '../src/storage/paths.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { EVAL_QUERIES, EVAL_RECORDS } from './fixtures/search-eval.ts'
+import { posixPath } from './helpers/posix-path.ts'
 
 // 没有变化记录时，检索最终返回给模型的文字和加变化记录之前逐字相同：评估集 120 个查询，固定语料、时钟、时区和检索参数，
 // 每个查询的渲染文本（临时记忆根换成 <root>）和基准文件 tests/fixtures/search-eval-output.txt 逐条比对。
@@ -46,7 +47,7 @@ it.skipIf(!hasRealJieba)('评估集的 120 个查询（记忆都没有变化记�
   const blocks: string[] = []
   for (const { query } of EVAL_QUERIES) {
     const text = renderSearchResult(await executeSearch({ query, scope: 'global' }, fakeExec(), deps))
-    blocks.push(`### ${query}\n${text.replaceAll(root, '<root>')}`)
+    blocks.push(`### ${query}\n${text.replaceAll(root, '<root>').replace(/<root>\S*/g, posixPath)}`)
   }
   await expect(`${blocks.join('\n\n')}\n`).toMatchFileSnapshot('./fixtures/search-eval-output.txt')
 }, 60_000)

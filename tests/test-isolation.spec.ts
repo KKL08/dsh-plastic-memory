@@ -2,6 +2,7 @@ import fc from 'fast-check'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { join } from 'node:path'
 import { withInterleaveCase, interleavedFs, observeConcurrent, observeSerial, phasedScheduler, scheduleTrace } from './helpers/interleave.ts'
+import { posixPath } from './helpers/posix-path.ts'
 
 const subject = { world: (root: string) => root, seed: async () => {}, label: () => '写入', state: async () => [] }
 
@@ -76,7 +77,7 @@ it('恢复用例超时后，旧正文和收尾只碰自己的故障与资源', a
   const root = process.cwd()
   const dir = await fs.mkdtemp(join(tmpdir(), 'pm-isolation-probe-'))
   try {
-    await fs.symlink(join(root, 'node_modules'), join(dir, 'node_modules'))
+    await fs.symlink(join(root, 'node_modules'), join(dir, 'node_modules'), 'junction')
     for (const name of ['state-change-recovery', 'op-recovery-edges']) {
       const source = await fs.readFile(join(root, 'tests', `${name}.spec.ts`), 'utf8')
       const faultField = name === 'state-change-recovery' ? 'remaining' : 'unreadable'
@@ -133,7 +134,7 @@ it('隔离探针：下一条保有自己的故障和目录', async () => {
 })
 `
       const fixture = source.slice(0, source.search(/\n(?:describe|it)\(/))
-      const relocated = fixture.replace('it as test', 'it as probeTest').replace(/from '(\.\.?\/[^']+)'/g, (_match, path: string) => `from '${join(root, 'tests', path)}'`)
+      const relocated = fixture.replace('it as test', 'it as probeTest').replace(/from '(\.\.?\/[^']+)'/g, (_match, path: string) => `from '${posixPath(join(root, 'tests', path))}'`)
       await fs.writeFile(join(dir, `${name}.spec.ts`), relocated + probe)
     }
     await fs.writeFile(join(dir, 'vitest.config.mts'), `export default { test: { include: ['*.spec.ts'] } }`)

@@ -369,14 +369,14 @@ describe('resolveDuplicates 的五级规则', () => {
   const oth = (file: string, r: Partial<MemoryRecord> = {}) => at('/r/other', file, { scope: 'workspace', workspacePath: '/other', ...r })
 
   it('updatedAt → 当前 workspace → global → 其他项目 → 路径字典序；保持首次出现的顺序', () => {
-    expect(resolveDuplicates([cur('a.md', { updatedAt: 1 }), oth('a.md', { updatedAt: 2 })], hint)[0].filePath).toBe('/r/other/a.md')
-    expect(resolveDuplicates([glb('a.md', { updatedAt: 1 }), cur('a.md', { updatedAt: 1 })], hint)[0].filePath).toBe('/r/cur/a.md')
-    expect(resolveDuplicates([oth('a.md', { updatedAt: 1 }), glb('a.md', { updatedAt: 1 })], hint)[0].filePath).toBe('/r/global/a.md')
-    expect(resolveDuplicates([oth('a.md', { updatedAt: 1 }), cur('a.md', { updatedAt: 1 })], hint)[0].filePath).toBe('/r/cur/a.md')
-    expect(resolveDuplicates([oth('z.md', { updatedAt: 1 }), oth('b.md', { updatedAt: 1 })], hint)[0].filePath).toBe('/r/other/b.md')
+    expect(resolveDuplicates([cur('a.md', { updatedAt: 1 }), oth('a.md', { updatedAt: 2 })], hint)[0].filePath).toBe(join('/r/other/a.md'))
+    expect(resolveDuplicates([glb('a.md', { updatedAt: 1 }), cur('a.md', { updatedAt: 1 })], hint)[0].filePath).toBe(join('/r/cur/a.md'))
+    expect(resolveDuplicates([oth('a.md', { updatedAt: 1 }), glb('a.md', { updatedAt: 1 })], hint)[0].filePath).toBe(join('/r/global/a.md'))
+    expect(resolveDuplicates([oth('a.md', { updatedAt: 1 }), cur('a.md', { updatedAt: 1 })], hint)[0].filePath).toBe(join('/r/cur/a.md'))
+    expect(resolveDuplicates([oth('z.md', { updatedAt: 1 }), oth('b.md', { updatedAt: 1 })], hint)[0].filePath).toBe(join('/r/other/b.md'))
     // 无提示：没有"当前 workspace"这一级
-    expect(resolveDuplicates([cur('a.md', { updatedAt: 1 }), glb('a.md', { updatedAt: 1 })])[0].filePath).toBe('/r/global/a.md')
+    expect(resolveDuplicates([cur('a.md', { updatedAt: 1 }), glb('a.md', { updatedAt: 1 })])[0].filePath).toBe(join('/r/global/a.md'))
     const kept = resolveDuplicates([glb('a.md', { id: 'mem_1', updatedAt: 1 }), glb('b.md', { id: 'mem_2' }), glb('c.md', { id: 'mem_1', updatedAt: 9 })])
-    expect(kept.map(k => [k.record.id, k.filePath])).toEqual([['mem_1', '/r/global/c.md'], ['mem_2', '/r/global/b.md']])
+    expect(kept.map(k => [k.record.id, k.filePath])).toEqual([['mem_1', join('/r/global/c.md')], ['mem_2', join('/r/global/b.md')]])
   })
 })

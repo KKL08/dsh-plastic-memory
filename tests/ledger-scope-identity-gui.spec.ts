@@ -106,6 +106,9 @@ describe('补上建议按条目记下的副本读，和采纳同一个口径（�
     return { llm, prompts }
   }
 
+  /** 路径在 JSON 文本里的写法（Windows 的反斜杠双写）。 */
+  const inJson = (path: string) => JSON.stringify(path).slice(1, -1)
+
   it('在 Q 的会话里给 P 的条目补建议：模型看到的是 P 的两份，依据记 P；带 allowCrossWorkspace 采纳，删的是 P 的 mem_b', async () => {
     const m = recording()
     const e = await twoProjects({ llm: m.llm })
@@ -113,8 +116,8 @@ describe('补上建议按条目记下的副本读，和采纳同一个口径（�
     const entry = await hangP(e)
     ok(await e.run({ cmd: 'suggest', decisionId: entry.id }))
     expect(m.prompts).toHaveLength(1)
-    expect(m.prompts[0]).toContain(`${P} 用 pnpm`)
-    expect(m.prompts[0]).not.toContain(`${Q} 用 pnpm`)
+    expect(m.prompts[0]).toContain(`${inJson(P)} 用 pnpm`)
+    expect(m.prompts[0]).not.toContain(`${inJson(Q)} 用 pnpm`)
     const suggestion = (await e.decisions.get(entry.id))!.suggestion!
     expect(suggestion.basis.memories.map(r => r.scopeKey)).toEqual([P, P])
     ok(await e.run({ cmd: 'apply-proposal', decisionId: entry.id, suggestionId: suggestion.id, allowCrossWorkspace: true }))
