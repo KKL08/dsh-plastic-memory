@@ -219,6 +219,7 @@ export function runDeps(w: ReviewWorld): DreamsRunDeps {
     activity: async () => ({ isComplete: !w.isBusy, workspaces: new Map() }),
     resolveLlm: async () => ({ llm: w.llm, isSelected: true, fellBack: false }),
     config: () => w.config,
+    changeFloor: 1,
     isGovernanceEnabled: () => true,
     plan: [maintainStep({ store: w.store, maxTopics: () => 30 }), sessionReviewStep(reviewDeps(w)), ...w.after],
     countUnreviewed: (scope, state) => countUnreviewed(scope, state, reviewDeps(w)),

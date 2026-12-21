@@ -28,6 +28,7 @@ import { historyWithMerged } from '../src/merged-history.ts'
 import { RETENTION_MS } from '../src/retention.ts'
 import { mergedIntoOf, type MemoryRecord } from '../src/record-schema.ts'
 import type { Scope } from '../src/scope.ts'
+import { UNSORTED_TITLE } from '../src/topic-index.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { interleaveRuns, interleaveSeed } from './helpers/interleave.ts'
 import { record } from './helpers/record.ts'
@@ -66,6 +67,8 @@ let snapshots: SnapshotStore
 let dreamsRecords: InMemoryKvTable<DreamsRecord>
 let dreams: DreamsStore
 let ratio: number
+let changeFloor: number | undefined
+let minActive: number | undefined
 let runSeq = 0
 
 type Reply = unknown[] | string | (() => unknown[] | string | Promise<unknown[] | string>)
@@ -108,6 +111,8 @@ async function setup() {
   tidyReplies = []
   tidyPrompts = []
   ratio = 1
+  changeFloor = 1
+  minActive = 1
   runSeq = 0
 }
 async function teardown() {
@@ -128,8 +133,9 @@ function deps(extra: DreamsStep[] = [], after: DreamsStep[] = []): DreamsRunDeps
     activity: async () => ({ isComplete: true, workspaces: new Map() }),
     resolveLlm: async () => ({ llm, isSelected: true, fellBack: false }),
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: ratio }),
+    changeFloor,
     isGovernanceEnabled: () => true,
-    plan: [maintainStep({ store, maxTopics: () => 30 }), ...extra, mergeFragmentsStep({ store, dreams }), ...after],
+    plan: [maintainStep({ store, maxTopics: () => 30 }), ...extra, mergeFragmentsStep({ store, dreams, minActive }), ...after],
     interval: () => () => {},
     now: () => NOW,
     newRunId: () => `run_${++runSeq}`,
@@ -635,6 +641,72 @@ describe('落盘前的核对', () => {
     expect(stable(await get('mem_a'))).toEqual(stable(a))
     expect(stable(await get('mem_b'))).toEqual(stable(b))
     expect((await lastResult())?.skipped?.items).toEqual([{ step: 'merge-fragments', kind: 'merge', target: 'mem_a,mem_b', reason: 'has-secret' }])
+  })
+
+  describe('默认的条数和比例', () => {
+    const many = (count: number) => Array.from({ length: count }, (_, i) => [`mem_${i}`, `记忆${i}`] as [string, string])
+    const MERGE_01 = { ...MERGE_AB, keep: 'mem_0', merge: ['mem_1', 'mem_2'] }
+    beforeEach(() => {
+      ratio = DREAMS_DEFAULTS.maxChangeRatio
+      changeFloor = undefined
+      minActive = undefined
+    })
+
+    it.each([10, 14])('在用 %i 条：重复的三条合并成功', async (count) => {
+      await seed(many(count))
+      replies = [[MERGE_01]]
+      expect((await dream()).kind).toBe('completed')
+      expect((await get('mem_1')).status).toBe('deleted')
+      expect((await lastResult())?.skipped).toBeUndefined()
+    })
+
+    it('在用 9 条：不合并、不问模型，也不记成跳过', async () => {
+      await seed(many(9))
+      replies = [[MERGE_01]]
+      expect((await dream()).kind).toBe('completed')
+      expect(replies).toHaveLength(1)
+      expect((await get('mem_1')).status).toBe('active')
+      expect((await lastResult())?.skipped).toBeUndefined()
+    })
+
+    it('从 9 条攒到 10 条：以前就在的重复这时合并，新来的那条在别的主题也一样', async () => {
+      await seed(many(9))
+      await store.applyIndexOp(GLOBAL, { kind: 'assign', from: UNSORTED_TITLE, to: '重复的几条', memoryIds: ['mem_0', 'mem_1', 'mem_2'] }, { maxTopics: 30 })
+      expect((await dream()).kind).toBe('completed')
+      await seed([['mem_9', '记忆9']])
+      replies = [[MERGE_01]]
+      expect((await dream()).kind).toBe('completed')
+      expect((await get('mem_1')).status).toBe('deleted')
+    })
+
+    it('攒够之后的第一次里旧的重复因名额用完跳过：下一次接着合并', async () => {
+      const group = (from: number) => ({ ...MERGE_AB, keep: `mem_${from}`, merge: [`mem_${from + 1}`, `mem_${from + 2}`] })
+      await seed(many(9))
+      await store.applyIndexOp(GLOBAL, { kind: 'assign', from: UNSORTED_TITLE, to: '重复的几条', memoryIds: ['mem_0', 'mem_1', 'mem_2'] }, { maxTopics: 30 })
+      expect((await dream()).kind).toBe('completed')
+      await seed(many(22).slice(9))
+      // 上限 10 条：前三组用掉 9 条，旧的那组放不下
+      replies = [[group(9), group(12), group(15), group(0)]]
+      expect((await dream()).kind).toBe('completed')
+      expect((await lastResult())?.skipped?.items).toContainEqual({ step: 'merge-fragments', kind: 'edit', target: 'mem_0', reason: 'quota' })
+      expect((await get('mem_1')).status).toBe('active')
+      replies = [[group(0)]]
+      expect((await dream()).kind).toBe('completed')
+      expect((await get('mem_1')).status).toBe('deleted')
+    })
+
+    it('攒够之后的第二次起只看有变化的主题：没变的那个主题不再交给模型', async () => {
+      await seed(many(12))
+      await store.applyIndexOp(GLOBAL, { kind: 'assign', from: UNSORTED_TITLE, to: '不变的几条', memoryIds: ['mem_0', 'mem_1', 'mem_2'] }, { maxTopics: 30 })
+      replies = [[]]
+      expect((await dream()).kind).toBe('completed')
+      expect(prompts.at(-1)!.user).toContain('mem_0')
+      await seed([['mem_12', '记忆12']])
+      replies = [[]]
+      expect((await dream()).kind).toBe('completed')
+      expect(prompts.at(-1)!.user).toContain('mem_12')
+      expect(prompts.at(-1)!.user).not.toContain('"mem_0"')
+    })
   })
 
   it('改动量上限：一组的几条放不下就整组跳过，没处理到的下次仍算变了', async () => {

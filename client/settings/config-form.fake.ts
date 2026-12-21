@@ -47,7 +47,7 @@ export const DEFAULT_SECTION = {
   retention: { days: 14 },
   history: { mergeWindowMinutes: 0, cleanupOldVersions: false, keepAllDays: 14 },
   brewingDreams: {
-    minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2000000, maxChangeRatio: 0.2,
+    minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2000000, maxChangeRatio: 0.3,
     tier: 'gatekeep', focusTypes: ['preference', 'profile', 'decision'], maxDrillDowns: 5, restoreSnapshots: true,
   },
   index: { maxTopics: 30 },

@@ -283,6 +283,7 @@ function deps(plan: DreamsStep[]): DreamsRunDeps {
       return { llm, isSelected: true, fellBack: false }
     },
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: ratio }),
+    changeFloor: 1,
     isGovernanceEnabled: () => true,
     plan,
     interval: (callback) => { poll = callback; return () => {} },

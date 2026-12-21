@@ -203,6 +203,7 @@ function deps(): DreamsRunDeps {
     activity: async () => ({ isComplete: !isBusy, workspaces: new Map() }),
     resolveLlm: async () => ({ llm, isSelected: true, fellBack: false }),
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: changeRatio }),
+    changeFloor: 1,
     isGovernanceEnabled: () => true,
     plan: [maintainStep({ store, maxTopics: () => 30 }), ...beforeDrill, step(), ...afterDrill],
     interval: (callback) => {

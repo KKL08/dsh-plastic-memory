@@ -23,11 +23,11 @@ export interface DreamsConfig {
   idleMinutes: number
   /** 最近七天后台用量的上限（token）；0 为不限。 */
   weeklyTokenCap: number
-  /** 一次运行最多改动本范围在用记忆的比例，取 (0, 1]。 */
+  /** 一次运行最多改动本范围在用记忆的比例，取 (0, 1]；按比例算出的上限小于 CHANGE_FLOOR 时取 CHANGE_FLOOR。 */
   maxChangeRatio: number
 }
 
-export const DREAMS_DEFAULTS: DreamsConfig = { minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2_000_000, maxChangeRatio: 0.2 }
+export const DREAMS_DEFAULTS: DreamsConfig = { minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2_000_000, maxChangeRatio: 0.3 }
 
 /**
  * 配置里读到的值整理成可用的：间隔、阈值、空闲分钟数要是正数，用量上限要不小于 0，改动比例在 (0, 1] 里；不是的那一项用默认值。
@@ -77,12 +77,18 @@ export function countChanges(marks: Readonly<Record<string, string>> | undefined
   return changed
 }
 
+/** 一次运行的改动量上限不低于这么多条：小范围按比例算只剩一两条，合并（至少改两条）永远放不下。 */
+export const CHANGE_FLOOR = 10
+
+/** 在用记忆不到这么多条的范围，记忆梦境不合并。 */
+export const MERGE_MIN_ACTIVE = 10
+
 /**
- * 一次运行最多改动几条记忆：本范围在用条数乘比例取整，至少 1（小库不算成 0）。同一次运行里各步共用这一份，
+ * 一次运行最多改动几条记忆：本范围在用条数乘比例取整，不低于 floor。同一次运行里各步共用这一份，
  * 同一条记忆做几个操作只算一条。
  */
-export function changeQuota(activeCount: number, ratio: number): number {
-  return Math.max(1, Math.floor(activeCount * ratio))
+export function changeQuota(activeCount: number, ratio: number, floor = CHANGE_FLOOR): number {
+  return Math.max(floor, Math.floor(activeCount * ratio))
 }
 
 export interface UsageRun { at: number; tokens: number }

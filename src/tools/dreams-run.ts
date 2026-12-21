@@ -100,7 +100,7 @@ export interface DreamsStepContext {
    */
   applyIndex(op: IndexOp, opts: { maxTopics: number; basis?: ReadonlyMap<string, string> }): Promise<IndexOpOutcome>
   /**
-   * 这次运行还能再改动几条记忆。上限是本范围在用条数乘 maxChangeRatio（至少 1），各步按操作产生的先后共用；
+   * 这次运行还能再改动几条记忆。上限是本范围在用条数乘 maxChangeRatio（不低于 CHANGE_FLOOR），各步按操作产生的先后共用；
    * 只算改写或软删了记忆文件的（applyIndex 不算），同一条记忆做几个操作只算一条；只算写下了、没撤回的。
    * 让路、出错之后的续跑接着扣上次用掉的。apply 自己按它把关，超出的跳过（reason 'quota'）。
    */
@@ -109,6 +109,8 @@ export interface DreamsStepContext {
   canChange(memoryId: string): boolean
   /** 这条记忆上一次做完之后内容变了（没做完过、基线不可用时都算变了）。按这次运行开始时读到的比。 */
   isChanged(memoryId: string): boolean
+  /** 上一次做完时的基线里有几条记忆；没做完过、基线不可用时是 0。 */
+  baselineSize(): number
   /** 这几条记忆这次没处理到（名额用完、没交给模型或模型给的操作因名额跳过）：不进这次的基线，下次仍算变了。 */
   markUnprocessed(memoryIds: Iterable<string>): void
   /**
@@ -283,6 +285,8 @@ export interface DreamsRunDeps extends ChangesetDeps {
   activity: (maxAgeMs: number) => Promise<ActivityView>
   resolveLlm: () => Promise<ResolvedLlm>
   config: () => DreamsConfig
+  /** 改动量上限的最低条数，缺省 CHANGE_FLOOR；只有测试会传别的值。 */
+  changeFloor?: number
   /** 治理的总开关。 */
   isGovernanceEnabled: () => boolean
   plan: readonly DreamsStep[]
@@ -571,6 +575,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       quotaLeft: () => Math.max(0, quotaLimit - carried - used.size),
       canChange: memoryId => used.has(keyOf(memoryId)) || carried + used.size < quotaLimit,
       isChanged: memoryId => !hasBaseline || previousMarks?.[memoryId] !== initialMarks[memoryId],
+      baselineSize: () => Object.keys(previousMarks ?? {}).length,
       markUnprocessed(memoryIds) { for (const id of memoryIds) unprocessed.add(id) },
       holdForNextRun(memoryIds) { for (const id of memoryIds) held.add(id) },
       isHeldForNextRun: memoryId => held.has(memoryId),
@@ -708,7 +713,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       // 读不全：在用条数（改动量上限的分母）也不准，这次不跑，下次重试
       if (!isCompleteRead(startRead)) throw incompleteScopeError(startRead)
       startMarks = marksOf(startRead)
-      quotaLimit = changeQuota(Object.keys(startMarks).length, deps.config().maxChangeRatio)
+      quotaLimit = changeQuota(Object.keys(startMarks).length, deps.config().maxChangeRatio, deps.changeFloor)
       initialMarks = { ...startMarks }
       const baseline = await deps.dreams.baseline(scope, record?.completed?.runId)
       if (baseline.kind === 'ok') {
@@ -798,7 +803,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
     const quotaUsed = carried + used.size
     try {
       const isWritten = result.kind === 'completed' && startMarks !== undefined
-        ? await deps.dreams.complete(scope, { runId, startedAt, endedAt }, processedMarks(startMarks, unprocessed, held, previousMarks), lastResult, ctx.checkup)
+        ? await deps.dreams.complete(scope, { runId, startedAt, endedAt }, processedMarks(startMarks, unprocessed, held), lastResult, ctx.checkup)
         : await deps.dreams.stop(scope, runId, {
           stoppedAt: endedAt, reason: result.kind, entryIds: [...(isLeftoverSettled ? [] : leftover), ...(entryId !== undefined ? [runId] : [])],
           ...(quotaUsed > 0 ? { quotaUsed } : {}),
@@ -878,19 +883,14 @@ class IndexSkip extends Error {
 }
 
 /**
- * 这次的基线：没处理到的记忆不记这次读到的值，留上一次基线里的（上一次也没有就不记），下次它们仍算变了。
- * 留给下次运行的不记（上一次的值可能和这次读到的一样，留着它下次就判成没变）。
+ * 这次的基线：没处理到的和留给下次运行的都不记，下次它们一定算变了
+ * （上一次的值可能和这次读到的一样，留着它下次就判成没变）。
  */
 function processedMarks(
-  marks: Record<string, string>, unprocessed: ReadonlySet<string>, held: ReadonlySet<string>, previous: Readonly<Record<string, string>> | undefined,
+  marks: Record<string, string>, unprocessed: ReadonlySet<string>, held: ReadonlySet<string>,
 ): Record<string, string> {
   const next = { ...marks }
-  for (const id of unprocessed) {
-    const before = previous?.[id]
-    if (before === undefined) delete next[id]
-    else next[id] = before
-  }
-  for (const id of held) delete next[id]
+  for (const id of [...unprocessed, ...held]) delete next[id]
   return next
 }
 
