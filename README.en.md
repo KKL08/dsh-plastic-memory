@@ -18,7 +18,7 @@
 
 </div>
 
-A long-term memory plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) that saves memories automatically, brings them back when needed and keeps them in good health. It notes the information worth keeping from everyday chats and tasks, offers that context in later work, and maintains the quality of what it remembers through checkups and background tidying.
+A long-term memory plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) that automatically saves and maintains the information that matters from your everyday conversations, and can search both the memories it distills and the original text of past conversations. What to remember, how to search, how memories are maintained and more can be configured and combined to suit your needs.
 
 ## New in 0.2.1
 
@@ -26,6 +26,7 @@ A long-term memory plugin for [DeepSeek Harness](https://github.com/deepseek-ai/
 - **Organized by topic**: when the model saves a memory, it files it under a topic on its own; Brewing Dreams later reorganizes the topics, and you can also trigger this by hand on the Memory page. In a new chat, memories that are not loaded in full are listed by topic in an index.
 - **Links, premises and version history**: memories can link to each other. A decision also records which memories it is based on and what they said at the time; if a premise changes later, a checkup reminds you to revisit the decision. When the situation a memory describes changes, the model updates that memory and keeps the earlier state as a past version, noting when it stopped applying and why. A memory's Details on the Memory page show its link graph and every past version.
 - **Search past conversations**: memory files hold distilled information, while excerpts from past conversations keep fuller context, and in most cases the two work best together. In this release the memory search tool can also find excerpts from past conversations. By default it searches both, and you can turn on just one: memories only suits general, long-lived, reusable information and uses less context; past conversations only suits complex, fast-changing situations where the agent needs to search and reason on its own.
+- **Semantic search** (optional, off by default): beyond keywords, vector search finds memories and past conversations that mean something similar and ranks them together with keyword matches. Connect a cloud or locally deployed (Ollama) embedding model through an OpenAI-compatible endpoint.
 - **Lighter, finer checkups**: memories that were already checked and have not changed keep their last result, so a new checkup only looks at new and changed memories. Comparisons with `AGENTS.md` and `CLAUDE.md` go rule by rule, and memory conflicts are now split into contradictions, exceptions and missed changes.
 - **More flexible settings**: the settings page now has four tabs: What to remember, How to use, How to manage and Other settings. New options fall into four groups:
   - **Model choice**: checkups and Brewing Dreams can each use their own model and reasoning effort.
