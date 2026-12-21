@@ -5,7 +5,7 @@ import { basename, dirname, join } from 'node:path'
 import type { RuleEditBlockReason, RuleEditWriteFailure } from '../contract-codes.ts'
 import { SECRET_MASK, secretHits } from '../secrets.ts'
 import { GLOBAL_SCOPE_KEY } from '../scope.ts'
-import { renameFile } from '../storage/rename-file.ts'
+import { renameFile } from '../rename-file.ts'
 import { ruleId as ruleIdOf, splitRuleBlocks, type RuleBlock } from './instruction-rules.ts'
 import { INSTRUCTION_SOURCE_MAX_BYTES, instructionText, sourceOf, type ReadInstructions } from './instructions.ts'
 

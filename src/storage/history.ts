@@ -7,7 +7,7 @@ import { GLOBAL_SCOPE_KEY, scopeOfLedger, type Scope } from '../scope.ts'
 import { linkExclusive } from './exclusive-link.ts'
 import { decodeFile, encodeRecord, type FileLocation } from './frontmatter.ts'
 import { HISTORY_DIR } from './paths.ts'
-import { renameFile } from './rename-file.ts'
+import { renameFile } from '../rename-file.ts'
 import { TMP_SUFFIX_RE, type AbandonedTmpCheck } from './stale-tmp.ts'
 import type { LocatedRecord } from './table.ts'
 

@@ -1,10 +1,11 @@
 import { createReadStream, createWriteStream } from 'node:fs'
-import { open, readdir, readFile, rename, rm, stat, type FileHandle } from 'node:fs/promises'
+import { open, readdir, readFile, rm, stat, type FileHandle } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createGunzip, createGzip, type Gunzip } from 'node:zlib'
 import { ARCHIVE_DIR, deriveFileId, HISTORY_DIR, isCompanionLikeFileName, isDerivedFileId, isMemoryFileName } from './paths.ts'
+import { renameFile } from '../rename-file.ts'
 import { errnoCode, tmpPathFor } from './state-files.ts'
 import { INDEX_DIR, INDEX_ENTRY_FILE, INDEX_TOPICS_DIR } from './index-store.ts'
 import { TarFormatError, tarChunks, tarEntries, type TarEntry, type TarSource } from './tar-stream.ts'
@@ -74,7 +75,7 @@ export async function packScopeDirs(sources: readonly string[], dest: string, lo
         const count = [...current.keys()].filter(isMemoryPath).length
         if (changed.length === 0 && removed.size === 0) {
           await beforeReplace?.()
-          await rename(tmp, dest)
+          await renameFile(tmp, dest)
         }
         return { changed, removed, count }
       })
@@ -200,10 +201,15 @@ async function writePack(path: string, entries: AsyncIterable<TarSource>): Promi
   await pipeline(Readable.from(tarChunks(entries)), createGzip(), createWriteStream(path))
 }
 
-/** 一份包解压后的流。pipe 不转发读文件的错误（包不在、读不出）：转给解压流，读包的人才会收到错误，不会一直等下去。 */
+/**
+ * 一份包解压后的流。pipe 两头的错误都不转发：读文件出错（包不在、读不出）转给解压流，读包的人才会收到错误，不会一直等下去；
+ * 解压流关了（包坏了、读到一半不读了）就关掉读文件的流，不占着这份包（Windows 上占着就换不掉、删不掉）。
+ */
 function gunzipped(path: string): Gunzip {
   const gunzip = createGunzip()
-  createReadStream(path).on('error', (err: Error) => { gunzip.destroy(err) }).pipe(gunzip)
+  const file = createReadStream(path)
+  gunzip.on('close', () => { file.destroy() })
+  file.on('error', (err: Error) => { gunzip.destroy(err) }).pipe(gunzip)
   return gunzip
 }
 
@@ -219,7 +225,7 @@ async function rewritePack(path: string, changed: readonly TarSource[], removed:
       }
       yield* changed
     })())
-    await rename(next, path)
+    await renameFile(next, path)
   } finally {
     await rm(next, { force: true })
   }
@@ -301,7 +307,7 @@ export async function purgeScopePack(path: string, ids: ReadonlySet<string>, loc
         if (now === undefined) return true
         if (!sameSignature(seen, now)) return false
         if (isMalformed) await rm(path, { force: true })
-        else await rename(next, path)
+        else await renameFile(next, path)
         return true
       })
       if (isSettled) return

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createReadStream } from 'node:fs'
+import { createReadStream, fstatSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
@@ -31,6 +31,11 @@ beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pm-scope-pack-')) 
 afterEach(async () => { await rm(root, { recursive: true, force: true }) })
 
 const versionOf = (r: MemoryRecord, versionId: string): HistoryVersion => ({ versionId, record: r, extras: {}, startedAt: r.createdAt, endedAt: r.updatedAt + 1, kind: STATE_CHANGE_VERSION, writes: [] })
+
+/** 本进程此刻开着的文件的 inode（逐个描述符问一遍，不依赖 /dev/fd）。 */
+function openInodes(): number[] {
+  return Array.from({ length: 256 }, (_, fd) => { try { return fstatSync(fd).ino } catch { return -1 } })
+}
 
 async function readPack(path: string): Promise<Map<string, string>> {
   const out = new Map<string, string>()
@@ -414,6 +419,15 @@ describe('彻底删除后清包', () => {
     const after = await readPack(dest)
     expect([...after.values()].some(text => text.includes('乙改过的原文'))).toBe(true)
     expect([...after.values()].some(text => text.includes('甲的原文'))).toBe(false)
+  })
+
+  it('读到坏包：读文件的句柄随解压出错关掉，不占着这份包', async () => {
+    const { dest } = await packed()
+    // 开头是好的 gzip、后面坏掉，比一次读的块大：出错时文件还没读到头
+    await writeFile(dest, Buffer.concat([(await readFile(dest)).subarray(0, 64), Buffer.alloc(1 << 20, 0xff)]))
+    const { ino } = await stat(dest)
+    await expect(readScopePack(dest, new Set(['mem_a']), { scope: 'global' }, undefined)).rejects.toThrow()
+    await expect.poll(() => openInodes().includes(ino)).toBe(false)
   })
 
   it('包没有读权限（文件系统层面读不出，包本身没坏）：不删，照旧报错，权限恢复后照常能清', async () => {

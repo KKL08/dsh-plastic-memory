@@ -1,7 +1,8 @@
-import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
+import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { RootLock } from '../root-lock.ts'
+import { renameFile } from '../rename-file.ts'
 import { WriteSection } from './write-section.ts'
 
 /**
@@ -68,5 +69,5 @@ async function appendInner(filePath: string, line: string): Promise<void> {
   // 要么整体生效要么完全不动（与全库原子写纪律一致）。
   const tmp = `${filePath}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
   await writeFile(tmp, next, 'utf8')
-  await rename(tmp, filePath)
+  await renameFile(tmp, filePath)
 }

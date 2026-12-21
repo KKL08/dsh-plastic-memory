@@ -1,10 +1,11 @@
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { MemoryStore, MemoryLogger } from '../store.ts'
 import type { KvTable } from '../kv-table.ts'
 import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import type { RootLock } from '../root-lock.ts'
 import { isWorkspaceGone } from '../storage/project-folder.ts'
+import { renameFile } from '../rename-file.ts'
 import { byPosition, type LocatedRecord } from '../storage/table.ts'
 import type { TypeRegistry } from '../type-registry.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
@@ -461,7 +462,7 @@ export class ViewWriter {
           await rm(tmp, { force: true })
           return true
         }
-        await rename(tmp, path)
+        await renameFile(tmp, path)
         this.replacedAt.set(fileName, this.now())
         return true
       })
