@@ -7,6 +7,7 @@ import { GLOBAL_SCOPE_KEY, scopeOfLedger, type Scope } from '../scope.ts'
 import { linkExclusive } from './exclusive-link.ts'
 import { decodeFile, encodeRecord, type FileLocation } from './frontmatter.ts'
 import { HISTORY_DIR } from './paths.ts'
+import { renameFile } from './rename-file.ts'
 import { TMP_SUFFIX_RE, type AbandonedTmpCheck } from './stale-tmp.ts'
 import type { LocatedRecord } from './table.ts'
 
@@ -267,6 +268,14 @@ export function isVersionFileName(name: string): boolean {
   return VERSION_FILE_RE.test(name)
 }
 
+/**
+ * 目录改名没成，是不是因为目标已经在了。Windows 上目标目录已在时报 EPERM，和真的没有权限是同一个码：目标确实在才算。
+ */
+async function isTargetTaken(err: unknown, target: string): Promise<boolean> {
+  const { code } = err as NodeJS.ErrnoException
+  return code === 'ENOTEMPTY' || code === 'EEXIST' || (code === 'EPERM' && await lstat(target).then(() => true, () => false))
+}
+
 /** 文件已经不在了（ENOENT）就得到 undefined，别的错误照旧抛出。 */
 function ignoreMissing(err: NodeJS.ErrnoException): undefined {
   if (err.code !== 'ENOENT') throw err
@@ -346,7 +355,7 @@ export class FileVersionHistory implements VersionHistory {
     const path = join(dir, `${version.versionId}.md`)
     const tmp = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
     await writeFile(tmp, encodeVersion(version), 'utf8')
-    await rename(tmp, path)
+    await renameFile(tmp, path)
   }
 
   async remove(layer: HistoryLayer, memoryId: string, versionId: string): Promise<void> {
@@ -370,12 +379,11 @@ export class FileVersionHistory implements VersionHistory {
     }
     await mkdir(dirname(to), { recursive: true })
     try {
-      // 目标层还没有这条记忆的历史：整个目录一次搬过去（rename 只会换掉空目录）
+      // 目标层还没有这条记忆的历史：整个目录一次搬过去（rename 只会换掉空目录，Windows 上空的也不换）
       await rename(from, to)
       return
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code
-      if (code !== 'ENOTEMPTY' && code !== 'EEXIST') throw err
+      if (!(await isTargetTaken(err, to))) throw err
     }
     for (const name of names) {
       const versionId = VERSION_FILE_RE.exec(name)?.[1]
@@ -409,16 +417,19 @@ export class FileVersionHistory implements VersionHistory {
 
   /**
    * 历史目录里不认识的名字（用户或别的工具放的）：内容不知道是什么，不删。普通文件排他地放到目标同名处，放成了再删源；
-   * 目标已有同名的，逐字节相同才删源，不同就两份都留。子目录整个改名过去，目标同名处有东西（ENOTEMPTY、EEXIST、ENOTDIR）就留在源；
-   * 目标同名处是空目录时会被替换，没有内容损失。其余种类（符号链接等）一律留在源。都不先查再搬：查和搬之间有窗口。
+   * 目标已有同名的，逐字节相同才删源，不同就两份都留。子目录整个改名过去，目标同名处有东西就留在源；
+   * 目标同名处是空目录时会被替换（Windows 上留在源），没有内容损失。其余种类（符号链接等）一律留在源。文件不先查再搬：查和搬之间有窗口。
    * 列出来之后、处理之前源那份没了（用户删了、系统删了 .DS_Store 之类）就当它已经不在，不挡后面的版本。
    */
   private async carryUnknown(source: string, target: string): Promise<void> {
     const info = await lstat(source).catch(ignoreMissing)
     if (info === undefined) return
     if (info.isDirectory()) {
-      await rename(source, target).catch((err: NodeJS.ErrnoException) => {
-        if (err.code !== 'ENOTEMPTY' && err.code !== 'EEXIST' && err.code !== 'ENOTDIR') throw err
+      // Windows 上目录能改名盖掉同名的普通文件（别的平台报 ENOTDIR）：先看一眼，不是目录就留在源
+      const there = await lstat(target).catch(ignoreMissing)
+      if (there !== undefined && !there.isDirectory()) return
+      await rename(source, target).catch(async (err: NodeJS.ErrnoException) => {
+        if (err.code !== 'ENOTDIR' && !(await isTargetTaken(err, target))) throw err
       })
       return
     }

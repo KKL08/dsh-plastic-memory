@@ -257,6 +257,16 @@ describe('搬历史（目标层已有这条记忆的历史）', () => {
     expect(await contents(b, history)).toEqual(['源头那版', '目标原有的'])
   })
 
+  it('子目录、目标里同名处是普通文件：两份都留，目标那个文件不变', async () => {
+    await mkdir(join(historyDir(a), 'attachments'))
+    await writeFile(join(historyDir(a), 'attachments', 'pic.txt'), '源头的附件')
+    await writeFile(join(historyDir(b), 'attachments'), '目标的同名文件')
+    await history.move(a.dir, b.dir, 'mem_x', judge())
+    expect(await readFile(join(historyDir(b), 'attachments'), 'utf8')).toBe('目标的同名文件')
+    expect(await readFile(join(historyDir(a), 'attachments', 'pic.txt'), 'utf8')).toBe('源头的附件')
+    expect(await contents(b, history)).toEqual(['源头那版', '目标原有的'])
+  })
+
   it('子目录、目标里是同名的空目录：子目录替换掉它，内容不变，源里没有了', async () => {
     await mkdir(join(historyDir(a), 'attachments'))
     await writeFile(join(historyDir(a), 'attachments', 'pic.txt'), '附件')
