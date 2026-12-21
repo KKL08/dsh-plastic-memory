@@ -22,6 +22,7 @@ import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { instructionFixture, instructionsOf, noInstructions, partialInstructionFixture } from './helpers/instructions.ts'
 import { SidecarStore } from '../src/storage/sidecar.ts'
 import { sidecarSchemas } from './helpers/plugin-env.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 import { PendingDecisionsStore } from '../src/governance/decisions.ts'
 import type { SemanticLlm } from '../src/governance/semantic-scan.ts'
 
@@ -575,7 +576,7 @@ describe('库', () => {
     expect(await completedOf(p1)).toBeGreaterThan(p2Completed!)
   })
 
-  it('不指定项目的全库体检、一个项目的标记读得到但记忆目录列不出：它在报告里、记没读全；跨项目比较的旧行、它那一轮的旧行和视图、提升候选都不清，完成记录不写', async () => {
+  it.skipIf(!canDenyAccess)('不指定项目的全库体检、一个项目的标记读得到但记忆目录列不出：它在报告里、记没读全；跨项目比较的旧行、它那一轮的旧行和视图、提升候选都不清，完成记录不写', async () => {
     const e = await env()
     const [p1, p2, p3] = ['/work/p1', '/work/p2', '/work/p3']
     const locked: Scope = { kind: 'workspace', workspacePath: p3 }

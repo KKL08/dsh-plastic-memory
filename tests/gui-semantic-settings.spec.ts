@@ -22,6 +22,7 @@ import { FAKE_SECRET } from './helpers/secrets.ts'
 import { equalEmbeddings, useVectorClock } from './helpers/vector.ts'
 import { removeTree } from './helpers/remove-tree.ts'
 import { secondConnection } from './helpers/second-connection.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 设置页语义检索的服务端：测试连接、检测本机 Ollama、状态和规模估算。网络是进程边界，用假的全局 fetch；向量库、对话库用临时目录里的真库。
 
@@ -312,7 +313,7 @@ describe('估算记忆规模', () => {
     await expectFailed(e)
   })
 
-  it('有效记忆文件读不了时回失败，恢复可读后计入条数和 token', async () => {
+  it.skipIf(!canDenyAccess)('有效记忆文件读不了时回失败，恢复可读后计入条数和 token', async () => {
     const e = await prepare()
     const [{ filePath }] = (await e.store.readRaw(undefined)).records
     chmodSync(filePath, 0o000)

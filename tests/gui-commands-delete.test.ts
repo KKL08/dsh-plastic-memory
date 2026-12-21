@@ -13,6 +13,7 @@ import { scopeAt } from '../src/scope.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { NOW, SESSION_WS, OTHER_WS, root, env, ok, err, seedPair, allEntries } from './helpers/gui-command-env.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 
 describe('restore', () => {
@@ -757,7 +758,7 @@ describe('最近删除里彻底删除', () => {
     expect(await e.store.get('mem_p', { workspacePath: SESSION_WS })).toMatchObject({ status: 'active', content: '紫藤架下的旧约定' })
   })
 
-  it('快照已抹、物理删除失败：裁决条目已一并清掉，再恢复只是普通恢复，不说冲突会回到待处理', async () => {
+  it.skipIf(!canDenyAccess)('快照已抹、物理删除失败：裁决条目已一并清掉，再恢复只是普通恢复，不说冲突会回到待处理', async () => {
     const e = env()
     const entry = await seedPair(e)
     ok(await e.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'keep-left' }))

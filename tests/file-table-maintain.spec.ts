@@ -24,6 +24,7 @@ import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { writesDuring } from './helpers/fs-writes.ts'
 import { exitedPid } from './helpers/pids.ts'
 import { indexText, indexedIds, isIndexPath, projectedCount } from './helpers/topic-index.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 import { INDEX_DIR } from '../src/storage/index-store.ts'
 import { PROJECTION_NOTE, UNSORTED_PAGE, memberLine } from '../src/topic-index.ts'
 
@@ -279,7 +280,7 @@ describe.each([
     locked.splice(locked.indexOf(dir), 1)
   }
 
-  it('顶层列不出、归档可读：同 id 到期的归档副本不清，在用那份的召回统计留着；目录恢复后照常清', async () => {
+  it.skipIf(!canDenyAccess)('顶层列不出、归档可读：同 id 到期的归档副本不清，在用那份的召回统计留着；目录恢复后照常清', async () => {
     const now = Date.now()
     await writeMem(globalDir(), 'live.md', record({ id: 'mem_a', name: '在用那份' }))
     await writeMem(archiveOf(globalDir()), 'old.md', record({ id: 'mem_a', name: '归档那份', status: 'deleted', deletedAt: now - DELETED_RETENTION_MS - DAY }))

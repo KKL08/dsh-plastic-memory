@@ -16,6 +16,7 @@ import type { MemoryRecord } from '../src/record-schema.ts'
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
 import { record } from './helpers/record.ts'
 import { fakeExec } from './helpers/exec.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 const T0 = 1_700_000_000_000
 const WS = '/tmp/history-project-a'
@@ -84,7 +85,7 @@ it('当前项目和全局记忆仍能列历史并读全文', async () => {
   }
 })
 
-it.skipIf(process.getuid?.() === 0)('并入来源所在项目目录不可读时，历史读不全而不是没有历史', async () => {
+it.skipIf(!canDenyAccess)('并入来源所在项目目录不可读时，历史读不全而不是没有历史', async () => {
   const e = env()
   const keeper = await made(e)
   const gone = await made(e, OTHER)

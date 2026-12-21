@@ -20,6 +20,7 @@ import { buildTypeRegistry } from '../src/type-registry.ts'
 import { scopeAt } from '../src/scope.ts'
 import { fakeExec } from './helpers/exec.ts'
 import { record } from './helpers/record.ts'
+import { canMakeFifo } from './helpers/platform.ts'
 
 // 记忆根下的符号链接：清单和名单快照按同一套分类认。指向存在目录、标记读得出的链接当项目读，名单快照沿它扫；
 // 断链、跟随出错、不是文件夹、指向的文件夹没有标记的条目不进清单，名单快照记它没核实。真实临时目录，不换掉文件系统。
@@ -188,17 +189,17 @@ const cases: Array<[string, Make]> = [
     await symlink(join(outside, 'odd-marker'), path)
     return path
   }],
-  ['命名管道', async (w) => {
-    const path = join(w.memRoot, 'pipe')
-    execFileSync('mkfifo', [path])
-    return path
-  }],
   ['点开头的断链', async (w) => {
     const path = join(w.memRoot, '.hidden-link')
     await symlink(join(outside, 'nowhere'), path)
     return path
   }],
 ]
+const fifoCase: [string, Make] = ['命名管道', async (w) => {
+  const path = join(w.memRoot, 'pipe')
+  execFileSync('mkfifo', [path])
+  return path
+}]
 
 describe('根下核实不了的条目', () => {
   afterEach(async () => {
@@ -220,7 +221,7 @@ describe('根下核实不了的条目', () => {
     }
   }
 
-  it.each(cases)('%s：不进清单，名单快照记它没核实；别的项目和全新项目照常', async (_name, make) => {
+  const expectIsolated = async (_name: string, make: Make) => {
     const w = world()
     await w.store.create(projectMemory(Q, 'Q 的约定'))
     const before = await othersOf(w)
@@ -232,7 +233,9 @@ describe('根下核实不了的条目', () => {
     expect(before.injectQ.split('\n')).not.toContain(PARTIAL_MEMORY_TEXT)
     expect(before.injectR).toContain(COLD_START_TEXT)
     expect(before.marksR).toBeDefined()
-  })
+  }
+  it.each(cases)('%s：不进清单，名单快照记它没核实；别的项目和全新项目照常', expectIsolated)
+  it.skipIf(!canMakeFifo).each([fifoCase])('%s：不进清单，名单快照记它没核实；别的项目和全新项目照常', expectIsolated)
 })
 
 describe('global、.archive 是链接', () => {

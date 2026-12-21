@@ -36,6 +36,7 @@ import { userTurnLog } from './helpers/session-log.ts'
 import { indexTree } from './helpers/topic-index.ts'
 import { breakTopicIndex, writeTopicIndex } from './helpers/topic-fixture.ts'
 import { applied, entryOf, membersOf, placement } from './helpers/topic-placement.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 保存时归主题：经真实的保存管线，落在真实文件表、操作日志和 .state 侧表上。
 // 记忆都放在一个项目里（改全局记忆要确认码，和这里要看的无关）。
@@ -417,7 +418,7 @@ describe('补充的组合', () => {
     expect((await entryOf(dir())).map(t => t.name)).not.toContain('发版 上线')
   })
 
-  it('提交前算好要新建主题，落盘时主题页写不进去：只说之后补做，不说建好了', async () => {
+  it.skipIf(!canDenyAccess)('提交前算好要新建主题，落盘时主题页写不进去：只说之后补做，不说建好了', async () => {
     const e = env()
     await seed(e)
     const topics = join(dir(), INDEX_DIR, INDEX_TOPICS_DIR)

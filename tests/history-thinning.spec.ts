@@ -17,6 +17,7 @@ import { SidecarStore } from '../src/storage/sidecar.ts'
 import { MemoryStore } from '../src/store.ts'
 import { record } from './helpers/record.ts'
 import { sidecarSchemas } from './helpers/sidecar-schemas.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 进程边界：rmFailures 里的路径删的时候报权限错（删到一半出错），其余原样透传。
 const { rmFailures } = vi.hoisted(() => ({ rmFailures: new Set<string>() }))
@@ -300,7 +301,7 @@ describe('被前提引用的版本：查全部能指向它的目录，手改的�
     expect(removedOf(done, 'mem_s')).toEqual(OLD)
   })
 
-  it('全局记忆：有项目目录列不出时这条这次不清理；目录恢复之后照常清理', async () => {
+  it.skipIf(!canDenyAccess)('全局记忆：有项目目录列不出时这条这次不清理；目录恢复之后照常清理', async () => {
     const e = env()
     await withChain(e, 'mem_s')
     await e.store.create(record({ id: 'mem_p', name: '项目里的一条', scope: 'workspace', workspacePath: WS }))

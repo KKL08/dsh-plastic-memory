@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import fc from 'fast-check'
 import { atomicWrite, createExclusive } from '../src/storage/state-files.ts'
 import {
-  assertSerialEquivalent, diskState, interleaveParams, interleaveRuns, interleaveScheduler, observeConcurrent, scheduleTrace, type Subject,
+  assertSerialEquivalent, diskState, interleaveParams, interleaveRuns, interleaveScheduler, observeConcurrent, phasedScheduler, scheduleTrace, type Subject,
 } from './helpers/interleave.ts'
 
 // 文件系统是进程边界：node:fs/promises 换成夹具包过的那份，调用的全序交给调度器（见 helpers/interleave.ts）
@@ -121,12 +121,9 @@ describe('夹具自检', () => {
   }, TIMEOUT_MS)
 
   it('没人持有认领时回 claimed，判据报出来', async () => {
-    // 写错的版本还有先查后做的竞争，也会被判成不串行等价；这里只看没人持有时回 claimed 的那些次报没报出来
-    const messages: string[] = []
-    await fc.assert(fc.asyncProperty(interleaveScheduler(), async s => {
-      try { await assertSerialEquivalent(claimer(true), s, ['take', 'take']) } catch (err) { messages.push(String((err as Error).message)) }
-    }), interleaveParams())
-    expect(messages.some(m => m.includes('回了 claimed，却没有尝试过认领'))).toBe(true)
+    // 固定调度：前一个整个做完、认领已经释放，后一个才开始，它看到结果文件就回 claimed
+    await expect(assertSerialEquivalent(claimer(true), phasedScheduler([{ op: 0 }, { op: 1 }]), ['take', 'take']))
+      .rejects.toThrow('op1 回了 claimed，却没有尝试过认领')
   }, TIMEOUT_MS)
 })
 

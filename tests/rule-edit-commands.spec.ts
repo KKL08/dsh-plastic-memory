@@ -11,6 +11,7 @@ import { editFingerprint } from '../src/governance/snapshots.ts'
 import { env, err, ok } from './helpers/gui-command-env.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { EDITED_FILE, RULE_FILE, RULE_LINE, editRuleReply, replies, ruleCard } from './helpers/rule-edit-card.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 /** 表的替身：照常调真实表，只换掉给出的方法（文件系统和账本表都是进程边界）。 */
 function intercept(table: PendingTable, over: Partial<Record<keyof PendingTable, unknown>>): PendingTable {
@@ -191,7 +192,7 @@ describe('改指令文件里的一句：应用的结果', () => {
     expect(await c.text()).toBe(RULE_FILE)
   })
 
-  it('写不进去（所在目录不可写）：回写入失败加原因类别，文件和条目都不动', async () => {
+  it.skipIf(!canDenyAccess)('写不进去（所在目录不可写）：回写入失败加原因类别，文件和条目都不动', async () => {
     const c = await ruleCard()
     const credential = await c.prepare()
     await chmod(c.project, 0o555)
@@ -240,7 +241,7 @@ describe('改指令文件里的一句：应用的结果', () => {
     expect(await c.e.decisions.get(c.entry.id)).toBeDefined()
   })
 
-  it('结清没写上、换回也失败：如实报文件已改、没记下，给出原来那一句', async () => {
+  it.skipIf(!canDenyAccess)('结清没写上、换回也失败：如实报文件已改、没记下，给出原来那一句', async () => {
     let dir = ''
     const c = await ruleCard({ env: { wrapPending: t => intercept(t, {
       put: async (key: string, value: Parameters<PendingTable['put']>[1]) => {
@@ -346,7 +347,7 @@ describe('改指令文件里的一句：没写文件的失败之后视图照样�
     ['准备时这一句已不能改', 'not-editable'],
     ['准备时回传的方案不是改这一句', 'invalid-args'],
     ['应用时凭据失效', 'stale'],
-    ['应用时写不进去', 'write-failed'],
+    ...(canDenyAccess ? [['应用时写不进去', 'write-failed']] as const : []),
     ['应用时认领不到', 'claimed'],
   ] as const)('%s（%s）：请求重写视图；重写出错也不改变这次的结果', async (_name, code) => {
     for (const isBroken of [false, true]) {

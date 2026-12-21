@@ -11,6 +11,7 @@ import type { IndexOp } from '../src/topic-ops.ts'
 import { env, err, ok, root, SESSION_WS } from './helpers/gui-command-env.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 记忆查看「按主题」的两条只读命令：topic-groups 读一个范围的主题分组，topic-graph 读一个主题里成员之间的链接；
 // memory-detail 另带这条记忆所在的主题。真实临时目录上的文件表和侧表，宿主那一侧换成测试桩。
@@ -85,7 +86,7 @@ describe('topic-groups', () => {
     expect(topics.groups.map(gr => [gr.isUnsorted, gr.members.map(m => m.id)])).toEqual([[true, ['mem_b', 'mem_a']]])
   })
 
-  it('索引目录读不出：回「读不到」，不回分组', async () => {
+  it.skipIf(!canDenyAccess)('索引目录读不出：回「读不到」，不回分组', async () => {
     const e = env()
     await seedGlobal(e)
     const topicsDir = join(root, GLOBAL_DIR, INDEX_DIR, INDEX_TOPICS_DIR)
@@ -201,11 +202,16 @@ describe('topic-graph', () => {
     expect(graph.members.map(m => m.id)).toEqual(['mem_tag'])
   })
 
-  it('没有这个主题（「未整理」也不算）：回 not-found；索引读不出回 failed', async () => {
+  it('没有这个主题（「未整理」也不算）：回 not-found', async () => {
     const e = env()
     await seedGlobal(e)
     expect(err(await e.run({ cmd: 'topic-graph', layer: GLOBAL, topic: 'nope.md' })).code).toBe('not-found')
     expect(err(await e.run({ cmd: 'topic-graph', layer: GLOBAL, topic: UNSORTED_PAGE })).code).toBe('not-found')
+  })
+
+  it.skipIf(!canDenyAccess)('索引读不出时要一个没有的主题：回 failed，不说没有', async () => {
+    const e = env()
+    await seedGlobal(e)
     const topicsDir = join(root, GLOBAL_DIR, INDEX_DIR, INDEX_TOPICS_DIR)
     await chmod(topicsDir, 0o000)
     try {
@@ -277,7 +283,7 @@ describe('memory-detail：所在的主题', () => {
     expect(readRaw).not.toHaveBeenCalled()
   })
 
-  it('索引读不出：标主题读不到', async () => {
+  it.skipIf(!canDenyAccess)('索引读不出：标主题读不到', async () => {
     const e = env()
     await seedGlobal(e)
     const topicsDir = join(root, GLOBAL_DIR, INDEX_DIR, INDEX_TOPICS_DIR)

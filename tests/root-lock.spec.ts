@@ -9,7 +9,7 @@ import { RootLockTimeoutError } from '../src/errors.ts'
 import { fireUntilSettled, manualTimers } from './helpers/manual-timers.ts'
 import { signal, waitForSignal } from './helpers/signal-files.ts'
 import { spawnWorker, type LineWorker } from './helpers/spawn-worker.ts'
-import { canReplaceOpenDatabase } from './helpers/platform.ts'
+import { canDenyAccess, canReplaceOpenDatabase } from './helpers/platform.ts'
 import { removeTree } from './helpers/remove-tree.ts'
 
 // 记忆根写锁：真 node:sqlite、临时目录；另一个进程持锁用真子进程，kill -9 用真信号。
@@ -262,8 +262,7 @@ describe('写锁：退回无锁', () => {
     expect(await readFile(lockPath())).toEqual(garbage)
   })
 
-  // root 无视目录权限，造不出「不可写」
-  it.skipIf(process.getuid?.() === 0)('锁目录不可写：照常执行，告警一次', async () => {
+  it.skipIf(!canDenyAccess)('锁目录不可写：照常执行，告警一次', async () => {
     const dir = dirname(lockPath())
     await mkdir(dir, { recursive: true })
     await chmod(dir, 0o555)

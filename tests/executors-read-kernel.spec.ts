@@ -31,6 +31,7 @@ import { writesDuring } from './helpers/fs-writes.ts'
 import { noInstructions } from './helpers/instructions.ts'
 import { userTurnLog } from './helpers/session-log.ts'
 import { sourceHost, sessionLog, user } from './helpers/source-host.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 执行器切到按范围读取与两级定位。全部用真实目录（FileTable + .state 侧表），
 // 只 mock 进程边界（宿主会话日志）；文件直接写盘模拟用户手编、git、其他进程。
@@ -305,7 +306,7 @@ describe('执行器走按范围读取与两级定位', () => {
     expect((await h.search('先遗忘')).hits).toEqual([])
   })
 
-  it('隔离条目按所在目录归层出 malformed finding；缺标记 / 不可读目录、含保留键的文件在 health / scan 结果里列出', async () => {
+  it('隔离条目按所在目录归层出 malformed finding；缺标记的目录、含保留键的文件在 health / scan 结果里列出', async () => {
     await writeMem(wsDir(WS), 'ok.md', wsRec({ id: 'mem_ok' }), WS)
     const wsBad = await writeRaw(wsDir(WS), 'bad.md', '没有 frontmatter\n')
     const globalBad = await writeRaw(globalDir(), 'gbad.md', '---\nname: [未闭合\n---\n正文\n')
@@ -314,20 +315,15 @@ describe('执行器走按范围读取与两级定位', () => {
     const reserved = await writeRaw(wsDir(WS), 'reserved.md', '---\nname: 保留键\ntype: preference\nrecallCount: 3\n---\n\n正文\n')
     const stray = join(root, 'stray-dir')
     await writeMem(stray, 'x.md', rec({ id: 'mem_stray' }))
-    const locked = join(root, 'locked-dir')
-    await writeMem(locked, 'y.md', rec({ id: 'mem_locked' }), '/home/dev/locked')
-    await chmod(locked, 0o000)
     const h = harness()
 
     const ws = single(await h.health())
     expect(ws.breakdown.ruleLayer.malformed).toBe(1)
     const codes = ws.directoryNotes.map(n => [n.code, n.path])
     expect(codes).toContainEqual([MARKER_MISSING, stray])
-    expect(codes).toContainEqual([DIR_UNREADABLE, locked])
     expect(codes).toContainEqual([RESERVED_KEYS, reserved])
     const rendered = renderHealthResult(ws)
     expect(rendered).toContain(stray)
-    expect(rendered).toContain(locked)
     expect(rendered).toContain(reserved)
 
     expect(single(await h.health({}, null)).breakdown.ruleLayer.malformed).toBe(1)   // global 层只算 gbad
@@ -335,7 +331,7 @@ describe('执行器走按范围读取与两级定位', () => {
     const scan = single(await h.scan())
     const malformed = scan.findings.filter(f => f.type === 'malformed')
     expect(malformed.map(f => f.summary.includes(wsBad))).toEqual([true])
-    expect(scan.directoryNotes.map(n => n.code)).toEqual(expect.arrayContaining([MARKER_MISSING, DIR_UNREADABLE, RESERVED_KEYS]))
+    expect(scan.directoryNotes.map(n => n.code)).toEqual(expect.arrayContaining([MARKER_MISSING, RESERVED_KEYS]))
     expect(renderScanResult(scan)).toContain(stray)
     const globalScan = single(await h.scan({}, null))
     expect(globalScan.findings.filter(f => f.type === 'malformed').map(f => f.summary.includes(globalBad))).toEqual([true])
@@ -344,9 +340,24 @@ describe('执行器走按范围读取与两级定位', () => {
     expect(all.rows.map(r => [r.workspacePath ?? 'global', r.issueSummary.includes('malformed 1')])).toEqual([
       ['global', true], [WS, true], [OTHER, true],
     ])
-    expect(all.directoryNotes.map(n => n.code)).toEqual(expect.arrayContaining([MARKER_MISSING, DIR_UNREADABLE]))
+    expect(all.directoryNotes.map(n => n.code)).toContain(MARKER_MISSING)
     const scanAll = checkup(await h.scan({ scope: 'all' }))
-    expect(scanAll.directoryNotes.map(n => n.code)).toEqual(expect.arrayContaining([MARKER_MISSING, DIR_UNREADABLE]))
+    expect(scanAll.directoryNotes.map(n => n.code)).toContain(MARKER_MISSING)
+  })
+
+  it.skipIf(!canDenyAccess)('不可读目录在 health / scan 结果里列出，单个作用域和全库都是', async () => {
+    await writeMem(wsDir(WS), 'ok.md', wsRec({ id: 'mem_ok' }), WS)
+    const locked = join(root, 'locked-dir')
+    await writeMem(locked, 'y.md', rec({ id: 'mem_locked' }), '/home/dev/locked')
+    await chmod(locked, 0o000)
+    const h = harness()
+
+    const ws = single(await h.health())
+    expect(ws.directoryNotes.map(n => [n.code, n.path])).toContainEqual([DIR_UNREADABLE, locked])
+    expect(renderHealthResult(ws)).toContain(locked)
+    expect(single(await h.scan()).directoryNotes.map(n => n.code)).toContain(DIR_UNREADABLE)
+    expect(checkup(await h.health({ scope: 'all' })).directoryNotes.map(n => n.code)).toContain(DIR_UNREADABLE)
+    expect(checkup(await h.scan({ scope: 'all' })).directoryNotes.map(n => n.code)).toContain(DIR_UNREADABLE)
   })
 
   it('冷启动文案：可见集合为空且无隔离文件才说记忆库为空；有隔离文件说「有 N 个文件读不出来」，用户要求时帮着修', async () => {

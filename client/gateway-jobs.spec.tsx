@@ -300,9 +300,10 @@ describe('领取本身没成', () => {
   })
 
   it('两千层嵌套的完成信封：每次都按领取没成计数，三次后结果不明，execute 不拒绝', async () => {
-    let deep: object = { ok: false, cmd: 'forget', code: 'failed' }
-    for (let i = 0; i < 2000; i++) deep = { ok: true, cmd: 'await-job', result: deep }
-    const s = setup(pending('forget'), [reply(deep), reply(deep), reply(deep), reply(deep)])
+    // 直接拼文本：JSON.stringify 是递归的，两千层在栈小的平台上会先溢出
+    const text = `${'{"ok":true,"cmd":"await-job","result":'.repeat(2000)}{"ok":false,"cmd":"forget","code":"failed"}${'}'.repeat(2000)}`
+    const deep: RemoteResult<unknown> = { ok: true, value: { result: { kind: 'success', text } } }
+    const s = setup(pending('forget'), [deep, deep, deep, deep])
     expect(await runWithClock(s.gateway, forget)).toEqual({ ok: false, cmd: 'forget', code: 'outcome-unknown' })
     expect(s.claims).toHaveLength(3)
   })

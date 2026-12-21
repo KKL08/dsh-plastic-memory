@@ -25,6 +25,7 @@ import { scopeCacheKey, type Scope } from '../src/scope.ts'
 import { findingsRows } from '../src/governance/checkup-plan.ts'
 import { checkupRecordSchema } from '../src/storage/schema.ts'
 import { loadRelease020Schemas } from './helpers/release-020.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 收尾表（界面手动体检、自动体检）和入口矩阵：真实临时目录（文件表、.state 侧表、视图文件、体检结果库）；
 // 只换掉进程边界：模型（桩）、心跳计时、时钟，以及注入存储出错的那张表。
@@ -531,7 +532,7 @@ describe('全部重查经界面体检', () => {
 })
 
 describe('记忆目录列不出的项目', () => {
-  it('界面「全部」体检：标记读得到、记忆目录列不出的项目照样认领和检查，最近结果记没读全，不写它的完成记录', async () => {
+  it.skipIf(!canDenyAccess)('界面「全部」体检：标记读得到、记忆目录列不出的项目照样认领和检查，最近结果记没读全，不写它的完成记录', async () => {
     const e = env()
     await e.store.put(record({ id: 'mem_g', lastConfirmedAt: NOW }))
     await e.store.put(record({ id: 'mem_p', scope: 'workspace', workspacePath: PROJECT, lastConfirmedAt: NOW }))

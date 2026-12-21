@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { classifyListedUnread } from '../src/storage/listed-unread.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
+import { canMakeFifo } from './helpers/platform.ts'
 
 // 列得出、没读成的路径再分一次类：真实临时目录里造断链、命名管道、链接环，不换掉文件系统。
 
@@ -52,7 +53,7 @@ describe('classifyListedUnread', () => {
     expect(await classifyListedUnread([join(dir, 'back.md'), join(dir, 'folder.md'), join(dir, 'link-back.md')])).toEqual([])
   })
 
-  it('命名管道和指向命名管道的链接：记成「不是普通文件」，带完整路径', async () => {
+  it.skipIf(!canMakeFifo)('命名管道和指向命名管道的链接：记成「不是普通文件」，带完整路径', async () => {
     const pipe = join(dir, 'pipe.md')
     const link = join(dir, 'pipe-link.md')
     execFileSync('mkfifo', [pipe])

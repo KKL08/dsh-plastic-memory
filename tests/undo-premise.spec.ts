@@ -10,6 +10,7 @@ import { premiseDigest } from '../src/links.ts'
 import { SECRET_MASK } from '../src/secrets.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { markAdopted } from './helpers/adopted-ops.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 import type { Scope } from '../src/scope.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { applyChangeset } from '../src/tools/changeset.ts'
@@ -416,7 +417,7 @@ describe('入口对照：其余撤销入口同样过这道检查', () => {
 })
 
 describe('反向查询读不全', () => {
-  it('x 是全局记忆，某个项目目录读不出：撤销被拒，原因是 unreadable 不是 premise，文案点名那个目录；x 不变', async () => {
+  it.skipIf(!canDenyAccess)('x 是全局记忆，某个项目目录读不出：撤销被拒，原因是 unreadable 不是 premise，文案点名那个目录；x 不变', async () => {
     const e = env()
     const decisionId = await editX(e)
     await e.store.create(record({ id: 'mem_o', name: '别的项目的记忆', scope: 'workspace', workspacePath: OTHER_WS }))

@@ -23,6 +23,7 @@ import { RETENTION_MS } from '../src/retention.ts'
 import { scopeAt, type Scope } from '../src/scope.ts'
 import { candidate, record } from './helpers/record.ts'
 import { noInstructions } from './helpers/instructions.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 撤销执行模块：种类 × 现状的表格测试，走真实文件表与 .state 侧表。条目都经真实的写入路径记下（裁决、提升、管线、账本按种类的方法），
 // 交错用透传包装插进去（先做真写再插别处的动作），不替换自己的模块。
@@ -277,7 +278,7 @@ describe('之后又被改过：六种撤销一律 stale，什么都不动、条�
     expect(await settledOf(e, id)).toEqual(before)
   })
 
-  it('failed 只留给真失败：写盘出错照常抛出（命令层回 failed），条目留着', async () => {
+  it.skipIf(!canDenyAccess)('failed 只留给真失败：写盘出错照常抛出（命令层回 failed），条目留着', async () => {
     const e = env()
     const id = await seedEdit(e)
     const dir = join(root, workspaceDirName(WS))

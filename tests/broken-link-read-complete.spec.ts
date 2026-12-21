@@ -31,6 +31,7 @@ import { executeHealth, renderHealthResult, type HealthArgs, type HealthToolDeps
 import { readDreamMarks } from '../src/tools/dreams-run.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import { fakeExec } from './helpers/exec.ts'
+import { reportsNotDirectory } from './helpers/platform.ts'
 import { record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import {
@@ -382,11 +383,11 @@ describe('记忆目录本身是断链', () => {
 
   it.each([
     ['指向自己（ELOOP）', 'ELOOP', async (w: World) => { await mkdir(w.memRoot, { recursive: true }); await symlink(w.dir(P), w.dir(P)) }],
-    ['指向普通文件下的路径（ENOTDIR）', 'ENOTDIR', async (w: World) => {
+    ...(reportsNotDirectory ? [['指向普通文件下的路径（ENOTDIR）', 'ENOTDIR', async (w: World) => {
       await mkdir(w.memRoot, { recursive: true })
       await writeFile(join(outside, 'file'), '')
       await symlink(join(outside, 'file', 'x'), w.dir(P))
-    }],
+    }]] as const : []),
   ] as const)('P 的标准目录名是%s的链接：P 的读取不报错、带一条读取失败的说明（含系统原话）；Q 照常', async (_name, code, make) => {
     const w = world()
     await w.store.create(projectMemory(Q, 'Q 的约定'))

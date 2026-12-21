@@ -15,6 +15,7 @@ import { MemoryStore } from '../src/store.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { writesDuring } from './helpers/fs-writes.ts'
 import { indexedIds } from './helpers/topic-index.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 读侧内核：磁盘是唯一真相、读路径零写入、
 // 预筛是超集、加载期零 I/O。只测 FileTable；双后端一致的语义在 table-conformance.spec.ts。
@@ -306,23 +307,28 @@ describe('加载期零 I/O', () => {
 })
 
 describe('目录级说明与目录名确定性', () => {
-  it('缺标记 / 空标记 / 不可读目录进说明，不进清单；.state/ 与隐藏目录永远不当 workspace 目录', async () => {
+  it('缺标记 / 空标记目录进说明，不进清单；.state/ 与隐藏目录永远不当 workspace 目录', async () => {
     await mkdir(join(root, 'no-marker'), { recursive: true })
     await mkdir(join(root, 'empty-marker'), { recursive: true })
     await writeFile(join(root, 'empty-marker', WORKSPACE_MARKER), '\n')
     await mkdir(join(root, STATE_DIR, 'snapshots'), { recursive: true })
     await mkdir(join(root, '.hidden'), { recursive: true })
+    const listing = await open().listWorkspaceDirs()
+    expect(listing.entries).toEqual([])
+    expect(listing.directoryNotes.map(n => [n.code, n.path]).sort()).toEqual([
+      ['marker-missing', join(root, 'empty-marker')],
+      ['marker-missing', join(root, 'no-marker')],
+    ].sort())
+  })
+
+  it.skipIf(!canDenyAccess)('不可读目录进说明，不进清单', async () => {
     await seedWorkspace('/home/dev/locked', 'a.md', record({ id: 'mem_l', scope: 'workspace', workspacePath: '/home/dev/locked' }))
     await chmod(wsDir('/home/dev/locked'), 0o000)
     try {
       const t = open()
       const listing = await t.listWorkspaceDirs()
       expect(listing.entries).toEqual([])
-      expect(listing.directoryNotes.map(n => [n.code, n.path]).sort()).toEqual([
-        ['dir-unreadable', wsDir('/home/dev/locked')],
-        ['marker-missing', join(root, 'empty-marker')],
-        ['marker-missing', join(root, 'no-marker')],
-      ].sort())
+      expect(listing.directoryNotes.map(n => [n.code, n.path])).toEqual([['dir-unreadable', wsDir('/home/dev/locked')]])
       const read = await t.readScope([wsDir('/home/dev/locked')])
       expect(read.records).toEqual([])
       expect(read.directoryNotes.map(n => n.code)).toEqual(['dir-unreadable'])

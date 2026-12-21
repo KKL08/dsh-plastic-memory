@@ -15,6 +15,7 @@ import { withdrawVersion } from '../src/tools/changeset.ts'
 import { scopeAt } from '../src/scope.ts'
 import type { MemoryRecord } from '../src/record-schema.ts'
 import { record } from './helpers/record.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 历史版本读没读全：列目录列不出、版本文件读不出或解析不了时如实报「读不全」，目录不存在才是「没有历史」。
 // 读一版分得清在、不在、读不出；数版本只数文件名。读不全时状态变化不并进上一版、撤销没找到那一版要记一笔。真实临时目录。
@@ -90,7 +91,7 @@ describe('列历史版本：读没读全', () => {
     expect(listed.versions.map(v => v.record.content)).toEqual(['甲'])
   })
 
-  it('有版本文件读不出（没有读权限）：读不全', async () => {
+  it.skipIf(!canDenyAccess)('有版本文件读不出（没有读权限）：读不全', async () => {
     const history = new FileVersionHistory()
     await history.write(GLOBAL_LAYER(), versionOf('mem_a', '20231114T221400000Z', '甲', T0 + MINUTE))
     await history.write(GLOBAL_LAYER(), versionOf('mem_a', '20231114T221500000Z', '乙', T0 + 2 * MINUTE))

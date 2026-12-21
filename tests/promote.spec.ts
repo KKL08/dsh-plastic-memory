@@ -12,6 +12,7 @@ import { record as baseRecord } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { InMemoryTable } from './helpers/in-memory-table.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 本文件默认造一条 workspace 层、待提升的 preference（agent-inferred，globalCandidate）。
 const record = (partial: Partial<MemoryRecord> = {}) => baseRecord({
@@ -259,7 +260,7 @@ describe('executePromote × 真实 AgentsMdWriter', () => {
     expect(text.split('\n').filter(l => l.startsWith('- 包管理 — '))).toHaveLength(2)
   })
 
-  it('agents-md 分支写入失败（目录只读）时回滚软删：记忆仍 active、计入 skipped、不谎报 promoted', async () => {
+  it.skipIf(!canDenyAccess)('agents-md 分支写入失败（目录只读）时回滚软删：记忆仍 active、计入 skipped、不谎报 promoted', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     await store.put(record({ id: 'mem_z', name: '偏好', content: '用 pnpm' }))
     await chmod(dir, 0o500) // AGENTS.md 还不存在，临时文件写不进去

@@ -267,13 +267,16 @@ describe('搬历史（目标层已有这条记忆的历史）', () => {
     expect(await contents(b, history)).toEqual(['源头那版', '目标原有的'])
   })
 
-  it('子目录、目标里是同名的空目录：子目录替换掉它，内容不变，源里没有了', async () => {
+  it('子目录、目标里是同名的空目录：子目录替换掉它，源里没有了；Windows 不许替换，留在源。内容都不变', async () => {
     await mkdir(join(historyDir(a), 'attachments'))
     await writeFile(join(historyDir(a), 'attachments', 'pic.txt'), '附件')
     await mkdir(join(historyDir(b), 'attachments'))
     await history.move(a.dir, b.dir, 'mem_x', judge())
-    expect(await readdir(join(historyDir(b), 'attachments'))).toEqual(['pic.txt'])
-    expect(await exists(historyDir(a))).toBe(false)
+    const [kept, other] = process.platform === 'win32' ? [a, b] : [b, a]
+    expect(await readFile(join(historyDir(kept), 'attachments', 'pic.txt'), 'utf8')).toBe('附件')
+    expect(await exists(join(historyDir(other), 'attachments', 'pic.txt'))).toBe(false)
+    expect(await exists(historyDir(a))).toBe(kept === a)
+    expect(await contents(b, history)).toEqual(['源头那版', '目标原有的'])
   })
 
   it('符号链接留在源目录，链接不变，目标里没有它', async () => {

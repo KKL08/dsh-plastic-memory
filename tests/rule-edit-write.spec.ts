@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { ruleId } from '../src/governance/instruction-rules.ts'
 import { composeRuleEdit, locateRuleLine, replaceRuleLine, type RuleEdit } from '../src/governance/rule-edit.ts'
 import { listingOf, projectFile } from './helpers/rule-edit-world.ts'
+import { canDenyAccess, hasFileModes } from './helpers/platform.ts'
 
 async function edit(read: Parameters<typeof locateRuleLine>[0], target: Parameters<typeof locateRuleLine>[1], replacement: string): Promise<RuleEdit> {
   const line = await locateRuleLine(read, target)
@@ -81,9 +82,10 @@ describe('替换指令文件里的一行', () => {
   ])('%s：只换这一行，BOM、各行行尾、权限位不变', async (_, text, rule, expected) => {
     const w = await projectFile(text)
     await chmod(w.path, 0o640)
+    const { mode } = await stat(w.path)
     expect(await write(await edit(w.read, w.target(rule), '用 pnpm 安装依赖'))).toEqual({ ok: true })
     expect(await readFile(w.path, 'utf8')).toBe(expected)
-    expect((await stat(w.path)).mode & 0o7777).toBe(0o640)
+    expect((await stat(w.path)).mode).toBe(mode)
     expect(await temps(w.project)).toEqual([])
   })
 
@@ -113,7 +115,7 @@ describe('替换指令文件里的一行', () => {
       expect(await readFile(w.path, 'utf8')).toBe(`${ORIGINAL}- 新加的\n`)
     })
 
-    it('权限位变了（仍可写）', async () => {
+    it.skipIf(!hasFileModes)('权限位变了（仍可写）', async () => {
       const w = await projectFile(ORIGINAL)
       const e = await edit(w.read, w.target(RULE), '用 pnpm 安装依赖')
       const { mode } = await stat(w.path)
@@ -211,7 +213,7 @@ describe('替换指令文件里的一行', () => {
     })
   })
 
-  it('建不了临时文件时报读写出错、原文件不动、不留临时文件', async () => {
+  it.skipIf(!canDenyAccess)('建不了临时文件时报读写出错、原文件不动、不留临时文件', async () => {
     const w = await projectFile('- 用 npm 安装依赖\n')
     const e = await edit(w.read, w.target('- 用 npm 安装依赖'), '用 pnpm 安装依赖')
     await chmod(w.project, 0o555)

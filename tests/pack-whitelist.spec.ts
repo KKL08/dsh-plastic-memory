@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { isolationRoot } from './home-guard.ts'
+import { canRunShellScripts } from './helpers/platform.ts'
 
 const script = resolve('scripts/check-pack-whitelist.sh')
 const realPkg = JSON.parse(readFileSync('package.json', 'utf8')) as Record<string, unknown> & {
@@ -46,7 +47,8 @@ function check(cwd: string, ...args: string[]) {
   return { status: r.status, output: `${r.stdout}${r.stderr}` }
 }
 
-describe('发布包白名单', { timeout: 60_000 }, () => {
+// 检查脚本只在开发机和 Linux CI 上跑；Windows 上 bash 里的 tar 会把 C: 当成远程主机名
+describe.skipIf(!canRunShellScripts)('发布包白名单', { timeout: 60_000 }, () => {
   it('配置正常时通过，报出入口 lib/index.js；不给输出目录时不留 tarball', () => {
     const cwd = packageCopy()
     const r = check(cwd)

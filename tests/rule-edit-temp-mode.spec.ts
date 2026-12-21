@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { composeRuleEdit, locateRuleLine, replaceRuleLine } from '../src/governance/rule-edit.ts'
 import { projectFile } from './helpers/rule-edit-world.ts'
+import { hasFileModes } from './helpers/platform.ts'
 
 /** 文件系统是进程边界：照常调真实的 open，只记下新建临时文件那一次的参数、刚建好时的权限位，以及之后改组、改权限位的先后。 */
 const created: Array<{ flags: unknown; mode: unknown; createdMode: number }> = []
@@ -35,7 +36,8 @@ it('临时文件独占创建，刚建好时权限是 0600，替换后权限位�
   expect(await replaceRuleLine(e.read, e.lines, e.hasBom, e.lineIndex, e.afterLine)).toEqual({ ok: true })
   const { constants } = await import('node:fs')
   expect(created).toHaveLength(1)
-  expect(created[0]!.createdMode).toBe(0o600)
+  expect(created[0]!.mode).toBe(0o600)
+  if (hasFileModes) expect(created[0]!.createdMode).toBe(0o600)
   expect(Number(created[0]!.flags) & constants.O_EXCL).toBe(constants.O_EXCL)
   expect(await readFile(w.path, 'utf8')).toBe('- 用 pnpm 安装依赖\n')
 })

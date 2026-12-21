@@ -8,6 +8,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createGunzip, createGzip, gzipSync } from 'node:zlib'
 import { TarFormatError, tarChunks, tarEntries } from '../src/storage/tar-stream.ts'
+import { canTarChineseNames } from './helpers/platform.ts'
 
 // 快照包用的流式 tar：我们写的包系统 tar 读得出，系统 tar 打的包我们读得出（路径和内容都对）。
 // 系统 tar 是进程边界：直接调本机的 tar；macOS 上关掉 AppleDouble 伴生文件，免得它往包里塞 ._ 条目；
@@ -50,7 +51,7 @@ async function readPack(path: string): Promise<Map<string, Buffer>> {
 }
 
 describe('和系统 tar 互读', () => {
-  it('我们写的包：系统 tar 列出同样的路径，解出同样的内容（含超过 100 字节的中文路径、空文件、大文件）', async () => {
+  it.skipIf(!canTarChineseNames)('我们写的包：系统 tar 列出同样的路径，解出同样的内容（含超过 100 字节的中文路径、空文件、大文件）', async () => {
     const pack = join(dir, 'ours.tgz')
     await writePack(pack, FILES)
     const listed = systemTar(['-tzf', pack], dir).split('\n').filter(l => l !== '')
@@ -61,7 +62,7 @@ describe('和系统 tar 互读', () => {
     for (const f of FILES) expect(isSame(await readFile(join(out, f.path)), f.data), f.path).toBe(true)
   })
 
-  it('系统 tar 打的包：我们按条目读出同样的路径和内容，目录条目不吐出', async () => {
+  it.skipIf(!canTarChineseNames)('系统 tar 打的包：我们按条目读出同样的路径和内容，目录条目不吐出', async () => {
     const src = join(dir, 'src')
     for (const f of FILES) {
       await mkdir(join(src, dirname(f.path)), { recursive: true })

@@ -17,6 +17,7 @@ import { record } from './helpers/record.ts'
 import { InMemoryBatchKvTable } from './helpers/in-memory-kv.ts'
 import { writeTopicIndex } from './helpers/topic-fixture.ts'
 import { packDirs } from './helpers/scope-pack-fixture.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 import { INDEX_DIR, INDEX_TOPICS_DIR } from '../src/storage/index-store.ts'
 import { memberKeys } from '../src/topic-index.ts'
 
@@ -445,7 +446,7 @@ describe('彻底删除后清包', () => {
     expect([...(await readPack(dest)).values()].some(text => text.includes('甲的原文'))).toBe(false)
   })
 
-  it('临时文件写不进去（目录只读）：照旧报错，那份包原样留着', async () => {
+  it.skipIf(!canDenyAccess)('临时文件写不进去（目录只读）：照旧报错，那份包原样留着', async () => {
     const { dest } = await packed()
     const bytes = await readFile(dest)
     await chmod(root, 0o555)

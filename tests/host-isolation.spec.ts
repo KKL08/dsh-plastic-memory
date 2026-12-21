@@ -3,8 +3,10 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
+import { canRunShellScripts } from './helpers/platform.ts'
+import { posixPath } from './helpers/posix-path.ts'
 
-/** 宿主测试脚本的公共部分：被测的 bash 函数都从这里 source。 */
+/** 宿主测试脚本的公共部分：被测的 bash 函数都从这里 source。这些脚本只在 macOS、Linux 上跑，跑 bash 的几组在 Windows 上跳过，静态检查照跑。 */
 const COMMON = 'scripts/host-common.sh'
 
 const scratch: string[] = []
@@ -59,7 +61,7 @@ function bash(script: string, env: Record<string, string | undefined> = {}, args
   })
 }
 
-describe('假家目录判空', () => {
+describe.skipIf(!canRunShellScripts)('假家目录判空', () => {
   const check = (dir: string) => bash('host_fake_home_empty "$1"', {}, [dir])
 
   it('空目录放行', () => {
@@ -137,7 +139,7 @@ function initEnv(extra: Record<string, string> = {}) {
   return { tmp: field('TMP='), fakeHome: field('FAKE_HOME='), scriptHome: field('SCRIPT_HOME='), env, exported }
 }
 
-describe('交给宿主的环境', () => {
+describe.skipIf(!canRunShellScripts)('交给宿主的环境', () => {
   it('家目录的几个变量都指到临时根下一个空的假家目录', () => {
     const { tmp, fakeHome, env } = initEnv()
     expect(fakeHome.startsWith(`${tmp}/`)).toBe(true)
@@ -216,7 +218,7 @@ function existingRealDir(...subdirs: string[]): string {
   return real
 }
 
-describe('真实目录的修改时间清单', () => {
+describe.skipIf(!canRunShellScripts)('真实目录的修改时间清单', () => {
   /** 真实目录里有旧文件（早于标记），跑的过程中再写一个新文件。 */
   function touchedReal() {
     const real = existingRealDir()
@@ -302,7 +304,7 @@ case "$*" in *-newer*) echo "find: $1/x.sqlite-journal: No such file or director
   })
 })
 
-describe('host_init 开头的检查', () => {
+describe.skipIf(!canRunShellScripts)('host_init 开头的检查', () => {
   it('没有 pnpm 时带脚本名前缀说明后退出', () => {
     const result = spawnSync('bash', ['-c', `set -e; HOST_TAG=spec; . "${COMMON}"; host_init spec; echo reached`], {
       env: { ...process.env, PATH: '/usr/bin:/bin', REPO: process.cwd(), TMPDIR: tempDir() }, encoding: 'utf8',
@@ -322,7 +324,7 @@ describe('host_init 开头的检查', () => {
   })
 })
 
-describe('严格模式开跑前的检查', () => {
+describe.skipIf(!canRunShellScripts)('严格模式开跑前的检查', () => {
   /** lsof -F 的输出：一个进程开着真实目录下的数据库，另一个开着别处的文件。 */
   function lsofWith(real: string) {
     return stubBin('lsof', `printf 'p4242\\ncDeepSeek Harness\\nn${real}/plastic-memory/x/dialogue-records.sqlite\\np7\\ncother\\nn/var/log/x\\n'`)
@@ -346,7 +348,7 @@ describe('严格模式开跑前的检查', () => {
   })
 })
 
-describe('正向对照：宿主看到的家目录', () => {
+describe.skipIf(!canRunShellScripts)('正向对照：宿主看到的家目录', () => {
   const seen = (content: string | undefined) => {
     const file = join(tempDir(), 'home-seen.txt')
     if (content !== undefined) writeFileSync(file, content)
@@ -369,7 +371,7 @@ status=0; host_assert_home_seen "$1" || status=$?; rm -rf "$TMP"; exit "$status"
   })
 })
 
-describe('每条退出路径都判空', () => {
+describe.skipIf(!canRunShellScripts)('每条退出路径都判空', () => {
   /** 装好 host_cleanup 再跑 body；先打印临时根，好核对它最后被删掉。 */
   const exitRun = (body: string) =>
     bash(`host_init spec; trap host_cleanup EXIT; printf "TMP=%s\\n" "$TMP"\n${body}`, { REPO: process.cwd(), TMPDIR: tempDir(), DSH_HOME_REAL: join(tempDir(), 'none') })
@@ -435,7 +437,7 @@ describe('静态检查：调起宿主的地方都带那组环境', () => {
   function discover(root: string): string[] {
     const found = readdirSync(join(root, 'scripts'), { recursive: true, withFileTypes: true })
       .filter(entry => entry.isFile())
-      .map(entry => relative(root, join(entry.parentPath, entry.name)))
+      .map(entry => posixPath(relative(root, join(entry.parentPath, entry.name))))
       .filter(path => /^\s*(\.|source)\s+\S.*host-common\.sh["']?(?=[\s;&|]|$)/m.test(readFileSync(join(root, path), 'utf8')))
     return [COMMON, ...found].sort()
   }
@@ -671,7 +673,7 @@ describe('静态检查：测试脚本不读写宿主凭据文件', () => {
     for (const dir of ['scripts', 'tests']) {
       const files = readdirSync(join(root, dir), { recursive: true, withFileTypes: true })
         .filter(entry => entry.isFile() && CODE.test(entry.name))
-        .map(entry => relative(root, join(entry.parentPath, entry.name)))
+        .map(entry => posixPath(relative(root, join(entry.parentPath, entry.name))))
         .sort()
       for (const path of files) {
         const hits = readFileSync(join(root, path), 'utf8').split('\n')

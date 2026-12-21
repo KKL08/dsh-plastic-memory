@@ -18,6 +18,7 @@ import { InMemoryKvTable } from './helpers/in-memory-kv.ts'
 import { instructionsOf } from './helpers/instructions.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 import { record } from './helpers/record.ts'
+import { canDenyAccess } from './helpers/platform.ts'
 
 // 两个范围各有一份同 id 的记忆、全库预读折叠时只留一份：全库体检、计分、视图对每个范围都按它自己那份算，和单查这个范围一致。
 // 记忆是临时目录里真的文件，账本、视图在内存里；只在模型边界放桩。
@@ -240,7 +241,7 @@ describe('跨作用域冲突聚合按成员记下的作用域认副本', () => {
     expect((await healthAll(e)).crossLayerConflicts).toEqual([{ globalId: 'mem_g', workspaces: [P, Q], decisionIds: [p!.id, q!.id] }])
   })
 
-  it('Q 读得出、但归档目录读不了（这个范围这次没读全）：照旧按 id 认，聚合列出 P、Q', async () => {
+  it.skipIf(!canDenyAccess)('Q 读得出、但归档目录读不了（这个范围这次没读全）：照旧按 id 认，聚合列出 P、Q', async () => {
     const e = await env()
     const [p, q] = await qLostCopy(e)
     await e.store.create(inWs('mem_gone', Q))
@@ -254,7 +255,7 @@ describe('跨作用域冲突聚合按成员记下的作用域认副本', () => {
     }
   })
 
-  it('Q 的记忆目录读不了：照旧按 id 认，聚合列出 P、Q', async () => {
+  it.skipIf(!canDenyAccess)('Q 的记忆目录读不了：照旧按 id 认，聚合列出 P、Q', async () => {
     const e = await env()
     const [p, q] = await qLostCopy(e)
     await chmod(dirOf(e, Q), 0o000)
