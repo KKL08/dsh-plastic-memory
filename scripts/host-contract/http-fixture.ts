@@ -3,6 +3,7 @@ import { chmodSync, lstatSync, readFileSync, realpathSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { stringify } from 'yaml'
+import { UNSORTED_TITLE } from '../../src/topic-index.ts'
 
 /** 每趟宿主的合成输入；URL 保持官方路由，使真实的模型列表加载路径仍会执行。 */
 export interface HttpFixtureConfig {
@@ -15,8 +16,12 @@ export interface HttpFixtureConfig {
   sentinel: string
 }
 
-/** 成功流验证体检落盘；两种 550 正文分别验证状态码分类和认证类型的优先级；suggestion 核对出处后回固定的处理建议；compaction、overflow、pressure 用于压缩后补发快照，overflow 和 pressure 只影响一次对话请求，摘要和后续请求照常回文本。 */
+/** 成功流验证体检落盘；两种 550 正文分别验证状态码分类和认证类型的优先级；suggestion 核对出处后回固定的处理建议；compaction、overflow、pressure 用于压缩后补发快照，overflow 和 pressure 只影响一次对话请求，摘要和后续请求照常回文本。
+ * 带数据的几种先核对请求里有预期的记忆或正文，缺了就抛错：abort 在请求到达后让调用方取消，full 回一条固定发现，organize 回固定的整理操作，instructions 回一句确认。 */
 export type HttpFixtureMode = 'success' | 'auth' | 'server' | 'auth-type' | 'suggestion' | 'compaction' | 'overflow' | 'pressure'
+  | { kind: 'abort'; ids: string[]; cancel: () => void }
+  | { kind: 'full' | 'organize'; ids: string[] }
+  | { kind: 'instructions'; text: string }
 
 /** HTTP 实收值；provider 是 URL 对应的官方路由，GET 没有模型字段。 */
 export interface HttpRequestRecord {
@@ -27,7 +32,10 @@ export interface HttpRequestRecord {
   provider: string | null
   model: string | null
   matched: boolean
+  /** 没回响应的为 null：未匹配、请求内容不对或被取消。 */
   status: number | null
+  /** 只在 abort 模式下有：触发取消后，这次请求的信号有没有跟着取消。 */
+  aborted?: boolean
 }
 
 /** 只允许返回预设响应的 fetch；未匹配请求也留证，再直接抛错。 */
@@ -77,11 +85,38 @@ export function createHttpFixture(config: HttpFixtureConfig): HttpFixture {
         : mode === 'server' || mode === 'auth-type' ? 550 : mode === 'overflow' ? 400 : 200
       const body = await request.text()
       const model = isMessages && body !== '' ? (JSON.parse(body) as { model?: string }).model ?? null : null
-      fixture.requests.push({
+      const record: HttpRequestRecord = {
         url, method, credential: request.headers.get('x-api-key'), authorization: request.headers.get('authorization'),
-        provider: matched ? config.provider : null, model, matched, status,
-      })
+        provider: matched ? config.provider : null, model, matched, status: isMessages && typeof mode === 'object' ? null : status,
+      }
+      fixture.requests.push(record)
       if (status === null) throw new Error(`未匹配的 HTTP 请求：${method} ${url}`)
+      if (isMessages && typeof mode === 'object') {
+        const text = userTextOf(body)
+        if (mode.kind === 'instructions') {
+          if (!text.includes(mode.text)) throw new Error('会话请求缺少完整指令正文')
+          record.status = 200
+          return replyStream('ok', config.model)
+        }
+        if (mode.kind === 'organize') {
+          const groups = JSON.parse(text.split('## 这一批的成员\n')[1]) as Array<{ topic: string; members: Array<{ id: string }> }>
+          const members = groups.find(g => g.topic === UNSORTED_TITLE)?.members ?? []
+          if (!mode.ids.every(id => members.some(m => m.id === id))) throw new Error('整理请求缺少待归组的记忆')
+          record.status = 200
+          return replyStream(JSON.stringify({ operations: fixedAssignments(mode.ids) }), config.model)
+        }
+        const ids = [...text.matchAll(/^- id=(\S+) type=/gm)].map(m => m[1])
+        if (!mode.ids.every(id => ids.includes(id))) throw new Error('体检请求缺少待查的记忆')
+        if (mode.kind === 'abort') {
+          // 让调用方在请求到达后取消。取消信号应同步传到 fetch，断链时直接报错，避免一直等不到响应。
+          mode.cancel()
+          record.aborted = request.signal.aborted
+          request.signal.throwIfAborted()
+          throw new Error('取消信号未传到体检请求')
+        }
+        record.status = 200
+        return replyStream(JSON.stringify({ findings: [fixedFinding(mode.ids[0])] }), config.model)
+      }
       if (isMessages && mode === 'success') return semanticResponse(body, config.model)
       if (isMessages && mode === 'suggestion') return suggestionResponse(body, config.model, fixture)
       if (isMessages && (mode === 'compaction' || mode === 'overflow' || mode === 'pressure')) {
@@ -109,9 +144,22 @@ function userTextOf(body: string): string {
 function semanticResponse(body: string, model: string): Response {
   const id = /^- id=(\S+) type=/m.exec(userTextOf(body))?.[1]
   if (id === undefined) throw new Error('成功响应需要语义扫描请求中的记忆 ID')
-  return replyStream(JSON.stringify({ findings: [{
+  return replyStream(JSON.stringify({ findings: [fixedFinding(id)] }), model)
+}
+
+/** 发现只引用请求里核对过的记忆，供验证插件逐项比对。 */
+export function fixedFinding(id: string) {
+  return {
     type: 'unclear', memoryIds: [id], summary: '这条约定的适用范围尚不明确', suggestedAction: '补充适用范围和执行条件',
-  }] }), model)
+  }
+}
+
+/** 按保存顺序把发版和写锁各两条归到新主题，另两条留在未整理。 */
+export function fixedAssignments(ids: string[]) {
+  return [
+    { op: 'assign', from: UNSORTED_TITLE, to: '发版流程', about: '发版检查和打标签', memoryIds: ids.slice(0, 2) },
+    { op: 'assign', from: UNSORTED_TITLE, to: '写锁', about: '写锁的范围和超时', memoryIds: ids.slice(4) },
+  ]
 }
 
 /**

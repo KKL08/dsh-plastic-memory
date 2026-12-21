@@ -25,6 +25,8 @@
  * run.sh 始终用合成凭据起第三趟（HOST_CONTRACT_PHASE=bad-key），仅替换 HTTP 响应：
  * 验证无会话的默认模型自动体检落盘、带出处的处理建议（H20b：先核对请求里两段出处，再回固定建议）、认证错误脱敏、普通 550 记失败，
  * 以及 550 带认证类型时仍归 AUTH。
+ * H10、H11、H35、H14 的固定回复版也在这一趟（H10b、H11b、H35b、H14b，无 key）：取消传到模型请求且不留结果、完整体检的发现落盘、
+ * 整理索引后整批撤销回到原样、实际请求带着完整的指令正文。
  * 在真会话里执行 /compact，下一轮请求在用户原话前带上完整快照（H39，无 key）。
  * 第二轮请求超出上下文窗口，宿主压缩后重试同一步，请求重新带上完整快照（H40，无 key）。
  * 工具执行后宿主自动压缩，下一步没有新消息时，插件在会话末尾补发完整快照（H41，无 key）。
@@ -34,11 +36,15 @@
 import { existsSync, readdirSync, readFileSync, mkdtempSync, mkdirSync, realpathSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
+import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import { snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import { createAssistantMessage, createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
 import { memoryCommandResultSchema } from '../../src/gui/contract.ts'
+import { scopeCacheKey } from '../../src/scope.ts'
+import type { SingleHealthResult } from '../../src/tools/health.ts'
+import type { SingleScanResult } from '../../src/tools/scan.ts'
 import { executeSearch } from '../../src/tools/search.ts'
 import { executeSource, renderSourceResult } from '../../src/tools/source.ts'
 import { MemoryStore } from '../../src/store.ts'
@@ -59,7 +65,7 @@ import { readIndex } from '../../src/topic-index.ts'
 import { dialogueNote } from '../../src/search/dialogue-format.ts'
 import { MESSAGE_INDEX_RULE } from '../../src/search/segments.ts'
 import type { TestModelState } from './test-model.ts'
-import { FIXED_SUGGESTION, httpFixture } from './http-fixture.ts'
+import { FIXED_SUGGESTION, fixedAssignments, fixedFinding, httpFixture } from './http-fixture.ts'
 import { CheckupDiagnostics } from './checkup-diagnostics.ts'
 
 export const name = 'dsh-plastic-memory-host-contract'
@@ -321,6 +327,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       return r === undefined ? '/memory 命令没有注册' : r.result
     }
 
+    const sidecar = new SidecarStore({ root: memoriesRoot, schemas: { snapshots: memorySnapshotSchema, pending: pendingDecisionSchema, scanCache: scanCacheSchema, adviceIgnores: adviceIgnoreSchema } })
     // 处理建议回查出处（H20 真模型、H20b 固定回复）共用的现场：两句用户原话各自说明了适用的目录
     const saidWeb = 'web/ 目录下的前端单元测试用 vitest，跑测试前不用起 5173 端口的 dev server'
     const saidScripts = 'scripts/ 目录里的老脚本测试还在用 jest，这批先别迁'
@@ -341,7 +348,6 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const a = await saveAfterSaying(saidWeb, '前端单测框架', '单元测试用 vitest')
       const b = await saveAfterSaying(saidScripts, '脚本单测框架', '单元测试用 jest')
       if (a === undefined || b === undefined) return `保存失败 a=${a} b=${b}`
-      const sidecar = new SidecarStore({ root: memoriesRoot, schemas: { snapshots: memorySnapshotSchema, pending: pendingDecisionSchema, scanCache: scanCacheSchema, adviceIgnores: adviceIgnoreSchema } })
       const ledger = new PendingDecisionsStore(sidecar.pending)
       const { entry } = await ledger.upsert({ memoryIds: [a, b], summary: '单元测试框架矛盾：一条说用 vitest，一条说用 jest', workspaces: [ws, ws], fingerprint: label }, Date.now())
       return { ws, ledger, entry }
@@ -355,6 +361,101 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       if (cause.kind === 'model-error') return `请求没发成或传输失败，没拿到模型的输出（hostCode=${cause.hostCode ?? '（无）'}）`
       if (cause.kind === 'unparseable') return `模型回了，但输出不合约定（stage=${cause.stage}${cause.fields !== undefined ? ` fields=${cause.fields.join(',')}` : ''}）`
       return `没生成建议（${cause.kind}）`
+    }
+
+    const seedMemories = async (ws: string, label: string, model: ModelOpts = {}) => {
+      const ids: string[] = []
+      for (const [n, c] of [[`${label}-1`, '部署统一跑 deploy.sh'], [`${label}-2`, '单测不 mock 数据库'], [`${label}-3`, '提交信息用英文祈使句']]) {
+        const r = await call('memory_save', { action: 'create', name: n, summary: c, content: c, ...MEMORY_BASE }, mkExec(ws, model)) as { record: { id: string } }
+        ids.push(r.record.id)
+      }
+      return ids
+    }
+    const seedIndex = async (sel: ModelOpts) => {
+      const ws = mkWs('organize')
+      const ids: string[] = []
+      for (const [n, c] of [
+        ['发版前检查', '发版前跑 typecheck、test、build'], ['打 tag 的时机', 'tag 打在合并提交上，跟着 main 一起推'],
+        ['回复语言', '回复一律用中文'], ['提交信息写法', '提交信息用英文祈使句，不加句号'],
+        ['写锁超时', '拿写锁最多等 5 秒，超时报错不重试'], ['写锁的范围', '一条记忆的一次改动整段在一个写入段里'],
+      ]) {
+        const r = await call('memory_save', { action: 'create', name: n, summary: c, content: c, ...MEMORY_BASE, force: true }, mkExec(ws, sel)) as { record?: { id: string } }
+        if (r.record === undefined) return `memory_save 没存下：${n}`
+        ids.push(r.record.id)
+      }
+      const scope = { kind: 'workspace', workspacePath: ws }
+      const lines = async () => {
+        const files = await readIndexFiles(join(memoriesRoot, workspaceDirName(ws)))
+        if (files === undefined) return undefined
+        const { topics, unsorted } = readIndex(files)
+        return { topics, unsorted, members: [...topics.flatMap(t => t.memberIds), ...unsorted].sort() }
+      }
+      const isExactlyOnce = (seen: { members: string[] } | undefined) => seen !== undefined && JSON.stringify(seen.members) === JSON.stringify([...ids].sort())
+      const run = async (line: string) => {
+        const r = await runMemoryCommand(ws, line, sel)
+        if (typeof r === 'string') return r
+        const parsed = memoryCommandResultSchema.safeParse(JSON.parse(r.text ?? 'null'))
+        return parsed.success ? parsed.data : `结果不合 GUI 契约: ${r.text}`
+      }
+      return { ids, scope, lines, isExactlyOnce, run }
+    }
+    const loadInstructions = async (cwd: string) => {
+      const { loadBaselineInstructions } = await import('@deepseek-ai/dsh-agent-instructions')
+      return (await loadBaselineInstructions({ cwd, maxBytes: INSTRUCTION_MAX_BYTES }))?.text
+    }
+    const h14Probe = 'H14 指令文件探针：这个项目的包管理统一用 pnpm'
+    const seedInstructions = (sel: ModelOpts) => {
+      const wsH14 = mkWs('h14')
+      mkdirSync(join(wsH14, '.git'), { recursive: true })
+      writeFileSync(join(wsH14, 'AGENTS.md'), `${h14Probe}\n`)
+      const ledger = new PendingDecisionsStore(sidecar.pending)
+      const suggestIn = async (ws: string) => {
+        const saved = await call('memory_save', { action: 'create', name: 'h14-npm', summary: '包管理用 npm', content: '包管理用 npm', ...MEMORY_BASE }, mkExec(ws)) as { record?: { id: string } }
+        if (saved.record === undefined) return { error: 'memory_save 没存下' }
+        const { entry } = await ledger.upsert({ memoryIds: [saved.record.id], baselineRef: 'AGENTS.md：包管理', summary: '记忆说 npm，AGENTS.md 说 pnpm', workspaces: [ws], fingerprint: `h14-${ws}` }, Date.now())
+        const r = await runMemoryCommand(ws, `/memory suggest ${JSON.stringify({ decisionId: entry.id })}`, sel)
+        if (typeof r === 'string') return { error: r }
+        const parsed = memoryCommandResultSchema.safeParse(JSON.parse(r.text ?? 'null'))
+        if (!parsed.success) return { error: `结果不合 GUI 契约: ${r.text}` }
+        const after = await ledger.get(entry.id)
+        return { result: parsed.data, basis: after?.suggestion?.basis ?? after?.suggestionFailure?.basis }
+      }
+      return { wsH14, ledger, suggestIn }
+    }
+    const instructionTurn = async (wsH14: string, sel: ModelOpts, fingerprint: string | undefined) => {
+      const agents = ctx.get('agents') as Agents | undefined
+      if (!agents) return { ok: false, detail: 'agents service unavailable' }
+      // 建 agent 不带模型时这一轮在第一步之前就以「没有 provider/model」结束，指令文件也就不会进会话：用宿主默认模型
+      const handle = await agents.create({ sessionId: `h14-${Math.random().toString(36).slice(2, 8)}`, meta: { cwd: wsH14 }, agentOptions: sel })
+      try {
+        const { agent } = handle
+        // 预先命名，免得宿主另发一条只含用户原话的标题请求，混进指令正文的检查。
+        if (httpFixture !== undefined) {
+          const titles = ctx.get('sessionTitle') as { rename(session: unknown, title: string): unknown }
+          titles.rename(agent.session, '项目指令')
+        }
+        agent.followup(createUserMessage({ content: [{ type: 'text', text: '只回复 ok' }], source: { kind: 'user' } }))
+        const deadline = Date.now() + H14_TURN_WAIT_MS
+        let hasStarted = false
+        while (Date.now() < deadline) {
+          if (agent.status === 'running') hasStarted = true
+          else if (hasStarted) break
+          await new Promise(resolve => setTimeout(resolve, AUTO_CHECKUP_POLL_MS))
+        }
+        const sent = agent.session.deriveMessages().filter(m => m.source.kind === 'agent-instructions')
+          .map(m => (m.content ?? []).filter(b => b.type === 'text').map(b => b.text ?? '').join(''))
+        const direct = await loadInstructions(wsH14)
+        const isSame = sent.length === 1 && direct !== undefined && sent[0] === direct
+        const matchesPlugin = direct !== undefined && fingerprint === baselineFingerprint([direct])
+        const turnFinished = hasStarted && agent.status !== 'running'
+        return {
+          ok: isSame && matchesPlugin && (httpFixture === undefined || turnFinished),
+          detail: `turnFinished=${turnFinished} instructionMessages=${sent.length} sameAsHostFunction=${isSame} pluginFingerprintMatches=${matchesPlugin}`
+            + ` messages=${agent.session.deriveMessages().map(m => m.source.kind).join(',')}`,
+        }
+      } finally {
+        await handle.dispose()
+      }
     }
 
     if (process.env.HOST_CONTRACT_PHASE === 'bad-key') {
@@ -388,12 +489,6 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         }
         return undefined
       }
-      const seedMemories = async (ws: string, label: string) => {
-        for (const [n, c] of [[`${label}-1`, '部署统一跑 deploy.sh'], [`${label}-2`, '单测不 mock 数据库'], [`${label}-3`, '提交信息用英文祈使句']]) {
-          await call('memory_save', { action: 'create', name: n, summary: c, content: c, ...MEMORY_BASE }, mkExec(ws))
-        }
-      }
-
       const fixture = httpFixture
       const expected = fixture.config
       const sel = readDefaultModel()
@@ -412,7 +507,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         return raw
       }
       // 每个调用阶段都必须真的发出对话请求；前一阶段的请求不能替后一阶段作证。
-      const requestsSince = (start: number, status: number) => {
+      const requestsSince = (start: number, status: number | null) => {
         const records = fixture.requests.slice(start)
         return records.some(r => r.url === expected.messagesUrl && r.method === 'POST' && r.status === status)
           && records.every(r => r.matched && r.provider === expected.provider && r.credential === expected.credential && r.authorization === null
@@ -475,6 +570,102 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
           llm.stream = stream
           fixture.mode = 'auth'
         }
+      })
+      await attempt('H10b-SEMANTIC-SCAN-ABORT-FIXED-REPLY', async () => {
+        const ws = mkWs('abort')
+        const ids = await seedMemories(ws, 'abort', sel)
+        const ac = new AbortController()
+        const start = fixture.requests.length
+        fixture.mode = { kind: 'abort', ids, cancel: () => ac.abort() }
+        let rejected: unknown = null
+        try { await call('memory_scan', { layers: 'semantic' }, mkExec(ws, sel, ac.signal)) } catch (e) { rejected = e }
+        finally { fixture.mode = 'auth' }
+        const messages = fixture.requests.slice(start).filter(r => r.url === expected.messagesUrl)
+        const aborted = messages.length === 1 && messages[0].aborted === true
+        const routeMatches = requestsSince(start, null)
+        const cache = await sidecar.scanCache.get(scopeCacheKey({ kind: 'workspace', workspacePath: ws }))
+        const health = await call('memory_health', {}, mkExec(ws, sel)) as SingleHealthResult
+        const cachedAt = health.breakdown.semanticLayer.cachedAt
+        const persisted = cachedAt !== null || cache !== undefined
+        // 被取消的那批不能记成「查过、没有问题」：再查一次要重新问模型，并带回它这次报的发现。
+        const again = fixture.requests.length
+        fixture.mode = { kind: 'full', ids }
+        let recheck: SingleScanResult
+        try { recheck = await call('memory_scan', { layers: 'semantic' }, mkExec(ws, sel)) as SingleScanResult }
+        finally { fixture.mode = 'auth' }
+        const rechecked = requestsSince(again, 200) && isDeepStrictEqual(recheck.findings.map(f => f.memoryIds), [[ids[0]]])
+        return {
+          ok: rejected instanceof Error && rejected.name === 'AbortError' && aborted && routeMatches && !persisted && rechecked,
+          detail: `rejected=${rejected instanceof Error ? rejected.name : String(rejected)} aborted=${aborted} cachedAt=${cachedAt} requestsMatch=${routeMatches} persisted=${persisted} rechecked=${rechecked}`,
+        }
+      })
+      await attempt('H11b-SEMANTIC-SCAN-FULL-FIXED-REPLY', async () => {
+        const ws = mkWs('full')
+        const ids = await seedMemories(ws, 'full', sel)
+        const start = fixture.requests.length
+        fixture.mode = { kind: 'full', ids }
+        try {
+          const r = await call('memory_scan', { layers: 'full' }, mkExec(ws, sel)) as SingleScanResult
+          const codes = r.notes.map(n => n.code)
+          const findings = [{ ...fixedFinding(ids[0]), layer: 'semantic', severity: 'info' }]
+          const cache = await sidecar.scanCache.get(scopeCacheKey({ kind: 'workspace', workspacePath: ws }))
+          const persisted = cache?.scannedAt === r.semanticCachedAt && isDeepStrictEqual(cache?.findings, findings)
+          const routeMatches = requestsSince(start, 200)
+          return {
+            ok: r.kind === 'single' && typeof r.semanticCachedAt === 'number' && isDeepStrictEqual(r.findings, findings) && persisted && routeMatches
+              && !codes.some(code => ['semantic-failed', 'semantic-unavailable', 'model-unavailable', 'no-layer-executed', 'cross-ws-failed'].includes(code)),
+            detail: `kind=${r.kind} cachedAt=${r.semanticCachedAt} notes=${codes.join(',')} findings=${JSON.stringify(r.findings)} persisted=${persisted} requestsMatch=${routeMatches}`,
+          }
+        } finally { fixture.mode = 'auth' }
+      })
+      await attempt('H35b-ORGANIZE-INDEX-FIXED-REPLY', async () => {
+        const seeded = await seedIndex(sel)
+        if (typeof seeded === 'string') return { ok: false, detail: seeded }
+        const { ids, scope, lines, isExactlyOnce, run } = seeded
+        // 保存只写记忆文件。先做一次和整理入口相同的维护，让六条记忆都进索引再取撤销基准。
+        const table = new FileTable({ root: memoriesRoot, stats: sidecar.recallStats })
+        await table.maintain([join(memoriesRoot, workspaceDirName(scope.workspacePath))])
+        const before = await lines()
+        if (!isExactlyOnce(before)) return { ok: false, detail: '整理前索引未收齐六条记忆' }
+        const operations = fixedAssignments(ids)
+        const start = fixture.requests.length
+        fixture.mode = { kind: 'organize', ids }
+        try {
+          const organized = await run(`/memory organize-index ${JSON.stringify({ scope })}`)
+          if (typeof organized === 'string') return { ok: false, detail: organized }
+          if (!organized.ok) return { ok: false, detail: `organize-index → ${organized.code}: ${organized.detail ?? ''}` }
+          const after = await lines()
+          const routeMatches = requestsSince(start, 200)
+          const matches = after?.topics.length === operations.length && operations.every(op =>
+            after.topics.some(t => t.name === op.to && t.about === op.about && isDeepStrictEqual([...t.memberIds].sort(), [...op.memoryIds].sort())))
+          const summary = `applied=${organized.organized?.applied} topicsMatch=${matches} once=${isExactlyOnce(after)} requestsMatch=${routeMatches}`
+          if (organized.decisionId === undefined) return { ok: false, detail: summary }
+          const undone = await run(`/memory undo ${JSON.stringify({ decisionId: organized.decisionId })}`)
+          if (typeof undone === 'string') return { ok: false, detail: undone }
+          const restored = await lines()
+          const same = isDeepStrictEqual(before, restored)
+          return {
+            ok: organized.organized?.applied === operations.length && matches && isExactlyOnce(after) && routeMatches && undone.ok && same && isExactlyOnce(restored),
+            detail: `${summary}；undo ok=${undone.ok} restored=${same} topics=${restored?.topics.length} once=${isExactlyOnce(restored)}`,
+          }
+        } finally { fixture.mode = 'auth' }
+      })
+      await attempt('H14b-INSTRUCTIONS-MODEL-INPUT-FIXED-REPLY', async () => {
+        const { wsH14, suggestIn } = seedInstructions(sel)
+        // 建议请求即使遇到认证失败，插件也会把这次对照的基线记在账本上。
+        const basisStart = fixture.requests.length
+        const found = await suggestIn(wsH14)
+        if ('error' in found) return { ok: false, detail: String(found.error) }
+        const basisMatches = requestsSince(basisStart, 401)
+        const direct = await loadInstructions(wsH14)
+        if (!direct?.includes(h14Probe)) return { ok: false, detail: '宿主未读到项目指令' }
+        const start = fixture.requests.length
+        fixture.mode = { kind: 'instructions', text: direct }
+        try {
+          const turn = await instructionTurn(wsH14, sel, found.basis?.baseline?.fingerprint)
+          const routeMatches = requestsSince(start, 200)
+          return { ok: turn.ok && basisMatches && routeMatches, detail: `${turn.detail} basisRequest=${basisMatches} requestsMatch=${routeMatches}` }
+        } finally { fixture.mode = 'auth' }
       })
       // H20b 处理建议回查出处（固定回复）：现场同 H20，宿主真会话、保存工具、出处回查、命令路由、解析和落盘都是真的，
       // 只有模型的 HTTP 响应换成固定建议。夹具先核对请求里带着两段出处、各含那句说明目录的原话，缺了就不回建议。
@@ -1899,9 +2090,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       return { ok: false, detail: `有 DEEPSEEK_API_KEY 但宿主未选出默认模型（agentDefaultModel.currentSelection → ${JSON.stringify(sel)}）` }
     }
     const wsB = mkWs('b')
-    for (const [n, c] of [['b-1', '部署统一跑 deploy.sh'], ['b-2', '单测不 mock 数据库'], ['b-3', '提交信息用英文祈使句']]) {
-      await call('memory_save', { action: 'create', name: n, summary: c, content: c, ...MEMORY_BASE }, mkExec(wsB, sel))
-    }
+    await seedMemories(wsB, 'b', sel)
     await attempt('H10-SEMANTIC-SCAN-ABORT', async () => {
       const gate = semanticGate(); if (gate) return gate
       const ac = new AbortController()
@@ -1924,42 +2113,20 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     // 模型怎么分不验，只验结构：命令成功、结果合契约；整理后每条记忆在索引里恰好一行；做成过操作就再发 undo，撤完同样每条恰好一行。
     await attempt('H35-ORGANIZE-INDEX', async () => {
       const gate = semanticGate(); if (gate) return gate
-      const ws = mkWs('organize')
-      const ids: string[] = []
-      for (const [n, c] of [
-        ['发版前检查', '发版前跑 typecheck、test、build'], ['打 tag 的时机', 'tag 打在合并提交上，跟着 main 一起推'],
-        ['回复语言', '回复一律用中文'], ['提交信息写法', '提交信息用英文祈使句，不加句号'],
-        ['写锁超时', '拿写锁最多等 5 秒，超时报错不重试'], ['写锁的范围', '一条记忆的一次改动整段在一个写入段里'],
-      ]) {
-        const r = await call('memory_save', { action: 'create', name: n, summary: c, content: c, ...MEMORY_BASE, force: true }, mkExec(ws, sel)) as { record?: { id: string } }
-        if (r.record === undefined) return { ok: false, detail: `memory_save 没存下：${n}` }
-        ids.push(r.record.id)
-      }
-      const scope = { kind: 'workspace', workspacePath: ws }
-      const lines = async () => {
-        const files = await readIndexFiles(join(memoriesRoot, workspaceDirName(ws)))
-        if (files === undefined) return undefined
-        const { topics, unsorted } = readIndex(files)
-        return { topics: topics.length, members: [...topics.flatMap(t => t.memberIds), ...unsorted].sort() }
-      }
-      const isExactlyOnce = (seen: { members: string[] } | undefined) => seen !== undefined && JSON.stringify(seen.members) === JSON.stringify([...ids].sort())
-      const run = async (line: string) => {
-        const r = await runMemoryCommand(ws, line, sel)
-        if (typeof r === 'string') return r
-        const parsed = memoryCommandResultSchema.safeParse(JSON.parse(r.text ?? 'null'))
-        return parsed.success ? parsed.data : `结果不合 GUI 契约: ${r.text}`
-      }
+      const seeded = await seedIndex(sel)
+      if (typeof seeded === 'string') return { ok: false, detail: seeded }
+      const { scope, lines, isExactlyOnce, run } = seeded
       const organized = await run(`/memory organize-index ${JSON.stringify({ scope })}`)
       if (typeof organized === 'string') return { ok: false, detail: organized }
       if (!organized.ok) return { ok: false, detail: `organize-index → ${organized.code}: ${organized.detail ?? ''}` }
       const after = await lines()
-      const summary = `applied=${organized.organized?.applied} skipped=${organized.organized?.skipped} partial=${organized.isPartial === true} topics=${after?.topics}`
+      const summary = `applied=${organized.organized?.applied} skipped=${organized.organized?.skipped} partial=${organized.isPartial === true} topics=${after?.topics.length}`
       if (organized.organized === undefined || !isExactlyOnce(after)) return { ok: false, detail: `${summary} members=${JSON.stringify(after?.members)}` }
       if (organized.decisionId === undefined) return { ok: organized.organized.applied === 0, detail: `${summary}（没有可撤的记录）` }
       const undone = await run(`/memory undo ${JSON.stringify({ decisionId: organized.decisionId })}`)
       if (typeof undone === 'string') return { ok: false, detail: `${summary}；undo → ${undone}` }
       const restored = await lines()
-      return { ok: undone.ok && isExactlyOnce(restored), detail: `${summary}；undo ok=${undone.ok} topics=${restored?.topics} undoSkipped=${undone.ok ? undone.undoSkipped ?? 0 : '—'}` }
+      return { ok: undone.ok && isExactlyOnce(restored), detail: `${summary}；undo ok=${undone.ok} topics=${restored?.topics.length} undoSkipped=${undone.ok ? undone.undoSkipped ?? 0 : '—'}` }
     })
     // H20 处理建议回查出处（真模型）：现场见 seedSourcedConflict，界面同一条路发 /memory suggest，由真模型给建议。
     // 两条都回查到出处时建议记 isSourced；输出合格式。固定回复的那条是第三趟的 H20b。
@@ -2000,30 +2167,10 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     // （模型用不了时建议没生成，原因和依据照样记在条目上；拿不到模型时只能看到它过了缺基线那一关）。
     // 不用模型的那条证据：各再挂一条没有指纹的旧式条目，经 agent 工具 memory_confirm 裁决「保留」。插件按这条记忆所在项目的指令文件
     // 现算指纹记下，它要等于按宿主函数直接取到的正文算的；没有指令文件的那个算不出，条目移出账本、不记结论。
-    const loadInstructions = async (cwd: string) => {
-      const { loadBaselineInstructions } = await import('@deepseek-ai/dsh-agent-instructions')
-      return (await loadBaselineInstructions({ cwd, maxBytes: INSTRUCTION_MAX_BYTES }))?.text
-    }
-    const h14Probe = 'H14 指令文件探针：这个项目的包管理统一用 pnpm'
-    const wsH14 = mkWs('h14')
-    mkdirSync(join(wsH14, '.git'), { recursive: true })
-    writeFileSync(join(wsH14, 'AGENTS.md'), `${h14Probe}\n`)
+    const { wsH14, ledger, suggestIn } = seedInstructions(sel)
     await attempt('H14-INSTRUCTIONS-INSTALLED', async () => {
       const wsNone = mkWs('h14-none')
       mkdirSync(join(wsNone, '.git'), { recursive: true })
-      const sidecar = new SidecarStore({ root: memoriesRoot, schemas: { snapshots: memorySnapshotSchema, pending: pendingDecisionSchema, scanCache: scanCacheSchema, adviceIgnores: adviceIgnoreSchema } })
-      const ledger = new PendingDecisionsStore(sidecar.pending)
-      const suggestIn = async (ws: string) => {
-        const saved = await call('memory_save', { action: 'create', name: 'h14-npm', summary: '包管理用 npm', content: '包管理用 npm', ...MEMORY_BASE }, mkExec(ws)) as { record?: { id: string } }
-        if (saved.record === undefined) return { error: 'memory_save 没存下' }
-        const { entry } = await ledger.upsert({ memoryIds: [saved.record.id], baselineRef: 'AGENTS.md：包管理', summary: '记忆说 npm，AGENTS.md 说 pnpm', workspaces: [ws], fingerprint: `h14-${ws}` }, Date.now())
-        const r = await runMemoryCommand(ws, `/memory suggest ${JSON.stringify({ decisionId: entry.id })}`, sel)
-        if (typeof r === 'string') return { error: r }
-        const parsed = memoryCommandResultSchema.safeParse(JSON.parse(r.text ?? 'null'))
-        if (!parsed.success) return { error: `结果不合 GUI 契约: ${r.text}` }
-        const after = await ledger.get(entry.id)
-        return { result: parsed.data, basis: after?.suggestion?.basis ?? after?.suggestionFailure?.basis }
-      }
       const keepIn = async (ws: string) => {
         const saved = await call('memory_save', { action: 'create', name: 'h14-keep', summary: '注释用中文', content: '注释用中文', ...MEMORY_BASE }, mkExec(ws)) as { record?: { id: string; name: string; content: string } }
         if (saved.record === undefined) return undefined
@@ -2056,33 +2203,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     // 也和插件记下的基线指纹对得上（插件对照的就是模型在这个项目里读到的那份）。
     await attempt('H14-INSTRUCTIONS-MODEL-INPUT', async () => {
       const gate = semanticGate(); if (gate) return gate
-      const agents = ctx.get('agents') as Agents | undefined
-      if (!agents) return { ok: false, detail: 'agents service unavailable' }
-      // 建 agent 不带模型时这一轮在第一步之前就以「没有 provider/model」结束，指令文件也就不会进会话：用宿主默认模型
-      const handle = await agents.create({ sessionId: `h14-${Math.random().toString(36).slice(2, 8)}`, meta: { cwd: wsH14 }, agentOptions: sel })
-      try {
-        const { agent } = handle
-        agent.followup(createUserMessage({ content: [{ type: 'text', text: '只回复 ok' }], source: { kind: 'user' } }))
-        const deadline = Date.now() + H14_TURN_WAIT_MS
-        let hasStarted = false
-        while (Date.now() < deadline) {
-          if (agent.status === 'running') hasStarted = true
-          else if (hasStarted) break
-          await new Promise(resolve => setTimeout(resolve, AUTO_CHECKUP_POLL_MS))
-        }
-        const sent = agent.session.deriveMessages().filter(m => m.source.kind === 'agent-instructions')
-          .map(m => (m.content ?? []).filter(b => b.type === 'text').map(b => b.text ?? '').join(''))
-        const direct = await loadInstructions(wsH14)
-        const isSame = sent.length === 1 && direct !== undefined && sent[0] === direct
-        const matchesPlugin = direct !== undefined && h14Fingerprint === baselineFingerprint([direct])
-        return {
-          ok: isSame && matchesPlugin,
-          detail: `turnFinished=${hasStarted && agent.status !== 'running'} instructionMessages=${sent.length} sameAsHostFunction=${isSame} pluginFingerprintMatches=${matchesPlugin}`
-            + ` messages=${agent.session.deriveMessages().map(m => m.source.kind).join(',')}`,
-        }
-      } finally {
-        await handle.dispose()
-      }
+      return instructionTurn(wsH14, sel, h14Fingerprint)
     })
     // 检索输出预算，默认配置（阈值 8192 → 上限 7782）：连搜三次，每次的输出都在上限以内、宿主的裁剪服务不裁它；
     // 第一次以全文给出的那条，第二次关键词命中时给说明句，之后按 id 查照给全文；第三次按类型列出时不再给全文
