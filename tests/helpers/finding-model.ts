@@ -29,8 +29,6 @@ export interface FindingModel extends SemanticLlm {
   crossCalls: number
   /** 每次调用发出的用户消息（三种都算）。 */
   users: string[]
-  /** 每次内容检查发出的系统提示词。 */
-  batchSystems: string[]
 }
 
 export const verifyReply = (verdict: string, extra: { summary?: string; suggestedAction?: string; current?: string } = {}): string =>
@@ -47,7 +45,6 @@ export function findingModel(init: { model?: string; findings?: ReplyFinding[] }
     verifyCalls: [],
     crossCalls: 0,
     users: [],
-    batchSystems: [],
     complete: async (input, signal) => {
       signal?.throwIfAborted()
       m.users.push(input.user)
@@ -62,7 +59,6 @@ export function findingModel(init: { model?: string; findings?: ReplyFinding[] }
         m.crossCalls++
         return m.crossReply
       }
-      m.batchSystems.push(input.system)
       const ids = [...input.user.matchAll(/^- id=(\S+)/gm)].map(x => x[1]!)
       m.batchCalls.push(ids)
       const present = new Set(ids)

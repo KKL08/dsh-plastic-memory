@@ -64,7 +64,6 @@ export interface FakeGateway extends MemoryGateway {
   readonly credentialWrites: CredentialWrite[]
   setConfigValue(config: PluginConfig | undefined): void
   setSession(session: BorrowedSession): void
-  setCurrentWorkspace(path: string | undefined | { status: 'loading' }): void
   /** 推一份新视图（等同文件版本变化后读到新内容）；传 ViewState 可模拟 loading / missing / error。 */
   setView<N extends ViewName>(name: N, value: ViewMap[N] | ViewState<ViewMap[N]>): void
 }
@@ -87,7 +86,7 @@ export function takeContractViolations(): string[] {
 export function createFakeGateway(init: FakeGatewayInit = {}): FakeGateway {
   const toCurrent = (value: string | undefined | { status: 'loading' }): CurrentWorkspace =>
     typeof value === 'object' ? value : { status: 'ready', workspacePath: value }
-  let currentWorkspace = toCurrent(init.currentWorkspace)
+  const currentWorkspace = toCurrent(init.currentWorkspace)
   let session: BorrowedSession = init.session
     ?? { kind: 'ready', sessionId: 'fake-session', cwd: currentWorkspace.status === 'ready' ? currentWorkspace.workspacePath : undefined }
   // 已读到的视图照真网关读文件那样过一遍契约（同一个 parseView）；读取中、没有、读坏了这几种状态不是文件内容，原样放行
@@ -182,7 +181,6 @@ export function createFakeGateway(init: FakeGatewayInit = {}): FakeGateway {
       return init.files?.[path]
     },
     setSession(next) { session = next; bump() },
-    setCurrentWorkspace(path) { currentWorkspace = toCurrent(path); bump() },
     setView(name, value) {
       views.set(name, checkView(name, value))
       settle(name)

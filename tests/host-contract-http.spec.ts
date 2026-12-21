@@ -276,3 +276,34 @@ describe('宿主契约处理建议用例的固定回复', () => {
     expect(fixture.sourceChecks).toEqual([missing])
   })
 })
+
+describe('宿主契约固定回复先核对请求', () => {
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f']
+  const send = (fixture: HttpFixture, text: string, signal?: AbortSignal) => fixture.fetch(fixture.config.messagesUrl, {
+    method: 'POST', signal, body: JSON.stringify({ messages: [{ role: 'user', content: [{ type: 'text', text }] }] }),
+  })
+
+  it('体检缺少预期记忆时不触发取消，也不回发现', async () => {
+    const fixture = createHttpFixture(createHttpFixtureConfig())
+    const controller = new AbortController()
+    const text = '- id=a type=knowledge scope=workspace'
+    fixture.mode = { kind: 'abort', ids, cancel: () => controller.abort() }
+    await expect(send(fixture, text, controller.signal)).rejects.toThrow(/体检请求/)
+    expect(controller.signal.aborted).toBe(false)
+    fixture.mode = { kind: 'full', ids }
+    await expect(send(fixture, text)).rejects.toThrow(/体检请求/)
+  })
+
+  it('整理请求少一条成员时不回操作，即使摘要里出现了缺少的编号', async () => {
+    const fixture = createHttpFixture(createHttpFixtureConfig())
+    fixture.mode = { kind: 'organize', ids }
+    const members = ids.slice(1).map(id => ({ id, summary: ids[0] }))
+    await expect(send(fixture, '## 这一批的成员\n' + JSON.stringify([{ topic: '未整理', members }]))).rejects.toThrow(/整理请求/)
+  })
+
+  it('只带了部分指令正文时不回确认', async () => {
+    const fixture = createHttpFixture(createHttpFixtureConfig())
+    fixture.mode = { kind: 'instructions', text: '项目约定\n构建前先检查依赖' }
+    await expect(send(fixture, '构建前先检查依赖')).rejects.toThrow(/指令正文/)
+  })
+})

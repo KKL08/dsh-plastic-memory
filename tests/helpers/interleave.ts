@@ -556,8 +556,8 @@ async function observeSerialCached<W, Op>(subject: Subject<W, Op>, ops: readonly
   return obs
 }
 
-/** 判据的结果：第一种对上的串行顺序（候选按与并发时实际先后的接近程度排），其中被拆开的操作各自的 splitTag，以及认领不到、按没发生过处理的操作。 */
-export interface Equivalence { order: Step[]; splitTags: Map<number, string>; claimed: number[] }
+/** 判据的结果：第一种对上的串行顺序（候选按与并发时实际先后的接近程度排），以及认领不到、按没发生过处理的操作。 */
+export interface Equivalence { order: Step[]; claimed: number[] }
 
 /** 调度报告的一行：操作下标、调用名、目标路径（两个路径的取新名字）。 */
 function parseTraceLine(label: string): { op: number; call: string; path: string } | undefined {
@@ -627,7 +627,7 @@ export async function assertSerialEquivalent<W, Op>(subject: Subject<W, Op>, s: 
   }
   if (match === undefined) problems.push('与任何一种串行顺序都不一致')
   if (problems.length === 0) {
-    return { order: match!, splitTags: new Map(match!.filter(st => st.part === 'read').map(st => [st.index, tags.get(st.index)!] as const)), claimed }
+    return { order: match!, claimed }
   }
   throw new Error([
     ...problems,
