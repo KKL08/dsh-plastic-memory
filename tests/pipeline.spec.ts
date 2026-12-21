@@ -154,6 +154,16 @@ describe('runSavePipeline', () => {
     expect(updated.warnings?.map(w => w.code)).toContain('update-scope-kept')
   })
 
+  it('新建填 global：先存进当前项目、标成提升候选，回执说明怎么提升', async () => {
+    const created = await runSavePipeline(candidate({ scope: 'global' }), deps())
+    if (created.kind !== 'saved') throw new Error(created.kind)
+    expect(created.record).toMatchObject({ scope: 'workspace', globalCandidate: true })
+    expect(created.warnings).toEqual([{
+      code: 'create-global-candidate',
+      text: '这条先存在当前项目，已标为全局提升候选；用户确认后可用 memory_promote 提升（工具列表里没有它时先调 memory_load_tools）',
+    }])
+  })
+
   it('update workspace 记录填 global：转为提升候选并提示；已是候选则静默幂等', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const created = await runSavePipeline(candidate({ scope: 'workspace' }), deps(store))
@@ -437,7 +447,7 @@ describe('runSavePipeline', () => {
 
   it('含疑似密钥（无厂商特征）时带 allowSecret 才落盘，保留 warnings', async () => {
     const result = await runSavePipeline(
-      candidate({ content: '内部约定 api_key: TESTONLY0000000000000', allowSecret: true }),
+      candidate({ scope: 'workspace', content: '内部约定 api_key: TESTONLY0000000000000', allowSecret: true }),
       deps(),
     )
     if (result.kind !== 'saved') throw new Error(result.kind)
@@ -462,7 +472,7 @@ describe('runSavePipeline', () => {
   })
 
   it('无密钥 content 时 result 不存在 warnings 键（undefined 键纪律）', async () => {
-    const result = await runSavePipeline(candidate(), deps())
+    const result = await runSavePipeline(candidate({ scope: 'workspace' }), deps())
     if (result.kind !== 'saved') throw new Error(result.kind)
     expect(Object.keys(result)).not.toContain('warnings')
   })

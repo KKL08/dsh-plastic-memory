@@ -877,7 +877,10 @@ export async function runSavePipeline(
       return { kind: 'rejected', code: 'no-workspace', reason: '当前会话没有工作目录，记忆无处归属：没有 workspace 作用域，global 写入必须经用户确认的提升流程。请在有工作目录的会话里保存。' }
     }
     scope = 'workspace'
-    if (candidate.scope === 'global') globalCandidate = true
+    if (candidate.scope === 'global') {
+      globalCandidate = true
+      scopeWarnings.push({ code: 'create-global-candidate', text: '这条先存在当前项目，已标为全局提升候选；用户确认后可用 memory_promote 提升（工具列表里没有它时先调 memory_load_tools）' })
+    }
   }
 
   if (candidate.factTime !== undefined && !(candidate.action === 'update' && candidate.factTime === '')

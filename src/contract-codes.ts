@@ -71,6 +71,7 @@ export type WarningCode =
   | 'facts-dropped'          // 更新后正文里消失的数字、日期、专名、路径（遮盖后列出），只提示不拦
   | 'refine-shrank'          // 声明细化却删掉了一大段原文，附改前快照
   | 'content-long'           // 正文超过 2000 字符，提示按状态或事件拆开
+  | 'create-global-candidate' // 新建填 global：先存进当前项目，标记为提升候选
   | 'update-global-candidate' // update 填 global：scope 不变，标记为提升候选
   | 'update-scope-kept'       // update 填了与目标不同的 scope：保持原 scope
   | 'cross-bucket-supersede'  // supersedes 目标和本次写入的记忆不在同一作用域，跳过
