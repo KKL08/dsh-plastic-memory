@@ -25,16 +25,16 @@ export function latestCheckup(entry: ScopeEntry, layer?: ScopeHealth): LatestChe
 
 /**
  * 没查全：还有内容没查的，有记忆没读出来，或有一批出错、模型用不了而停下（记忆都查过、只差比对组合时，没查的条数是 0）。
- * 没有覆盖的旧记录当查全；指令文件没读到不算，由说明那一行说。
+ * 没有覆盖的旧记录当查全，说明里写了内容检查没做成的除外；指令文件没读到不算，由说明那一行说。
  */
-export function isPartial(coverage: CheckupCoverage | undefined): boolean {
-  return coverage !== undefined
-    && (uncheckedCount(coverage) > 0 || !coverage.isReadComplete || coverage.stopped === 'batch-failed' || coverage.stopped === 'model-unavailable')
+export function isPartial({ result, coverage }: LatestCheckup): boolean {
+  if (coverage === undefined) return result?.notes.some(n => n.code === 'semantic-failed' || n.code === 'model-unavailable') ?? false
+  return uncheckedCount(coverage) > 0 || !coverage.isReadComplete || coverage.stopped === 'batch-failed' || coverage.stopped === 'model-unavailable'
 }
 
 /** 能不能说「没有发现新问题」：查全了，指令文件也读到了或本来就没有。 */
-export function canSayClear(coverage: CheckupCoverage | undefined): boolean {
-  return !isPartial(coverage) && isCoverageClear(coverage)
+export function canSayClear(latest: LatestCheckup): boolean {
+  return !isPartial(latest) && isCoverageClear(latest.coverage)
 }
 
 /**

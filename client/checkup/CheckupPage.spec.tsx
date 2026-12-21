@@ -471,7 +471,8 @@ describe('概览卡：体检完成', () => {
     })
     open(APP, { views: { checkups: checkups({ scopes: { '/w/app': { lastResult: last } } }) } })
     const rows = [...live().querySelectorAll('p')].map(p => p.textContent)
-    expect(rows.slice(1)).toEqual([
+    // 内容检查没做成：不写查了几条，也不说没有发现新问题
+    expect(rows).toEqual([
       '内容检查没有完成（请求太频繁，被限流了），这次只更新了规则检查。',
       '内容检查没有做：模型现在用不了（账号没登录），这次只更新了规则检查。',
     ])
