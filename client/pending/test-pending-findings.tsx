@@ -89,6 +89,14 @@ describe('漏记的变化', () => {
     for (const label of ['保留 A', '保留 B', '记成例外']) expect(within(card).queryByRole('button', { name: label })).toBeNull()
   })
 
+  it('梦境核实过、拿不准的一对：标题下写核实过、交给你定；没核实过的不写', () => {
+    const REVIEWED = '记忆梦境核实过这一对，拿不准，交给你定。'
+    const { gateway } = setup([{ ...missed, dreamsNote: 'reviewed' }])
+    expect(within(cardOf('漏记了一次变化')).getByText(REVIEWED)).toBeInTheDocument()
+    act(() => { gateway.setView('pending', view(missed)) })
+    expect(within(cardOf('漏记了一次变化')).queryByText(REVIEWED)).toBeNull()
+  })
+
   it('有建议留作当前的那条：「按建议处理」直接发 resolve as-versions 带 current（建议的那条）；结果写明谁替换了谁、旧的在最近删除里能恢复几天，带撤销', async () => {
     const { commands } = setup([missed])
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '按建议处理' })) })

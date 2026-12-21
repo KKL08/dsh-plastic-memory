@@ -262,6 +262,23 @@ describe('横向冲突卡上和记忆梦境有关的说明', () => {
     expect((await horizontal(e)).dreamsNote).toBe('reviewed')
   })
 
+  it('漏记的变化：梦境核实过、依据没变才带说明，还没核实的不带', async () => {
+    const e = world()
+    await e.dreams.setEnabled(GLOBAL, true)
+    const { entry, left, right } = await seedConflict(e, {}, {}, ['global', 'global'])
+    const missedNote = async () => {
+      const item = (await collectGlobalViews(e)).pending.items.find(i => i.kind === 'missed-change')
+      if (item?.kind !== 'missed-change') throw new Error('没有漏记的变化卡')
+      return item.dreamsNote
+    }
+    await e.sidecar.pending.put(entry.id, { ...entry, kind: 'missed-change' })
+    expect(await missedNote()).toBeUndefined()
+    await e.sidecar.pending.put(entry.id, { ...entry, kind: 'missed-change', dreamsReview: { runId: 'run_1', at: NOW, outcome: 'change-unclear', basis: pairBasis([left, right]) } })
+    expect(await missedNote()).toBe('reviewed')
+    await e.store.updateIfLive({ id: 'mem_a' }, cur => ({ ...cur, content: '提交信息一律用英文写', updatedAt: NOW }))
+    expect(await missedNote()).toBeUndefined()
+  })
+
   it('一条全局一条项目的一对：梦境开着也不带说明', async () => {
     const e = world()
     await e.dreams.setEnabled(GLOBAL, true)

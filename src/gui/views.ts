@@ -180,7 +180,7 @@ export function buildPendingView(input: ViewInput): PendingView {
       const current = e.plan?.kind === 'as-versions' && e.memoryIds.includes(e.plan.current) ? { current: e.plan.current } : {}
       const copies = memberCopies(input, e)
       const [left, right] = copies.map(c => cardOfCopy(c, data))
-      items.push({ kind, level: PENDING_LEVEL_OF_KIND[kind], ...base, summary: e.summary, left: left ?? null, right: right ?? null, ...current, ...unlocatedMark(copies) })
+      items.push({ kind, level: PENDING_LEVEL_OF_KIND[kind], ...base, summary: e.summary, left: left ?? null, right: right ?? null, ...current, ...unlocatedMark(copies), ...(isDreamsReviewed(e, copies) ? { dreamsNote: 'reviewed' as const } : {}) })
     }
     else if (kind === 'exception' || kind === 'rule-exception') {
       // 至少一条（契约 min 1）：账本里成员数不合的跳过
@@ -406,6 +406,11 @@ function importantPendingItem(input: ViewInput, e: PendingDecision): Extract<Pen
   }
 }
 
+/** 梦境核实过这一对、拿不准：条目带核实记录，依据和两条此刻的扫描指纹一致。 */
+function isDreamsReviewed(e: PendingDecision, [a, b]: ReturnType<typeof memberCopies>): boolean {
+  return a !== undefined && b !== undefined && e.dreamsReview !== undefined && e.dreamsReview.basis === pairBasis([a.record, b.record])
+}
+
 /**
  * 横向冲突卡上和记忆梦境有关的说明。两条都按条目记下的副本读到了才判：
  * - reviewed：条目带梦境的核实记录，依据和两条此刻的扫描指纹一致（梦境看过、拿不准，依据不变就不会再看）；
@@ -416,7 +421,7 @@ function importantPendingItem(input: ViewInput, e: PendingDecision): Extract<Pen
 function dreamsNoteOf(input: ViewInput, e: PendingDecision, copies: ReturnType<typeof memberCopies>): { dreamsNote?: 'reviewed' | 'pending' } {
   const [a, b] = copies
   if (copies.length !== 2 || a === undefined || b === undefined) return {}
-  if (e.dreamsReview !== undefined && e.dreamsReview.basis === pairBasis([a.record, b.record])) return { dreamsNote: 'reviewed' }
+  if (isDreamsReviewed(e, copies)) return { dreamsNote: 'reviewed' }
   // 梦境跳过用户点名的条目，不会拿起它
   if (isUserRaised(e)) return {}
   const identity = entryCopies(e)

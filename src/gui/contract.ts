@@ -440,6 +440,8 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
     left: memoryCardSchema.nullable(), right: memoryCardSchema.nullable(), current: z.string().optional(),
     /** 同横向冲突。 */
     isMemberUnlocated: z.literal(true).optional(),
+    /** 同横向冲突的 reviewed；这种卡不写梦境下一轮会处理。 */
+    dreamsNote: z.literal('reviewed').optional().catch(undefined),
   }),
   /**
    * 例外提示：范围更窄的一条另有做法。横向是两条记忆；纵向是一条记忆加指令文件里的出处 baselineRef。
