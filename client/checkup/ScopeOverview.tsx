@@ -171,5 +171,6 @@ function allDreamsPart(view: CheckupView, t: Translate): string[] {
   if (dreams.length === 0) return []
   const hasGlobal = dreams.some(s => s.scope.kind === 'global')
   if (hasGlobal && dreams.length === 1) return [t('checkup.status.all.dreamsGlobal')]
-  return [t(hasGlobal ? 'checkup.status.all.dreamsCountScopes' : 'checkup.status.all.dreamsCount', { n: formatNumber(dreams.length) })]
+  const key = hasGlobal ? 'checkup.status.all.dreamsCountScopes' : dreams.length === 1 ? 'checkup.status.all.dreamsCount.one' : 'checkup.status.all.dreamsCount'
+  return [t(key, { n: formatNumber(dreams.length) })]
 }
