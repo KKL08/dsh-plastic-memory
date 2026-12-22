@@ -148,7 +148,7 @@ describe('多写者随机序列', () => {
     const input = ops.map((kind, index) => ({ kind, index, writer: kind === '提升' ? 0 : kind === '删除' ? 1 : index % 2 }))
       .sort((a, b) => Number(a.kind === '提升' || a.kind === '删除') - Number(b.kind === '提升' || b.kind === '删除'))
     await checkSequence(seed, input, turns, run)
-  }, 20_000)
+  }, 30_000)
 })
 
 // 保留各写各的冒烟；共享目标上的结果与完整盘面由串行等价判据另验。

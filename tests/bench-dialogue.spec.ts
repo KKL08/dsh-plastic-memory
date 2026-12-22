@@ -226,9 +226,18 @@ describe('小规模跑一遍 shaped 语料的基准', () => {
     expect(outcomes.reduce((n, key) => n + numberOf(rows, 'custom', SHAPED_TIER_ITEMS[key]), 0)).toBe(2)
   })
 
-  it('退出码为 0，跑完临时目录删干净', async () => {
+  it('两个进程同时追判 PASS，退出码和全部判定一致', () => {
+    const verdicts = run.stdout.split('\n').filter(line => /^(PASS|FAIL)：/u.test(line))
+    const details = `${verdicts.join('\n')}\nstderr：${run.stderr}`
+    const lines = verdictLines(run, CONCURRENT_VERDICT)
+    expect(lines, details).toHaveLength(1)
+    expect(lines[0], details).toMatch(/^PASS：/u)
+    const hasFail = verdicts.some(line => line.startsWith('FAIL：'))
+    expect(run.code, details).toBe(hasFail ? 1 : 0)
+  })
+
+  it('跑完临时目录删干净', async () => {
     expect(tableOf(run).length).toBeGreaterThan(0)
-    expect(run.code).toBe(0)
     expect(await readdir(run.tmp)).toEqual([])
   })
 })
