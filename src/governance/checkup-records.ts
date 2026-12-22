@@ -3,6 +3,7 @@ import type { CasKvTable, CheckedGetKvTable, RefreshableClaim, RefreshableClaimK
 import type { CheckupCompletion, CheckupRecord } from '../storage/schema.ts'
 import type { ScanCacheEntry } from './schema.ts'
 import { scopeCacheKey, type Scope } from '../scope.ts'
+import type { ClaimHolder } from '../contract-codes.ts'
 import type { RootLock } from '../root-lock.ts'
 import type { MemoryLogger } from '../store.ts'
 import { autoCheckupRetryAt } from './auto-checkups.ts'
@@ -44,11 +45,12 @@ export class CheckupRecordStore {
    * 认领这些范围：全部认领到才算，返回各自的认领（持有者要定时刷新，见 gui/checkup-run.ts holdCheckups）；
    * 有一个认领不到就把已认领的立刻放掉，返回那个正在体检的范围。放掉是尽力而为：每个都试（一起试，拿锁超时只等一轮），
    * 放不掉的（写锁被别处占满上限、删不掉文件）不再刷新，60 秒后按残留处理，不把「正在体检」改报成出错。
+   * by 写进每个认领：整理主题索引、处理梦境还原时给，体检和梦境不给。
    */
-  async claim(scopes: readonly Scope[]): Promise<{ claims: RefreshableClaim[] } | { busy: Scope }> {
+  async claim(scopes: readonly Scope[], by?: ClaimHolder): Promise<{ claims: RefreshableClaim[] } | { busy: Scope }> {
     const claims: RefreshableClaim[] = []
     for (const scope of scopes) {
-      const claim = await this.table.claimRefreshable(checkupKey(scope))
+      const claim = await this.table.claimRefreshable(checkupKey(scope), by)
       if (claim === undefined) {
         await Promise.allSettled(claims.map(held => held.release()))
         return { busy: scope }
@@ -61,6 +63,11 @@ export class CheckupRecordStore {
   /** 这个范围此刻在体检：有体检认领着它，认领没过期。 */
   isInProgress(scope: Scope): Promise<boolean> {
     return this.table.isClaimed(checkupKey(scope))
+  }
+
+  /** 这个范围此刻的认领（判定同 isInProgress，没有为 undefined）和认领时写的占用者。 */
+  claimOf(scope: Scope): Promise<{ by?: ClaimHolder } | undefined> {
+    return this.table.readClaim(checkupKey(scope))
   }
 
   async list(): Promise<CheckupRecord[]> {

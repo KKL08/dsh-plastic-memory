@@ -8,6 +8,7 @@ import {
   activityEntrySchema, autoCheckupSettingSchema, checkupRecordSchema, dreamMarksSchema, dreamsRecordSchema, modelSelectionRowSchema, pendingHoldSchema, recallStatsSchema,
   type ActivityEntry, type AutoCheckupSetting, type CheckupRecord, type DreamMarks, type DreamsRecord, type ModelSelectionRow, type PendingHold, type RecallStats,
 } from './schema.ts'
+import type { ClaimHolder } from '../contract-codes.ts'
 import { SNAPSHOTS_DIR, STATE_DIR } from './paths.ts'
 import { SAFE_KEY_RE, atomicWrite, breakStaleLock, createExclusive, describeError, errnoCode, isStaleLock, lockOwner } from './state-files.ts'
 import { LegacyKvImport, type LegacyKvTables } from './legacy-kv-import.ts'
@@ -265,13 +266,13 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
   }
 
   /** 同 claim，另给刷新：把认领时间改成此刻，持有者定时刷新就不会被当成残留。认领文件已不是自己的就不写、返回 false。 */
-  async claimRefreshable(key: string): Promise<RefreshableClaim | undefined> {
+  async claimRefreshable(key: string, by?: ClaimHolder): Promise<RefreshableClaim | undefined> {
     const path = this.claimPathOf(key)
     if (path === undefined) return { refresh: async () => true, release: async () => {} }
     await this.env.ready()
     await mkdir(this.dir, { recursive: true })
     const id = Math.random().toString(36).slice(2)
-    const claimText = () => JSON.stringify({ pid: process.pid, at: this.env.now(), id })
+    const claimText = () => JSON.stringify({ pid: process.pid, at: this.env.now(), id, by })
     const { lock } = this.env
     const owned: RefreshableClaim = {
       refresh: () => lock.run(async () => {
@@ -314,14 +315,23 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
 
   /** 认领文件在、持有进程还在、也没超时不刷新。 */
   async isClaimed(key: string): Promise<boolean> {
+    return await this.readClaim(key) !== undefined
+  }
+
+  /** 占用者和「此刻有没有人占着」出自同一次读文件。 */
+  async readClaim(key: string): Promise<{ by?: ClaimHolder } | undefined> {
     const path = this.claimPathOf(key)
-    if (path === undefined) return false
+    if (path === undefined) return undefined
+    let text: string
     try {
-      return !isStaleLock(await readFile(path, 'utf8'), this.env.now(), CLAIM_STALE_MS)
+      text = await readFile(path, 'utf8')
     } catch (err) {
-      if (errnoCode(err) === 'ENOENT') return false
+      if (errnoCode(err) === 'ENOENT') return undefined
       throw err
     }
+    if (isStaleLock(text, this.env.now(), CLAIM_STALE_MS)) return undefined
+    const { by } = JSON.parse(text) as { by?: ClaimHolder }
+    return by === undefined ? {} : { by }
   }
 
   private claimPathOf(key: string): string | undefined {

@@ -50,6 +50,7 @@ export async function runOrganize(input: { scope: Scope; llm: SemanticLlm; signa
   const controller = new AbortController()
   const signal = input.signal !== undefined ? AbortSignal.any([input.signal, controller.signal]) : controller.signal
   const held = await holdCheckups(deps.checkups, [scope], {
+    by: 'organize',
     interval: deps.interval,
     onLost: () => { controller.abort(new DOMException('organize claim taken over', 'AbortError')) },
     ...(deps.onClaimChanged !== undefined ? { onChange: deps.onClaimChanged } : {}),

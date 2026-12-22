@@ -6,23 +6,17 @@ import type { CheckupView } from '../../src/gui/contract.ts'
 import { baseName, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { PageScope } from '../nav.ts'
 import { Button } from '../ui/Button.tsx'
-import { isDreamsHolding, type CheckupRuns } from './runs.ts'
+import { busyHolder, type CheckupRuns } from './runs.ts'
 import { EDGE } from './ScopeMenu.tsx'
 
 /** 「立即体检」说明弹层的宽度：右对齐伸出视口左缘时同样改左对齐。 */
 const NOTE_WIDTH = 240
 
-/** 占着范围的说明：记忆梦境在跑时说记忆梦境，否则说体检。 */
-function busyHint(scope: PageScope, isDreams: boolean, t: Translate): string {
-  if (isDreams) return scope.kind === 'global' ? t('checkup.run.busy.dreams.global') : t('checkup.run.busy.dreams.workspace', { name: scope.kind === 'workspace' ? baseName(scope.workspacePath) : '' })
-  return scope.kind === 'all' ? t('checkup.run.busy.all')
-    : scope.kind === 'global' ? t('checkup.run.busy.global')
-      : t('checkup.run.busy.workspace', { name: baseName(scope.workspacePath) })
-}
-
-/** 本窗口在整理这个范围的索引时的说明。 */
-function organizingHint(scope: PageScope, t: Translate): string {
-  return scope.kind === 'workspace' ? t('checkup.run.busy.organize.workspace', { name: baseName(scope.workspacePath) }) : t('checkup.run.busy.organize.global')
+/** 占着范围的说明：照实说是谁占着（见 runs.ts busyHolder）。 */
+function busyHint(scope: PageScope, holder: ReturnType<typeof busyHolder>, t: Translate): string {
+  if (scope.kind === 'all') return t('checkup.run.busy.all')
+  const key = holder === 'checkup' ? 'checkup.run.busy' : `checkup.run.busy.${holder}` as const
+  return scope.kind === 'global' ? t(`${key}.global`) : t(`${key}.workspace`, { name: baseName(scope.workspacePath) })
 }
 
 /** 手动按钮「立即体检」「立即运行」前的图标：平时是一段脉搏线，进行中换成转圈。 */
@@ -47,8 +41,7 @@ export function RunCheckup({ scope, runs, checkups, projectCount, isEmpty }: { s
   const root = useRef<HTMLDivElement>(null)
   const note = useRef<HTMLDivElement>(null)
   const busy = runs.busyScope(scope)
-  const isOrganizing = busy !== undefined && runs.isOrganizing(busy)
-  const isDreams = busy !== undefined && !isOrganizing && isDreamsHolding(checkups, busy)
+  const holder = busy === undefined ? undefined : busyHolder(runs, checkups, busy)
   const hint = scope.kind === 'all' ? t(projectCount === 1 ? 'checkup.run.hint.all.one' : 'checkup.run.hint.all', { n: formatNumber(projectCount) })
     : scope.kind === 'global' ? t('checkup.run.hint.global')
       : t('checkup.run.hint.workspace', { name: baseName(scope.workspacePath) })
@@ -85,14 +78,14 @@ export function RunCheckup({ scope, runs, checkups, projectCount, isEmpty }: { s
       <Button
         className={busy === undefined ? 'pm-run' : 'pm-run pm-run--busy'}
         title={hint}
-        unavailable={busy === undefined ? undefined : isOrganizing ? organizingHint(busy, t) : busyHint(busy, isDreams, t)}
+        unavailable={busy === undefined || holder === undefined ? undefined : busyHint(busy, holder, t)}
         aria-haspopup={isEmpty ? 'dialog' : undefined}
         aria-expanded={isEmpty ? isNoteOpen : undefined}
         aria-controls={isNoteOpen ? noteId : undefined}
         onClick={onClick}
       >
         <RunIcon isBusy={busy !== undefined} />
-        {busy === undefined ? t('checkup.run') : isOrganizing ? t('checkup.running.organize') : isDreams ? t('checkup.running.dreams') : t('checkup.running')}
+        {holder === undefined ? t('checkup.run') : t(holder === 'checkup' ? 'checkup.running' : `checkup.running.${holder}`)}
       </Button>
       {isNoteOpen
         ? (

@@ -1,3 +1,5 @@
+import type { ClaimHolder } from './contract-codes.ts'
+
 /** 最小 KV 接口，供存储侧车表与治理各表共用。与 storage/table.ts 的 MemoryTable 同构，但泛型化以承载不同记录类型。
  *  读写全部异步；`list()` 返回 [key, value] 快照。文件实现见 storage/sidecar.ts（`.state/`）。 */
 export interface KvTable<T> {
@@ -22,10 +24,12 @@ export interface RefreshableClaim {
 
 /** 带心跳认领的 KV：体检记录表用，同一个范围同时只体检一次。一次体检可能跑几分钟，持有者要刷新，久不刷新算残留。 */
 export interface RefreshableClaimKvTable<T> extends KvTable<T> {
-  /** 认领 key：拿到返回认领；已被别人持有返回 undefined，不等待。 */
-  claimRefreshable(key: string): Promise<RefreshableClaim | undefined>
+  /** 认领 key：拿到返回认领；已被别人持有返回 undefined，不等待。by 写进认领，刷新时一直带着。 */
+  claimRefreshable(key: string, by?: ClaimHolder): Promise<RefreshableClaim | undefined>
   /** key 此刻是否被认领着（持有者还在、也没超时不刷新）。 */
   isClaimed(key: string): Promise<boolean>
+  /** key 此刻的认领，判定同 isClaimed，没有为 undefined。by 是认领时写的占用者，没写就没有；别的版本写的取值原样给出。 */
+  readClaim(key: string): Promise<{ by?: ClaimHolder } | undefined>
 }
 
 /** 带条件写删的 KV：建议忽略表的清理、扫描缓存与体检记录的「不回退」写入用。在表的写锁内重读，按当前值决定写不写、删不删——

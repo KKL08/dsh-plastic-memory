@@ -388,6 +388,34 @@ describe('单个范围：正在跑', () => {
     expect(lines()).toEqual(['可以先做别的。'])
   })
 
+  it.each([
+    ['项目在整理', APP, '/w/app', 'organize', '正在整理 app 的主题索引'],
+    ['全局在整理', GLOBAL, 'global', 'organize', '正在整理全局记忆的主题索引'],
+    ['项目在处理还原', APP, '/w/app', 'restore', '正在处理 app 的梦境还原'],
+    ['全局在处理还原', GLOBAL, 'global', 'restore', '正在处理全局记忆的梦境还原'],
+  ] as const)('视图写着%s：标题照着写，不说结果会写在这里；「总览」另起一行写同一句', (_, scope, key, claimedBy, text) => {
+    const { nav } = open(scope, { views: { checkups: checkups({ scopes: { [key]: { isInProgress: true, claimedBy } } }) } })
+    expect(title()).toBe(text)
+    expect(lines()).toEqual(['可以先做别的。'])
+    act(() => { nav.update({ scope: ALL }) })
+    expect(lines()[0]).toBe(text)
+    expect(card()).not.toHaveTextContent('正在体检')
+  })
+
+  it('处理还原时梦境同时被认成正在运行：仍写还原', () => {
+    openApp({ isInProgress: true, claimedBy: 'restore', checkupDuty: 'dreams', dreams: { enabled: true, isOwn: false, run: { state: 'running', at: NOW } } })
+    expect(title()).toBe('正在处理 app 的梦境还原')
+    expect(lines()).toEqual(['可以先做别的。'])
+  })
+
+  it('英文：处理还原时的标题', () => {
+    const { gateway, nav } = open(APP, { views: { checkups: checkups({ scopes: { '/w/app': { isInProgress: true, claimedBy: 'restore' } } }) } }, { locale: 'en' })
+    expect(title()).toBe('Brewing Dreams restore in progress on app')
+    expect(lines()).toEqual(['You can do something else meanwhile.'])
+    act(() => { gateway.setView('checkups', checkups({ scopes: { global: { isInProgress: true, claimedBy: 'restore' } } })); nav.update({ scope: GLOBAL }) })
+    expect(title()).toBe('Brewing Dreams restore in progress on global memories')
+  })
+
   it('结果不明、范围还在体检：两件事都写', async () => {
     const { gateway } = openApp({}, {}, failing({ ok: false, code: 'outcome-unknown' }))
     await act(async () => { runNow() })

@@ -1895,6 +1895,7 @@ async function dispatch(
       // 先认领这个范围：和梦境、体检、整理互斥。认领被接手（心跳续不上、别处接手）：在下一笔写之前停下，还原记录留在进行中
       const controller = new AbortController()
       const held = await holdCheckups(deps.checkups, [scope], {
+        by: 'restore',
         interval: deps.heartbeat ?? processInterval,
         onLost: () => { controller.abort(new DOMException('restore claim taken over', 'AbortError')) },
         onChange: () => deps.views.requestCheckups(), log: deps.log ?? console,

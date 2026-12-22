@@ -79,6 +79,17 @@ describe('organize-index', () => {
     ok(await e.run({ cmd: 'undo', decisionId: r.decisionId! }))
   })
 
+  it('整理进行中：体检视图里这个范围「进行中」、占用者是整理，别的范围不受影响；做完两样都收起', async () => {
+    const claimedOf = async () => (await e.readCheckupView()).scopes.map(s => [s.scope.kind, s.isInProgress, s.claimedBy])
+    const during: unknown[] = []
+    const e = env({ llm: { complete: async () => { during.push(await claimedOf()); return JSON.stringify({ operations: [] }) } } })
+    await seed(e)
+    await e.store.create(record({ id: 'mem_w', name: '分支命名', summary: '分支怎么起名', content: '分支命名的正文', scope: 'workspace', workspacePath: SESSION_WS }))
+    ok(await e.run({ cmd: 'organize-index', scope: global }))
+    expect(during[0]).toEqual([['global', true, 'organize'], ['workspace', false, undefined]])
+    expect(await claimedOf()).toEqual([['global', false, undefined], ['workspace', false, undefined]])
+  })
+
   it('整理一个项目的索引：只动这个项目的，全局的不动', async () => {
     const e = env({ llm: modelOf([[{ op: 'assign', memoryIds: ['mem_w'], from: UNSORTED_TITLE, to: '项目约定', about: '这个项目的约定。' }]]) })
     await seed(e)

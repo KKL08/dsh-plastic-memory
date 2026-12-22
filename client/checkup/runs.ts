@@ -7,11 +7,11 @@
  * 那个范围由体检视图的 isInProgress 说明）；「全部」在任一范围进行中时都算。命令回别的错误（拿不到模型等）不算进行中，
  * 回 busy 却带了原因的（这个范围的记忆梦境还原没做完，没有别处在体检）也不算，都记成这个范围的「没做成」，体检页概览卡读它；再发起一次、或体检视图里这个范围出现晚于失败的完成（别处体检成功了）就清掉。
  * 状态挂在记忆页这一层，切范围、切视图都不丢；体检按钮和概览卡读同一份。
- * 整理索引和体检共用范围认领，体检视图分不出是谁占着：本窗口的整理（organize.ts，同样挂在这一层）算进行中，
- * 体检按钮和概览卡按整理说；这个范围本窗口在体检时仍按体检说。别的窗口发起的整理仍按体检说。
+ * 体检、整理索引、记忆梦境和处理梦境的还原共用范围认领，占着的是谁见 busyHolder：本窗口的整理（organize.ts，同样挂在这一层）
+ * 也算进行中，别的窗口发起的、离开记忆页再回来的，看体检视图写的占用者。
  */
 import { useEffect, useRef, useState } from 'react'
-import { checkupKey, sameScope, type BusyReason, type CheckupView, type GuiErrorCode, type MemoryCommand } from '../../src/gui/contract.ts'
+import { checkupKey, sameScope, type BusyReason, type CheckupView, type ClaimHolder, type GuiErrorCode, type MemoryCommand } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession, type NotRunReason } from '../gateway.ts'
 import { ALL_SCOPE, type PageScope } from '../nav.ts'
 import { useOrganizeRuns, type OrganizeRuns } from './organize.ts'
@@ -28,18 +28,23 @@ export interface CheckupRuns {
   run(scope: PageScope, opts?: { isFullRecheck?: boolean }): void
   /** 本窗口发起的体检占着这个范围（还没回来、或回了 busy 等视图）。 */
   isChecking(scope: PageScope): boolean
-  /** 本窗口正在整理这个范围的索引、这个范围本窗口又没在体检（busyScope 给出的范围）：体检按钮和概览卡按整理说。 */
+  /** 本窗口发起的体检正在查这个范围：命令还没回来。回了 busy 的不算，那是别处占着。 */
+  isRunning(scope: PageScope): boolean
+  /** 本窗口正在整理这个范围的索引、这个范围本窗口又没在体检（busyScope 给出的范围）。 */
   isOrganizing(scope: PageScope): boolean
   /** 本窗口的整理索引和撤销。 */
   organize: OrganizeRuns
 }
 
 /**
- * 占着这个范围的是记忆梦境：体检视图里这个范围的梦境正在运行（体检按钮和概览卡共用）。
- * 范围认领是体检和梦境共用的；上一次进程中途退出留下没收尾的运行时可能误认。
+ * 占着 busy（busyScope 给出的范围）的是谁，体检按钮、悬停提示和概览卡共用；看不出来的按体检说，「全部」只会是体检。
+ * 还原排在梦境前：上一次进程中途退出留下没收尾的运行，有人认领着时视图会写成梦境正在运行。
  */
-export function isDreamsHolding(view: CheckupView | undefined, busy: PageScope): boolean {
-  return busy.kind !== 'all' && view?.scopes.find(s => sameScope(s.scope, busy))?.dreams?.run.state === 'running'
+export function busyHolder(runs: CheckupRuns, view: CheckupView | undefined, busy: PageScope): 'checkup' | 'dreams' | ClaimHolder {
+  if (busy.kind === 'all' || runs.isRunning(busy)) return 'checkup'
+  if (runs.isOrganizing(busy)) return 'organize'
+  const entry = view?.scopes.find(s => sameScope(s.scope, busy))
+  return entry?.claimedBy ?? (entry?.dreams?.run.state === 'running' ? 'dreams' : 'checkup')
 }
 
 /** 范围 → scan 的目标：「全部」不带参数，全局只查全局，项目带它的路径；全部重查另带 isFullRecheck。 */
@@ -70,11 +75,13 @@ export function useCheckupRuns(session: BorrowedSession, checkups: CheckupView |
   const viewBusy = (checkups?.scopes ?? []).filter(s => s.isInProgress).map((s): PageScope => s.scope)
   const busyScope = (scope: PageScope): PageScope | undefined => {
     if (active.some(([key, e]) => key === checkupKey(ALL_SCOPE) && e.state === 'running')) return ALL_SCOPE
-    if (scope.kind === 'all') return active[0]?.[1].scope ?? organize.markedScopes()[0] ?? viewBusy[0]
+    // 回了 busy 的排最后：那是别处占着，视图写了是哪个范围就用视图的
+    if (scope.kind === 'all') return active.find(([, e]) => e.state === 'running')?.[1].scope ?? organize.markedScopes()[0] ?? viewBusy[0] ?? active[0]?.[1].scope
     const key = checkupKey(scope)
     return active.some(([k]) => k === key) || organize.isMarked(scope) || viewBusy.some(s => checkupKey(s) === key) ? scope : undefined
   }
   const isChecking = (scope: PageScope) => active.some(([key, e]) => key === checkupKey(scope) || (key === checkupKey(ALL_SCOPE) && e.state === 'running'))
+  const isRunning = (scope: PageScope) => active.some(([key, e]) => e.state === 'running' && (key === checkupKey(scope) || key === checkupKey(ALL_SCOPE)))
   const failure = (scope: PageScope): RunFailure | undefined => {
     const entry = local.get(checkupKey(scope))
     return entry?.state === 'failed' ? entry.failure : undefined
@@ -99,7 +106,7 @@ export function useCheckupRuns(session: BorrowedSession, checkups: CheckupView |
       })
     })
   }
-  return { busyScope, failure, run, isChecking, isOrganizing: scope => !isChecking(scope) && organize.isMarked(scope), organize }
+  return { busyScope, failure, run, isChecking, isRunning, isOrganizing: scope => !isRunning(scope) && organize.isMarked(scope), organize }
 }
 
 /** 体检视图里这个范围有晚于 at 的完成：上次体检或最近一次结果的完成时间；「全部」看「全部」那次的结果。 */

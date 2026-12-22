@@ -8,7 +8,7 @@ import { maskDiagnostic } from '../secrets.ts'
 import { runScan, type ScanCoreDeps, type ScanInput, type ScanNote, type ScanToolResult } from '../tools/scan.ts'
 import { checkupScanWorkspaces } from '../tools/scope-preread.ts'
 import type { Scope } from '../scope.ts'
-import type { BusyReason } from '../contract-codes.ts'
+import type { BusyReason, ClaimHolder } from '../contract-codes.ts'
 import { checkupKey, type CheckupCause, type CheckupResult, type PendingView } from './contract.ts'
 import { checkupResults, type CheckupTarget, type GlobalViews } from './views.ts'
 import type { ViewWriter } from './view-writer.ts'
@@ -46,8 +46,10 @@ export async function holdCheckups(checkups: Pick<CheckupRecordStore, 'claim'>, 
   onLost: () => void
   onChange?: () => Promise<void> | void
   log: MemoryLogger
+  /** 占用者，写进认领；体检和梦境不给。 */
+  by?: ClaimHolder
 }): Promise<{ release: () => Promise<void> } | { busy: Scope }> {
-  const claimed = await checkups.claim(scopes)
+  const claimed = await checkups.claim(scopes, opts.by)
   if ('busy' in claimed) return claimed
   let isLost = false
   // 刷新串成一条链，释放时等它跑完，免得放掉之后又被在途的刷新写回来

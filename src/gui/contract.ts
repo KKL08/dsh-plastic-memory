@@ -3,7 +3,7 @@ import { linkIdsSchema, memoryRecordSchema, optionalInstant } from '../record-sc
 import { sameScope, scopeKey, scopeOfMemory, scopeSchema, type Scope } from '../scope.ts'
 import type { LinkKind } from '../storage/table.ts'
 import {
-  CHECKUP_CAUSE_KINDS, CHECKUP_INITIATORS, DIRECTORY_NOTE_CODES, IGNORABLE_ADVICE_TYPES, MODEL_CHANGE_KINDS, OVERFLOW_MODES, PROPOSAL_ACTIONS, RETIRED_SCAN_NOTE_CODES, SCAN_NOTE_CODES,
+  CHECKUP_CAUSE_KINDS, CHECKUP_INITIATORS, CLAIM_HOLDERS, DIRECTORY_NOTE_CODES, IGNORABLE_ADVICE_TYPES, MODEL_CHANGE_KINDS, OVERFLOW_MODES, PROPOSAL_ACTIONS, RETIRED_SCAN_NOTE_CODES, SCAN_NOTE_CODES,
   SUGGESTION_FAILURE_KINDS, RULE_EDIT_BLOCK_REASONS, RULE_EDIT_WRITE_FAILURES, PROPOSAL_SOURCES, BUSY_REASONS,
 } from '../contract-codes.ts'
 
@@ -241,6 +241,7 @@ export type Suggestion = z.infer<typeof suggestionSchema>
 export { PROPOSAL_SOURCES, type ProposalSource } from '../contract-codes.ts'
 /** 体检、整理主题回正忙时另带的原因（失败结果的 busyReason）。 */
 export { BUSY_REASONS, type BusyReason } from '../contract-codes.ts'
+export type { ClaimHolder } from '../contract-codes.ts'
 
 /**
  * 按要求生成的处理方案的依据版本（draft-proposal 生成时读到的两条）：条目的冲突指纹，每条记忆的完整内容指纹（覆盖所有会写回的字段）
@@ -1663,8 +1664,10 @@ export const checkupViewSchema = z.object({
     nextCheckupAt: z.number().nullable(),
     /** 已到期：有效频率不是仅手动，且从没体检过或已到下次自动体检的时间。 */
     isDue: z.boolean(),
-    /** 进行中：有体检（任一进程的手动或自动体检）认领着这个范围、认领没过期。agent 的 memory_scan 不认领，不算。 */
+    /** 进行中：任一进程认领着这个范围、认领没过期（手动或自动体检、整理主题索引、记忆梦境、处理梦境的还原）。agent 的 memory_scan 不认领，不算。 */
     isInProgress: z.boolean(),
+    /** 占着范围的是整理主题索引还是处理梦境的还原：只在进行中、认领写了占用者时有；不认识的取值按没有处理。 */
+    claimedBy: z.enum(CLAIM_HOLDERS).optional().catch(undefined),
     /**
      * 自动体检连续没做完（模型调用出错、输出解析不了、体检出错）：次数、下次重试时间、最近一次的原因。
      * 没到上限时 1 小时后再试；到了上限（isRetryLimitReached）等到下一个周期。到期了但还没到重试时间的不跑。

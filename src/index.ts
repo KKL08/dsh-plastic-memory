@@ -728,7 +728,11 @@ export async function apply(ctx: Context, config: Config) {
       getReadEvent,
       maxTopics: () => config.index.maxTopics.get(),
       dreamsSwitches: dreams, dreamSnapshots,
-      onDreamsChanged: () => void dreamsScheduler?.recheck(),
+      // 关掉梦境后由自动体检接手，也叫它查一次，不等它自己的定时检查
+      onDreamsChanged: () => {
+        void dreamsScheduler?.recheck()
+        void scheduler?.recheck()
+      },
       dreamsRunner: () => {
         const runner = dreamsScheduler
         const board = activityBoard

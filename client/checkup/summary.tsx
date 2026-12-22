@@ -15,7 +15,7 @@ import { isDreamsScope, isDreamsUnreadable } from './dreams-duty.ts'
 import { frequencyText } from './frequency.ts'
 import { canSayClear, hasNoCheckup, hasRecord, isPartial, latestCheckup, type LatestCheckup, type ScopeEntry, type ScopeHealth } from './latest.ts'
 import { dreamsStatus, joined, type SummaryLine } from './ResultLines.tsx'
-import { isDreamsHolding, type CheckupRuns, type RunFailure } from './runs.ts'
+import { busyHolder, type CheckupRuns, type RunFailure } from './runs.ts'
 import { isResultSeen, unseenAutoResults, type Seen } from './seen.ts'
 
 /** 概览卡写什么：一行标题，标题下几行小字。 */
@@ -196,17 +196,18 @@ function allCase(input: SummaryInput): Summary {
 /** 会自动体检的范围：频率不是仅手动，职责是普通体检（开了梦境的、梦境设置读不到的都不算）。 */
 const isAutoScope = (entry: ScopeEntry) => entry.frequency !== 'manual' && entry.checkupDuty === 'full'
 
-/** 正在跑：整理索引、梦境占着都照实写，它们的结果不写在这张卡上，不说「做完在这里写结果」。 */
+/** 正在跑：整理索引、处理还原、梦境占着都照实写，它们的结果不写在这张卡上，不说「做完在这里写结果」。 */
 function runningSummary(runs: CheckupRuns, busy: PageScope | undefined, checkups: CheckupView, t: Translate): Summary | undefined {
   if (busy === undefined) return undefined
-  const isOrganizing = runs.isOrganizing(busy)
-  const isDreams = !isOrganizing && isDreamsHolding(checkups, busy)
+  const holder = busyHolder(runs, checkups, busy)
+  const kind = busy.kind === 'workspace' ? 'workspace' : 'global'
   const name = busy.kind === 'workspace' ? { name: baseName(busy.workspacePath) } : undefined
   return {
-    title: isOrganizing ? t(busy.kind === 'workspace' ? 'checkup.card.organizing.workspace' : 'checkup.card.organizing.global', name)
-      : isDreams ? t('dreams.status.runningBar')
-        : t(`checkup.card.running.${busy.kind}`, name),
-    lines: [{ key: 'running', body: t(!isOrganizing && !isDreams ? 'checkup.card.running.hint' : 'checkup.card.busy.hint') }],
+    title: holder === 'organize' ? t(`checkup.card.organizing.${kind}`, name)
+      : holder === 'restore' ? t(`checkup.card.restoring.${kind}`, name)
+        : holder === 'dreams' ? t('dreams.status.runningBar')
+          : t(`checkup.card.running.${busy.kind}`, name),
+    lines: [{ key: 'running', body: t(holder === 'checkup' ? 'checkup.card.running.hint' : 'checkup.card.busy.hint') }],
   }
 }
 

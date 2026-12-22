@@ -186,7 +186,7 @@ export interface CheckupSourceDeps {
   /** 运行前快照的开关（用时读配置 brewingDreams.restoreSnapshots）；缺省视为开着。 */
   isRestoreSnapshotsOn?: () => boolean
   store: Pick<MemoryStore, 'listWorkspaceDirs'>
-  checkups: Pick<CheckupRecordStore, 'list' | 'isInProgress'>
+  checkups: Pick<CheckupRecordStore, 'list' | 'claimOf'>
   autoCheckups: Pick<AutoCheckupSettingStore, 'read'>
   /** 后台模型的选择表：体检视图写出自动体检、梦境选的模型；缺省当没选。 */
   selections?: Pick<ModelSelectionStore, 'read'>
@@ -215,18 +215,18 @@ export async function collectCheckupView(deps: CheckupSourceDeps): Promise<Check
   const scopes = scheduledScopes([...listing.entries.map(e => e.workspacePath), ...checkable], [...settings.keys(), ...dreamsKeys])
   const byKey = new Map(records.map(r => [r.id, r]))
   const last = new Map<Scope, number | null>()
-  const inProgress = new Set<Scope>()
+  const claims = new Map<Scope, Awaited<ReturnType<CheckupRecordStore['claimOf']>>>()
   for (const scope of scopes) {
     const record = byKey.get(checkupKey(scope))
     last.set(scope, lastCheckupAt(record, record?.completed === undefined ? await deps.cache.get(scopeCacheKey(scope)) : undefined))
-    if (await deps.checkups.isInProgress(scope)) inProgress.add(scope)
+    claims.set(scope, await deps.checkups.claimOf(scope))
   }
   const dreams = dreamsState === undefined ? {} : { dreamsState, dreamsConfig: deps.dreamsConfig?.() ?? DREAMS_DEFAULTS, restoreSnapshots: deps.isRestoreSnapshotsOn?.() ?? true }
   return buildCheckupView({
     ...dreams,
     now, governanceEnabled: deps.isGovernanceEnabled?.() ?? true, settings, scopes,
     isCheckable: scope => scope.kind === 'global' || checkable.has(scope.workspacePath),
-    lastCheckupAt: scope => last.get(scope) ?? null, isInProgress: scope => inProgress.has(scope), record: scope => byKey.get(checkupKey(scope)),
+    lastCheckupAt: scope => last.get(scope) ?? null, claim: scope => claims.get(scope), record: scope => byKey.get(checkupKey(scope)),
     // 扩查一项照旧写 null：上一个发布版的进程读同一份视图，要求它在（contract.ts checkupViewSchema）
     allRecord: byKey.get(SCOPE_KEYS.all), selections: { checkup, expansion: null, dreams: dreamsModel },
   })
