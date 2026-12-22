@@ -3,12 +3,13 @@ import { describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import {
   GUI_VIEW_VERSION,
-  type HealthView, type LibraryView, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type ProposalAction, type ProposalOp, type SessionView, RETENTION_MS,
+  type HealthView, type LibraryView, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type ProposalAction, type ProposalOp, type SessionView,
 } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import type { PluginConfig } from '../gateway.ts'
 import { createNavStore, openMemoryPage, PANEL_ID } from '../nav.ts'
 import { memory, renderInShell } from '../test-utils.tsx'
+import { healthView, libraryView, pendingView } from '../test-views.ts'
 import { SidebarTab, sidebarTabCss } from './SidebarTab.tsx'
 import { conflictRulingCss } from '../ui/ConflictRuling.tsx'
 import { createTranslator } from '../i18n.tsx'
@@ -28,13 +29,12 @@ const proj = memory({ id: 'j1', type: 'project', content: 'merge freeze 到 3 �
 const glob = memory({ id: 'g1', type: 'profile', scope: 'global', workspacePath: undefined, content: '用户是数据工程师。' })
 
 function library(...items: MemoryCard[]): LibraryView {
-  return {
-    version: GUI_VIEW_VERSION, memoryRoot: '/m', directoryIssues: [],
+  return libraryView({
     layers: [
       { layer: { kind: 'global' }, items: items.filter(m => m.scope === 'global') },
       { layer: { kind: 'workspace', workspacePath: WS }, items: items.filter(m => m.scope === 'workspace') },
     ],
-  }
+  })
 }
 
 function snapshot(overrides: Partial<SessionView> = {}): SessionView {
@@ -48,11 +48,11 @@ function snapshot(overrides: Partial<SessionView> = {}): SessionView {
 
 /** null = 视图没带 bootedAt（旧服务端）。 */
 function health(bootedAt: number | null = BOOTED): HealthView {
-  return { version: GUI_VIEW_VERSION, governanceEnabled: true, ...(bootedAt === null ? {} : { bootedAt }), layers: [] }
+  return healthView(bootedAt === null ? {} : { bootedAt })
 }
 
 function pending(...items: PendingItem[]): PendingView {
-  return { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: items.length > 0 ? 'amber' : 'none', items, typeLabels: {} }
+  return pendingView({ dot: items.length > 0 ? 'amber' : 'none', items })
 }
 
 const conflict: PendingItem = { kind: 'conflict-horizontal', level: 'your-call', decisionId: 'pd_1', firstSeenAt: 1, summary: '', left: pref, right: pref2 }
