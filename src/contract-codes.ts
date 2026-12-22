@@ -159,6 +159,13 @@ export type RuleEditBlockReason = (typeof RULE_EDIT_BLOCK_REASONS)[number]
 export const BUSY_REASONS = ['restore-unfinished'] as const
 export type BusyReason = (typeof BUSY_REASONS)[number]
 
+/**
+ * 范围认领的占用者（认领文件和体检视图）：organize = 整理主题索引，restore = 处理记忆梦境的还原（还原、继续还原、回到还原前、撤回）。
+ * 体检和记忆梦境的认领不写：梦境从体检视图里的运行状态看出来，其余按体检说。
+ */
+export const CLAIM_HOLDERS = ['organize', 'restore'] as const
+export type ClaimHolder = (typeof CLAIM_HOLDERS)[number]
+
 /** 替换指令文件那一行没写成的原因：changed 写前重读发现文件变了，group 临时文件的组改不成原文件的，io 读写出错。都没写。 */
 export const RULE_EDIT_WRITE_FAILURES = ['changed', 'group', 'io'] as const
 export type RuleEditWriteFailure = (typeof RULE_EDIT_WRITE_FAILURES)[number]

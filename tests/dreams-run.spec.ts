@@ -1149,7 +1149,7 @@ function fullPlan(r: ReviewWorld) {
     merge: { store: r.store, dreams: r.dreams },
     checkup: { scan: { store: r.store, decisions: r.decisions, dreams: r.dreams, cache: new InMemoryKvTable<ScanCacheEntry>(), instructions: noInstructions, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), log: quiet, now: () => NOW } },
     drill: { store: r.store, decisions: r.decisions, host, noReview: r.noReviewView, maxDrillDowns: () => 5, now: () => NOW },
-    resolve: { store: r.store, decisions: r.decisions, dreams: r.dreams, host, noReview: r.noReviewView, memoryRoot: r.root, tier: () => 'trust', focusTypes: () => [], now: () => NOW },
+    resolve: { store: r.store, decisions: r.decisions, dreams: r.dreams, host, noReview: r.noReviewView, memoryRoot: r.root, tier: () => 'trust', focusTypes: () => [], now: () => NOW, log: quiet },
     thin: { store: r.store, snapshots: r.snapshots, historyRetention: () => HISTORY_RETENTION_DEFAULTS, now: () => NOW, log: quiet },
     review: reviewDeps(r),
   })

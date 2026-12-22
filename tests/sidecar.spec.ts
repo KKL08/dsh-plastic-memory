@@ -820,6 +820,25 @@ describe('体检记录表的认领（带心跳）', () => {
     expect(await b.checkups.claimRefreshable('global')).toBeDefined()
   })
 
+  it('认领时写了占用者：另一个实例读得到，刷新后仍在，放掉后没有；没写占用者的读到认领、没有占用者', async () => {
+    const clock = { now: 1000 }
+    const a = new SidecarStore({ root, schemas, now: () => clock.now })
+    const b = new SidecarStore({ root, schemas, now: () => clock.now })
+    const held = await a.checkups.claimRefreshable('global', 'organize')
+    expect(await b.checkups.readClaim('global')).toEqual({ by: 'organize' })
+    clock.now = 50_000
+    expect(await held!.refresh()).toBe(true)
+    clock.now = 100_000
+    expect(await b.checkups.readClaim('global')).toEqual({ by: 'organize' })
+    // 久不刷新的算残留，不算有人占着
+    clock.now = 110_001
+    expect(await b.checkups.readClaim('global')).toBeUndefined()
+    await held!.release()
+    expect(await b.checkups.readClaim('global')).toBeUndefined()
+    await a.checkups.claimRefreshable('global')
+    expect(await b.checkups.readClaim('global')).toEqual({})
+  })
+
   it('被接手后：旧持有者刷新发现不是自己的了，返回 false、不改别人的认领；释放也只删自己的', async () => {
     const clock = { now: 0 }
     const a = new SidecarStore({ root, schemas, now: () => clock.now })

@@ -1101,6 +1101,34 @@ describe('还原命令和视图、认领', () => {
     expect(count.value).toBe(1)
   })
 
+  it('还原、撤回、继续还原、回到还原前占着范围时，体检视图写占用者是还原；做完收起', async () => {
+    const seen: unknown[] = []
+    const e: Env = world({
+      wrapViews: writer => ({
+        request: (...a: Parameters<ViewWriter['request']>) => writer.request(...a),
+        rewriteAll: () => writer.rewriteAll(),
+        collectViews: () => writer.collectViews(),
+        // 认领到、放掉之后各重写一次体检视图
+        requestCheckups: async () => {
+          await writer.requestCheckups()
+          const { isInProgress, claimedBy } = (await e.readCheckupView()).scopes[0]!
+          seen.push([isInProgress, claimedBy])
+        },
+      }),
+    })
+    const seenDuring = async (command: () => Promise<unknown>) => { seen.length = 0; await command(); return [...seen] }
+    const heldThenFreed = [[true, 'restore'], [false, undefined]]
+    const interrupted = () => expect(breakingSnapshots(e, 'update', 2).restore(G, chain, { decisions: e.decisions, snapshots: e.snapshots })).rejects.toThrow('还原中断')
+    await seed(e)
+    const chain = await fullRun(e)
+    expect(await seenDuring(async () => { ok(await restore(e, chain)) })).toEqual(heldThenFreed)
+    expect(await seenDuring(async () => { ok(await undoRestore(e)) })).toEqual(heldThenFreed)
+    await interrupted()
+    expect(await seenDuring(async () => { ok(await e.run({ cmd: 'resume-dreams-restore', scope: G, choice: 'rollback' })) })).toEqual(heldThenFreed)
+    await interrupted()
+    expect(await seenDuring(async () => { ok(await e.run({ cmd: 'resume-dreams-restore', scope: G, choice: 'continue' })) })).toEqual(heldThenFreed)
+  })
+
   it('还原途中认领被别的进程接手：命令回 failed，下一笔写之前停下，还原记录停在进行中', async () => {
     const beats: Array<() => void> = []
     const heartbeat = (callback: () => void) => { beats.push(callback); return () => {} }

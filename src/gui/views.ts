@@ -20,7 +20,7 @@ import { dropMisreportedSecrets, isUnreadableHeld } from '../governance/pending-
 import { autoCheckupDue, autoCheckupRetryAt, isRetryLimitReached } from '../governance/auto-checkups.ts'
 import { RULE_PENALTY_TYPES, SEMANTIC_NOISE_TYPES } from '../governance/scoring.ts'
 import type { CheckupRecord } from '../storage/schema.ts'
-import type { ScanNoteCode } from '../contract-codes.ts'
+import type { ClaimHolder, ScanNoteCode } from '../contract-codes.ts'
 import {
   ADVICE_TYPES, DREAMS_RUN_STATES, GUI_VIEW_VERSION, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, SCOPE_KEYS, checkupKey, isAwaitingDecision, isDreamsScope, resolveAutoCheckup,
   pendingItemKey, pendingItemScopes,
@@ -707,7 +707,7 @@ function deductionsOf(health: ReturnType<typeof scoreScope>['health']): HealthVi
 /**
  * 体检视图：每个范围的有效频率（跟随还是单独设置）、上次体检、下次自动体检、是否到期、是否在体检、自动体检的连续失败和「模型用不了」，
  * 外加体检开关。scopes 是全局加目录里的全部项目（含没有活跃记忆的，isCheckable 分开能不能体检）；lastCheckupAt 给出每个范围的上次体检，
- * isInProgress 给出它此刻有没有体检认领着，record 给出它在体检记录表里的那条（没有为 undefined）；allRecord 是键 all 的那条。
+ * claim 给出它此刻的认领和占用者（没人占着为 undefined），record 给出它在体检记录表里的那条（没有为 undefined）；allRecord 是键 all 的那条。
  */
 export function buildCheckupView(input: {
   dreamsState?: DreamsState
@@ -720,7 +720,7 @@ export function buildCheckupView(input: {
   scopes: readonly Scope[]
   isCheckable: (scope: Scope) => boolean
   lastCheckupAt: (scope: Scope) => number | null
-  isInProgress: (scope: Scope) => boolean
+  claim: (scope: Scope) => { by?: ClaimHolder } | undefined
   record: (scope: Scope) => CheckupRecord | undefined
   allRecord: CheckupRecord | undefined
   /** 设置页三个模型选择器的当前值（体检视图的 selections）。 */
@@ -740,16 +740,18 @@ export function buildCheckupView(input: {
       const { frequency, isOwn } = resolveAutoCheckup(input.settings, scope)
       const lastCheckupAt = input.lastCheckupAt(scope)
       const isCheckable = input.isCheckable(scope)
+      const claim = input.claim(scope)
       const record = input.record(scope)
       // 不可体检的（项目记忆删光了）不会自动跑：不到期，旧的失败和「模型用不了」不写，免得界面说「稍后再试」
       const { failure, modelUnavailable } = isCheckable ? record ?? {} : {}
       return {
         ...scopeDutyOf(input.dreamsState, input.dreamsConfig, scope, input.now),
-        ...(input.dreamsState?.isComplete === true ? { dreams: scopeDreams(input.dreamsState, scope, input.isInProgress(scope)) } : {}),
+        ...(input.dreamsState?.isComplete === true ? { dreams: scopeDreams(input.dreamsState, scope, claim !== undefined) } : {}),
         scope, isCheckable, frequency, isOwn, lastCheckupAt,
         ...(record?.completed !== undefined && record.completed.completedAt === lastCheckupAt ? { lastCheckupBy: record.completed.by } : {}),
         ...isCheckable ? autoCheckupDue(frequency, lastCheckupAt, input.now, record?.continueAt) : { nextCheckupAt: null, isDue: false },
-        isInProgress: input.isInProgress(scope),
+        isInProgress: claim !== undefined,
+        ...(claim?.by !== undefined ? { claimedBy: claim.by } : {}),
         // 重试时间按此刻的有效频率现算；仅手动时不会自动重试（不到期），按 0 天算，界面也不显示
         failure: failure === undefined ? null : {
           count: failure.count, retryAt: autoCheckupRetryAt(failure.count, failure.failedAt, frequency === 'manual' ? 0 : frequency),

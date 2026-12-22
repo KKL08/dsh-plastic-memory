@@ -728,7 +728,11 @@ export async function apply(ctx: Context, config: Config) {
       getReadEvent,
       maxTopics: () => config.index.maxTopics.get(),
       dreamsSwitches: dreams, dreamSnapshots,
-      onDreamsChanged: () => void dreamsScheduler?.recheck(),
+      // 关掉梦境后由自动体检接手，也叫它查一次，不等它自己的定时检查
+      onDreamsChanged: () => {
+        void dreamsScheduler?.recheck()
+        void scheduler?.recheck()
+      },
       dreamsRunner: () => {
         const runner = dreamsScheduler
         const board = activityBoard
@@ -822,7 +826,7 @@ export async function apply(ctx: Context, config: Config) {
           drill: { store, decisions, host, noReview, maxDrillDowns: () => config.brewingDreams.maxDrillDowns.get(), now: () => Date.now() },
           resolve: {
             store, decisions, dreams, host, noReview, memoryRoot, homeDir: homedir(),
-            tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get(), now: () => Date.now(),
+            tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get(), now: () => Date.now(), log: ctx.logger,
           },
           thin: { store, snapshots, historyRetention, now: () => Date.now(), log: ctx.logger },
           review: reviewDeps,

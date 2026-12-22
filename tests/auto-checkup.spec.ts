@@ -122,7 +122,7 @@ describe('autoCheckupRetryAt：自动体检失败后的重试时间', () => {
     const scope = { kind: 'global' } as const
     const view = buildCheckupView({
       now: FAILED_AT + 1000, governanceEnabled: true, settings: new Map([[checkupKey(scope), 7]]), scopes: [scope], isCheckable: () => true,
-      lastCheckupAt: () => FAILED_AT - 8 * DAY, isInProgress: () => false,
+      lastCheckupAt: () => FAILED_AT - 8 * DAY, claim: () => undefined,
       record: () => ({ id: checkupKey(scope), failure: { count: 2, failedAt: FAILED_AT, cause: { kind: 'model-error', hostCode: 'TIMEOUT' } } }),
       allRecord: undefined, selections: { checkup: null, expansion: null },
     })

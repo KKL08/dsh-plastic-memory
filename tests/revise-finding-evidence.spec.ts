@@ -211,7 +211,8 @@ async function runEntry(route: '解锁恢复' | '交给用户' | '锁定通知' 
     if (condition === '已删') await rm(memberFile)
     else await writeFile(memberFile, '')
   }
-  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const onConsole = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const logged: string[] = []
   try {
     const result = await runDreams(scope, { by: 'manual' }, {
       store, decisions, dreams, snapshots: new SnapshotStore(sidecar.snapshots), log: quiet,
@@ -226,6 +227,7 @@ async function runEntry(route: '解锁恢复' | '交给用户' | '锁定通知' 
       config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: 1 }),
       isGovernanceEnabled: () => true, interval: () => () => {}, now: () => 100, newRunId: () => 'run',
       plan: [resolveFindingsStep({ store, decisions, dreams, memoryRoot: root, now: () => 100,
+        log: { ...quiet, warn: (message: string) => { logged.push(message) } },
         tier: () => 'gatekeep', focusTypes: () => ['decision'], noReview: { isMarkedNoReview: async () => false },
         host: {
           readSessionLog: async id => sessions.get(id) ?? null,
@@ -239,16 +241,17 @@ async function runEntry(route: '解锁恢复' | '交给用户' | '锁定通知' 
     const after = await sidecar.pending.get(entry.id)
     if (condition === '已删') {
       expect(after).toBeUndefined()
-      expect(warning).not.toHaveBeenCalled()
+      expect(logged).toEqual([])
     } else {
       expect(after).toBeDefined()
       if (route === '解锁恢复') { expect(after?.kind).toBe('conflict'); expect(after?.dreamsHold).toBeUndefined() }
       if (route === '交给用户') expect(after?.dreamsReview?.outcome).toBe('undone-before')
       if (route === '锁定通知') expect(after?.dreamsHold?.cause).toBe('locked')
       if (route === '重要方案') expect(after?.dreamsHold?.proposal?.newer).toBe('mem_new')
-      expect(warning).toHaveBeenCalledTimes(1)
-      expect(warning.mock.calls[0]?.[0]).toContain(entry.id)
+      expect(logged).toEqual([expect.stringMatching(/^\[plastic-memory\] /)])
+      expect(logged[0]).toContain(entry.id)
     }
+    expect(onConsole).not.toHaveBeenCalled()
     expect((await locateCopy(store, 'mem_old', GLOBAL))?.status).toBe(condition === '已删' ? 'active' : 'deleted')
-  } finally { warning.mockRestore() }
+  } finally { onConsole.mockRestore() }
 }

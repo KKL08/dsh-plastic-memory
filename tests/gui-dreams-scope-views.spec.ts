@@ -187,6 +187,15 @@ describe('视图读端对新字段的容错', () => {
     expect(checkupViewSchema.parse(view).scopes[0]).toMatchObject({ checkupDuty: 'dreams', dreamsCoverage: 'unknown' })
   })
 
+  it('占用者：认识的取值读出；不认识的按没有处理，整份视图照常可读', async () => {
+    const e = world()
+    await e.store.create(record())
+    const view = await collectCheckupView(e)
+    const read = (claimedBy: string) => checkupViewSchema.parse({ ...view, scopes: view.scopes.map(s => ({ ...s, isInProgress: true, claimedBy })) }).scopes
+    expect(read('restore').map(s => [s.isInProgress, s.claimedBy])).toEqual(view.scopes.map(() => [true, 'restore']))
+    expect(read('later-holder').map(s => [s.isInProgress, s.claimedBy])).toEqual(view.scopes.map(() => [true, undefined]))
+  })
+
   it('横向冲突卡上不认识的梦境说明按没有处理', () => {
     const item = {
       kind: 'conflict-horizontal', level: 'your-call', decisionId: 'd', firstSeenAt: 1, summary: 's', left: null, right: null, dreamsNote: 'from-the-future',

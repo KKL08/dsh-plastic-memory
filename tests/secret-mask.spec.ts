@@ -2,7 +2,7 @@ import vm from 'node:vm'
 import { analyse } from 'scslre'
 import { describe, expect, it, vi } from 'vitest'
 import {
-  detectSecrets, maskSecrets, maskSecretSurface, SECRET_MASK, hasSecret, secretFields, secretValues,
+  detectSecrets, errorLogLine, maskSecrets, maskSecretSurface, SECRET_MASK, hasSecret, secretFields, secretValues,
   SECRET_PATTERNS, PASSWORD_LABEL, PASSWORD_VALUE, NON_SPACE, JWT, JWT_START,
 } from '../src/secrets.ts'
 import { FAKE_SECRET, generatePrivateKeyPem } from './helpers/secrets.ts'
@@ -467,5 +467,27 @@ describe('JWT：命中、取值、遮盖与逐处正则判定一致', () => {
     // 生成器退化成几乎全是负例时这里会挂（当前种子下 766 段命中，74 段命中多处）
     expect(hits).toBeGreaterThan(500)
     expect(multiHits).toBeGreaterThan(40)
+  })
+})
+
+describe('errorLogLine：异常变成一行日志', () => {
+  it('带调用栈的：有原话和抛出它的函数、文件位置，折成一行；原话和栈里的密钥都遮住', () => {
+    const readBrokenFile = () => new Error(`读不了 ${FAKE_SECRET.sk}`)
+    const err = readBrokenFile()
+    err.stack += `\n    at load (/tmp/${FAKE_SECRET.github}/config.ts:1:1)`
+    const line = errorLogLine(err)
+    expect(line).toContain('读不了')
+    expect(line).toMatch(/at readBrokenFile \(.*secret-mask\.spec\.ts:\d+:\d+\)/)
+    expect(line).toContain('config.ts:1:1')
+    expect(line).not.toMatch(/[\r\n]/)
+    expect(line).not.toContain(FAKE_SECRET.sk)
+    expect(line).not.toContain(FAKE_SECRET.github)
+  })
+
+  it('没有调用栈的异常、抛出来的不是异常：按原话，同样遮密钥、折成一行', () => {
+    const bare = new Error('连不上')
+    delete bare.stack
+    expect(errorLogLine(bare)).toBe('连不上')
+    expect(errorLogLine(`断了\n${FAKE_SECRET.sk}`)).toBe(`断了 ${SECRET_MASK}`)
   })
 })

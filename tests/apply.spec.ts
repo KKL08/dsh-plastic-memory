@@ -821,6 +821,39 @@ describe('自动体检接线', () => {
     expect(timer.timers.filter(t => t.isLive)).toEqual([])
   })
 
+  it.each([
+    ['到期的范围马上体检，不等 10 分钟一次的检查', 1, ['auto']],
+    ['自动体检是仅手动：查一次，不体检', 'manual', []],
+  ] as const)('关掉记忆梦境后自动体检接手：%s', async (_, frequency, completedBy) => {
+    const memoryRoot = await seedMemory(await makeTmpRoot())
+    const sidecar = sidecarAt(memoryRoot)
+    await new AutoCheckupSettingStore(sidecar.autoCheckups).set({ kind: 'all' }, frequency)
+    await new DreamsStore(sidecar.dreams, sidecar.dreamMarks).setEnabled('all', true)
+    const defs: Array<{ handler(inv: { rawInput: string; agent: unknown }): Promise<{ text?: string }> }> = []
+    const ctx = mockCtx({
+      timer: fakeTimer(), agentDefaultModel: { currentSelection: () => DEFAULT_ROUTE }, agents: { list: () => [] },
+      commands: { register: (def) => { defs.push(def as (typeof defs)[number]); return () => {} } },
+    })
+    const rounds = vi.spyOn(AutoCheckupScheduler.prototype, 'recheck')
+    const dreamsRounds = vi.spyOn(DreamsScheduler.prototype, 'recheck')
+    try {
+      await apply({ ...ctx, logger: { info() {}, warn() {}, error() {} } } as never, new Config({ memoryRoot } as never))
+      const agent = { session: { header: { id: 'sess-x' }, seq: 1, requestHeader: () => undefined } }
+      const out = await defs[0]!.handler({ rawInput: encodeMemoryCommand({ cmd: 'set-dreams', scope: { kind: 'all' }, enabled: false }).slice('/memory'.length), agent })
+      expect(JSON.parse(out.text!)).toMatchObject({ ok: true })
+      // 一个定时器都没触发过：这一轮只能是关梦境叫起来的
+      expect(rounds).toHaveBeenCalledTimes(1)
+      expect(dreamsRounds).toHaveBeenCalledTimes(1)
+      await rounds.mock.results[0]!.value
+      expect((await new CheckupRecordStore(sidecar.checkups).list()).map(r => r.completed?.by)).toEqual(completedBy)
+      expect(ctx.llmRequests).toHaveLength(completedBy.length)
+    } finally {
+      rounds.mockRestore()
+      dreamsRounds.mockRestore()
+      await ctx.dispose()
+    }
+  })
+
   it('记忆梦境的下钻上限写坏了：梦境查一轮时坏配置告警点名这个键；写对了不点名', async () => {
     const DREAMS_BAD_CONFIG = '记忆梦境的配置有不能用的值'
     const badConfigWarning = async (brewingDreams: Record<string, number>) => {
@@ -888,19 +921,23 @@ describe('自动体检接线', () => {
       await gate
       return maintain.call(this, scope)
     })
-    const globalRun = async () => checkupViewSchema.parse(JSON.parse(await readFile(join(memoryRoot, GUI_VIEW_DIR, GUI_CHECKUP_VIEW_FILE), 'utf8')))
-      .scopes.find(s => s.scope.kind === 'global')?.dreams?.run
+    const globalScope = async () => checkupViewSchema.parse(JSON.parse(await readFile(join(memoryRoot, GUI_VIEW_DIR, GUI_CHECKUP_VIEW_FILE), 'utf8')))
+      .scopes.find(s => s.scope.kind === 'global')
+    const globalRun = async () => (await globalScope())?.dreams?.run
     try {
       const agent = { session: { header: { id: 'sess-x' }, seq: 1, requestHeader: () => undefined } }
       const ran = defs[0]!.handler({ rawInput: encodeMemoryCommand({ cmd: 'run-dreams', scope: { kind: 'global' }, force: true }).slice('/memory'.length), agent })
       await isReached
       const during = await globalRun()
+      const claimedBy = (await globalScope())?.claimedBy
       proceed()
       // 结局取决于替身模型的回复，这里只认它是这次运行收成的那个
       const out = JSON.parse((await ran).text!) as { ok: boolean; dreams: { kind: string; runId: string } }
       expect(out.ok).toBe(true)
       expect(out.dreams.runId).toEqual(expect.any(String))
       expect(during).toMatchObject({ state: 'running', entryId: out.dreams.runId })
+      // 梦境的认领不写占用者，界面才照运行状态说
+      expect(claimedBy).toBeUndefined()
       expect(await globalRun()).toMatchObject({ state: out.dreams.kind })
     } finally {
       // 断言没过时也要放行：卸载插件会等这次运行收尾

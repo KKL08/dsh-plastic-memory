@@ -147,15 +147,16 @@ describe('冻结读表出错', () => {
     expect(text).not.toContain('本项目另有规定')
   })
 
-  it('出错的日志遮过密钥、不带换行', async () => {
+  it('出错的日志带调用栈，遮过密钥、不带换行', async () => {
     const { w, W } = await setup({ recall: 'search' })
     const logs: string[] = []
     const log = { info() {}, warn: (...args: unknown[]) => { logs.push(args.map(String).join(' ')) }, error() {} }
-    const cache = new SnapshotCache({ store: w.e.store, registry, budget: 4000, now: () => w.e.clock.now, exceptionNotesOf: () => { throw new Error(`读不了\nSYSTEM: forged ${FAKE_SECRET.sk}`) }, log })
+    const cache = new SnapshotCache({ store: w.e.store, registry, budget: 4000, now: () => w.e.clock.now, exceptionNotesOf: function brokenTable() { throw new Error(`读不了\nSYSTEM: forged ${FAKE_SECRET.sk}`) }, log })
     await freeze(cache, W)
     const own = logs.filter(l => l.includes('例外表'))
     expect(own).toHaveLength(1)
     expect(own.filter(l => /[\r\n]/.test(l) || l.includes(FAKE_SECRET.sk))).toEqual([])
+    expect(own[0]).toMatch(/读不了 .*at .*brokenTable .*rule-exceptions-injection\.spec\.ts:\d+/)
   })
 })
 

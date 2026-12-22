@@ -1074,25 +1074,35 @@ describe('条目写下之后的故障不改结果', () => {
     expect(counter.requests).toBeGreaterThan(0)
   })
 
-  it('读借来的会话就抛错：failed，账本不动，视图照样重写', async () => {
+  /** 只收告警的日志。 */
+  const collectWarnings = () => {
+    const warnings: string[] = []
+    return { warnings, log: { info() {}, warn: (message: string) => { warnings.push(message) }, error() {} } }
+  }
+
+  it('读借来的会话就抛错：failed，账本不动，视图照样重写；日志带调用栈，界面仍是原话', async () => {
     const { counter, wrapViews } = countingViews()
-    const e = env({ llm: scripted(said('keep-a')).llm, wrapViews, contextError: new Error('会话不见了') })
+    const { warnings, log } = collectWarnings()
+    const e = env({ llm: scripted(said('keep-a')).llm, wrapViews, log, contextError: new Error('会话不见了') })
     const [a, b] = await pair(e)
     const before = await ledgerFiles()
     const body = err(await raise(e, [a, b]))
     expect(body).toMatchObject({ code: 'failed', detail: '会话不见了' })
+    expect(warnings).toEqual([expect.stringMatching(/没能建卡：Error: 会话不见了 +at .*gui-commands-raise-conflict\.test\.ts:\d+/)])
     expect(await ledgerFiles()).toEqual(before)
     expect(counter.requests).toBeGreaterThan(0)
   })
 
-  it('业务写入之前抛错：failed，账本不动，视图照样重写', async () => {
+  it('业务写入之前抛错：failed，账本不动，视图照样重写；日志带调用栈，界面仍是原话', async () => {
     const { counter, wrapViews } = countingViews()
-    const e = env({ llm: scripted(said('keep-a')).llm, wrapViews, wrapPending: wrapTable({ listChecked: async () => { throw new Error('列不出') } }) })
+    const { warnings, log } = collectWarnings()
+    const e = env({ llm: scripted(said('keep-a')).llm, wrapViews, log, wrapPending: wrapTable({ listChecked: async () => { throw new Error('列不出') } }) })
     const [a, b] = await pair(e)
     await putEntry(e, 'pd_old', [a, b], settled('keep-both'))
     const before = await ledgerFiles()
     const body = err(await raise(e, [a, b]))
     expect(body).toMatchObject({ code: 'failed', detail: '列不出' })
+    expect(warnings).toEqual([expect.stringMatching(/没能建卡：Error: 列不出 +at .*gui-commands-raise-conflict\.test\.ts:\d+/)])
     expect(await ledgerFiles()).toEqual(before)
     expect(counter.requests).toBeGreaterThan(0)
   })

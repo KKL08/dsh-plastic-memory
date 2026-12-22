@@ -162,7 +162,7 @@ const plan = (before: DreamsStep[] = []): DreamsStep[] => [
   checkupStep({ scan: scanDeps() }),
   resolveFindingsStep({
     store, decisions, dreams, host, noReview: { isMarkedNoReview: async () => false }, memoryRoot: root,
-    tier: () => tier, focusTypes: () => ['preference', 'profile', 'decision'], now: () => clock,
+    tier: () => tier, focusTypes: () => ['preference', 'profile', 'decision'], now: () => clock, log: { info() {}, warn() {}, error() {} },
   }),
 ]
 function deps(steps: DreamsStep[]): DreamsRunDeps {

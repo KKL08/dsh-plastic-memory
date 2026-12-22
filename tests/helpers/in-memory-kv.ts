@@ -1,3 +1,4 @@
+import type { ClaimHolder } from '../../src/contract-codes.ts'
 import type { BatchKvTable, CasKvTable, CheckedGetKvTable, CheckedListKvTable, ClaimKvTable, RefreshableClaimKvTable } from '../../src/kv-table.ts'
 
 /** 内存 KV：侧表与治理各表的测试替身，不进发布包。认领只在本进程内排他。 */
@@ -8,7 +9,7 @@ export class InMemoryKvTable<T> implements ClaimKvTable<T>, CasKvTable<T>, Refre
   unreadable = new Set<string>()
   async listChecked() { return { entries: await this.list(), isComplete: this.isComplete && ![...this.unreadable].some(k => this.map.has(k)) } }
   protected map = new Map<string, T>()
-  private claimed = new Map<string, symbol>()
+  private claimed = new Map<string, { by?: ClaimHolder }>()
   async get(key: string) { return this.unreadable.has(key) ? undefined : this.map.get(key) }
   async getChecked(key: string) { return this.unreadable.has(key) && this.map.has(key) ? { value: undefined, isReadable: false } : { value: this.map.get(key), isReadable: true } }
   async list() { return [...this.map.entries()].filter(([k]) => !this.unreadable.has(k)) }
@@ -27,9 +28,9 @@ export class InMemoryKvTable<T> implements ClaimKvTable<T>, CasKvTable<T>, Refre
   async claim(key: string) {
     return (await this.claimRefreshable(key))?.release
   }
-  async claimRefreshable(key: string) {
+  async claimRefreshable(key: string, by?: ClaimHolder) {
     if (this.claimed.has(key)) return undefined
-    const token = Symbol(key)
+    const token = by === undefined ? {} : { by }
     this.claimed.set(key, token)
     return {
       refresh: async () => this.claimed.get(key) === token,
@@ -37,6 +38,7 @@ export class InMemoryKvTable<T> implements ClaimKvTable<T>, CasKvTable<T>, Refre
     }
   }
   async isClaimed(key: string) { return this.claimed.has(key) }
+  async readClaim(key: string) { return this.claimed.get(key) }
   private readonly revisions = new WeakMap<object, number>()
   private lastRevision = 0
   /** 版本标记：写入都换成新对象，按对象认版本（同一个对象就地改不算变）。 */

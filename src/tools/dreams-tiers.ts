@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises'
 import { isAbsolute, resolve, sep } from 'node:path'
-import type { MemoryStore } from '../store.ts'
+import type { MemoryLogger, MemoryStore } from '../store.ts'
 import { isUserRaised, type PendingDecisionsStore } from '../governance/decisions.ts'
 import type { DreamsStore, ResolveCursor } from '../governance/dreams-records.ts'
 import { asOf, settledAt } from '../governance/memory-timeline.ts'
@@ -164,6 +164,7 @@ export interface ResolveFindingsDeps {
   /** 配置里的重点类型（brewingDreams.focusTypes）。 */
   focusTypes: () => readonly string[]
   now: () => number
+  log: MemoryLogger
 }
 
 /**
@@ -189,7 +190,7 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
     const all = await activeMembers(deps.store, ctx)
     const read = (id: string) => locateCopy(deps.store, id, ctx.scope)
     const memberEvidence = (id: string, workspace: string | undefined) => readCopyEvidenceForDeletion(deps.store, scopeOfLedger(workspace!), id)
-    const warn = (message: string) => { console.warn(`[plastic-memory] ${message}`) }
+    const warn = (message: string) => { deps.log.warn(`[plastic-memory] ${message}`) }
     const scopeLabel = ledgerLabel(ctx.scope)
     let calls = 0
     let attempts = 0

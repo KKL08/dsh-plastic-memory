@@ -615,6 +615,8 @@ describe('scan：按范围认领', () => {
     const running = e.run({ cmd: 'scan', workspacePath: SESSION_WS })
     await m.called
     expect(await inProgress(e)).toEqual({ global: false, [SESSION_WS]: true, [OTHER_WS]: false })
+    // 体检的认领不写占用者
+    expect((await e.readCheckupView()).scopes.filter(s => s.claimedBy !== undefined)).toEqual([])
     expect(await otherProcess(e).claimRefreshable(checkupKey(SESSION))).toBeUndefined()
     open()
     ok(await running)

@@ -426,6 +426,81 @@ describe('立即体检：体检中…', () => {
   })
 })
 
+/** 体检视图：scope 被认领着，认领写了占用者 by；isDreaming 时这个范围的梦境同时被认成正在运行。 */
+function claimedView(scope: Scope, by: 'organize' | 'restore', isDreaming = false): CheckupView {
+  const view = checkups({ inProgress: [scope.kind === 'global' ? 'global' : scope.workspacePath] })
+  const dreams = { enabled: true, isOwn: false, run: { state: 'running' as const, at: NOW, entryId: 'pd_live' } }
+  return { ...view, scopes: view.scopes.map(s => (s.isInProgress ? { ...s, claimedBy: by, ...(isDreaming ? { dreams } : {}) } : s)) }
+}
+
+describe('视图写着是谁占着范围、本窗口没有记录：按钮和悬停照着说', () => {
+  const busyButton = () => within(controls()).getByRole('button', { name: /…$/ })
+  it.each([
+    ['项目在整理', APP, 'organize', '整理中…', 'app 正在整理主题索引，做完再来'],
+    ['全局在整理', GLOBAL, 'organize', '整理中…', '全局记忆正在整理主题索引，做完再来'],
+    ['项目在处理还原', APP, 'restore', '正在处理还原…', 'app 正在处理记忆梦境的还原，做完再来'],
+    ['全局在处理还原', GLOBAL, 'restore', '正在处理还原…', '全局记忆正在处理记忆梦境的还原，做完再来'],
+  ] as const)('%s：这个范围和「总览」都这么写，按钮点了不发命令', (_, scope, by, text, hover) => {
+    const { gateway } = open(scope, { views: { checkups: claimedView(scope, by) } })
+    for (const goTo of [() => {}, () => { pick('总览') }]) {
+      goTo()
+      expect(busyButton().textContent).toBe(text)
+      expect(busyButton()).toHaveAttribute('title', hover)
+      expect(busyButton()).toHaveAttribute('aria-disabled', 'true')
+      fireEvent.click(busyButton())
+    }
+    expect(gateway.executed).toEqual([])
+    pick('blog')
+    expect(runButton()).toHaveTextContent('立即体检')
+  })
+
+  it('处理还原时梦境同时被认成正在运行：仍写还原', () => {
+    open(APP, { views: { checkups: claimedView(APP, 'restore', true) } })
+    expect(busyButton().textContent).toBe('正在处理还原…')
+    expect(busyButton()).toHaveAttribute('title', 'app 正在处理记忆梦境的还原，做完再来')
+  })
+
+  it('本窗口的体检占着范围：视图里留着没收尾的梦境运行，也按体检说', async () => {
+    const { gateway } = open(APP, { respond: () => new Promise(() => {}) })
+    await act(async () => { fireEvent.click(runButton()) })
+    const { claimedBy: _, ...entry } = claimedView(APP, 'restore', true).scopes[1]!
+    act(() => { gateway.setView('checkups', { ...checkups(), scopes: [entry] }) })
+    expect(runButton()).toHaveTextContent('体检中…')
+    expect(runButton()).toHaveAttribute('title', 'app 正在体检，查完再来')
+  })
+
+  it('视图先写了是谁占着、体检命令随后才回正忙：按视图说，不写体检中', async () => {
+    const scanning = deferred()
+    const { gateway } = open(APP, { respond: () => scanning.promise })
+    await act(async () => { fireEvent.click(runButton()) })
+    act(() => { gateway.setView('checkups', claimedView(APP, 'organize')) })
+    expect(busyButton().textContent).toBe('体检中…')
+    await act(async () => { scanning.resolve({ ok: false, cmd: 'scan', code: 'busy', detail: '正忙' }) })
+    expect(busyButton().textContent).toBe('整理中…')
+  })
+
+  it('在「总览」发起、视图先写了哪一处被占着、命令随后才回正忙：「总览」写那一处，不写全部在体检', async () => {
+    const scanning = deferred()
+    const { gateway } = open({ kind: 'all' }, { respond: () => scanning.promise })
+    await act(async () => { fireEvent.click(runButton()) })
+    act(() => { gateway.setView('checkups', claimedView(APP, 'organize')) })
+    await act(async () => { scanning.resolve({ ok: false, cmd: 'scan', code: 'busy', detail: '正忙' }) })
+    expect(busyButton().textContent).toBe('整理中…')
+    expect(busyButton()).toHaveAttribute('title', 'app 正在整理主题索引，做完再来')
+  })
+
+  it('英文：处理还原时的按钮和悬停', () => {
+    const nav = createNavStore()
+    openMemoryPage({ layout: { selectPanel: vi.fn() } }, nav, { view: 'checkup', scope: APP })
+    const gateway = createFakeGateway({ currentWorkspace: '/w/app', views: { ...views, checkups: claimedView(APP, 'restore') } })
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><MemoryPage nav={nav} /></PanelShell>)
+    expect(busyButton().textContent).toBe('Restore in progress…')
+    expect(busyButton()).toHaveAttribute('title', 'A Brewing Dreams restore is in progress on app; try again when it finishes')
+    act(() => { gateway.setView('checkups', claimedView(GLOBAL, 'restore')); nav.update({ scope: GLOBAL }) })
+    expect(busyButton()).toHaveAttribute('title', 'A Brewing Dreams restore is in progress on global memories; try again when it finishes')
+  })
+})
+
 describe('整理索引时的标题行和状态条', () => {
   const topicsOf = (command: MemoryCommand): MemoryCommandResult => ({
     ok: true, cmd: command.cmd,
@@ -445,8 +520,8 @@ describe('整理索引时的标题行和状态条', () => {
           : c.cmd === 'scan' ? scanning.promise
             : c.cmd === 'topic-groups' ? topicsOf(c) : { ok: true, cmd: c.cmd }),
     })
-    renderInShell(<MemoryPage nav={nav} />, gateway)
-    return { gateway, nav, organizing, undoing, scanning }
+    const { unmount } = renderInShell(<MemoryPage nav={nav} />, gateway)
+    return { gateway, nav, organizing, undoing, scanning, unmount }
   }
   // 「整理一次索引」在记忆查看页签，体检按钮和概览卡在记忆体检页签：取之前先切到所在的页签。
   // 切回记忆查看要等主题重新读到，按钮才出来，所以用例里从体检页签回来时先 await 切换
@@ -488,6 +563,21 @@ describe('整理索引时的标题行和状态条', () => {
     expect(headButton()).toHaveTextContent('整理中…')
     expect(headButton()).toHaveAttribute('title', 'app 正在整理主题索引，做完再来')
     expect(within(statusBar()).getByText('正在整理 app 的主题索引')).toBeInTheDocument()
+  })
+
+  it('整理没做完就离开记忆页再回来：视图写着是整理，按钮和状态条仍按整理说', async () => {
+    const { gateway, nav, unmount } = openTopics()
+    await act(async () => {})
+    await organize()
+    act(() => { gateway.setView('checkups', claimedView(APP, 'organize')) })
+    unmount()
+    renderInShell(<MemoryPage nav={nav} />, gateway)
+    await act(async () => {})
+    // 重新打开的记忆页停在「总览」
+    pick('app')
+    expect(headButton()).toHaveTextContent('整理中…')
+    expect(headButton()).toHaveAttribute('title', 'app 正在整理主题索引，做完再来')
+    expect(statusBar()).toHaveTextContent(/^正在整理 app 的主题索引可以先做别的。$/)
   })
 
   it('整理全局记忆：悬停提示和状态条写全局记忆', async () => {

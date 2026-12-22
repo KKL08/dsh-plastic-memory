@@ -6,7 +6,7 @@ import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { CheckupInitiator, CodedNote, ScanNoteCode } from '../contract-codes.ts'
 import type { TypeRegistry } from '../type-registry.ts'
 import type { MemoryRecord } from '../record-schema.ts'
-import { logLine, maskDiagnostic, maskSecretSurface, maskSecrets } from '../secrets.ts'
+import { errorLogLine, logLine, maskDiagnostic, maskSecretSurface, maskSecrets } from '../secrets.ts'
 import {
   candidateFingerprint, conflictFingerprint, entryCopies, isConflictOpen, isVisibleTo, premiseIdentity, ruleFindingCopy, verticalOwner, verticalPairKey, type PendingDecisionsStore, type RuleEntrySnapshot,
 } from '../governance/decisions.ts'
@@ -1480,11 +1480,11 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
       await afterCommit(`同步项目 ${logLine(workspacePath)} 的例外表`, async () => {
         const files = roundByKey.get(workspacePath)?.files ?? await instructions({ kind: 'workspace', workspacePath })
         await syncExceptionsOf({ store: deps.store, decisions: deps.decisions, resultsDb, log }, workspacePath, files, syncNow, checkpoint)
-      }, err => logLine(err instanceof Error ? err.message : String(err)))
+      }, errorLogLine)
     }
     // 例外表同步完，按整张表挂、撤、刷新「几个项目另有规定」卡（只查全局、单项目的体检也做）
     checkpoint()
-    await afterCommit('同步「几个项目另有规定」卡', () => syncGlobalDefaults({ store: deps.store, decisions: deps.decisions, resultsDb, log }, syncNow, checkpoint), err => logLine(err instanceof Error ? err.message : String(err)))
+    await afterCommit('同步「几个项目另有规定」卡', () => syncGlobalDefaults({ store: deps.store, decisions: deps.decisions, resultsDb, log }, syncNow, checkpoint), errorLogLine)
   }
   if (deps.checkups !== undefined && layers === 'full') {
     const checkups = deps.checkups

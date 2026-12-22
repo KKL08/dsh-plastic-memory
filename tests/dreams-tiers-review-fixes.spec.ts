@@ -148,7 +148,7 @@ const hostOf = (readSessionLog: ResolveFindingsDeps['host']['readSessionLog']): 
 async function run(scope: Scope = GLOBAL, overrides: Partial<ResolveFindingsDeps> = {}) {
   const step = resolveFindingsStep({ store, decisions, dreams, host: hostOf(async id => sessions.get(id) ?? null),
     noReview: { isMarkedNoReview: async () => false }, memoryRoot: root, tier: () => 'gatekeep',
-    focusTypes: () => ['preference', 'profile', 'decision'], now: () => NOW, ...overrides })
+    focusTypes: () => ['preference', 'profile', 'decision'], now: () => NOW, log: { info() {}, warn() {}, error() {} }, ...overrides })
   const measured: DreamsStep = { ...step, run: async ctx => {
     table.scopeReads = 0
     await step.run(ctx)
