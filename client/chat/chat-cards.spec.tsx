@@ -13,6 +13,7 @@ import { createNavStore, PANEL_ID } from '../nav.ts'
 import { PROMOTE_TARGETS, toPluginConfig } from '../settings/config.ts'
 import { DEFAULT_SECTION } from '../settings/config-form.fake.ts'
 import { fakeHostContext, gatewayViaChannel, NOW, PING_OK, renderInShell, type RpcCall } from '../test-utils.tsx'
+import { libraryView, pendingView } from '../test-views.ts'
 import { registerChatCards, type TurnTailProps } from './index.tsx'
 import { MemoryCommandRow, type MemoryCommandNode } from './MemoryCommandRow.tsx'
 import { MemoryToolRow, type MemoryToolViewProps } from './MemoryToolRow.tsx'
@@ -963,15 +964,15 @@ describe('交付卡', () => {
   })
 
   it('记忆卡的类型写显示名（待处理视图的 typeLabels）', () => {
-    const gateway = createFakeGateway({ views: { pending: { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], typeLabels: { preference: '行为偏好' } } } })
+    const gateway = createFakeGateway({ views: { pending: pendingView({ typeLabels: { preference: '行为偏好' } }) } })
     const { container } = renderInShell(<SavedMemoriesCard sessionId="s1" cwd="/w/app" saved={[saved('mem_1', '原文')]} now={NOW} openDetail={() => {}} />, gateway)
     expand()
     expect(container.querySelector('.pm-mc-meta')).toHaveTextContent(/^行为偏好/)
   })
 
   it('待处理视图没有这个类型时，类型显示名取全部记忆视图的 typeLabels', () => {
-    const library: LibraryView = { version: GUI_VIEW_VERSION, memoryRoot: '/m', layers: [], directoryIssues: [], typeLabels: { preference: '行为偏好' } }
-    const gateway = createFakeGateway({ views: { library, pending: { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], typeLabels: {} } } })
+    const library: LibraryView = libraryView({ typeLabels: { preference: '行为偏好' } })
+    const gateway = createFakeGateway({ views: { library, pending: pendingView() } })
     const { container } = renderInShell(<SavedMemoriesCard sessionId="s1" cwd="/w/app" saved={[saved('mem_1', '原文')]} now={NOW} openDetail={() => {}} />, gateway)
     expand()
     expect(container.querySelector('.pm-mc-meta')).toHaveTextContent(/^行为偏好/)
@@ -1118,10 +1119,7 @@ describe('交付卡：提升候选就地处理', () => {
   const cand = named('mem_c', '都用 vitest', '所有项目都用 vitest。')
   const plain = named('mem_p', '提交信息用英文', '提交信息写英文。')
   /** 全部记忆视图：这几条在本项目，按 promotion 标状态；global 里的同 id 表示已提升。 */
-  const libraryOf = (project: SavedMemory['memory'][], global: SavedMemory['memory'][] = []): LibraryView => ({
-    version: GUI_VIEW_VERSION, memoryRoot: '/m', directoryIssues: [],
-    layers: [{ layer: { kind: 'global' }, items: global }, { layer: { kind: 'workspace', workspacePath: WS }, items: project }],
-  })
+  const libraryOf = (project: SavedMemory['memory'][], global: SavedMemory['memory'][] = []): LibraryView => libraryView({ layers: [{ layer: { kind: 'global' }, items: global }, { layer: { kind: 'workspace', workspacePath: WS }, items: project }] })
   const asCandidate = { ...cand.memory, promotion: 'candidate' as const }
   const layer = { kind: 'workspace', workspacePath: WS }
   const card = (gateway = createFakeGateway({ views: { library: libraryOf([asCandidate, plain.memory]) } }), config: PluginConfig = configWith('plugin-global')) => {
@@ -1352,10 +1350,7 @@ describe('交付卡与其他界面共用删除状态', () => {
     callId: 'c-n1', seq: 3, supersededCount: 0,
     memory: { id: 'n1', name: 'n1', type: 'knowledge', scope: 'workspace', workspacePath: WS, summary: '', content: '报销截止每月 25 日。', tags: [], sourceMode: 'user-explicit', createdAt: NOW, updatedAt: NOW, lastConfirmedAt: NOW, filePath: '/m/app/n1.md' },
   })
-  const libraryView = (): LibraryView => ({
-    version: GUI_VIEW_VERSION, memoryRoot: '/m', directoryIssues: [],
-    layers: [{ layer: { kind: 'workspace', workspacePath: WS }, items: [fresh().memory] }],
-  })
+  const freshLibrary = (): LibraryView => libraryView({ layers: [{ layer: { kind: 'workspace', workspacePath: WS }, items: [fresh().memory] }] })
   const sessionView: SessionView = {
     version: GUI_VIEW_VERSION, sessionId: 's1', workspacePath: WS, frozenAt: 2, origin: 'start', budget: 4000, overflowMode: 'relax',
     tokens: { workspace: 10, global: 0, fixed: 0 }, usedTokens: 10, injectedIds: [], coreIds: [], titleOnlyIds: [], omittedCount: 0, savedIds: ['n1'],
@@ -1367,7 +1362,7 @@ describe('交付卡与其他界面共用删除状态', () => {
   const PURGED = '已彻底删除。如果它是真的凭证，记得去换一个新的。'
 
   it('右侧栏彻底删除后，交付卡里同一条换成不可恢复的说明，不再有删除按钮', async () => {
-    const gateway = createFakeGateway({ views: { library: libraryView(), session: sessionView }, respond: secretFirst })
+    const gateway = createFakeGateway({ views: { library: freshLibrary(), session: sessionView }, respond: secretFirst })
     renderInShell(
       <>
         <SidebarTab sessionId="s1" workspacePath={WS} openPage={() => {}} />
@@ -1385,7 +1380,7 @@ describe('交付卡与其他界面共用删除状态', () => {
   })
 
   it('全部记忆里删除：交付卡里同一条换成「已删除」可撤销', async () => {
-    const gateway = createFakeGateway({ views: { library: libraryView() } })
+    const gateway = createFakeGateway({ views: { library: freshLibrary() } })
     const session = { kind: 'ready', sessionId: 's1', cwd: WS } as const
     const scope = { kind: 'workspace', workspacePath: WS } as const
     renderInShell(
@@ -1405,7 +1400,7 @@ describe('交付卡与其他界面共用删除状态', () => {
   it('删除失败后别处删了这条：「已删除」那一行不带着之前的失败，撤销回来后也没有', async () => {
     let calls = 0
     const gateway = createFakeGateway({
-      views: { library: libraryView() },
+      views: { library: freshLibrary() },
       respond: command => (calls++ === 0 ? { ok: false, cmd: command.cmd, code: 'failed', detail: '磁盘满了' } : { ok: true, cmd: command.cmd, memoryIds: ['n1'] }),
     })
     renderInShell(<SavedMemoriesCard sessionId="s1" cwd={WS} saved={[fresh()]} now={NOW} openDetail={() => {}} />, gateway)
@@ -1421,13 +1416,13 @@ describe('交付卡与其他界面共用删除状态', () => {
   })
 
   it('确认开着时别处删了这条：撤销回来后是垃圾桶，不带着没收起的确认', async () => {
-    const gateway = createFakeGateway({ views: { library: libraryView() } })
+    const gateway = createFakeGateway({ views: { library: freshLibrary() } })
     renderInShell(<SavedMemoriesCard sessionId="s1" cwd={WS} saved={[fresh()]} now={NOW} openDetail={() => {}} />, gateway)
     expand(chatCard())
     await act(async () => { fireEvent.click(chatCard().getByRole('button', { name: '删除这条记忆' })) })
     expect(chatCard().getByRole('group', { name: '删除这条？' })).toBeInTheDocument()
     act(() => {
-      gateway.setView('library', { ...libraryView(), layers: [{ layer: { kind: 'workspace' as const, workspacePath: WS }, items: [] }] })
+      gateway.setView('library', { ...freshLibrary(), layers: [{ layer: { kind: 'workspace' as const, workspacePath: WS }, items: [] }] })
       gateway.setView('deleted', { version: GUI_VIEW_VERSION, items: [{ memory: fresh().memory, deletedAt: NOW, purgeAt: NOW + 1 }] })
     })
     await act(async () => { fireEvent.click(chatCard().getByRole('button', { name: '撤销' })) })
@@ -1436,11 +1431,11 @@ describe('交付卡与其他界面共用删除状态', () => {
   })
 
   it('对话里 agent 自己删掉（最近删除视图里有这条）：交付卡换成「已删除」可撤销；撤销后视图还没刷新也不弹回去', async () => {
-    const gateway = createFakeGateway({ views: { library: libraryView() } })
+    const gateway = createFakeGateway({ views: { library: freshLibrary() } })
     renderInShell(<SavedMemoriesCard sessionId="s1" cwd={WS} saved={[fresh()]} now={NOW} openDetail={() => {}} />, gateway)
     expand(chatCard())
     expect(chatCard().getByRole('button', { name: '删除这条记忆' })).toBeInTheDocument()
-    const gone = { ...libraryView(), layers: [{ layer: { kind: 'workspace' as const, workspacePath: WS }, items: [] }] }
+    const gone = { ...freshLibrary(), layers: [{ layer: { kind: 'workspace' as const, workspacePath: WS }, items: [] }] }
     act(() => {
       gateway.setView('library', gone)
       gateway.setView('deleted', { version: GUI_VIEW_VERSION, items: [{ memory: fresh().memory, deletedAt: NOW, purgeAt: NOW + 1 }] })
@@ -1454,7 +1449,7 @@ describe('交付卡与其他界面共用删除状态', () => {
 
   it('同 id 在两层都在用、在全部记忆里只删了别层那份：交付卡与右侧栏里这份照常显示，视图跟上后也不变', async () => {
     const globalCopy = { ...fresh().memory, scope: 'global' as const, workspacePath: undefined, filePath: '/m/global/n1.md' }
-    const both: LibraryView = { ...libraryView(), layers: [{ layer: { kind: 'global' }, items: [globalCopy] }, ...libraryView().layers] }
+    const both: LibraryView = { ...freshLibrary(), layers: [{ layer: { kind: 'global' }, items: [globalCopy] }, ...freshLibrary().layers] }
     const gateway = createFakeGateway({ views: { library: both, session: sessionView } })
     const session = { kind: 'ready', sessionId: 's1', cwd: WS } as const
     renderInShell(
@@ -1475,7 +1470,7 @@ describe('交付卡与其他界面共用删除状态', () => {
     expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'forget', memoryId: 'n1', layer: { kind: 'global' } }])
     stillShown()
     act(() => {
-      gateway.setView('library', libraryView())
+      gateway.setView('library', freshLibrary())
       gateway.setView('deleted', { version: GUI_VIEW_VERSION, items: [{ memory: globalCopy, deletedAt: NOW, purgeAt: NOW + 1 }] })
     })
     stillShown()
@@ -1483,7 +1478,7 @@ describe('交付卡与其他界面共用删除状态', () => {
 
   it('最近删除里有同 id 的副本、全部记忆里这条还在用（别层的副本被删）：不当成已删除', () => {
     const gateway = createFakeGateway({
-      views: { library: libraryView(), deleted: { version: GUI_VIEW_VERSION, items: [{ memory: { ...fresh().memory, scope: 'global', workspacePath: undefined }, deletedAt: NOW, purgeAt: NOW + 1 }] } },
+      views: { library: freshLibrary(), deleted: { version: GUI_VIEW_VERSION, items: [{ memory: { ...fresh().memory, scope: 'global', workspacePath: undefined }, deletedAt: NOW, purgeAt: NOW + 1 }] } },
     })
     renderInShell(<SavedMemoriesCard sessionId="s1" cwd={WS} saved={[fresh()]} now={NOW} openDetail={() => {}} />, gateway)
     expand(chatCard())
@@ -1492,7 +1487,7 @@ describe('交付卡与其他界面共用删除状态', () => {
 
   describe('Agent 在对话里彻底删除（两份视图里都没有了）', () => {
     const emptyViews = (libraryAt: number | undefined, deletedAt = libraryAt): { library: LibraryView; deleted: DeletedView } => ({
-      library: { ...libraryView(), layers: [], inactiveIds: [], hasUnreadFiles: false, ...(libraryAt === undefined ? {} : { generatedAt: libraryAt }) },
+      library: { ...freshLibrary(), layers: [], inactiveIds: [], hasUnreadFiles: false, ...(libraryAt === undefined ? {} : { generatedAt: libraryAt }) },
       deleted: { version: GUI_VIEW_VERSION, items: [], ...(deletedAt === undefined ? {} : { generatedAt: deletedAt }) },
     })
     const render = (gateway: ReturnType<typeof createFakeGateway>) => {
@@ -1501,7 +1496,7 @@ describe('交付卡与其他界面共用删除状态', () => {
     }
 
     it('晚于记下时刻的新视图到了：换成不可恢复的说明，没有删除按钮', () => {
-      const gateway = createFakeGateway({ views: { library: libraryView(), deleted: { version: GUI_VIEW_VERSION, items: [], generatedAt: NOW - 10 } } })
+      const gateway = createFakeGateway({ views: { library: freshLibrary(), deleted: { version: GUI_VIEW_VERSION, items: [], generatedAt: NOW - 10 } } })
       render(gateway)
       expect(chatCard().getByRole('button', { name: '删除这条记忆' })).toBeInTheDocument()
       const next = emptyViews(NOW + 1000)
@@ -1511,7 +1506,7 @@ describe('交付卡与其他界面共用删除状态', () => {
     })
 
     it('被取代了（视图把它列在不在用的 id 里）：不判彻底删除，照常显示', () => {
-      const gateway = createFakeGateway({ views: { library: libraryView(), deleted: { version: GUI_VIEW_VERSION, items: [] } } })
+      const gateway = createFakeGateway({ views: { library: freshLibrary(), deleted: { version: GUI_VIEW_VERSION, items: [] } } })
       render(gateway)
       const next = emptyViews(NOW + 1000)
       act(() => { gateway.setView('library', { ...next.library, inactiveIds: ['n1'] }); gateway.setView('deleted', next.deleted) })
@@ -1520,7 +1515,7 @@ describe('交付卡与其他界面共用删除状态', () => {
     })
 
     it('有读不出的文件（可能就是它被改坏了）、或视图没给出不在用的 id：不判彻底删除', () => {
-      const gateway = createFakeGateway({ views: { library: libraryView(), deleted: { version: GUI_VIEW_VERSION, items: [] } } })
+      const gateway = createFakeGateway({ views: { library: freshLibrary(), deleted: { version: GUI_VIEW_VERSION, items: [] } } })
       render(gateway)
       const next = emptyViews(NOW + 1000)
       act(() => { gateway.setView('library', { ...next.library, hasUnreadFiles: true }); gateway.setView('deleted', next.deleted) })
@@ -1554,7 +1549,7 @@ describe('交付卡与其他界面共用删除状态', () => {
     })
 
     it('交付卡里刚恢复、视图还没跟上：不判彻底删除', async () => {
-      const gateway = createFakeGateway({ views: { library: libraryView(), deleted: { version: GUI_VIEW_VERSION, items: [] } } })
+      const gateway = createFakeGateway({ views: { library: freshLibrary(), deleted: { version: GUI_VIEW_VERSION, items: [] } } })
       render(gateway)
       await remove(chatCard().getByRole('button', { name: '删除这条记忆' }))
       await act(async () => { fireEvent.click(chatCard().getByRole('button', { name: '撤销' })) })
@@ -1566,7 +1561,7 @@ describe('交付卡与其他界面共用删除状态', () => {
 
   it('刚记下、视图里还没有这条：不当成已删除', () => {
     const gateway = createFakeGateway({
-      views: { library: { ...libraryView(), layers: [] }, deleted: { version: GUI_VIEW_VERSION, items: [] } },
+      views: { library: { ...freshLibrary(), layers: [] }, deleted: { version: GUI_VIEW_VERSION, items: [] } },
     })
     renderInShell(<SavedMemoriesCard sessionId="s1" cwd={WS} saved={[fresh()]} now={NOW} openDetail={() => {}} />, gateway)
     expand(chatCard())
@@ -1575,7 +1570,7 @@ describe('交付卡与其他界面共用删除状态', () => {
   })
 
   it('交付卡里删除后最近删除视图还没刷新：仍显示「已删除」，不弹回去', async () => {
-    const gateway = createFakeGateway({ views: { library: libraryView(), deleted: { version: GUI_VIEW_VERSION, items: [] } } })
+    const gateway = createFakeGateway({ views: { library: freshLibrary(), deleted: { version: GUI_VIEW_VERSION, items: [] } } })
     renderInShell(<SavedMemoriesCard sessionId="s1" cwd={WS} saved={[fresh()]} now={NOW} openDetail={() => {}} />, gateway)
     expand(chatCard())
     await remove(chatCard().getByRole('button', { name: '删除这条记忆' }))
@@ -1584,7 +1579,7 @@ describe('交付卡与其他界面共用删除状态', () => {
   })
 
   it('交付卡里删除后，右侧栏「这次新写入的」里同一条也去掉', async () => {
-    const gateway = createFakeGateway({ views: { library: libraryView(), session: sessionView } })
+    const gateway = createFakeGateway({ views: { library: freshLibrary(), session: sessionView } })
     renderInShell(
       <>
         <SidebarTab sessionId="s1" workspacePath={WS} openPage={() => {}} />
@@ -1729,9 +1724,7 @@ describe('交付卡：模型改写、替代已有记忆', () => {
     sessionId: 's1', callId: 'call-r', at: NOW, state: 'undoable', ...overrides,
   })
   const supersede = change({ decisionId: 'pd_s', kind: 'supersede', memoryId: 'mem_old', by: 'mem_1', before: before('mem_old', '旧说法', '旧的正文'), callId: 'c-mem_1' })
-  const libraryWith = (changes: ModelChange[]): LibraryView => ({
-    version: GUI_VIEW_VERSION, memoryRoot: '/m', directoryIssues: [], layers: [{ layer: { kind: 'global' }, items: [] }], modelChanges: changes,
-  })
+  const libraryWith = (changes: ModelChange[]): LibraryView => libraryView({ layers: [{ layer: { kind: 'global' }, items: [] }], modelChanges: changes })
   const card = (items: SavedMemory[], changes: ModelChange[], respond?: (c: MemoryCommand) => MemoryCommandResult, now = NOW) => {
     const gateway = createFakeGateway({ views: { library: libraryWith(changes) }, ...(respond !== undefined ? { respond } : {}) })
     renderInShell(<SavedMemoriesCard sessionId="s1" cwd={WS} saved={items} now={now} openDetail={() => {}} />, gateway)
