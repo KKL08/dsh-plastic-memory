@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { GUI_VIEW_VERSION, type DeletedView, type LibraryView, type MemoryCommand, type MemoryCommandResult } from '../../src/gui/contract.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import { gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
+import { libraryView } from '../test-views.ts'
 import { createFakeConfigForm, DEFAULT_SECTION, type FakeConfigForm } from './config-form.fake.ts'
 import { BUILTIN_TYPE_NAMES, nextSceneId, PRESET_TYPE_NAMES, TYPE_DEFINITIONS } from './config.ts'
 import { controlsCss } from './controls.tsx'
@@ -11,15 +12,13 @@ import { SettingsPage } from './SettingsPage.tsx'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
+import { clickDialogSave, clickSave, confirmLines, saveDialog } from './test-settings.tsx'
 
 const term = { label: '术语', description: 'd', whenToSave: 'w', recall: 'search', decayDays: null, governancePriority: 'medium' }
 const client = { ...term, label: '客户名' }
 const GENERAL = ['profile', 'preference', 'knowledge', 'project', 'reference']
 
-const library = (types: string[]): LibraryView => ({
-  version: GUI_VIEW_VERSION, memoryRoot: '/m', directoryIssues: [],
-  layers: [{ layer: { kind: 'global' }, items: types.map((type, i) => memory({ id: `m${i}`, type })) }],
-})
+const library = (types: string[]): LibraryView => libraryView({ layers: [{ layer: { kind: 'global' }, items: types.map((type, i) => memory({ id: `m${i}`, type })) }] })
 const deleted = (types: string[]): DeletedView => ({
   version: GUI_VIEW_VERSION,
   items: types.map((type, i) => ({ memory: memory({ id: `d${i}`, type }), deletedAt: NOW, purgeAt: NOW + 1 })),
@@ -51,7 +50,6 @@ const radio = (name: string) => screen.getByRole('radio', { name })
 const button = (name: string, scope: HTMLElement = document.body) => within(scope).getByRole('button', { name })
 const dialog = (name: string) => screen.getByRole('dialog', { name })
 const check = (scope: HTMLElement, name: string) => within(scope).getByRole('checkbox', { name })
-const confirmLines = () => within(dialog('保存这些改动？')).getAllByRole('listitem').map(el => el.textContent)
 const typesRegion = () => screen.getByRole('region', { name: '记忆类型' })
 /** 记忆类型卡（三组里任一组），按开头的中文名找。 */
 const typeRow = (label: string) => within(typesRegion()).getAllByRole('listitem').find(el => el.textContent!.startsWith(label))!
@@ -62,13 +60,6 @@ const typeTitles = (group: string) => within(within(typesRegion()).getByRole('li
 const lastTileOf = (entry: HTMLElement) => {
   const item = entry.closest('li')!
   return { item, list: item.parentElement!, isLast: item.parentElement!.lastElementChild === item }
-}
-
-async function clickSave(form: FakeConfigForm) {
-  const before = form.calls.length
-  fireEvent.click(button('保存'))
-  await act(async () => { fireEvent.click(button('保存', dialog('保存这些改动？'))) })
-  await waitFor(() => { expect(form.calls.length).toBe(before + 1) })
 }
 
 function fillType(scope: HTMLElement, fields: { label: string; name: string }) {
@@ -97,8 +88,8 @@ describe('场景列表', () => {
     expect(screen.queryByText(/不再新增/)).toBeNull()
     fireEvent.click(button('保存'))
     expect(confirmLines()).toEqual(['当前场景：编码 → 办公'])
-    expect(within(dialog('保存这些改动？')).getByText('保存后不再新增「可复用流程」类记忆，已有的仍会带入、能搜到。')).toBeInTheDocument()
-    await act(async () => { fireEvent.click(button('保存', dialog('保存这些改动？'))) })
+    expect(within(saveDialog()).getByText('保存后不再新增「可复用流程」类记忆，已有的仍会带入、能搜到。')).toBeInTheDocument()
+    await clickDialogSave()
     await waitFor(() => { expect(form.calls).toHaveLength(1) })
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['template'], value: 'office' }])
   })
@@ -108,7 +99,7 @@ describe('场景列表', () => {
     fireEvent.click(radio('编码'))
     fireEvent.click(button('保存'))
     expect(confirmLines()).toEqual(['当前场景：通用 → 编码'])
-    expect(within(dialog('保存这些改动？')).queryByText(/不再新增/)).toBeNull()
+    expect(within(saveDialog()).queryByText(/不再新增/)).toBeNull()
   })
 
   it('配置里当前场景指向不存在的场景时显示通用', () => {
@@ -138,7 +129,7 @@ describe('场景列表', () => {
     expect(radio('通用')).toBeChecked()
     fireEvent.click(button('保存'))
     expect(confirmLines()).toEqual(['当前场景：编码 → 通用', '场景：删除「编码」'])
-    await act(async () => { fireEvent.click(button('保存', dialog('保存这些改动？'))) })
+    await clickDialogSave()
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['template'], value: 'custom' }, { op: 'unset', path: ['scenes', 'coding'] }])
   })
 
@@ -279,7 +270,7 @@ describe('场景弹层', () => {
     fireEvent.click(button('确定', dialog('编辑场景')))
     fireEvent.click(button('保存'))
     expect(confirmLines()).toEqual(['场景：修改「编码」', '我加的类型：新增「术语」「客户名」'])
-    await act(async () => { fireEvent.click(button('保存', dialog('保存这些改动？'))) })
+    await clickDialogSave()
     await waitFor(() => { expect(form.calls).toHaveLength(1) })
     expect(form.value.scenes).toMatchObject({ coding: { types: [...GENERAL, 'procedure', 'domain-term', 't-a'] } })
   })
@@ -467,7 +458,7 @@ describe('通用、预设类型', () => {
     expect(within(screen.getByRole('tablist', { name: '设置分页' })).getByRole('tab', { name: /^记什么/ })).toHaveAccessibleName('记什么，有未保存的修改')
     fireEvent.click(button('保存'))
     expect(confirmLines()).toEqual(['通用类型：修改「项目信息」'])
-    fireEvent.click(button('取消', dialog('保存这些改动？')))
+    fireEvent.click(button('取消', saveDialog()))
     await clickSave(form)
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['builtinTypeOverrides', 'project'], value: { description: '我手上的项目。', recall: 'core' } }])
   })
@@ -510,7 +501,7 @@ describe('通用、预设类型', () => {
     expect(within(typeRow('项目信息')).queryByText('已改')).toBeNull()
     fireEvent.click(button('保存'))
     expect(confirmLines()).toEqual(['通用类型：恢复默认「项目信息」'])
-    fireEvent.click(button('取消', dialog('保存这些改动？')))
+    fireEvent.click(button('取消', saveDialog()))
     await clickSave(form)
     expect(form.calls[0]!.ops).toEqual([{ op: 'unset', path: ['builtinTypeOverrides', 'project'] }])
   })
@@ -576,7 +567,7 @@ describe('通用、预设类型', () => {
     expect(button('可复用流程恢复默认', typeRow('可复用流程'))).toBeInTheDocument()
     fireEvent.click(button('保存'))
     expect(confirmLines()).toEqual(['预设类型：修改「可复用流程」'])
-    fireEvent.click(button('取消', dialog('保存这些改动？')))
+    fireEvent.click(button('取消', saveDialog()))
     await clickSave(form)
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['customTypes', 'procedure'], value: edited }])
   })
@@ -588,7 +579,7 @@ describe('通用、预设类型', () => {
     expect(within(typeRow('可复用流程')).queryByText('已改')).toBeNull()
     fireEvent.click(button('保存'))
     expect(confirmLines()).toEqual(['预设类型：恢复默认「可复用流程」'])
-    fireEvent.click(button('取消', dialog('保存这些改动？')))
+    fireEvent.click(button('取消', saveDialog()))
     await clickSave(form)
     expect(form.calls[0]!.ops).toEqual([{ op: 'unset', path: ['customTypes', 'procedure'] }])
   })
@@ -614,7 +605,7 @@ describe('通用、预设类型', () => {
     expect(within(radio('编码').closest('li')!).queryByText('已改')).toBeNull()
     fireEvent.click(button('保存'))
     expect(confirmLines()).toEqual(['场景：修改「编码」', '预设类型：删除「可复用流程」'])
-    fireEvent.click(button('取消', dialog('保存这些改动？')))
+    fireEvent.click(button('取消', saveDialog()))
     await clickSave(form)
     expect(form.calls[0]!.ops).toEqual([
       { op: 'set', path: ['removedPresetTypes'], value: ['procedure'] },
@@ -632,7 +623,7 @@ describe('通用、预设类型', () => {
     expect(within(radio('办公').closest('li')!).getByText('已改')).toBeInTheDocument()
     fireEvent.click(button('保存'))
     expect(confirmLines()).toEqual(['场景：修改「办公」'])
-    fireEvent.click(button('取消', dialog('保存这些改动？')))
+    fireEvent.click(button('取消', saveDialog()))
     await clickSave(form)
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['scenes', 'office'], value: { label: '办公', types: GENERAL } }])
   })
@@ -741,7 +732,7 @@ describe('改名与删除：已有记忆怎么办', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.click(button('保存'))
     expect(confirmLines()).toEqual(['场景：修改「编码」', '「术语」改名为 glossary，2 条记忆跟着改'])
-    await act(async () => { fireEvent.click(button('保存', dialog('保存这些改动？'))) })
+    await clickDialogSave()
     await waitFor(() => { expect(migrationsOf(gateway)).toHaveLength(1) })
     expect(form.calls).toHaveLength(1)
     expect(migrationsOf(gateway)[0]!.command).toEqual({ cmd: 'migrate-type', from: 'domain-term', action: 'retype', to: 'glossary' })
@@ -768,11 +759,11 @@ describe('改名与删除：已有记忆怎么办', () => {
     }
     const first = setup({ value: { ...pool, template: 'coding' }, memories: ['domain-term'] })
     removeTerm('移到最近删除')
-    expect(within(dialog('保存这些改动？')).queryByText(/不再新增「术语」/)).toBeNull()
+    expect(within(saveDialog()).queryByText(/不再新增「术语」/)).toBeNull()
     first.unmount()
     setup({ value: { ...pool, template: 'coding' }, memories: ['domain-term'] })
     removeTerm('保留记忆')
-    expect(within(dialog('保存这些改动？')).getByText('保存后不再新增「术语」类记忆，已有的仍会带入、能搜到。')).toBeInTheDocument()
+    expect(within(saveDialog()).getByText('保存后不再新增「术语」类记忆，已有的仍会带入、能搜到。')).toBeInTheDocument()
   })
 
   it('删除时写明别的场景也在用；存过记忆的二选一，移到最近删除在保存后执行，含密钥的单独提示', async () => {
@@ -789,7 +780,7 @@ describe('改名与删除：已有记忆怎么办', () => {
     fireEvent.click(button('确定', d))
     fireEvent.click(button('保存'))
     expect(confirmLines()).toEqual(['场景：修改「办公」', '我加的类型：删除「客户名」', '「客户名」在用的记忆移到最近删除'])
-    await act(async () => { fireEvent.click(button('保存', dialog('保存这些改动？'))) })
+    await clickDialogSave()
     await waitFor(() => { expect(migrationsOf(gateway)).toHaveLength(1) })
     expect(migrationsOf(gateway)[0]!.command).toEqual({ cmd: 'migrate-type', from: 'client', action: 'forget' })
     expect(form.value.scenes).toMatchObject({ office: { types: GENERAL } })
@@ -851,7 +842,7 @@ describe('改名与删除：已有记忆怎么办', () => {
     fireEvent.click(button('跟着改名', f))
     fireEvent.click(button('保存'))
     expect(confirmLines()).toEqual(['场景：修改「编码」', '「术语」改名为 glossary，已有记忆跟着改'])
-    await act(async () => { fireEvent.click(button('保存', dialog('保存这些改动？'))) })
+    await clickDialogSave()
     await waitFor(() => { expect(migrationsOf(gateway)).toHaveLength(1) })
     expect(form.calls).toHaveLength(1)
     expect(migrationsOf(gateway)[0]!.command).toEqual({ cmd: 'migrate-type', from: 'domain-term', action: 'retype', to: 'glossary' })
@@ -868,7 +859,7 @@ describe('改名与删除：已有记忆怎么办', () => {
     fireEvent.click(button('保留记忆', typeRow('术语')))
     fireEvent.click(button('保存'))
     expect(confirmLines()).toEqual(['场景：修改「编码」', '我加的类型：删除「术语」'])
-    await act(async () => { fireEvent.click(button('保存', dialog('保存这些改动？'))) })
+    await clickDialogSave()
     await waitFor(() => { expect(form.calls).toHaveLength(1) })
     expect(migrationsOf(gateway)).toEqual([])
   })
@@ -889,7 +880,7 @@ describe('改名与删除：已有记忆怎么办', () => {
     fireEvent.click(radio('办公'))
     fireEvent.click(button('保存'))
     expect(confirmLines()).toContain('「术语」改名为 glossary，1 条记忆跟着改')
-    await act(async () => { fireEvent.click(button('保存', dialog('保存这些改动？'))) })
+    await clickDialogSave()
     await waitFor(() => { expect(migrationsOf(gateway)).toHaveLength(2) })
     await waitFor(() => { expect(screen.queryByText('配置已保存，有记忆没迁过去。')).toBeNull() })
     expect(migrationsOf(gateway)[1]!.command).toEqual({ cmd: 'migrate-type', from: 'domain-term', action: 'retype', to: 'glossary' })
@@ -962,7 +953,7 @@ describe('确认周期', () => {
     expect(periodLine('项目信息')).toBe('确认周期 60 天')
     fireEvent.click(button('保存'))
     expect(confirmLines()).toEqual(['通用类型：「项目信息」30 天 → 60 天'])
-    fireEvent.click(button('取消', dialog('保存这些改动？')))
+    fireEvent.click(button('取消', saveDialog()))
     await clickSave(form)
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['builtinDecayDays', 'project'], value: 60 }])
   })
@@ -1049,7 +1040,7 @@ describe('确认周期', () => {
     expect(periodLine('用户画像')).toBe('确认周期 30 天')
     fireEvent.click(button('保存'))
     expect(confirmLines()).toEqual(['通用类型：「用户画像」不用定期确认 → 30 天'])
-    fireEvent.click(button('取消', dialog('保存这些改动？')))
+    fireEvent.click(button('取消', saveDialog()))
     f = openGeneral('用户画像')
     fireEvent.change(periodBox(f), { target: { value: '' } })
     fireEvent.click(button('确定', f))
@@ -1349,7 +1340,7 @@ describe('迁移已有记忆时连接断了、结果不明（真网关，只假�
       fireEvent.click(button('跟着改名', dialog(label)))
     }
     fireEvent.click(button('保存'))
-    await act(async () => { fireEvent.click(button('保存', dialog('保存这些改动？'))) })
+    await clickDialogSave()
     await waitFor(() => { expect(form.calls).toHaveLength(1) })
     for (let i = 0; i < 3; i++) await act(async () => {})
     expect(real.sent.filter(c => c.cmd === 'migrate-type').map(c => (c as { from: string }).from).sort()).toEqual(['client', 'domain-term'])

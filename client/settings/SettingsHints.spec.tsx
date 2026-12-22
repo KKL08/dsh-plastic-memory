@@ -1,20 +1,20 @@
 // 设置页各项的说明：正文一句逐字、句末「i」点开后逐段逐字；体检关着、换了说明时没有「i」；左右排和上下排的先后。
 import { describe, expect, it } from 'vitest'
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type CheckupView } from '../../src/gui/contract.ts'
+import type { CheckupView } from '../../src/gui/contract.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh, type LocaleKey } from '../locales.ts'
 import { NOW } from '../test-utils.tsx'
+import { checkupView } from '../test-views.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { createFakeConfigForm, DEFAULT_SECTION } from './config-form.fake.ts'
 import { SettingsPage } from './SettingsPage.tsx'
 
-const checkups: CheckupView = {
-  version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', allResult: null, model: null, scopes: [],
+const checkups: CheckupView = checkupView({
   selections: { checkup: null, expansion: null, dreams: null },
   dreams: { isComplete: true, defaultEnabled: true, defaultSessionReview: false, weekTokens: 12_000, weekCap: 2_000_000 },
-}
+})
 
 /** 渲染设置页，三页都打开过、「更多运行条件」展开着；四页同时挂着，之后切页就能看到。 */
 function setup({ value = {}, dict = zh, session }: { value?: Record<string, unknown>; dict?: Record<LocaleKey, string>; session?: 'none' } = {}) {

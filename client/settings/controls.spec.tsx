@@ -1,6 +1,6 @@
 // 设置页的居中弹层：aria-modal 弹层把键盘焦点关在里面，Esc 关闭，关闭后焦点回到打开它的按钮。步进器置灰时数值一起降色。
 // 说明句末的「i」：点击、悬停打开，再点、点外面、Esc、Tab 关闭，Esc 后焦点回按钮；出卡左右挪回、下方放不下翻到上方。
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { renderInShell } from '../test-utils.tsx'
@@ -83,7 +83,6 @@ describe('InfoPopover', () => {
     renderInShell(<div className="pm-group-card"><div className="pm-setting"><p>说明。<InfoPopover label="关于历史版本">{POP}</InfoPopover></p></div><button type="button">别处</button></div>)
     return screen.getByRole('button', { name: '关于历史版本' })
   }
-  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
   it('点「i」打开弹出、再点关上；按钮的 aria-expanded 跟着变', () => {
     const button = show()

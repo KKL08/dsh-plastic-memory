@@ -1,31 +1,27 @@
 // 设置页的分页和检索、对话原文记录库、模型选择读不出：页内顶部标签、每页的小节、新加的几项设置的读写和说明。
 import { describe, expect, it } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type CheckupView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type ModelChoices, type PendingView, type SelectionRead, RETENTION_MS } from '../../src/gui/contract.ts'
+import type { CheckupView, HealthView, LibraryView, MemoryCommand, MemoryCommandResult, ModelChoices, SelectionRead } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGateway } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
+import { checkupView, healthLayer, healthView, libraryView, pendingView } from '../test-views.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
-import { createFakeConfigForm, DEFAULT_SECTION, type FakeConfigForm } from './config-form.fake.ts'
+import { createFakeConfigForm, DEFAULT_SECTION } from './config-form.fake.ts'
 import { SettingsPage, settingsPageCss } from './SettingsPage.tsx'
+import { clickDialogSave, clickSave, confirmLines, save } from './test-settings.tsx'
 
 const CHOICES: ModelChoices = [
   { id: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-pro', name: 'DeepSeek Pro', efforts: [] }] },
   { id: 'provider-x', name: 'Provider X', models: [{ id: 'model-x', name: 'Model X', efforts: [] }] },
 ]
-const library = (): LibraryView => ({
-  version: GUI_VIEW_VERSION, memoryRoot: '/home/me/.dsh/memories', directoryIssues: [],
+const library = (): LibraryView => libraryView({
+  memoryRoot: '/home/me/.dsh/memories',
   layers: [{ layer: { kind: 'global' }, items: [memory({ id: 'm1' })] }],
 })
-const health = (): HealthView => ({
-  version: GUI_VIEW_VERSION, governanceEnabled: true,
-  layers: [{ layer: { kind: 'global' }, totalMemories: 1, score: 90, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt: NOW, ignored: [], deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } } }],
-})
-const pending = (): PendingView => ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], typeLabels: {} })
-const checkups = (selections?: { checkup: SelectionRead; expansion?: SelectionRead; dreams?: SelectionRead }, model: CheckupView['model'] = null): CheckupView => ({
-  version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', allResult: null, model, scopes: [], ...(selections !== undefined ? { selections } : {}),
-})
+const health = (): HealthView => healthView({ layers: [healthLayer({ totalMemories: 1, score: 90, lastCheckupAt: NOW })] })
+const checkups = (selections?: { checkup: SelectionRead; expansion?: SelectionRead; dreams?: SelectionRead }, model: CheckupView['model'] = null): CheckupView => checkupView({ model, ...(selections !== undefined ? { selections } : {}) })
 
 type Records = Extract<MemoryCommandResult, { ok: true }>['dialogueRecords']
 
@@ -39,7 +35,7 @@ function setup(opts: {
 } = {}) {
   const records = [...(opts.records ?? [{ status: 'ready' }])]
   const gateway = createFakeGateway({
-    views: { pending: pending(), health: health(), library: library(), checkups: opts.view ?? checkups({ checkup: null, expansion: null }) },
+    views: { pending: pendingView(), health: health(), library: library(), checkups: opts.view ?? checkups({ checkup: null, expansion: null }) },
     respond: (command) => {
       const custom = opts.respond?.(command)
       if (custom !== undefined) return custom
@@ -63,16 +59,7 @@ const open = (name: string) => { fireEvent.click(pageTab(new RegExp(`^${name}`))
 const panel = () => screen.getByRole('tabpanel')
 const seg = (group: string, name: string) => within(screen.getByRole('tablist', { name: group })).getByRole('tab', { name })
 const sw = (name: string) => screen.getByRole('switch', { name })
-const save = () => screen.getByRole('button', { name: '保存' })
 const sent = (gateway: FakeGateway, cmd: MemoryCommand['cmd']) => gateway.executed.filter(e => e.command.cmd === cmd).map(e => e.command)
-const confirmLines = () => within(screen.getByRole('dialog', { name: '保存这些改动？' })).getAllByRole('listitem').map(el => el.textContent)
-
-async function clickSave(form: FakeConfigForm) {
-  const before = form.calls.length
-  fireEvent.click(save())
-  await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
-  await waitFor(() => { expect(form.calls.length).toBe(before + 1) })
-}
 
 describe('页内顶部标签', () => {
   it('四个标签：记什么、怎么用、怎么管、其他设置；打开时停在「记什么」，只显示它那一页', () => {
@@ -235,7 +222,7 @@ describe('「怎么用」：带入、检索、核对', () => {
     expect(confirmLines()).toEqual(['检索策略：两路都查 → 只查原话', '记忆附带出处原话：开 → 关'])
     // 检索策略、附带原话会让开着的对话重新带入记忆
     expect(screen.getByText(/重新带入记忆/)).toBeInTheDocument()
-    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+    await clickDialogSave()
     expect(form.value.search).toMatchObject({ source: 'dialogue', memoryQuotes: false })
   })
 
@@ -263,7 +250,7 @@ describe('「怎么用」：带入、检索、核对', () => {
     fireEvent.click(more())
     fireEvent.click(save())
     expect(confirmLines()).toEqual(['每次检索最多几段原话：8 段（约 2,400 token） → 3 段（约 900 token）'])
-    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+    await clickDialogSave()
     await waitFor(() => { expect(form.calls).toHaveLength(1) })
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['search', 'dialogueTokenBudget'], value: 900 }])
   })
@@ -341,7 +328,7 @@ describe('模型选择读不出', () => {
 
   it('英文界面：读不出的选项和说明都是英文', async () => {
     const gateway = createFakeGateway({
-      views: { pending: pending(), health: health(), library: library(), checkups: checkups({ checkup: 'unreadable', expansion: 'unreadable' }) },
+      views: { pending: pendingView(), health: health(), library: library(), checkups: checkups({ checkup: 'unreadable', expansion: 'unreadable' }) },
       respond: command => command.cmd === 'list-models' ? { ok: true, cmd: command.cmd, providers: CHOICES } : { ok: true, cmd: command.cmd, dialogueRecords: { status: 'none' } },
     })
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><SettingsPage form={createFakeConfigForm()} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
@@ -634,7 +621,7 @@ describe('英文文案', () => {
 
   it('分页、小节、新加的几项都有英文', async () => {
     const gateway = createFakeGateway({
-      views: { pending: pending(), health: health(), library: library(), checkups: checkups({ checkup: null, expansion: null }) },
+      views: { pending: pendingView(), health: health(), library: library(), checkups: checkups({ checkup: null, expansion: null }) },
       respond: command => command.cmd === 'list-models' ? { ok: true, cmd: command.cmd, providers: CHOICES } : { ok: true, cmd: command.cmd, dialogueRecords: { status: 'building', sessions: 1 } },
     })
     render(<PanelShell gateway={gateway} t={createTranslator(en)}><SettingsPage form={createFakeConfigForm()} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
@@ -778,7 +765,7 @@ describe('删除对话原文记录库时连接断了、结果不明（真网关�
       if (command.cmd !== 'delete-dialogue-records') return { ok: true, cmd: command.cmd }
       if (isDone) state = { status: 'none' }
       throw new TypeError('Failed to fetch')
-    }, { pending: pending(), health: health(), library: library(), checkups: checkups({ checkup: null, expansion: null }) })
+    }, { pending: pendingView(), health: health(), library: library(), checkups: checkups({ checkup: null, expansion: null }) })
     const form = createFakeConfigForm({ value: structuredClone(DEFAULT_SECTION) })
     render(<PanelShell gateway={real.gateway} t={createTranslator(dict)}><SettingsPage form={form} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
     fireEvent.click(within(screen.getByRole('tablist')).getByRole('tab', { name: dict === zh ? '怎么管' : 'How to manage' }))
