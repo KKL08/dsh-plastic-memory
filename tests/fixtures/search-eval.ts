@@ -1,7 +1,7 @@
 import type { MemoryRecord } from '../../src/record-schema.ts'
 
 /**
- * memory_search 评估集：合成语料 + 查询 + 预期，回归测试（tests/search-eval.spec.ts）与开发脚本
+ * memory_search 评估集：合成语料 + 查询 + 预期，回归测试（tests/tools/search-eval.spec.ts）与开发脚本
  * （scripts/eval-search.ts）共用这一份。
  *
  * 语料贴近真实记忆形状：name / summary / tags / content 齐全，正文一百到五百字，中文为主、夹标识符与英文。
@@ -896,7 +896,7 @@ export const EVAL_QUERIES: readonly EvalQuery[] = [
   { query: '读写分离 read replica', category: 'dual-lang', relevant: ['mem_t2x5w4'] },
   { query: '孤儿进程 orphan process', category: 'dual-lang', relevant: ['mem_p7r1v3'] },
   { query: '保活 keepAlive', category: 'dual-lang', relevant: ['mem_q9u3x7', 'mem_a8w4e1'] },
-  // 换说法：只看 name 列表写查询，再对照全文标注；主要实词不出现在相关记忆的四个字段里（tests/search-eval.spec.ts 检查）。
+  // 换说法：只看 name 列表写查询，再对照全文标注；主要实词不出现在相关记忆的四个字段里（tests/tools/search-eval.spec.ts 检查）。
   // 只记基线，不进回归门槛。总览类记录（设计总览、新人上手须知）按惯例不算相关。
   { query: '上云开销超标的通知', category: 'paraphrase', paraphrase: 'synonym', relevant: ['mem_s6j9r8'] },
   { query: '健康诊断分几挡', category: 'paraphrase', paraphrase: 'synonym', relevant: ['mem_j1u5k8'] },

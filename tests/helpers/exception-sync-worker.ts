@@ -1,5 +1,5 @@
 /**
- * 例外表跨进程同步测试的子进程脚本（tests/rule-exceptions-barriers.spec.ts 起它）：一个子进程就是另一个宿主进程，
+ * 例外表跨进程同步测试的子进程脚本（tests/tools/rule-exceptions-barriers.spec.ts 起它）：一个子进程就是另一个宿主进程，
  * 和测试进程共用记忆根和体检结果库，各自持有账本的一份副本、各自读到的指令文件。
  * 用法：node exception-sync-worker.ts <设置文件>（JSON：memoryRoot、dbPath、workspace、now、entries、files）
  * 写锁是真的跨进程锁，只把它的退避计时器换掉：放手之前只登记，第一次登记时报「在等锁」；放手之后立刻触发。

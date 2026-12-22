@@ -30,7 +30,7 @@ DEEPSEEK_API_KEY=... bash scripts/conflict-eval/run.sh
 
 同一模型、同样的填充下各跑一次，比较报告里的 `targets`、`summary` 的误报和 `routing.tokens`。`targets` 按目标计分：纵向矛盾题里，题目的记忆和题目自己的每条规则配成一个预期目标（题目写了 `targetMemoryIds` 的，只取它列出的记忆）；`hits` 是报对的预期目标，`misses` 是漏报的，`extras` 是多报的（报在填充规则或别的规则上的矛盾，以及不该有纵向矛盾的题里报出的）。按类别的 `summary` 留作辅助。`routing` 里另记三个比例：`zeroHitMemberRatio` 是没命中任何规则的记忆占比，`zeroHitBatchRatio` 是至少有一条这种记忆的批占比，`trimmedBatchRatio` 是带出的规则少于全带的批占比。每题的 `routing.carriedRules` 是这一题带出的规则，`targets.extraTargets` 列出多报的目标。
 
-不带 key 的部分在常规测试里：`tests/conflict-eval.spec.ts` 检查题目格式、覆盖面和评分规则。
+不带 key 的部分在常规测试里：`tests/wiring/build/conflict-eval.spec.ts` 检查题目格式、覆盖面和评分规则。
 
 ## 题目与评分
 

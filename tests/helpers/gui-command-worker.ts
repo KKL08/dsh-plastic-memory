@@ -1,6 +1,6 @@
 import { sidecarSchemas } from './sidecar-schemas.ts'
 /**
- * 双进程界面命令测试的子进程脚本（tests/gui-advice-ignore.spec.ts 起两份，模拟同时开着的两个 dsh 进程各自的界面命令）。
+ * 双进程界面命令测试的子进程脚本（tests/gui/gui-advice-ignore.spec.ts 起两份，模拟同时开着的两个 dsh 进程各自的界面命令）。
  * 用法：node gui-command-worker.ts <memoryRoot> <workspacePath> <标签> <nowMs>
  * 存储按接线层的方式搭：FileTable + .state/ 侧表 + 视图写入器，命令走真实的 /memory 处理器。
  * 协议：搭好后 stdout 打 `ready`；之后 stdin 每行一条 JSON 命令，按序执行，stdout 每条回一行 JSON 结果：

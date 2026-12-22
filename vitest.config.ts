@@ -23,7 +23,7 @@ export default defineConfig({
     sequence: { setupFiles: 'list' },
     // 两个项目：服务端 tests/ 跑 Node；浏览器半侧 client/ 的组件测试跑 jsdom。
     projects: [
-      { extends: true, test: { name: 'node', include: ['tests/**/*.spec.ts', 'tests/gui-commands-*.test.ts'], setupFiles: [homeGuard, ...shiftClock, ...isolateHome] } },
+      { extends: true, test: { name: 'node', include: ['tests/**/*.spec.ts'], setupFiles: [homeGuard, ...shiftClock, ...isolateHome] } },
       {
         extends: true,
         test: {

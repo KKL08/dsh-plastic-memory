@@ -32,7 +32,7 @@ export function applyOps(value: Record<string, unknown>, ops: readonly ConfigPat
 
 /**
  * 宿主发给设置页的配置段：没写过任何设置时，按插件 schema（src/index.ts 的 Config）解析出的整份默认值。
- * 客户端测试不能 import src/index.ts，这里手抄；镜像测试（tests/client-settings-mirror.spec.ts）守它和 schema 解析结果一致。
+ * 客户端测试不能 import src/index.ts，这里手抄；镜像测试（tests/wiring/contracts/client-settings-mirror.spec.ts）守它和 schema 解析结果一致。
  */
 export const DEFAULT_SECTION = {
   writeMode: 'proactive', snapshotTokenBudget: 4000, snapshotOverflow: 'relax', evidenceLookup: 'strict', template: 'custom',

@@ -25,7 +25,7 @@ import {
 
 export { ACCENTS, DECAY_DAYS_MAX, GENERAL_SCENE, MAX_SCENES, SCENE_MAX_TYPES, SEARCH_SOURCES }
 
-/** 内置五类的英文名，也是通用场景的组成（src/type-registry.ts BUILTIN_TYPES，tests/client-settings-mirror.spec.ts 守一致）。自定义类型不能重名。 */
+/** 内置五类的英文名，也是通用场景的组成（src/type-registry.ts BUILTIN_TYPES，tests/wiring/contracts/client-settings-mirror.spec.ts 守一致）。自定义类型不能重名。 */
 export const BUILTIN_TYPE_NAMES = ['profile', 'preference', 'knowledge', 'project', 'reference'] as const
 /** 预设两类（src/type-registry.ts PRESET_TYPES，镜像测试守一致）。 */
 export const PRESET_TYPE_NAMES = ['procedure', 'decision'] as const
@@ -408,7 +408,7 @@ export interface CustomType {
   governancePriority: (typeof PRIORITIES)[number]
 }
 
-/** 提醒灵敏度三档的数值（src/governance/health-presets.ts 的健康分阈值与冲突逾期天数，tests/client-settings-mirror.spec.ts 守一致）。 */
+/** 提醒灵敏度三档的数值（src/governance/health-presets.ts 的健康分阈值与冲突逾期天数，tests/wiring/contracts/client-settings-mirror.spec.ts 守一致）。 */
 export const SENSITIVITY_NUMBERS: Record<(typeof SENSITIVITIES)[number], { score: number; days: number }> = {
   conservative: { score: 60, days: 14 },
   normal: { score: 70, days: 7 },

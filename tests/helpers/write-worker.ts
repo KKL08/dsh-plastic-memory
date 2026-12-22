@@ -1,5 +1,5 @@
 /**
- * 双进程写路径测试的子进程脚本（tests/write-two-process.spec.ts 起两份）。
+ * 双进程写路径测试的子进程脚本（tests/storage/write-two-process.spec.ts 起两份）。
  * 用法：node write-worker.ts <memoryRoot> <标签> <步骤：create | create,forget>
  * 协议：就绪后 stdout 打 `ready`，等 stdin 一行 `go` 再开写（两个进程同时起跑，不靠 sleep）；
  * 写完 stdout 打一行 JSON `{ "id": "...", "content": "..." }`，退出码 0。

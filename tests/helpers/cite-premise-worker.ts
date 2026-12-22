@@ -1,5 +1,5 @@
 /**
- * 疏化的跨进程测试的子进程脚本（tests/history-thinning-safety.spec.ts）。
+ * 疏化的跨进程测试的子进程脚本（tests/storage/history-thinning-safety.spec.ts）。
  * 用法：node cite-premise-worker.ts <memoryRoot> <时刻毫秒> <被引用的记忆 id> <前提摘要>
  * 协议：就绪后 stdout 打 `ready`；stdin 收到一行 `cite` 就在全局建一条以这一版为前提的决定，写完打 `cited`，退出码 0。
  * 写锁和父进程一样退回进程内互斥（SQLite 不可用），两边的写入互相拦不住。

@@ -4,7 +4,7 @@
  * 失败的调用（如往不存在的目录写临时文件）没动磁盘，不记。
  *
  * 测试文件里挂上（vi.mock 会提升到文件顶部）：
- *   vi.mock('node:fs/promises', async importOriginal => (await import('./helpers/fs-writes.ts')).recordWrites(await importOriginal()))
+ *   vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/fs-writes.ts')).recordWrites(await importOriginal()))
  * 已有自己的 node:fs/promises 替身时，把替身返回的对象再交给 recordWrites。
  */
 

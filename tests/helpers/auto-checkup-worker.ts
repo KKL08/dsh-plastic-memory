@@ -1,6 +1,6 @@
 import { sidecarSchemas } from './sidecar-schemas.ts'
 /**
- * 自动体检跨进程测试的子进程脚本（tests/auto-checkup-two-process.spec.ts 起两份）：一个子进程就是一个宿主进程里的自动体检调度。
+ * 自动体检跨进程测试的子进程脚本（tests/gui/auto-checkup-two-process.spec.ts 起两份）：一个子进程就是一个宿主进程里的自动体检调度。
  * 用法：node auto-checkup-worker.ts <memoryRoot> <起始时刻> <模型报的发现：conflict | none>
  * 只在进程边界换成假的：时钟、宿主计时服务、宿主 llm 服务（按宿主的流形状回文本、usage、finish）。
  * 模型调用开始后一直等 stdin 的 `open` 才回，不理会取消信号（模拟模型在认领丢了之后才回来）。

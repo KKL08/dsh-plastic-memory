@@ -5,16 +5,16 @@ import { dirname, join, relative, resolve } from 'node:path'
 
 /** 只补测试源码里没有完整路径的输入，路径相对仓库根目录。以斜杠结尾的是整个目录。 */
 export const relations: [test: string, reason: string, paths: string[]][] = [
-  ['tests/topic-members.spec.ts', '按模块名拼出源码路径', ['src/snapshot.ts', 'src/search/topic-context.ts', 'src/tools/search.ts']],
-  ['tests/package-icon.spec.ts', '按语言读取元数据，再按详情字段读取文档', ['locale/en.json', 'locale/zh.json', 'locale/detail.en.md', 'locale/detail.zh.md']],
-  ['tests/import-direction.spec.ts', '扫描全部源码的引用方向', ['src/', 'client/']],
-  ['tests/rename-file.spec.ts', '扫描全部源码里的改名调用', ['src/']],
-  ['tests/client-factory.spec.ts', '构建整个客户端，连带它用到的公共源码', ['client/', 'src/']],
+  ['tests/storage/topic-members.spec.ts', '按模块名拼出源码路径', ['src/snapshot.ts', 'src/search/topic-context.ts', 'src/tools/search.ts']],
+  ['tests/wiring/build/package-icon.spec.ts', '按语言读取元数据，再按详情字段读取文档', ['locale/en.json', 'locale/zh.json', 'locale/detail.en.md', 'locale/detail.zh.md']],
+  ['tests/wiring/build/import-direction.spec.ts', '扫描全部源码的引用方向', ['src/', 'client/']],
+  ['tests/storage/rename-file.spec.ts', '扫描全部源码里的改名调用', ['src/']],
+  ['tests/wiring/build/client-factory.spec.ts', '构建整个客户端，连带它用到的公共源码', ['client/', 'src/']],
   ['client/styles.spec.ts', '扫描客户端源码里的样式写法', ['client/']],
-  ['tests/host-isolation.spec.ts', '扫描测试和脚本里的宿主凭据用法', ['scripts/', 'tests/']],
-  ['tests/home-guard.spec.ts', '另起进程加载插件入口', ['src/index.ts']],
-  ['tests/test-isolation.spec.ts', '按名字拼出要检查的测试', ['tests/state-change-recovery.spec.ts', 'tests/op-recovery-edges.spec.ts']],
-  ['tests/beta5-upgrade.spec.ts', '读取旧版夹具目录', ['tests/fixtures/beta5-upgrade/']],
+  ['tests/wiring/harness/host-isolation.spec.ts', '扫描测试和脚本里的宿主凭据用法', ['scripts/', 'tests/']],
+  ['tests/wiring/harness/home-guard.spec.ts', '另起进程加载插件入口', ['src/index.ts']],
+  ['tests/wiring/harness/test-isolation.spec.ts', '按名字拼出要检查的测试', ['tests/storage/state-change-recovery.spec.ts', 'tests/storage/op-recovery-edges.spec.ts']],
+  ['tests/wiring/beta5-upgrade.spec.ts', '读取旧版夹具目录', ['tests/fixtures/beta5-upgrade/']],
 ]
 
 /** 同时查仓库路径和相对引用。注释里提到的文件也算，子进程只追一跳。 */
