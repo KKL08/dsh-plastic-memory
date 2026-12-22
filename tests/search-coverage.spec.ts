@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import fc from 'fast-check'
 import { createTokenizer } from '../src/search/tokenizer.ts'
 import {
-  KEYWORD_MAX_CJK_CHARS, contentSegments, groupQueryTerms, judgeTopHit, matchedTerms, termHitCounts, type TermGroup,
+  FUNCTION_WORDS, KEYWORD_MAX_CJK_CHARS, contentSegments, groupQueryTerms, judgeTopHit, matchedTerms, termHitCounts, type TermGroup,
 } from '../src/search/coverage.ts'
 
 // 「命中弱」按首条覆盖度判断：查询切成词（CJK 去掉虚词后的内容段），覆盖的内容不到一半才算弱；
@@ -27,6 +28,55 @@ function judge(query: string, text: string) {
   const tokens = tokensOf(query)
   return judgeTopHit(groupQueryTerms(query, tokens, tokenize), tokens, hitsIn(text, tokens))
 }
+
+/** 没有首字预筛的直接写法，用来核对两种切法的结果是否逐段相同。 */
+function directContentSegments(run: string): string[] {
+  const chars = [...run]
+  const out: string[] = []
+  let current = ''
+  for (let i = 0; i < chars.length;) {
+    const fw = FUNCTION_WORDS.find(w => chars.slice(i, i + [...w].length).join('') === w)
+    if (fw !== undefined) {
+      if (current !== '') out.push(current)
+      current = ''
+      i += [...fw].length
+    } else {
+      current += chars[i]
+      i++
+    }
+  }
+  if (current !== '') out.push(current)
+  return out
+}
+
+describe('按虚词切分内容段', () => {
+  it('空串和单独一个虚词都不留下内容段', () => {
+    expect(contentSegments('')).toEqual([])
+    for (const word of FUNCTION_WORDS) expect(contentSegments(word), word).toEqual([])
+  })
+
+  it('优先去掉最长的虚词，保留只对上首字的内容', () => {
+    expect(contentSegments('什么时候开会')).toEqual(['开会'])
+    expect(contentSegments('怎么部署的')).toEqual(['部署'])
+    expect(contentSegments('怎部署')).toEqual(['怎部署'])
+  })
+
+  it('虚词、前缀和汉字混排时，切出的内容段与逐词比对的结果一致', () => {
+    const words = FUNCTION_WORDS.map(w => [...w])
+    const prefixes = words.flatMap(chars => chars.slice(1).map((_, i) => chars.slice(0, i + 1).join('')))
+    const piece = fc.oneof(
+      fc.constantFrom(...FUNCTION_WORDS),
+      fc.constantFrom(...words.map(chars => chars[0]!)),
+      fc.constantFrom(...prefixes),
+      fc.constantFrom('开', '会', '部', '署', '时', '候'),
+      fc.constantFrom('𠮷', '𠀀'),
+    )
+    fc.assert(fc.property(fc.array(piece, { minLength: 1, maxLength: 40 }), parts => {
+      const run = parts.join('')
+      expect(contentSegments(run)).toEqual(directContentSegments(run))
+    }), { seed: 42, numRuns: 1000 })
+  })
+})
 
 describe('查询切词', () => {
   it('虚词（疑问词、语气词、助词）不算内容，把句子切成内容段', () => {
