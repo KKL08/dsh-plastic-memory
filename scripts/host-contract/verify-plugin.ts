@@ -22,6 +22,7 @@
  * 模型收到的指令文件正文和宿主函数返回的逐字相同。
  * 前五趟都在全加载配置（governance.toolLoading: eager）下跑；第六趟（HOST_CONTRACT_PHASE=on-demand）改回缺省的按需加载，
  * 在真 agent 上查入口工具：调了之后这个 agent 取得到并调得通 memory_health，再调不报错，另一个会话里取不到。
+ * 第六趟末尾经宿主改设置、停用再启用插件。第七趟关闭治理，启用自定义类型和记忆目录。
  * run.sh 始终用合成凭据起第三趟（HOST_CONTRACT_PHASE=bad-key），仅替换 HTTP 响应：
  * 验证无会话的默认模型自动体检落盘、带出处的处理建议（H20b：先核对请求里两段出处，再回固定建议）、认证错误脱敏、普通 550 记失败，
  * 以及 550 带认证类型时仍归 AUTH。
@@ -41,7 +42,7 @@ import { randomUUID } from 'node:crypto'
 import { snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import { createAssistantMessage, createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
-import { memoryCommandResultSchema } from '../../src/gui/contract.ts'
+import { libraryViewSchema, memoryCommandResultSchema } from '../../src/gui/contract.ts'
 import { scopeCacheKey } from '../../src/scope.ts'
 import type { SingleHealthResult } from '../../src/tools/health.ts'
 import type { SingleScanResult } from '../../src/tools/scan.ts'
@@ -137,7 +138,17 @@ const H14_TURN_WAIT_MS = 120_000
 
 /** 宿主 commands 服务的最小契约：按整行执行插件命令（同界面发 `/memory …`）。agent 只当作用域键和写命令生命周期事件的会话。 */
 type Commands = {
+  list(agent: unknown): readonly { name: string }[]
   execute(agent: unknown, line: string, attachments: readonly unknown[], signal: AbortSignal): Promise<{ result: { kind: string; text?: string } } | undefined>
+}
+/** 宿主加载器的公开入口，按配置项更新运行中的插件。 */
+type Loader = {
+  entries(): Iterable<{
+    options: { id: string; config: Record<string, unknown> }
+    fiber: unknown
+    update(options: { config?: Record<string, unknown>; disabled?: boolean }): Promise<void>
+  }>
+  await(): Promise<void>
 }
 /** cordis 公开诊断接口的最小契约：注册表里每个插件的 fiber，fiber.getEffects() 列出它名下 effect 的标签树。 */
 type EffectMeta = { label: string; children: EffectMeta[] }
@@ -258,11 +269,11 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     const memoriesRoot = join(home, 'memories')
     const wsRoot = mkdtempSync(join(tmpdir(), 'pm-host-ws-'))
     const mkWs = (label: string) => { const d = join(wsRoot, label); mkdirSync(d, { recursive: true }); return realpathSync(d) }
-    const memoryFilePath = (id: string): string | undefined => {
-      for (const d of readdirSync(memoriesRoot)) {
-        for (const f of readdirSync(join(memoriesRoot, d))) {
+    const memoryFilePath = (id: string, root = memoriesRoot): string | undefined => {
+      for (const d of readdirSync(root)) {
+        for (const f of readdirSync(join(root, d))) {
           if (!f.endsWith('.md') || f === 'MEMORY.md') continue
-          const path = join(memoriesRoot, d, f)
+          const path = join(root, d, f)
           if (readFileSync(path, 'utf8').includes(`id: ${id}`)) return path
         }
       }
@@ -883,6 +894,36 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       finish()
       return
     }
+    const baseTools = ['memory_forget', 'memory_save', 'memory_search', 'memory_snapshot', 'memory_source']
+    const memoryNames = () => schemasOf(tools).map(s => s.name).filter(n => n.startsWith('memory_')).sort()
+    const save = async (ws: string, type: string, content: string) =>
+      await call('memory_save', { ...MEMORY_BASE, action: 'create', type, name: content.slice(0, 6), summary: content, content }, mkExec(ws)) as { kind: string; record: { id: string } }
+    const readBack = async (ws: string, id: string, type: string, content: string) => {
+      const result = await call('memory_search', { query: id }, mkExec(ws)) as { hits: Array<{ id: string; type: string; content: string }> }
+      return result.hits.some(h => h.id === id && h.type === type && h.content === content)
+    }
+    if (process.env.HOST_CONTRACT_PHASE === 'custom') {
+      await attempt('H44-CUSTOM-CONFIG', async () => {
+        const names = memoryNames()
+        const content = '访客入楼前应在前台登记'
+        const project = mkWs('custom')
+        const saved = await save(project, 'regulation', content)
+        // 视图在保存后异步写出，等全量刷新完成再数默认目录里的文件。
+        const refresh = await runMemoryCommand(project, '/memory refresh-views')
+        const refreshed = typeof refresh === 'string' ? refresh : refresh.kind
+        const root = join(home, 'custom-memories')
+        const path = saved.kind === 'saved' && existsSync(root) ? memoryFilePath(saved.record.id, root) : undefined
+        const text = path === undefined ? '' : readFileSync(path, 'utf8')
+        const inCustom = /^type: regulation$/m.test(text) && text.includes(content)
+        const defaultFiles = existsSync(memoriesRoot) ? readdirSync(memoriesRoot, { recursive: true, withFileTypes: true }).filter(f => f.isFile()).length : 0
+        return {
+          ok: isDeepStrictEqual(names, baseTools) && inCustom && refreshed === 'success' && defaultFiles === 0,
+          detail: `tools=${names.join(',')} save=${saved.kind} inCustom=${inCustom} refresh=${refreshed} defaultFiles=${defaultFiles}`,
+        }
+      })
+      finish()
+      return
+    }
     if (process.env.HOST_CONTRACT_PHASE === 'on-demand') {
       const LOADED = ['memory_health', 'memory_promote', 'memory_scan']
       await attempt('H1-TOOLS-REGISTERED-ON-DEMAND', async () => {
@@ -917,6 +958,111 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
           return { ok: seen.length === 0 && tools.get('memory_load_tools', other.agent) !== undefined, detail: `另一个会话里看得到：${seen.join(',') || '（无）'}` }
         })
       }))
+
+      // 同一 fiber 也能重启。常驻的快照工具只在插件启动时注册，用它区分热更新和整次重装。
+      const loader = ctx.get('loader') as Loader
+      const entry = [...loader.entries()].find(e => e.options.id === 'plastic-memory')!
+      let fiber: unknown
+      let snapshot: unknown
+      const onDemand = [...baseTools, 'memory_confirm', 'memory_load_tools'].sort()
+      const eager = [...baseTools, 'memory_confirm', ...LOADED].sort()
+      const update = async (enabled: boolean, toolLoading: string, template = 'coding') => {
+        fiber = entry.fiber
+        snapshot = tools.get('memory_snapshot')
+        await entry.update({ config: { ...entry.options.config, template, governance: { enabled, toolLoading } } })
+        await loader.await()
+      }
+      const checkUpdate = (expected: string[]) => {
+        const names = memoryNames()
+        const sameInstance = entry.fiber === fiber && snapshot !== undefined && tools.get('memory_snapshot') === snapshot
+        return { ok: sameInstance && isDeepStrictEqual(names, expected), detail: `sameInstance=${sameInstance} tools=${names.join(',')}` }
+      }
+      await attempt('H42-GOVERNANCE-OFF', async () => {
+        await update(false, 'on-demand')
+        const state = checkUpdate(baseTools)
+        const saved = await save(ws, 'knowledge', '周报每周五交给项目负责人')
+        return { ok: state.ok && saved.kind === 'saved', detail: `${state.detail} save=${saved.kind}` }
+      })
+      const checkLoad = async () => withAgent(ws, 'config', async exec => {
+        const state = checkUpdate(onDemand)
+        const result = await call('memory_load_tools', {}, exec) as LoadOut
+        const loaded = LOADED.every(n => tools.get(n, exec.agent) !== undefined)
+        return { ok: state.ok && result.kind === 'loaded' && loaded, detail: `${state.detail} load=${result.kind} loaded=${loaded}` }
+      })
+      await attempt('H42-GOVERNANCE-ON', async () => {
+        await update(true, 'on-demand')
+        return checkLoad()
+      })
+      await attempt('H42-LOADING-EAGER', async () => {
+        await update(true, 'eager')
+        const state = checkUpdate(eager)
+        if (!state.ok) return state
+        const health = await call('memory_health', {}, mkExec(ws)) as { kind: string; score?: number }
+        return { ok: health.kind === 'single' && typeof health.score === 'number', detail: `${state.detail} health=${health.kind} score=${health.score}` }
+      })
+      await attempt('H42-LOADING-ON-DEMAND', async () => {
+        await update(true, 'on-demand')
+        return checkLoad()
+      })
+      await attempt('H42-TEMPLATE', async () => {
+        const saveSchema = () => schemasOf(tools).find(s => s.name === 'memory_save') as
+          { name: string; description: string; parameters: { properties: { type: { enum: string[] } } } }
+        const matches = (schema: ReturnType<typeof saveSchema>, active: string, inactive: string) => {
+          const types = schema.parameters.properties.type.enum
+          return types.includes(active) && schema.description.includes(active) && !types.includes(inactive) && !schema.description.includes(inactive)
+        }
+        const before = saveSchema()
+        const coding = matches(before, 'procedure', 'decision')
+        await update(true, 'on-demand', 'office')
+        const state = checkUpdate(onDemand)
+        const after = saveSchema()
+        const office = matches(after, 'decision', 'procedure')
+        const detail = `${state.detail} coding=${coding} office=${office} types=${after.parameters.properties.type.enum.join(',')}`
+        if (!coding || !office) return { ok: false, detail }
+        const content = '财务组决定本季度暂停外包采购'
+        const saved = await save(ws, 'decision', content)
+        const readable = saved.kind === 'saved' && await readBack(ws, saved.record.id, 'decision', content)
+        return { ok: state.ok && readable, detail: `${detail} save=${saved.kind} readable=${readable}` }
+      })
+      await attempt('H43-DISABLE-ENABLE', async () => {
+        const project = mkWs('reactivate')
+        const content = '仓库每月末盘点一次库存'
+        const first = await save(project, 'knowledge', content)
+        if (first.kind !== 'saved') return { ok: false, detail: `停用前保存失败：${first.kind}` }
+        const commands = ctx.get('commands') as Commands
+        const agent = mkExec(project).agent
+        const count = () => commands.list(agent).filter(c => c.name === 'memory').length
+        await entry.update({ disabled: true })
+        await loader.await()
+        const off = memoryNames()
+        const offCount = count()
+        const disabled = `disabledTools=${off.length} disabledCommands=${offCount}`
+        if (off.length || offCount) return { ok: false, detail: disabled }
+        await entry.update({ disabled: false })
+        await loader.await()
+        const names = memoryNames()
+        const enabledCount = count()
+        const detail = `${disabled} tools=${names.join(',')} enabledCommands=${enabledCount}`
+        if (!isDeepStrictEqual(names, onDemand) || enabledCount !== 1) return { ok: false, detail }
+        const readable = await readBack(project, first.record.id, 'knowledge', content)
+        const second = await save(project, 'knowledge', '新员工入职培训安排在周二')
+        if (second.kind !== 'saved') return { ok: false, detail: `${detail} save=${second.kind}` }
+        // 保存后视图异步写出，先经命令等全量刷新完成，再从 info 返回的位置读取。
+        const command = async (line: string) => {
+          const r = await runMemoryCommand(project, line)
+          if (typeof r === 'string') throw new Error(r)
+          return memoryCommandResultSchema.parse(JSON.parse(r.text!))
+        }
+        const refresh = await command('/memory refresh-views')
+        const info = await command('/memory info')
+        const library = info.ok && info.cmd === 'info' && info.info
+          ? libraryViewSchema.parse(JSON.parse(readFileSync(info.info.views.library, 'utf8'))) : undefined
+        const visible = library?.layers.some(layer => layer.items.some(item => item.id === second.record.id))
+        return {
+          ok: readable && refresh.ok && refresh.cmd === 'refresh-views' && visible === true,
+          detail: `${detail} readable=${readable} save=${second.kind} refresh=${refresh.ok} visible=${visible}`,
+        }
+      })
       finish()
       return
     }
