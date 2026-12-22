@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { reviewDraftSchema, reviewReportItemSchema } from '../src/governance/schema.ts'
 import { conclusionKey, conclusionOf, findSameConclusion, nextMarkSeq } from '../src/governance/session-review.ts'
 
 // 结论身份和水位的纯规则
@@ -29,4 +30,15 @@ describe('水位', () => {
     expect(nextMarkSeq({ end: 9, from: 2, deferred: [7, 5] })).toBe(4)
     expect(nextMarkSeq({ end: 9, from: 2, deferred: [2] })).toBeUndefined()
   })
+})
+
+it('新建稿可另带更新或补回历史的依据，报告保留动作、重要标记和跳过原因', () => {
+  const base = { type: 'decision', name: '保留期', summary: '保留期限', content: '保留十五天', tags: [], evidence: [], range: [1, 2], adopt: { kind: 'create' } }
+  const recover = { memoryId: 'mem_a', scopeKey: '/project', before: { digest: '原文摘要值', to: 10 } }
+  const update = { ...recover, change: 'correct', content: '保留十四天', summary: '期限', name: '天数', previous: '十五天', reason: '口误' }
+  for (const draft of [{ ...base, update }, { ...base, recover }]) expect(reviewDraftSchema.parse(draft)).toEqual(draft)
+  const item = { id: 'i', sessionId: 's', kind: 'stated', excerpts: [] }
+  for (const detail of [{ action: 'updated', isImportant: true }, { action: 'recovered' }, { action: 'skipped', reason: 'older-than-update' }]) {
+    expect(reviewReportItemSchema.parse({ ...item, ...detail })).toEqual({ ...item, ...detail })
+  }
 })

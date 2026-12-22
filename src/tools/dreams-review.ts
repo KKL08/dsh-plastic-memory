@@ -3,6 +3,7 @@ import type { MemoryLogger } from '../storage/table.ts'
 import { isCompleteRead, newWriteOp } from '../storage/table.ts'
 import { anchorsOf, newMemoryId, type MemoryRecord } from '../record-schema.ts'
 import { initialProvenance, type ChangeAnchor } from '../change.ts'
+import { historyWithMerged } from '../merged-history.ts'
 import type { MemoryTypeDefinition } from '../types.ts'
 import { scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
 import { maskSecrets } from '../secrets.ts'
@@ -14,35 +15,37 @@ import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import { usageWithin, type DreamsConfig } from '../governance/dreams-gate.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import type { SnapshotStore } from '../governance/snapshots.ts'
-import { CREATE_RECEIPT_FIELDS, scanFingerprint, scopeKeyOf } from '../governance/changeset.ts'
+import { CREATE_RECEIPT_FIELDS, basisOf, copyKey, fieldDigest, scanFingerprint, scopeKeyOf, type ChangeOp } from '../governance/changeset.ts'
 import { CHANGE_RECEIPT_STEP, changeReceiptStep, ledgerSteps, reviewConclusionStep, reviewDraftAdoptedStep } from '../governance/op-steps.ts'
-import { genId, type PendingDecision, type ReviewDraftRecord, type ReviewReportItem, type SessionReviewReport } from '../governance/schema.ts'
+import { genId, type PendingDecision, type RecoveredVersionReceipt, type ReviewDraftRecord, type ReviewReportItem, type SessionReviewReport } from '../governance/schema.ts'
 import type { SemanticLlm } from '../governance/semantic-scan.ts'
 import { numberDialogue, type DialogueRef } from '../governance/session-excerpt.ts'
 import { drillExcerpts } from '../governance/drill-down.ts'
+import { rulingsOf, settledAt } from '../governance/memory-timeline.ts'
 import { DREAMS_INITIATOR } from '../governance/write-gate.ts'
 import {
   REVIEW_BATCHES_PER_RUN, REVIEW_CREATE_CONFIDENCE, REVIEW_STAGED,
-  buildRelationPrompt, buildReviewPrompt, conclusionKey, conclusionOf, currentMark, findSameConclusion, judgeReviewItem, nextMarkSeq,
+  buildRelationPrompt, buildReviewPrompt, conclusionKey, conclusionOf, currentMark, findSameConclusion, isExactProjectTarget, judgeReviewItem, mergeConclusions, nextMarkSeq,
   parseRelationReply, parseReviewEntry, parseReviewReply, resolveSessionReview, reviewAnchor, reviewBatch, reviewDisposition, reviewMessages,
-  reviewStart, type ReviewAdopt, type ReviewConclusion, type ReviewDraft,
+  reviewStart, type ReviewConclusion, type ReviewDraft, type ReviewRelation,
 } from '../governance/session-review.ts'
-import { applyChangeset } from './changeset.ts'
+import { applyChangeset, type ChangesetDeps } from './changeset.ts'
+import { copyRefOf, locateCopy } from './workspace-gate.ts'
 import type { HostSession, HostSessionEntry } from './host-session.ts'
 import type { RevisedDraft } from '../gui/contract.ts'
-import { DreamsRunTakenOver, withRestoreNote, type DreamsStep, type DreamsStepContext } from './dreams-run.ts'
+import { DreamsRunTakenOver, withRestoreNote, type RecoverVersionInput, type DreamsStep, type DreamsStepContext } from './dreams-run.ts'
 
 /**
- * 记忆梦境的回看补记：按会话水位往后读用户最近的对话，把用户明确说过、没存成记忆的补记下来，或给已有的记忆补一个出处。
+ * 记忆梦境的回看补记：按会话水位往后读用户最近的对话，把漏记的内容补下来，按说法的先后给已有记忆补出处、更新正文或补回历史版本。
  * 纯规则在 governance/session-review.ts；这里是运行计划里的那一步、未回看计数和交给界面的三个函数（会话清单、采纳稿、忽略稿）。
  * 读到的会话原文原样交给模型。宁可不写也不错写：读不全、复核不过、候选变了一律不写，水位停在没处理的那条之前。
  */
 
 /** 回看补记一步和未回看计数要用的。 */
 export interface SessionReviewDeps {
-  /** readRaw：取候选；get：补证前在写入段里重读目标；writeSection：补证的复核和写入在一个写入段里。 */
-  store: Pick<MemoryStore, 'readRaw' | 'get' | 'writeSection'>
-  dreams: Pick<DreamsStore, 'read' | 'commitReviewMark' | 'commitReviewIdle' | 'addReviewConclusions' | 'noteReviewPending'>
+  /** 取候选和历史，自动改动已有记忆时在同一个写入段里复核、写入。 */
+  store: Pick<MemoryStore, 'readRaw' | 'get' | 'locate' | 'history' | 'writeSection'>
+  dreams: Pick<DreamsStore, 'read' | 'commitReviewMark' | 'commitReviewIdle' | 'addReviewConclusions' | 'commitReviewConclusion' | 'noteReviewPending'>
   host: Pick<HostSession, 'readSessionLog' | 'listSessions' | 'archivedSessionIds' | 'sessionTitleOf'>
   /** 「不回看」清单；两个读口读不出时都抛错。 */
   noReview: { isMarkedNoReview(sessionId: string): Promise<boolean>; sessionIds(): Promise<ReadonlySet<string>> }
@@ -50,8 +53,34 @@ export interface SessionReviewDeps {
   workspaceOf: (cwd: string | undefined) => Promise<string | undefined>
   /** 当前场景的类型（补记只写这些类型）。 */
   types: () => readonly MemoryTypeDefinition[]
+  /** 和处理矛盾共用实时档位和重点类型，按目标记忆的来源判重要性。 */
+  tier: () => unknown
+  focusTypes: () => readonly string[]
   config: () => DreamsConfig
   now: () => number
+}
+
+function updateOp(id: string, target: MemoryRecord, update: NonNullable<ReviewDraftRecord['update']>, factTime: string | undefined): ChangeOp {
+  const { memoryId, scopeKey, content, summary, name, change, previous, reason } = update
+  const writesDate = factTime !== undefined || change === 'state-change'
+  return {
+    id, kind: 'edit', memoryId, scopeKey, basis: [basisOf(target)], change, previous, reason, givenFactTime: factTime,
+    patch: { content, summary, ...(name !== undefined ? { name } : {}), ...(writesDate ? { factTime: factTime ?? null } : {}) },
+    expect: { content: target.content, summary: target.summary, ...(name !== undefined ? { name: target.name } : {}), ...(writesDate ? { factTime: target.factTime ?? null } : {}) },
+  }
+}
+
+async function recoveryInput(op: string, target: MemoryRecord, draft: Pick<ReviewDraft, 'content' | 'summary' | 'factTime'>, anchor: ReturnType<typeof reviewAnchor>, by: string, at: number): Promise<RecoverVersionInput> {
+  // 补缺口的采纳也依赖这里的运行状态检查，等实际补回时再取拼版本的函数。
+  const { recoveredVersion } = await import('./dreams-drill.ts')
+  const source = { ...anchor, change: 'state-change', by }
+  return {
+    op, basis: basisOf(target), endedAt: source.at,
+    build: (current, versionId) => recoveredVersion(current, {
+      draft: { kind: 'recovered', content: draft.content, summary: draft.summary, factTime: draft.factTime! },
+      anchor: source, versionId, op, at,
+    }),
+  }
 }
 
 /** 本项目可回看的会话（含标了不回看的，isMarked 为真）；三个读口任一读不出时是读不出的原因。 */
@@ -123,7 +152,16 @@ export async function countUnreviewed(scope: Scope, state: DreamsState, deps: Se
 }
 
 /** 一条结论这次的去向：写下了、交给用户了、跳过（算处理过）、延后（挡水位）。 */
-interface Settled { item?: ReviewReportItem; handed?: ReviewConclusion; deferredAt?: number }
+interface Settled { item?: ReviewReportItem; handed?: ReviewConclusion[]; deferredAt?: number }
+
+/**
+ * 一条待处置的结论。parts：几条改同一条记忆的合成了一条时，原来的那几条（结论身份仍按它们记，重读时才认得出）；
+ * signature 缺省时不按候选复核（候选没读全的不会走到写入，合成的只看要改的那条，写入段里比它的正文和时间）。
+ */
+interface PendingConclusion {
+  draft: ReviewDraft; isAuto: boolean; refs: DialogueRef[]; seqs: number[]; key: string; blocker: number
+  candidates?: Candidates; signature?: string; relation?: ReviewRelation; target?: MemoryRecord; parts?: PendingConclusion[]
+}
 
 /** 一批的结果：failed 这一批没处理（模型回复读不出）；stopped 复核不过或该停了（reason 见 recheck，这个会话水位不动）。 */
 type BatchOutcome = { kind: 'done' | 'failed' | 'stopped'; reason?: string }
@@ -181,10 +219,10 @@ async function askOnce<T>(llm: SemanticLlm, prompt: { system: string; user: stri
  *    水位不动、条目已在的只攒进清单，收尾一次写下处理时刻。
  * 3. 一批一次模型调用（回复读不出也算一批），每批开始前核读取总量，在会话中途读满时水位推到读完的那批、留下的算尾巴；
  *    和已有记忆有近似、相近的，一批合起来再问一次关系。每次外发前复核许可；两次调用都不重问，回复读不出这一批失败。
- * 4. 逐条处置：自动新建（ctx.create）、自动补证（写入段里复核后 ctx.apply）、交给用户（报告里的稿），条数不设上限。
- *    补证的目标这次已留给下次运行（合并留下的、纠错改过的旧一方、这次新建的）时延后：补证会让这次写下它的那一步单撤不了。
+ * 4. 逐条处置：自动新建、补证、更新、补回历史，或交给用户（报告里的稿），条数不设上限。
+ *    目标这次已留给下次运行（合并留下的、纠错改过的旧一方、这次新建的）时延后，避免改动刚写下的内容。
  *    重读时认上次写下的：补证目标上已有同会话、区间重叠的锚就不补证；条目里上次写下、依据区间重叠的结论还在，就不自动新建、交给用户。
- *    自动写之前先把结论身份（完整正文）存成 staged，写成后由提交后步骤改成 committed。
+ *    自动写之前先把结论身份（完整正文）存成 staged，写成后改成 committed。
  * 5. 一个会话处理完：报告段（含稿）记进批次条目，再记交给用户的结论身份，再推水位（核对运行 id 和开关代次），推成了在报告里记推到哪。
  *    批次中途失败（回复读不出、抛错）：已处理的批照样按这个顺序落盘，水位推到它们处理完、不越过延后项的位置。
  * 收尾：先一次写下空闲会话的处理时刻（打断、停下、出错时同样写；之前抛错的不写）。有延后、读到上限没做完的，留续跑标记，
@@ -321,7 +359,7 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
         }
         for (const one of settled) {
           if (one.item !== undefined) items.push(one.item)
-          if (one.handed !== undefined) handed.push(one.handed)
+          if (one.handed !== undefined) handed.push(...one.handed)
           if (one.deferredAt !== undefined) deferred.push(one.deferredAt)
         }
         if (outcome.kind !== 'done') break
@@ -450,10 +488,7 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
       if (raw === undefined) return ctx.shouldStop() ? { kind: 'stopped', reason: 'stopped' } : { kind: 'failed' }
 
       // 核对、排除已处理的结论、取候选（锁外）
-      const pending: Array<{
-        draft: ReviewDraft; isAuto: boolean; refs: DialogueRef[]; seqs: number[]; key: string; blocker: number
-        candidates?: Candidates; signature?: string
-      }> = []
+      const pending: PendingConclusion[] = []
       const seen: ReviewConclusion[] = []
       for (const item of raw) {
         const judged = judgeReviewItem(item, { refs: numbered.refs, userRefs, types: typeNames })
@@ -479,19 +514,70 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
       }
 
       // 有近似、相近的合起来问一次关系
+      const askRelations = async (items: readonly PendingConclusion[], targets: readonly MemoryRecord[]): Promise<Exclude<BatchOutcome, { kind: 'done' }> | undefined> => {
+        const beforeRelation = await recheck(sessionId)
+        if (beforeRelation !== undefined) return { kind: 'stopped', reason: beforeRelation }
+        const relations = await askOnce(llm, buildRelationPrompt(items.map(p => {
+          const times = p.refs.flatMap(r => r.at ?? [])
+          return { ...p.draft, saidAt: times.length ? Math.max(...times) : undefined }
+        }), targets), parseRelationReply, stepCtx)
+        if (relations === undefined) return ctx.shouldStop() ? { kind: 'stopped', reason: 'stopped' } : { kind: 'failed' }
+        for (const [i, p] of items.entries()) {
+          p.relation = relations.get(i + 1)
+          p.target = targets[(p.relation?.target ?? 0) - 1]
+        }
+      }
+      const judge = (p: PendingConclusion) => reviewDisposition({
+        isAuto: p.isAuto, hasNear: p.candidates!.near !== undefined, hasSimilar: p.candidates!.similar.length > 0,
+        relation: p.relation, target: p.target, workspacePath, refs: p.refs, factTime: p.draft.factTime, tier: deps.tier(), focusTypes: deps.focusTypes(), now: deps.now(),
+      })
       const asked = pending.filter(p => p.candidates !== undefined && (p.candidates.near !== undefined || p.candidates.similar.length > 0))
       const targets: MemoryRecord[] = []
       for (const p of asked) for (const r of [...(p.candidates!.near !== undefined ? [p.candidates!.near] : []), ...p.candidates!.similar]) {
         if (!targets.some(t => scopeKeyOf(t) === scopeKeyOf(r) && t.id === r.id)) targets.push(r)
       }
-      let relations: ReturnType<typeof parseRelationReply> = new Map()
       if (asked.length > 0) {
-        const beforeRelation = await recheck(sessionId)
-        if (beforeRelation !== undefined) return { kind: 'stopped', reason: beforeRelation }
-        relations = await askOnce(llm, buildRelationPrompt(asked.map(p => p.draft), targets), parseRelationReply, stepCtx)
-        if (relations === undefined) return ctx.shouldStop() ? { kind: 'stopped', reason: 'stopped' } : { kind: 'failed' }
+        const failed = await askRelations(asked, targets)
+        if (failed !== undefined) return failed
       }
-      for (const p of pending) {
+
+      // 几条都改同一条记忆：各写各的，后写的会对不上，摘要也只说得到自己那处。合成一条再问一次，一起写或一起交给用户。
+      // 补说的过去情况同一时间的也合成一版，不用再问
+      const groups = new Map<string, PendingConclusion[]>()
+      for (const p of asked) {
+        const kind = p.relation?.relation
+        if (p.target === undefined || (kind !== 'conflict' && (kind !== 'past' || p.draft.factTime === undefined)) || judge(p).action === 'older') continue
+        const key = JSON.stringify([scopeKeyOf(p.target), p.target.id, kind, kind === 'past' ? p.draft.factTime : ''])
+        groups.set(key, [...(groups.get(key) ?? []), p])
+      }
+      for (const parts of groups.values()) {
+        if (parts.length === 1) continue
+        const { target, relation } = parts[0]!
+        const merged: PendingConclusion = { ...mergeConclusions(parts, { scopeKey: workspacePath, sessionId }), candidates: { isComplete: true, near: target!, similar: [] }, target, relation, parts }
+        if (relation!.relation === 'conflict') {
+          const failed = await askRelations([merged], [target!])
+          if (failed !== undefined) return failed
+          // 分开问都说变了、合起来又说没变：按没答清算，交给用户
+          if (merged.relation?.relation !== 'conflict') merged.relation = undefined
+        }
+        pending.splice(pending.indexOf(parts[0]!), 1, merged)
+        for (const p of parts.slice(1)) pending.splice(pending.indexOf(p), 1)
+      }
+
+      // 这一批已经写过的记忆：还要对它出稿的延后，下次对着新的内容判，免得稿一出来就对不上
+      const written = new Set<string>()
+      // 同一条记忆在一批里只写得了一次，先后按谁延后会出错排：补历史不动现在的内容，最先；更新先于补证，
+      // 后面还有原话确认现在内容的更新除外；要出稿的放最后，按写完之后的内容出
+      const ranked = pending.map(p => ({ p, judged: p.candidates === undefined ? undefined : judge(p) }))
+      const rankOf = ({ p, judged }: typeof ranked[number]) => {
+        switch (judged?.action) {
+          case 'recover': return 0
+          case 'update': return ranked.some(o => o.judged?.action === 'corroborate' && o.p.target === p.target && o.p.seqs.at(-1)! > p.seqs.at(-1)!) ? 3 : 1
+          case 'hand': return 4
+          default: return 2
+        }
+      }
+      for (const { p } of ranked.toSorted((a, b) => rankOf(a) - rankOf(b))) {
         const through = p.seqs.length > 0 ? p.seqs.at(-1)! : end
         const excerpts = drillExcerpts(p.refs)
         if (p.candidates === undefined) {
@@ -499,50 +585,74 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
           ctx.skip({ kind: 'review', target: sessionId, reason: 'candidates-unreadable' })
           continue
         }
-        const i = asked.indexOf(p)
-        const relation = i < 0 ? undefined : relations.get(i + 1)
-        const target = relation?.target !== undefined && relation.target >= 1 && relation.target <= targets.length ? targets[relation.target - 1] : undefined
-        const judged = reviewDisposition({
-          isAuto: p.isAuto, hasNear: p.candidates.near !== undefined, hasSimilar: p.candidates.similar.length > 0,
-          relation: relation?.relation, target, workspacePath,
-        })
+        const { relation, target } = p
+        const judged = judge(p)
+        const base = {
+          id: p.key, sessionId, kind: p.draft.kind, excerpts,
+          ...(judged.target !== undefined && relation !== undefined ? { target: { memoryId: judged.target.id, scopeKey: scopeKeyOf(judged.target), relation: relation.relation } } : {}),
+        }
+        // 说的是更早的情况：报告里留一条明细，不计进跳过的处数
+        const settleOlder = (memoryId: string) => {
+          ctx.skip({ kind: 'review', target: memoryId, reason: 'older-than-update', isCounted: false })
+          settled.push({ item: { ...base, action: 'skipped', reason: 'older-than-update' } })
+        }
+        if (relation?.relation === 'past' && target && isExactProjectTarget(target, workspacePath)) {
+          const found = await deps.store.locate(target.id, ctx.scope)
+          const listing = found && await historyWithMerged(deps.store, found)
+          if (!listing?.isComplete) {
+            ctx.skip({ kind: 'review', target: target.id, reason: found ? 'history-unreadable' : 'basis-changed' })
+            settled.push({ deferredAt: p.blocker })
+            continue
+          }
+          if (listing.versions.some(v => v.record.content === p.draft.content || (p.draft.factTime !== undefined && v.record.factTime === p.draft.factTime))) {
+            settleOlder(target.id)
+            continue
+          }
+        }
+        if (judged.action === 'older') {
+          settleOlder(judged.target!.id)
+          continue
+        }
         // 重读时上次写下的、依据区间重叠的结论还在（换了说法认不出是不是同一件）：不自动新建，交给用户
         const isWrittenBefore = judged.action === 'create' && prior.some(c => c.state === 'committed' && c.memoryId !== undefined
           && isOverlapping([Math.min(...c.seqs), Math.max(...c.seqs)], [Math.min(...p.seqs), Math.max(...p.seqs)]))
         const disposition = isWrittenBefore ? { ...judged, action: 'hand' as const } : judged
-        const base = {
-          id: p.key, sessionId, kind: p.draft.kind, excerpts,
-          ...(disposition.target !== undefined && relation !== undefined ? { target: { memoryId: disposition.target.id, scopeKey: scopeKeyOf(disposition.target), relation: relation.relation } } : {}),
-        }
-        const identity = (state: 'committed' | 'handed' | typeof REVIEW_STAGED, memoryId?: string) => conclusionOf({ key: p.key, seqs: p.seqs, through, content: p.draft.content, state, gen, ...(memoryId !== undefined ? { memoryId } : {}) })
+        const identities = (state: 'committed' | 'handed' | typeof REVIEW_STAGED, memoryId?: string) => (p.parts ?? [p]).map(c =>
+          conclusionOf({ key: c.key, seqs: c.seqs, through, content: c.draft.content, state, gen, ...(memoryId !== undefined ? { memoryId } : {}) }))
 
         if (disposition.action === 'hand') {
+          if (disposition.target && written.has(copyKey(copyRefOf(disposition.target)))) {
+            ctx.skip({ kind: 'review', target: disposition.target.id, reason: 'candidates-changed' })
+            settled.push({ deferredAt: p.blocker })
+            continue
+          }
           const draft: ReviewDraftRecord = {
             type: p.draft.type, name: p.draft.name, summary: p.draft.summary, content: p.draft.content, tags: p.draft.tags,
             ...(p.draft.factTime !== undefined ? { factTime: p.draft.factTime } : {}), ...(p.draft.isGlobal ? { isGlobalCandidate: true } : {}),
             evidence: p.refs.map(r => ({ seq: r.seq, ...(r.at !== undefined ? { at: r.at } : {}) })),
             range: p.seqs.length > 0 ? [p.seqs[0]!, p.seqs.at(-1)!] : [batchFrom, end],
-            adopt: disposition.adopt,
+            adopt: disposition.adopt, ...(disposition.update ? { update: disposition.update } : {}), ...(disposition.recover ? { recover: disposition.recover } : {}),
           }
-          const conclusion = identity('handed')
-          known.push(conclusion)
-          settled.push({ item: { ...base, action: 'handed', draft, draftState: 'open' }, handed: conclusion })
+          const conclusions = identities('handed')
+          known.push(...conclusions)
+          settled.push({ item: { ...base, action: 'handed', draft, draftState: 'open' }, handed: conclusions })
           continue
         }
 
-        // 自动写：新建或补证。补证的目标这次已留给下次运行（合并留下的、纠错改过的旧一方、这次新建的）时延后，见上方第 4 点
-        if (disposition.action === 'corroborate' && ctx.isHeldForNextRun(disposition.target!.id)) { settled.push({ deferredAt: p.blocker }); continue }
+        // 自动写：已有目标这次已留给下次运行（合并留下的、纠错改过的旧一方、这次新建的）时延后，见上方第 4 点
+        if (disposition.target && ctx.isHeldForNextRun(disposition.target.id)) { settled.push({ deferredAt: p.blocker }); continue }
         if (ctx.shouldStop()) return { kind: 'stopped', reason: 'stopped' }
         const pre = await recheck(sessionId)
         if (pre !== undefined) return { kind: 'stopped', reason: pre }
         const anchor = reviewAnchor(sessionId, p.refs, deps.now())
         const sameCandidates = async (): Promise<string | undefined> => {
+          if (p.signature === undefined) return undefined
           const again = await candidatesOf(p.draft)
           if (!again.isComplete) return 'candidates-unreadable'
           return signature(again) === p.signature ? undefined : 'candidates-changed'
         }
         // 写之前先存下结论身份的完整正文：提交后步骤按键把它改成 committed（操作日志里不放正文）
-        await deps.dreams.addReviewConclusions(workspacePath, sessionId, [identity(REVIEW_STAGED)])
+        await deps.dreams.addReviewConclusions(workspacePath, sessionId, identities(REVIEW_STAGED))
 
         if (disposition.action === 'create') {
           const at = deps.now()
@@ -553,7 +663,7 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
             createdAt: at, updatedAt: at, lastConfirmedAt: at, lastRecalledAt: null, recallCount: 0,
             ...initialProvenance(anchor, DREAMS_INITIATOR, at),
           }
-          const conclusion = identity('committed', created.id)
+          const conclusion = identities('committed', created.id)[0]!
           const r = await ctx.create({
             record: created,
             recheck: async () => (await recheck(sessionId)) ?? (await sameCandidates()),
@@ -572,26 +682,41 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
           continue
         }
 
-        // 补证：写入段里复核候选、查同锚，再经 ctx.apply 写
+        // 写入段里复核候选。补证可以按同锚去重，矛盾的内容却未必已写下。
         const goal = disposition.target!
         const scopeOfGoal = scopeKeyOf(goal)
-        const conclusion = identity('committed', goal.id)
+        const conclusions = identities('committed', goal.id)
         const result = await deps.store.writeSection(async (): Promise<{ kind: 'applied'; op: string } | { kind: 'already-anchored' } | { kind: 'rechecked' | 'skipped'; reason: string }> => {
           const reason = (await recheck(sessionId)) ?? (await sameCandidates())
           if (reason !== undefined) return { kind: 'rechecked', reason }
           const current = await deps.store.get(goal.id, scopeOfLedger(scopeOfGoal))
-          // 目标上已有同一会话、区间重叠的锚（不管谁写的）：这段对话已经支持了它
-          if (current !== undefined && anchorsOf(current).some(a => a.sessionId === sessionId && isOverlapping(a.eventRange, anchor.eventRange))) return { kind: 'already-anchored' }
-          const applied = await ctx.apply([{ id: `review-${p.key.slice(0, 12)}`, kind: 'corroborate', memoryId: goal.id, scopeKey: scopeOfGoal, basis: [{ memoryId: goal.id, scopeKey: scopeOfGoal, fingerprint: scanFingerprint(goal) }] }], {
-            anchor, afterCommit: () => [reviewConclusionStep({ scopeKey: workspacePath, sessionId, conclusion })],
+          const update = disposition.update
+          const planned = update ?? disposition.recover
+          if (planned && (current?.content !== goal.content || settledAt(current).to !== planned.before.to)) return { kind: 'rechecked', reason: 'candidates-changed' }
+          if (disposition.recover) {
+            const op = `${ctx.runId}:review:${p.key}`
+            const written = await ctx.recoverVersion(await recoveryInput(op, goal, p.draft, anchor, DREAMS_INITIATOR, deps.now()))
+            if (written.kind === 'skipped') return written
+            for (const c of conclusions) await deps.dreams.commitReviewConclusion(workspacePath, sessionId, c)
+            return { kind: 'applied', op }
+          }
+          if (!update && current !== undefined && anchorsOf(current).some(a => a.sessionId === sessionId && isOverlapping(a.eventRange, anchor.eventRange))) return { kind: 'already-anchored' }
+          const id = `review-${p.key.slice(0, 12)}`
+          const op: ChangeOp = update ? updateOp(id, goal, update, p.draft.factTime)
+            : { id, kind: 'corroborate', memoryId: goal.id, scopeKey: scopeOfGoal, basis: [basisOf(goal)] }
+          const applied = await ctx.apply([op], {
+            ...(update ? { asOf: { from: anchor.saidAt, to: anchor.saidAt } } : {}),
+            anchor, afterCommit: () => conclusions.map(conclusion => reviewConclusionStep({ scopeKey: workspacePath, sessionId, conclusion })),
           })
           const o = applied.outcomes[0]
           if (o?.kind === 'applied') return { kind: 'applied', op: o.writeOp }
           return { kind: 'skipped', reason: o?.kind === 'skipped' ? o.reason : 'not-applied' }
         })
         if (result.kind === 'applied') {
-          known.push(conclusion)
-          settled.push({ item: { ...base, action: 'corroborated', receiptOp: result.op, memoryId: goal.id, scopeKey: scopeOfGoal } })
+          known.push(...conclusions)
+          if (!disposition.recover) written.add(copyKey(copyRefOf(goal)))
+          const action = disposition.update ? 'updated' : disposition.recover ? 'recovered' : 'corroborated'
+          settled.push({ item: { ...base, action, ...(disposition.isImportant ? { isImportant: true } : {}), receiptOp: result.op, memoryId: goal.id, scopeKey: scopeOfGoal } })
           continue
         }
         if (result.kind === 'already-anchored') {
@@ -600,7 +725,7 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
         }
         if (isStopReason(result.reason)) return { kind: 'stopped', reason: result.reason }
         // 复核不过（候选变了、读不全）：ctx.apply 没走到，这里计一处，口径同新建路；ctx.apply 跳过的它自己已记
-        if (result.kind === 'rechecked') ctx.skip({ kind: 'corroborate', target: goal.id, reason: result.reason })
+        if (result.kind === 'rechecked') ctx.skip({ kind: disposition.action, target: goal.id, reason: result.reason })
         // 依据变了、目标不在、换了作用域、锁定、落盘时被改、候选变了、改动量名额用完，以及没列出的：都延后，下次再判
         settled.push({ deferredAt: p.blocker })
       }
@@ -631,8 +756,7 @@ export async function listReviewSessions(scope: Scope, deps: Pick<SessionReviewD
 }
 
 /** 采纳、忽略稿要用的。 */
-export interface ReviewDraftDeps {
-  store: MemoryStore
+export interface ReviewDraftDeps extends Pick<ChangesetDeps, 'store' | 'relatedRecheck'> {
   decisions: PendingDecisionsStore
   snapshots: SnapshotStore
   /** 梦境侧表和范围认领：采纳前在写入段里查这个范围有没有梦境在跑（见 isDreamsRunning）。 */
@@ -645,17 +769,16 @@ export interface ReviewDraftDeps {
 }
 
 /**
- * 采纳一份稿的结果：adopted 写下了（memoryId 是新建或补证的那条，receiptOp 是回执的 op，可单撤）；stale 稿已不是待定的、
- * 或补证的目标已不是交给用户时那一份；gone 条目或稿不在；busy 这批条目正被别处处理。
+ * 采纳一份稿的结果：adopted 写下了，receiptOp 可单撤；stale 稿已不是待定的或目标已变；
+ * gone 条目、稿或目标不在；busy 这批条目正被别处处理；failed 条目或历史读不全，或稿不支持改写。
  */
-/** 采纳一份稿的结果：adopted 写下了，receiptOp 是回执的 op（可单撤）；failed 这次运行的条目读不出，什么都没写。 */
 export type AdoptReviewResult = { kind: 'adopted'; memoryId: string; receiptOp: string } | { kind: 'stale' } | { kind: 'gone' } | { kind: 'busy' } | { kind: 'failed' }
 
 /**
- * 采纳回看补记交给用户的一份稿（界面里用户点的）：占住这批条目，按稿里定好的动作新建这一条，或对目标补证。
- * 带 revised 时新建的正文、摘要取它（不带摘要用稿的）；补证不写正文，带 revised 回 failed、什么都不写。
+ * 采纳回看补记交给用户的一份稿（界面里用户点的）：占住这批条目，按稿里定好的动作新建、补证、更新或补回历史版本。
+ * 带 revised 时新建、更新的正文、摘要取它（不带摘要用稿的）；补证、补回历史版本不接受改稿。
  * 这个范围有梦境在跑时回 busy（isDreamsRunning）：在写入段里复核，运行的两次追加之间条目没人占着，不能只看占不占得到条目。
- * 回执记进同一条批次条目；稿改成已采纳的那一步和回执在同一个操作日志行里，崩溃后补做，不会采纳两次。
+ * 改记忆文件时，回执和标采纳在同一个操作日志行里；补回历史版本走版本回执，写成后标采纳。
  * 「稿已采纳」步骤的处理器要已登记（接线层启动时登记 reviewSteps）。
  */
 export async function adoptReviewDraft(entryId: string, itemId: string, deps: ReviewDraftDeps, revised?: RevisedDraft): Promise<AdoptReviewResult> {
@@ -665,14 +788,56 @@ export async function adoptReviewDraft(entryId: string, itemId: string, deps: Re
     const found = await draftOf(entryId, itemId, deps)
     if (found.kind !== 'ok') return found
     const { item, draft } = found
-    if (revised !== undefined && draft.adopt.kind !== 'create') return { kind: 'failed' }
+    if (revised !== undefined && (draft.adopt.kind !== 'create' || draft.recover)) return { kind: 'failed' }
     const now = deps.now()
-    const at = Math.min(...draft.evidence.flatMap(e => (e.at !== undefined ? [e.at] : [])), now)
-    const anchor: ChangeAnchor = { sessionId: item.sessionId, eventRange: draft.range, sourceMode: 'user-explicit', initiator: 'user', evidence: { user: true, tool: false }, at }
+    const atAdoption = revised !== undefined || !draft.evidence.some(e => e.at !== undefined)
+    const evidence = draft.evidence.length ? draft.evidence : draft.range.map(seq => ({ seq }))
+    const anchor = reviewAnchor(item.sessionId, evidence, now)
+    if (atAdoption) anchor.saidAt = now
     if (!deps.store.hasStep(CHANGE_RECEIPT_STEP)) deps.store.registerSteps(ledgerSteps(deps.decisions, deps.log))
-    return draft.adopt.kind === 'create'
-      ? await adoptAsCreate(entryId, itemId, revised === undefined ? draft : { ...draft, content: revised.content, summary: revised.summary ?? draft.summary }, anchor, deps)
-      : await adoptAsCorroborate(entryId, itemId, draft.adopt, anchor, deps)
+    if (draft.adopt.kind === 'create' && !draft.update && !draft.recover) {
+      return await adoptAsCreate(entryId, itemId, revised === undefined ? draft : { ...draft, content: revised.content, summary: revised.summary ?? draft.summary }, anchor, deps)
+    }
+    return await deps.store.writeSection(async (): Promise<AdoptReviewResult> => {
+      const again = await draftOf(entryId, itemId, deps)
+      if (again.kind !== 'ok') return again
+      if (await isDreamsRunning(scopeOfLedger(again.label), deps)) return { kind: 'busy' }
+      const id = `adopt-${itemId.slice(0, 12)}`
+      const { adopt } = draft
+      let op: ChangeOp
+      let settledTo = 0
+      if (adopt.kind === 'corroborate') {
+        op = { id, kind: 'corroborate', memoryId: adopt.memoryId, scopeKey: adopt.scopeKey,
+          basis: [{ memoryId: adopt.memoryId, scopeKey: adopt.scopeKey, fingerprint: adopt.fingerprint }] }
+      } else {
+        const { memoryId, scopeKey, before } = (draft.update ?? draft.recover)!
+        const scope = scopeOfLedger(scopeKey)
+        const target = await locateCopy(deps.store, memoryId, scope)
+        if (target?.status !== 'active') return { kind: 'gone' }
+        // 整理摘要不影响改法。出稿之后又定过现在的内容（补证、裁决），而且晚于稿的依据，改法才过时；只点过「仍然有效」的，照用户现在的意思采纳。补回过去的一版只看正文。
+        const { to } = settledAt({ ...target, ruledAt: rulingsOf(target) })
+        if (fieldDigest(target, 'content') !== before.digest || (draft.update && to !== before.to && to >= anchor.saidAt)) return { kind: 'stale' }
+        settledTo = to
+        if (draft.recover) {
+          const input = await recoveryInput(itemId, target, draft, anchor, 'gui', now)
+          const { adoptRecovered } = await import('./dreams-drill.ts')
+          const written = await adoptRecovered(entryId, again.receipt, scope, input, deps)
+          if (written !== 'written') return { kind: written }
+          await deps.decisions.markReviewDraftAdopted(entryId, itemId, itemId, memoryId)
+          return { kind: 'adopted', memoryId, receiptOp: itemId }
+        }
+        const update = draft.update!
+        op = updateOp(id, target, revised === undefined ? update : { ...update, content: revised.content, summary: revised.summary ?? update.summary }, draft.factTime)
+      }
+      const r = await applyChangeset([op], {
+        entryId, by: 'gui', at: now, isSecretChecked: false, isUserConfirmed: true, anchor,
+        // 稿的依据可能早于目标里别的内容定下来的时间，上限不往回退
+        ...(draft.update ? { asOf: { from: anchor.saidAt, to: Math.max(anchor.saidAt, settledTo), ...(atAdoption ? { by: 'gui' as const } : {}) } } : {}),
+        afterCommit: () => [reviewDraftAdoptedStep({ entryId, itemId })],
+      }, deps)
+      const o = r.outcomes[0]
+      return o?.kind === 'applied' ? { kind: 'adopted', memoryId: o.memoryId, receiptOp: o.writeOp } : { kind: 'stale' }
+    })
   } finally {
     await release().catch(() => {})
   }
@@ -707,16 +872,18 @@ export async function isDreamsRunning(scope: Scope, deps: Pick<ReviewDraftDeps, 
 
 /**
  * 一份稿此刻在条目上的样子：failed 条目读不出（不能当成不在）；gone 条目或稿不在；stale 已不能采纳（见 isDraftAdoptable，已还原按 deps.isRunRestored）。
+ * receipt：条目上已有的这份稿的补回回执（op 就是稿的 id），上次采纳记下了、没走完时才有。
  * 只读、不占条目：界面交给模型改稿时也用它取账本里那份（未遮盖、带标签）。
  */
-export async function draftOf(entryId: string, itemId: string, deps: Pick<ReviewDraftDeps, 'decisions' | 'isRunRestored'>): Promise<{ kind: 'ok'; item: ReviewReportItem; draft: ReviewDraftRecord; label: string } | { kind: 'stale' } | { kind: 'gone' } | { kind: 'failed' }> {
+export async function draftOf(entryId: string, itemId: string, deps: Pick<ReviewDraftDeps, 'decisions' | 'isRunRestored'>): Promise<{ kind: 'ok'; item: ReviewReportItem; draft: ReviewDraftRecord; label: string; receipt: RecoveredVersionReceipt | undefined } | { kind: 'stale' } | { kind: 'gone' } | { kind: 'failed' }> {
   const checked = await deps.decisions.getChecked(entryId)
   if (checked.kind === 'unreadable') return { kind: 'failed' }
   const entry = checked.kind === 'found' ? checked.entry : undefined
   const item = entry?.sessionReview?.items.find(i => i.id === itemId)
   const label = entry?.workspaces?.[0]
   if (item?.draft === undefined || label === undefined) return { kind: 'gone' }
-  return isDraftAdoptable(item, entry!, await deps.isRunRestored(entryId)) ? { kind: 'ok', item, draft: item.draft, label } : { kind: 'stale' }
+  return isDraftAdoptable(item, entry!, await deps.isRunRestored(entryId)) ? { kind: 'ok', item, draft: item.draft, label, receipt: entry!.recoveredVersions?.find(r => r.op === itemId) }
+    : { kind: 'stale' }
 }
 
 async function adoptAsCreate(entryId: string, itemId: string, draft: ReviewDraftRecord, anchor: ChangeAnchor, deps: ReviewDraftDeps): Promise<AdoptReviewResult> {
@@ -752,24 +919,6 @@ async function workspaceOfEntry(entryId: string, deps: Pick<ReviewDraftDeps, 'de
   if (label === undefined) return undefined
   const scope = scopeOfLedger(label)
   return scope.kind === 'workspace' ? scope.workspacePath : undefined
-}
-
-async function adoptAsCorroborate(entryId: string, itemId: string, adopt: Extract<ReviewAdopt, { kind: 'corroborate' }>, anchor: ChangeAnchor, deps: ReviewDraftDeps): Promise<AdoptReviewResult> {
-  return deps.store.writeSection(async (): Promise<AdoptReviewResult> => {
-    // 段内（进段时操作日志已补做完）再看一眼：上次采纳已写下、只差把稿改成已采纳时，这里已不是待定的；这个范围有梦境在跑就等它结束
-    const again = await draftOf(entryId, itemId, deps)
-    if (again.kind !== 'ok') return again
-    if (await isDreamsRunning(scopeOfLedger(again.label), deps)) return { kind: 'busy' }
-    const r = await applyChangeset([{
-      id: `adopt-${itemId.slice(0, 12)}`, kind: 'corroborate', memoryId: adopt.memoryId, scopeKey: adopt.scopeKey,
-      basis: [{ memoryId: adopt.memoryId, scopeKey: adopt.scopeKey, fingerprint: adopt.fingerprint }],
-    }], {
-      entryId, by: 'gui', at: deps.now(), isSecretChecked: false, isUserConfirmed: true, anchor,
-      afterCommit: () => [reviewDraftAdoptedStep({ entryId, itemId })],
-    }, { store: deps.store, snapshots: deps.snapshots, decisions: deps.decisions, ...(deps.log !== undefined ? { log: deps.log } : {}) })
-    const o = r.outcomes[0]
-    return o?.kind === 'applied' ? { kind: 'adopted', memoryId: o.memoryId, receiptOp: o.writeOp } : { kind: 'stale' }
-  })
 }
 
 /** 忽略一份稿：只改稿的状态。dismissed 改了；stale 已不是待定的；gone 条目或稿不在；busy 这批条目正被别处处理。 */

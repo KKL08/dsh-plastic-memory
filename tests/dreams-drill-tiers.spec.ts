@@ -51,7 +51,7 @@ afterAll(() => { if (savedTz === undefined) delete process.env.TZ; else process.
 const OLD_TEXT = '项目用 npm 管依赖'
 const OLD_REASON = '因为 CI 镜像里只有 npm'
 /** 下钻按 mem_old 出处里用户的第二句细化出来的正文。 */
-const REFINED = `${OLD_TEXT}。原因：CI 镜像里只有 npm`
+const REFINED = `${OLD_TEXT}\n原因：CI 镜像里只有 npm`
 
 let root: string
 let lock: ReturnType<typeof createRootLock>
@@ -111,9 +111,9 @@ beforeEach(async () => {
   tierPrompts = []
   // 按请求的顺序：mem_old 按用户第二句细化（直接写）、mem_p 按用户第二句补回过去的状态（直接写）、mem_q 的稿引了助手的话（交给用户）
   fillReplies = [
-    { result: 'refine', content: REFINED, evidence: [2] },
+    { result: 'refine', add: '原因：CI 镜像里只有 npm', evidence: [2] },
     { result: 'recover', content: '用 pnpm 7', summary: '那时用 pnpm 7', factTime: '2024-03', evidence: [2] },
-    { result: 'refine', content: '用 vitest 跑测试。依据：和 vite 共用配置', evidence: [2] },
+    { result: 'refine', add: '依据：和 vite 共用配置', evidence: [2] },
   ]
   runSeq = 0
 })
@@ -209,7 +209,7 @@ describe('同一轮里先下钻、再处理矛盾', () => {
     const { old, neu, finding, conclusion } = await dreamOnce()
     // 交给模型核实的是细化之后的正文
     expect(tierPrompts).toHaveLength(1)
-    expect(tierPrompts[0]).toContain(REFINED)
+    expect(tierPrompts[0]).toContain(JSON.stringify(REFINED))
     // 旧的一方按现读的那一版并成新的一方的历史版本：细化没被盖掉、也没按旧依据跳过
     expect(await get('mem_old')).toMatchObject({ status: 'deleted', content: REFINED })
     expect(mergedIntoOf(await get('mem_old'))).toMatchObject({ id: 'mem_new', as: 'version' })

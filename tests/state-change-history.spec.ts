@@ -9,6 +9,8 @@ import { HISTORY_DIR, INDEX_FILE } from '../src/storage/paths.ts'
 import { layerOf, versionReason, type HistoryVersion } from '../src/storage/history.ts'
 import { MemoryStore } from '../src/store.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
+import { factOrder } from '../src/governance/dreams-tiers.ts'
+import { settledAt, usableDates } from '../src/governance/memory-timeline.ts'
 import { PendingDecisionsStore } from '../src/governance/decisions.ts'
 import { SnapshotStore } from '../src/governance/snapshots.ts'
 import { AdviceIgnoreStore } from '../src/governance/advice-ignores.ts'
@@ -49,12 +51,13 @@ function env(config: { mergeWindowMs?: number } = {}) {
   const ignores = new AdviceIgnoreStore(sidecar.adviceIgnores)
   let seq = 0
   /** 走保存管线；每次调用时钟往前一分钟，事件序号加一。 */
-  const save = async (partial: object, opts: { session?: string; workspacePath?: string | undefined; advanceMs?: number } = {}): Promise<PipelineResult> => {
+  const save = async (partial: object, opts: { session?: string; workspacePath?: string | undefined; advanceMs?: number; startTime?: number } = {}): Promise<PipelineResult> => {
     clock.now += opts.advanceMs ?? MINUTE
     const sessionId = opts.session ?? 'sess-1'
     return runSavePipeline(candidate({ scope: 'workspace', force: true, sourceMode: 'agent-inferred', ...partial }), {
       store, registry, workspacePath: 'workspacePath' in opts ? opts.workspacePath : WS,
       session: { id: sessionId, lastSeq: ++seq, turnStartSeq: seq },
+      ...(opts.startTime !== undefined ? { turn: { isUserInitiated: true, startTime: opts.startTime } } : {}),
       snapshots, decisions, callId: `call-${seq}`, now,
       ...(config.mergeWindowMs !== undefined ? { mergeWindowMs: config.mergeWindowMs } : {}),
     })
@@ -916,5 +919,74 @@ describe('追加式状态变化（旧正文原样在新正文开头）', () => {
     expect((await versionsOf(e, made.id)).map(v => [v.record.content, versionReason(v)])).toEqual([[OLD, '跳槽']])
     updated(await change(e, made.id, '在 C 公司做前端。'))
     expect((await versionsOf(e, made.id)).map(v => v.record.content)).toEqual([OLD, '在 B 公司做后端。2025 年 3 月已离职。'])
+  })
+})
+
+describe('保存后判断事实时间', () => {
+  it('锚比保存早六秒，十二月先说的九月变化仍晚于后说的三月变化', async () => {
+    const e = env()
+    const x = await create(e)
+    const y = await create(e, { content: '部署用容器' })
+    const saveAt = async (id: string, day: number, factTime: string) => {
+      const startTime = Date.UTC(2025, 11, day)
+      e.clock.now = startTime
+      updated(await update(e, id, { change: 'state-change', content: '部署从' + factTime + '起用新方案', factTime }, { startTime, advanceMs: 6000 }))
+      const r = await current(e, id)
+      expect(settledAt(r)).toEqual({ from: startTime, to: startTime + 6000, isGui: false })
+      expect(usableDates(r).factTime).toBe(factTime)
+      return r
+    }
+    const newer = await saveAt(y.id, 10, '2025-09')
+    const older = await saveAt(x.id, 21, '2025-03')
+    expect(factOrder({ newer, older })).toEqual({ kind: 'clear' })
+    expect(factOrder({ newer: older, older: newer })).toEqual({ kind: 'unclear', reason: 'not-later' })
+  })
+
+  it('状态变化沿用的一月日期在补证后仍失效，纠错补的二月日期生效', async () => {
+    const e = env()
+    const { id } = await create(e, { factTime: '2023-01' })
+    const first = await current(e, id)
+    expect(usableDates(first).factTime).toBe('2023-01')
+    e.clock.now = Date.UTC(2024, 2, 1)
+    updated(await update(e, id, { change: 'state-change', content: '部署用 Swarm' }))
+    updated(await update(e, id, { change: 'corroborate', sourceMode: 'user-explicit' }))
+    const before = await current(e, id)
+    expect(before.factTime).toBe('2023-01')
+    expect(usableDates(before).factTime).toBeUndefined()
+    expect(usableDates({ ...before, isFactTimeStale: undefined }).factTime).toBeUndefined()
+    updated(await update(e, id, { change: 'correct', content: undefined, name: undefined, summary: undefined, type: undefined, factTime: '2024-02' }))
+    const corrected = await current(e, id)
+    expect(corrected.content).toBe(before.content)
+    expect(usableDates(corrected).factTime).toBe('2024-02')
+    expect(corrected.changeTrail).toEqual(before.changeTrail)
+  })
+
+  it.each([
+    ['界面', { by: 'gui' }],
+    ['没有内容时间的旧梦境', { by: 'dreams' }],
+    ['梦境整理过的界面', { by: 'dreams', asOf: { to: T0, by: 'gui' as const } }],
+  ])('%s修改让日期作废后，对话里没给日期的细化、纠错都不让它恢复，重新给了才恢复', async (_who, author) => {
+    const e = env()
+    const { id } = await create(e, { factTime: '2023-01' })
+    await e.store.update({ id }, r => ({ ...r, content: '部署用 Swarm', lastChange: { kind: 'refine', at: e.clock.now, op: 'other', ...author } }), scopeAt(WS))
+    for (const change of ['refine', 'correct'] as const) {
+      updated(await update(e, id, { change, content: `部署用 Swarm，${change}` }))
+      const r = await current(e, id)
+      expect(r).toMatchObject({ factTime: '2023-01', lastChange: { kind: change, by: 'main' } })
+      expect(usableDates(r).factTime).toBeUndefined()
+    }
+    updated(await update(e, id, { change: 'correct', factTime: '2024-02' }))
+    updated(await update(e, id, { change: 'refine', content: '部署用 Swarm，三台机器' }))
+    expect(usableDates(await current(e, id)).factTime).toBe('2024-02')
+  })
+
+  it('同会话合并留档时，第二次状态变化没给日期，第一次的日期失效', async () => {
+    const e = env({ mergeWindowMs: 60 * MINUTE })
+    const { id } = await create(e)
+    updated(await update(e, id, { change: 'state-change', content: '部署用 Swarm', factTime: '2023-01' }))
+    updated(await update(e, id, { change: 'state-change', content: '部署用 k8s' }))
+    const r = await current(e, id)
+    expect(r.changeTrail).toMatchObject([{ factTime: '2023-01' }])
+    expect(usableDates(r).factTime).toBeUndefined()
   })
 })

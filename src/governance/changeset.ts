@@ -4,6 +4,8 @@ import { z } from 'zod'
 import { CHANGE_KINDS, anchorSourceMode, anchorsOf, readChangeKind, linkIdsSchema, type ChangeKind, type LinkIds, type MemoryRecord } from '../record-schema.ts'
 import { GLOBAL_SCOPE_KEY } from '../scope.ts'
 import { detectSecrets, secretValues } from '../secrets.ts'
+import type { ContentAsOf } from '../record-schema.ts'
+import { inheritedTime, scanTimes } from './memory-timeline.ts'
 import { roundValidity } from '../validity.ts'
 
 /**
@@ -79,6 +81,10 @@ export const changeOpSchema = z.object({
   change: z.enum(CHANGE_KINDS).optional(),
   /** 状态变化的原因，随历史版本留着。 */
   reason: z.string().optional(),
+  /** 这次变化替换掉的旧正文片段。 */
+  previous: z.string().optional(),
+  /** 明确给出的事实时间，区别于补丁沿用的日期。 */
+  givenFactTime: z.string().optional(),
   /** 一起成立的一组：连续的、带同一个 group 的操作全做成才算成，一步不成就把组内已做的撤回。 */
   group: z.string().optional(),
   /** forget：这条并进了哪条（合并、并成版本），记在软删的那一版上；那条要在依据里。 */
@@ -141,7 +147,7 @@ export function scanContentFingerprint(r: MemoryRecord): string {
 }
 
 /**
- * 记忆行指纹：体检模型那一行里除摘要以外的字段（SCAN_CONTENT_FIELDS 去掉 summary，加记录时间、最新出处的来源方式、归一后的最近一次改动性质）。
+ * 记忆行指纹：体检模型那一行里除摘要以外的字段（SCAN_CONTENT_FIELDS 去掉 summary，加记录时间、可确认的更新时间、最新出处的来源方式、归一后的最近一次改动性质）。
  * 体检批的缓存键用它：这些项任一变了，这一批重发给模型。摘要照样写进发给模型的那一行，但它是从正文提炼的、不是体检判断的依据，
  * 只改摘要（梦境刷新摘要）不让这一批重查。已裁决冲突各成员的指纹不用它（见 scanContentFingerprint）。
  */
@@ -149,7 +155,7 @@ export function scanLineFingerprint(r: MemoryRecord): string {
   const latest = anchorsOf(r)[0]
   return sha1({
     ...Object.fromEntries(SCAN_CONTENT_FIELDS.filter(field => field !== 'summary').map(field => [field, scanFieldValue(r, field)])),
-    recordedAt: new Date(r.createdAt).toISOString().slice(0, 16) + 'Z',
+    ...scanTimes(r),
     sourceMode: latest === undefined ? null : anchorSourceMode(latest),
     lastChange: readChangeKind(r.lastChange?.kind) ?? null,
   })
@@ -250,6 +256,8 @@ export type OpCheck =
   | { kind: 'skip'; reason: SkipReason; memoryId: string }
 
 export interface CheckInput {
+  /** 梦境自动改写按写入段里核过的各方时间计算。 */
+  asOf?: ContentAsOf
   /** 写入段里刚读到的目标；定位不到为 undefined。 */
   target: MemoryRecord | undefined
   /** 写入段里刚读到的依据记忆，按副本（copyKey）；定位不到的没有这一项。目标自己不用放。 */
@@ -349,7 +357,12 @@ export function checkOp(op: ChangeOp, input: CheckInput): OpCheck {
   if (kind === 'link') return { kind: 'link' }
   if (input.isSecretChecked && kind === 'edit' && hasForeignSecret(op.patch ?? {}, [target, ...input.basis.values()], target)) return skip('foreign-secret')
   const changed = fields.filter(field => !isDeepStrictEqual(fieldValue(target, field), normalized(field, op.patch![field])))
-  if (changed.length === 0) return skip('no-change')
+  if (changed.length === 0) {
+    const isMerge = kind === 'edit' && op.group !== undefined && op.change === undefined && input.basis.size > 0
+    if (!isMerge || !input.asOf || isDeepStrictEqual(input.asOf, inheritedTime(target, []))) return skip('no-change')
+    // 只合进了时间段也要留下内容回执，撤销时才能恢复原来的 lastChange。
+    return { kind: 'write', fields: { content: target.content } }
+  }
   // 只写确实要变的字段：回执和撤销都按它们算
   return { kind: 'write', fields: Object.fromEntries(changed.map(field => [field, op.patch![field] ?? undefined])) }
 }
@@ -501,7 +514,7 @@ export function reverted(receipt: ChangeReceipt, current: MemoryRecord, before: 
   }
   for (const field of receipt.fields) restore(field as ReceiptField)
   const touchesTrail = receipt.isContent || receipt.kind === 'corroborate'
-  if (receipt.isContent) for (const key of ['lastChange', 'updatedAt'] as const) restore(key)
+  if (receipt.isContent) for (const key of ['lastChange', 'updatedAt', 'isFactTimeStale'] as const) restore(key)
   // 状态起点和变化记录只有状态变化、替换会写：能撤到这里，最近一次内容改动就是这次的（见 revertBlock），按它的性质判。
   // 别的性质没动它们，留着现在的值，之后用户在文件里手改的变化记录不被改前快照盖掉
   if (receipt.isContent && (current.lastChange?.kind === 'state-change' || current.lastChange?.kind === 'replace')) {

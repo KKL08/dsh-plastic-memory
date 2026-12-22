@@ -140,6 +140,7 @@ function deps(): DreamsRunDeps {
     activity: async () => ({ isComplete: true, workspaces: new Map() }),
     resolveLlm: async () => ({ llm, isSelected: true, fellBack: false }),
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: ratio }),
+    changeFloor: 1,
     isGovernanceEnabled: () => true,
     plan: [maintainStep(stepDeps), organizeIndexStep(stepDeps), tidyMemoriesStep(stepDeps)],
     interval: () => () => {},

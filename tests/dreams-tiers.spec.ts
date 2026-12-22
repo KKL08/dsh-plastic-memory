@@ -283,6 +283,7 @@ function deps(plan: DreamsStep[]): DreamsRunDeps {
       return { llm, isSelected: true, fellBack: false }
     },
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: ratio }),
+    changeFloor: 1,
     isGovernanceEnabled: () => true,
     plan,
     interval: (callback) => { poll = callback; return () => {} },
@@ -419,7 +420,7 @@ describe('有把握、不重要：两档都直接处理，账本里只列结果'
   })
 
   it('旧的没填事实时间、出处时间早于新的：直接处理，报告写出处上限的说明，事实时间不写回', async () => {
-    const [old, neu] = await npmPair({ old: { factTime: undefined } })
+    const [old, neu] = await npmPair({ old: { factTime: undefined, extra: { createdAt: OLD_AT } } })
     expect(old.factTime).toBeUndefined()
     await report([old, neu])
     reply = confident()
@@ -434,7 +435,7 @@ describe('有把握、不重要：两档都直接处理，账本里只列结果'
   })
 
   it('旧的没填事实时间、直接处理：报告结果另记出处上限的时刻（olderBoundAt），界面按语言写成句子', async () => {
-    const [old, neu] = await npmPair({ old: { factTime: undefined } })
+    const [old, neu] = await npmPair({ old: { factTime: undefined, extra: { createdAt: OLD_AT } } })
     await report([old, neu])
     reply = confident()
     await run()
@@ -504,7 +505,7 @@ describe('有把握、重要', () => {
   })
 
   it('把关档、旧的没填事实时间：方案记下出处上限的时刻（olderBoundAt），由界面按语言写成句子，不存整句', async () => {
-    const [old, neu] = await npmPair({ old: { ...important.old, factTime: undefined } })
+    const [old, neu] = await npmPair({ old: { ...important.old, factTime: undefined, extra: { createdAt: OLD_AT } } })
     const entry = await report([old, neu])
     reply = confident()
     await run()
@@ -635,14 +636,14 @@ describe('没把握：两档都交给用户，条目照旧，记下这次核实�
   })
 
   it('双方都是用户明说、分不清先后：不处理，交给用户', async () => {
-    const [old, neu] = await npmPair({ old: { mode: 'user-explicit' }, neu: { factTime: undefined } })
+    const [old, neu] = await npmPair({ old: { mode: 'user-explicit' }, neu: { factTime: undefined, at: OLD_AT } })
     await report([old, neu])
     reply = confident()
     await handedOver('both-user-unclear')
   })
 
-  it('先后分不清（新的没填事实时间）：交给用户', async () => {
-    const [old, neu] = await npmPair({ neu: { factTime: undefined } })
+  it('新的没填事实时间且出处落在旧日期内：交给用户', async () => {
+    const [old, neu] = await npmPair({ neu: { factTime: undefined, at: OLD_AT } })
     await report([old, neu])
     reply = confident()
     await handedOver('order-unclear')
@@ -678,7 +679,7 @@ describe('没把握：两档都交给用户，条目照旧，记下这次核实�
   })
 
   it('核实过、两边没变：下次运行不再交给模型；改了一边就重新核实', async () => {
-    const [old, neu] = await npmPair({ neu: { factTime: undefined } })
+    const [old, neu] = await npmPair({ neu: { factTime: undefined, at: OLD_AT } })
     const entry = await report([old, neu])
     reply = confident()
     await run()
@@ -693,7 +694,7 @@ describe('没把握：两档都交给用户，条目照旧，记下这次核实�
   })
 
   it('核实记录是按上一版核实提示词记下的：两边没变也重新核实', async () => {
-    const [old, neu] = await npmPair({ neu: { factTime: undefined } })
+    const [old, neu] = await npmPair({ neu: { factTime: undefined, at: OLD_AT } })
     const entry = await report([old, neu])
     reply = confident()
     await run()
@@ -2214,4 +2215,71 @@ describe('用户手动指出的那一对：这一步跳过', () => {
     expect((await get('mem_old')).status).toBe('active')
     expect(await skippedItems()).toContainEqual({ step: 'resolve-findings', kind: 'resolve', target: entry.id, reason: 'entry-changed' })
   })
+})
+
+it.each(['mem_old', 'mem_new'])('界面把三十天改成十五天，只有判十五天更新才把十四天归入历史（判 %s 更新）', async newer => {
+  const at = Date.UTC(2025, 11, 21)
+  const a = await memory('mem_old', { text: '保留三十天', content: '保留十五天', at: OLD_AT, factTime: '2025-03',
+    extra: { validFrom: OLD_AT, lastChange: { by: 'gui', op: 'edit', kind: 'refine', at }, updatedAt: at } })
+  const b = await memory('mem_new', { text: '保留十四天', at: Date.UTC(2025, 11, 10), factTime: '2025-12-10' })
+  const entry = await report([a, b])
+  reply = confident({ newer }, [a.id, b.id], '保留十四天')
+  await run()
+  expect(await get(a.id)).toMatchObject({ content: a.content, status: 'active' })
+  if (newer === a.id) {
+    expect(await get(b.id)).toMatchObject({ status: 'deleted', mergedInto: { as: 'version', id: a.id } })
+    expect((await settledEntry('run_1'))!.dreamsResults).toMatchObject([{ newer: a.id, older: b.id }])
+  } else {
+    expect(await get(b.id)).toMatchObject({ content: b.content, status: 'active' })
+    expect((await openEntry(entry.id))!.dreamsReview?.outcome).toBe('both-user-unclear')
+  }
+})
+
+it('旧内容在新日期之后才保存，单凭旧对话的时间不能自动处理', async () => {
+  const [old, neu] = await npmPair({ old: { factTime: undefined } })
+  const entry = await report([old, neu])
+  reply = confident()
+  await run()
+  expect((await openEntry(entry.id))!.dreamsReview?.outcome).toBe('order-unclear')
+  expect((await get(old.id)).status).toBe('active')
+})
+
+it.each(['agent-inferred', 'user-explicit'])('新的一方没给日期，用户说话时间更晚就直接处理（旧记录来源为 %s）', async mode => {
+  const [old, neu] = await npmPair({ old: { mode }, neu: { factTime: undefined } })
+  await report([old, neu])
+  reply = confident()
+  await run()
+  expect(await get(old.id)).toMatchObject({ status: 'deleted', mergedInto: { as: 'version', id: neu.id } })
+})
+
+it.each([true, false])('纠错需采纳为 %s 时，采纳用当下时间，自动处理只取新一方的时间段', async isHeld => {
+  const [old, neu] = await npmPair({
+    old: { type: isHeld ? 'decision' : 'knowledge', mode: 'user-explicit' },
+    neu: { extra: { createdAt: NEW_AT + 6000 } },
+  })
+  const entry = await report([old, neu])
+  reply = confident({ change: 'correct', draft: { content: '项目一直用 pnpm 管依赖' } })
+  await run()
+  if (isHeld) {
+    expect((await get(old.id)).content).toBe(old.content)
+    expect(await confirm(entry.id, 'adopt')).toMatchObject({ kind: 'resolved' })
+  }
+  const corrected = await get(old.id)
+  expect(corrected.content).toBe('项目一直用 pnpm 管依赖')
+  expect(corrected.lastChange?.asOf).toEqual(isHeld ? { from: NOW, to: NOW, by: 'gui' } : { from: NEW_AT, to: NEW_AT + 6000 })
+  expect(corrected.ruledAt).toBeUndefined()
+  expect((await get(neu.id)).ruledAt).toBeUndefined()
+})
+
+it.each(['adopt', 'as-versions'] as const)('把旧状态归入历史（%s）时记下当前页的裁决，撤销后去掉', async verdict => {
+  const [old, neu] = await npmPair({ old: { type: 'decision', mode: 'user-explicit' } })
+  const entry = await report([old, neu])
+  reply = confident()
+  await run()
+  expect((await get(neu.id)).ruledAt).toBeUndefined()
+  expect((await confirm(entry.id, verdict, verdict === 'as-versions' ? neu.id : undefined)).kind).toBe('resolved')
+  expect((await get(neu.id)).ruledAt).toEqual([NOW])
+  expect((await get(old.id)).ruledAt).toBeUndefined()
+  expect((await undo(entry.id)).kind).toBe('undone')
+  expect((await get(neu.id)).ruledAt).toBeUndefined()
 })

@@ -204,7 +204,7 @@ export function entry(id: string, extra: Partial<HostSessionEntry> = {}): HostSe
 export function reviewDeps(w: ReviewWorld): SessionReviewDeps {
   return {
     store: w.stepStore, dreams: w.stepDreams, host: w.host, noReview: w.noReviewView,
-    workspaceOf: async (cwd: string | undefined) => cwd, types: () => BUILTIN_TYPES, config: () => w.config, now: () => NOW,
+    workspaceOf: async (cwd: string | undefined) => cwd, types: () => BUILTIN_TYPES, tier: () => 'gatekeep', focusTypes: () => [], config: () => w.config, now: () => NOW,
   }
 }
 
@@ -219,6 +219,7 @@ export function runDeps(w: ReviewWorld): DreamsRunDeps {
     activity: async () => ({ isComplete: !w.isBusy, workspaces: new Map() }),
     resolveLlm: async () => ({ llm: w.llm, isSelected: true, fellBack: false }),
     config: () => w.config,
+    changeFloor: 1,
     isGovernanceEnabled: () => true,
     plan: [maintainStep({ store: w.store, maxTopics: () => 30 }), sessionReviewStep(reviewDeps(w)), ...w.after],
     countUnreviewed: (scope, state) => countUnreviewed(scope, state, reviewDeps(w)),

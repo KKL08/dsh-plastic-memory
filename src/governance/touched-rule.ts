@@ -45,9 +45,13 @@ export function matchOwnWrite(current: MemoryRecord, fingerprint: string | undef
   return before !== undefined && editFingerprint(withLaterFieldsOf(current, before)) === fingerprint ? 'later-only' : undefined
 }
 
-/** 撤销实际写回的那一份：'later-only' 的写回快照记录、不算动过的那几个字段保留现状的值；其余照写快照记录。 */
+/**
+ * 撤销实际写回的那一份：'later-only' 的写回快照记录、不算动过的那几个字段保留现状的值；其余照写快照记录。
+ * 裁决时间只由裁决和它自己的撤销增减，一律保留现状的值，已经撤掉的裁决不会跟着快照回来。
+ */
 export function writtenBack<T extends MemoryRecord>(rec: T, current: MemoryRecord, match: OwnWriteMatch | undefined): T {
-  return match === 'later-only' ? withLaterFieldsOf(rec, current) : rec
+  const { ruledAt: _ruledAt, ...back } = match === 'later-only' ? withLaterFieldsOf(rec, current) : rec
+  return { ...back, ...(current.ruledAt !== undefined ? { ruledAt: current.ruledAt } : {}) } as T
 }
 
 /** 关系和锁的样子：集合比的按排好序的数组放，按值比的原样，前提按「id 加摘要」（idOnlyPremises 里的只按 id）。 */

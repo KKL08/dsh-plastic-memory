@@ -132,6 +132,8 @@ export interface CommitChangeInput<Stop = never> {
   previous?: string
   /** 这次显式给了的事实时间（见 Change.givenFactTime）。 */
   givenFactTime?: string
+  /** 这份内容定下来的时间，随最近一次改动保存。 */
+  asOf?: Change['asOf']
   /** 发起这次写入的会话：合并窗口只对同一个会话开，不给就每次都留档。 */
   sessionId?: string
   at: number
@@ -292,6 +294,7 @@ export async function commitChange<Stop = never>(input: CommitChangeInput<Stop>,
       ...(reason !== undefined && reason !== '' ? { reason } : {}),
       ...(isAppended ? { unversioned: 'appended' as const } : history?.mode === 'append' ? { unversioned: 'merged' as const } : {}),
       ...(previous !== undefined ? { previous } : {}),
+      ...(input.asOf ? { asOf: input.asOf } : {}),
       ...(input.givenFactTime !== undefined ? { givenFactTime: input.givenFactTime } : {}),
     }
     const applied = kind === 'meta' ? applyMeta(target, prepared.fields) : applyChange(target, change)

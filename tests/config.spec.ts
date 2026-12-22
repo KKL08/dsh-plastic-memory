@@ -54,7 +54,7 @@ describe('Config schema', () => {
       search: { semantic: { enabled: false, baseUrl: '', model: '', apiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY' }, source: 'both', dialogueTokenBudget: 2400, memoryQuotes: true, dialogueToolResults: false, outputCharBudget: 8000 },
       retention: { days: 14 },
       history: { mergeWindowMinutes: 0, cleanupOldVersions: false, keepAllDays: 14 },
-      brewingDreams: { minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2_000_000, maxChangeRatio: 0.2, tier: 'gatekeep', focusTypes: ['preference', 'profile', 'decision'], maxDrillDowns: 5, restoreSnapshots: true },
+      brewingDreams: { minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2_000_000, maxChangeRatio: 0.3, tier: 'gatekeep', focusTypes: ['preference', 'profile', 'decision'], maxDrillDowns: 5, restoreSnapshots: true },
       index: { maxTopics: 30 },
       subagent: { maxSavesPerSession: 10 },
       accent: 'ella',

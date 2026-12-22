@@ -97,6 +97,7 @@ function world(plan?: (w: { store: MemoryStore }) => DreamsStep[]) {
     activity: async (): Promise<ActivityView> => ({ isComplete: state.isActivityComplete, workspaces: state.activity }),
     resolveLlm: async () => { state.resolveCalls++; return state.resolved },
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: state.minChanges, maxChangeRatio: state.maxChangeRatio }),
+    changeFloor: 1,
     isGovernanceEnabled: () => state.isEnabled,
     plan: plan?.({ store }) ?? [maintainStep({ store, maxTopics: () => 30 })],
     interval: (callback) => { state.polls.push(callback); return () => { state.polls.splice(state.polls.indexOf(callback), 1) } },
@@ -1182,7 +1183,9 @@ describe('合并之后的步骤不碰留给下次的保留方', () => {
       await enableReview(r)
       const keeper = { id: 'mem_a', type: 'preference', name: '提交信息语言', summary: ENGLISH.summary, content: ENGLISH.content }
       const piece = { id: 'mem_b', type: 'preference', name: '提交说明用英文', summary: '提交说明写英文', content: '提交说明也要写英文。' }
-      await seedReview(r, [keeper, piece])
+      // 在用记忆满 10 条才合并：再放几条不相干的凑够
+      const others = Array.from({ length: 8 }, (_, i) => ({ id: `mem_o${i}`, type: 'knowledge', name: `端口${i}`, summary: `服务${i}的端口`, content: `服务${i}监听 ${8000 + i} 端口。` }))
+      await seedReview(r, [keeper, piece, ...others])
       const fused = { keep: keeper.id, merge: [piece.id], name: keeper.name, summary: keeper.summary, tags: ['commit'], content: '用户要求提交信息一律用英文写，提交说明也一样。' }
       // 合并把 B 并进 A；逐条整理、回看补记的替身都去改 A（改摘要、补证）；别的步骤按缺省回复，各步照常跑完
       r.reviewReplies.push({ items: [ENGLISH] })

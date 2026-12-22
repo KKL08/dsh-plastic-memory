@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
 import { z } from 'zod'
-import { GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, type CheckupView, type PendingItem, type PendingView, RETENTION_MS } from '../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, type CheckupView, type PendingItem, type PendingView, type SessionView, RETENTION_MS } from '../src/gui/contract.ts'
 import { createHostGateway, decodeExecution, fileAddress, MEMORY_ROOT_CONFIG_KEY, MEMORY_ROOT_KEY, parseView, PROBE_INCOMPLETE, viewPath, type BorrowedSession } from './gateway.ts'
 import { createFakeConfigForm, DEFAULT_SECTION } from './settings/config-form.fake.ts'
 import { ENTRY_ID } from './settings/config.ts'
@@ -94,7 +94,7 @@ describe('parseView', () => {
       fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [],
     }
     const view = { ...pending, items: [held], isIncomplete: true }
-    expect(GUI_VIEW_VERSION).toBe(26)
+    expect(GUI_VIEW_VERSION).toBe(27)
     expect(parseView('pending', JSON.stringify({ ...view, version: 24 }))).toEqual({ status: 'outdated' })
     expect(parseView('pending', JSON.stringify({ ...view, items: [{ ...held, kind: 'from-the-future' }] })).status).toBe('error')
     expect(parseView('pending', JSON.stringify({ ...view, futureKey: 1 }))).toEqual({ status: 'ready', data: view })
@@ -109,7 +109,7 @@ describe('parseView', () => {
       fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [],
     }
     const written = JSON.stringify({ ...pending, version: GUI_VIEW_VERSION, items: [held] })
-    expect(GUI_VIEW_VERSION).toBe(26)
+    expect(GUI_VIEW_VERSION).toBe(27)
     expect(readAs(24, written)).toBe('outdated')
     expect(readAs(GUI_VIEW_VERSION, written)).toBe('parse')
   })
@@ -117,6 +117,18 @@ describe('parseView', () => {
   it('上一版插件写的待处理视图（版本 3，条目不带级别）→ outdated，交给重新生成，不当成结构错误', () => {
     const v3 = { version: 3, dot: 'amber', typeLabels: {}, items: [{ kind: 'conflict-horizontal', decisionId: 'd', firstSeenAt: 1, summary: 's', left: null, right: null }] }
     expect(parseView('pending', JSON.stringify(v3))).toEqual({ status: 'outdated' })
+  })
+
+  it('升级前写的「这次对话」视图照常读：等下一条消息才会重写，不能一直提示刷新；读不懂的、比页面新的仍是 outdated', () => {
+    const session: SessionView = {
+      version: GUI_VIEW_VERSION, sessionId: 's1', workspacePath: '/w/app', frozenAt: 1, origin: 'start', budget: 4000, overflowMode: 'relax',
+      tokens: { workspace: 1, global: 2, fixed: 3 }, usedTokens: 6, injectedIds: ['mem_a'], coreIds: ['mem_a'], titleOnlyIds: [], omittedCount: 0, savedIds: ['mem_b'],
+    }
+    // 16 是 0.2.0 写的，26 是上一版写的
+    for (const version of [16, 26]) expect(parseView('session', JSON.stringify({ ...session, version }))).toEqual({ status: 'ready', data: session })
+    expect(parseView('session', JSON.stringify({ ...session, version: 26, injectedIds: undefined }))).toEqual({ status: 'outdated' })
+    expect(parseView('session', JSON.stringify({ ...session, version: GUI_VIEW_VERSION + 1 }))).toEqual({ status: 'outdated' })
+    expect(parseView('session', JSON.stringify({ ...session, version: undefined }))).toEqual({ status: 'outdated' })
   })
 
   it('体检视图按契约校验：合法 → ready；缺字段 → error；版本不认识 → outdated', () => {

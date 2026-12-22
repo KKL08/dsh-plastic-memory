@@ -1141,6 +1141,13 @@ describe('交付卡：提升候选就地处理', () => {
     expect(screen.getByRole('button', { expanded: false })).not.toHaveTextContent('可提升为全局')
   })
 
+  it('同一条候选这一轮改了两次：只算 1 条可提升', () => {
+    const gateway = createFakeGateway({ views: { library: libraryOf([asCandidate]) } })
+    gateway.setConfigValue(configWith('plugin-global'))
+    renderInShell(<SavedMemoriesCard sessionId="s1" cwd={WS} saved={[cand, { ...cand, callId: 'call-again', isUpdate: true }]} now={NOW} openDetail={() => {}} />, gateway)
+    expect(document.querySelector('.pm-saved-hint')).toHaveAttribute('title', '1 条可提升为全局')
+  })
+
   it('展开后候选那条下方是建议区和「留在本项目」「提升为全局」，元信息行不挂状态；不是候选的没有', () => {
     card()
     expand()
@@ -1743,6 +1750,20 @@ describe('交付卡：模型改写、替代已有记忆', () => {
     expect(toggle.querySelector('.pm-roll')).toBeNull()
     fireEvent.click(toggle)
     expect(toggle).toHaveAccessibleName('这一轮记住了 1 条、改写了 1 条')
+  })
+
+  it('同一条记忆一轮里改了几次：标题只算一条，展开后每次改动各占一行；这轮新记又接着改的只算新记', () => {
+    const again = (callId: string) => rewrite({ callId })
+    card([rewrite(), again('call-r2'), again('call-r3'), again('call-r4')], [change()])
+    const toggle = screen.getByRole('button', { expanded: false })
+    expect(toggle).toHaveTextContent('这轮改写了 1 条记忆：改写的那条›')
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAccessibleName('这一轮改写了 1 条')
+    expect(document.querySelectorAll('.pm-saved-row')).toHaveLength(4)
+    cleanup()
+    const fresh = saved('mem_r', '新的')
+    card([fresh, rewrite()], [change()])
+    expect(screen.getByRole('button', { expanded: false })).toHaveTextContent('这轮记住了 1 条新记忆：mem_r›')
   })
 
   it('改写那条：改动行开头写「已改写」（元信息行只放属性），作用域按改前那份；「改前 / 改后 ›」展开对照；新记的没有这些', () => {

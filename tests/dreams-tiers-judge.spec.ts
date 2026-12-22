@@ -11,7 +11,9 @@ import { DIALOGUE_QUOTE_TAG } from '../src/search/dialogue-format.ts'
 import { CONTENT_LENGTH_HINT } from '../src/save-signals.ts'
 import { TIDY_SUMMARY_MAX, oneLine } from '../src/governance/dreams-tidy.ts'
 import { isLegacyAnchor, type MemoryRecord, type SourceAnchor } from '../src/record-schema.ts'
+import { settledAt, updateHistory } from '../src/governance/memory-timeline.ts'
 import { record } from './helpers/record.ts'
+import { SECRET_MASK } from '../src/secrets.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
 
 // 记忆梦境处理矛盾的判定：先后（溯源定界、精度）、「有把握」五条、「重要」、档位分流，都是纯函数；本机时区固定成新加坡（UTC+8）。
@@ -96,6 +98,14 @@ describe('事实时间换成区间', () => {
   })
 })
 
+/** 只比较日期的用例不提供其他时间线索，给了出处上限的用例用对应的内容锚。 */
+function orderWithDates(input: { newer: Pick<MemoryRecord, 'factTime'>; older: Pick<MemoryRecord, 'factTime' | 'validFrom'>; olderSaidAt?: number }) {
+  return factOrder({
+    newer: mem('new', { ...input.newer, sourceTrail: [] }),
+    older: mem('old', { ...input.older, sourceTrail: input.olderSaidAt === undefined ? [] : [anchor({ at: input.olderSaidAt })] }),
+  })
+}
+
 describe('先后清楚：溯源定界', () => {
   const said = local(2025, 3, 1, 15)
 
@@ -105,45 +115,45 @@ describe('先后清楚：溯源定界', () => {
     ['区间重叠（整月包着那一天）', '2025-03', '2025-03-15', 'not-later'],
     ['新的反而更早', '2025-02-01', '2025-03-01', 'not-later'],
   ] as const)('两条都有事实时间：%s', (_name, newer, older, expected) => {
-    const r = factOrder({ newer: { factTime: newer }, older: { factTime: older }, olderSaidAt: said })
+    const r = orderWithDates({ newer: { factTime: newer }, older: { factTime: older }, olderSaidAt: said })
     expect(r.kind === 'clear' ? 'clear' : r.reason).toBe(expected)
     // 旧的一方有事实时间时不拿出处时间当上限
     if (r.kind === 'clear') expect(r.olderBoundAt).toBeUndefined()
   })
 
   it('旧的没填、出处上限早于新的事实时间：清楚，上限记成 olderBoundAt', () => {
-    expect(factOrder({ newer: { factTime: '2025-03-02' }, older: {}, olderSaidAt: said })).toEqual({ kind: 'clear', olderBoundAt: said })
+    expect(orderWithDates({ newer: { factTime: '2025-03-02' }, older: {}, olderSaidAt: said })).toEqual({ kind: 'clear', olderBoundAt: said })
   })
 
   it.each([
     ['上限晚于新的事实时间', local(2025, 3, 3)],
     ['上限正好是新的区间起点', local(2025, 3, 2)],
   ])('旧的没填、%s：分不清', (_name, at) => {
-    expect(factOrder({ newer: { factTime: '2025-03-02' }, older: {}, olderSaidAt: at })).toEqual({ kind: 'unclear', reason: 'not-later' })
+    expect(orderWithDates({ newer: { factTime: '2025-03-02' }, older: {}, olderSaidAt: at })).toEqual({ kind: 'unclear', reason: 'not-later' })
   })
 
   it('新的没填事实时间：分不清', () => {
-    expect(factOrder({ newer: {}, older: { factTime: '2025-01-01' }, olderSaidAt: said })).toEqual({ kind: 'unclear', reason: 'newer-missing' })
+    expect(orderWithDates({ newer: {}, older: { factTime: '2025-01-01' }, olderSaidAt: said })).toEqual({ kind: 'unclear', reason: 'newer-missing' })
   })
 
   it('两条都没填：分不清', () => {
-    expect(factOrder({ newer: {}, older: {}, olderSaidAt: said })).toEqual({ kind: 'unclear', reason: 'newer-missing' })
+    expect(orderWithDates({ newer: {}, older: {}, olderSaidAt: said })).toEqual({ kind: 'unclear', reason: 'newer-missing' })
   })
 
   it('旧的没填事实时间、带生效时间：出处时间不算上限，分不清', () => {
     // 同样的上限，去掉生效时间就是清楚的
-    expect(factOrder({ newer: { factTime: '2025-06-01' }, older: {}, olderSaidAt: said }).kind).toBe('clear')
-    expect(factOrder({ newer: { factTime: '2025-06-01' }, older: { validFrom: local(2025, 1, 1) }, olderSaidAt: said })).toEqual({ kind: 'unclear', reason: 'older-valid-from' })
+    expect(orderWithDates({ newer: { factTime: '2025-06-01' }, older: {}, olderSaidAt: said }).kind).toBe('clear')
+    expect(orderWithDates({ newer: { factTime: '2025-06-01' }, older: { validFrom: local(2025, 1, 1) }, olderSaidAt: said })).toEqual({ kind: 'unclear', reason: 'older-valid-from' })
   })
 
   it('旧的没填、出处时间不知道：分不清', () => {
-    expect(factOrder({ newer: { factTime: '2025-06-01' }, older: {} })).toEqual({ kind: 'unclear', reason: 'older-source-unknown' })
+    expect(orderWithDates({ newer: { factTime: '2025-06-01' }, older: {} })).toEqual({ kind: 'unclear', reason: 'older-source-unknown' })
   })
 })
 
 describe('先后清楚：精度不同的事实时间', () => {
   const order = (newer: string, older: string) => {
-    const r = factOrder({ newer: { factTime: newer }, older: { factTime: older } })
+    const r = orderWithDates({ newer: { factTime: newer }, older: { factTime: older } })
     return r.kind === 'clear' ? 'clear' : r.reason
   }
 
@@ -176,7 +186,7 @@ describe('先后清楚：精度不同的事实时间', () => {
   })
 
   it('新的只写到日、出处上限是同一天里的某一刻：分不清', () => {
-    const r = factOrder({ newer: { factTime: '2025-03-01' }, older: {}, olderSaidAt: local(2025, 3, 1, 15) })
+    const r = orderWithDates({ newer: { factTime: '2025-03-01' }, older: {}, olderSaidAt: local(2025, 3, 1, 15) })
     expect(r).toEqual({ kind: 'unclear', reason: 'not-later' })
   })
 })
@@ -380,12 +390,13 @@ describe('有把握：五个条件', () => {
     expect(doubt(input({}, { pair: [userOlder, newer] }))).toBe('both-user-unclear')
   })
 
-  it('旧的没填事实时间时用它内容锚的时间当上限，清楚时带出上限', () => {
+  it('用户明说的补证推后旧内容上限，推断的补证不算', () => {
     const bound = local(2025, 4, 1)
     const noFact = { ...older, factTime: undefined, sourceTrail: [anchor({ change: 'corroborate', at: local(2025, 7, 1) }), anchor({ sourceMode: 'agent-inferred', at: bound })] }
     const r = judgeConfidence(input({}, { pair: [noFact, newer] }))
-    expect(r).toMatchObject({ isConfident: true, order: { kind: 'clear', olderBoundAt: bound } })
-    // 补证锚的时间（晚于新的一方）不当上限
+    expect(r).toEqual({ isConfident: false, doubt: 'both-user-unclear' })
+    const inferred = { ...noFact, sourceTrail: [{ ...noFact.sourceTrail[0]!, sourceMode: 'agent-inferred' }, noFact.sourceTrail[1]!] }
+    expect(judgeConfidence(input({}, { pair: [inferred, newer] }))).toMatchObject({ isConfident: true, order: { kind: 'clear', olderBoundAt: bound } })
   })
 
   it('旧版本的锚（合成的、缺 change 的）的时间不当旧的一方说话的时间：先后分不清', () => {
@@ -479,7 +490,7 @@ describe('交给模型的提示词', () => {
   it('护栏：核实提示词（系统提示词或用户消息的拼法）变了，要同时改核实提示词版本（再按新版本更新这里的摘要）', () => {
     const p = buildTierPrompt({ fromKind: 'conflict', pair: [a, b], dialogue })
     const digest = createHash('sha1').update(`${p.system}\n${p.user}`).digest('hex')
-    expect({ version: TIER_PROMPT_VERSION, digest }).toEqual({ version: 2, digest: 'ae7149d99fbb59003d8cbacdc575b14f880be905' })
+    expect({ version: TIER_PROMPT_VERSION, digest }).toEqual({ version: 3, digest: 'c1d8fe0a6ca8b6014addf454d08418c14c3843a3' })
   })
 
   it('核实依据随核实提示词版本变：同一对换了版本依据就不同', () => {
@@ -614,4 +625,83 @@ describe('可用的裁决', () => {
     expect(resolveVerdictsOf({ kind: 'promote-candidate' })).toEqual([])
     expect(resolveVerdictsOf({ kind: 'brewing-dreams-run' })).toEqual([])
   })
+})
+
+describe('用户定下当前内容的时间', () => {
+  const lastChange = { kind: 'refine', by: 'dreams', at: 50, op: 'op' }
+
+  it('旧梦境改写以内容锚和写入时刻为界，旧版锚不提供起点', () => {
+    const r = mem('a', { lastChange, sourceTrail: [anchor({ at: 10 })] })
+    expect(settledAt(r)).toEqual({ from: 10, to: 50, isGui: false })
+    expect(settledAt({ ...r, sourceTrail: [unstamped({ at: 10 })] })).toEqual({ to: 50, isGui: false })
+    expect(settledAt(mem('b', { sourceTrail: [], updatedAt: 60 }))).toEqual({ to: 60, isGui: false })
+  })
+
+  it('新建时取最后一句，用户明说的补证和裁决推后时间，补原话出处只算原话', () => {
+    const r = mem('a', { createdAt: 30, sourceTrail: [anchor({ at: 1, saidAt: 10 })] })
+    const proof = anchor({ at: 20, saidAt: 25, change: 'corroborate' })
+    expect(settledAt(r)).toEqual({ from: 10, to: 10, isGui: false })
+    expect(settledAt({ ...r, sourceTrail: [proof, ...r.sourceTrail!] })).toEqual({ from: 25, to: 25, isGui: false })
+    const quoted = [anchor({ at: 80, change: 'corroborate' }), { ...proof, kind: 'quote' }, ...r.sourceTrail!]
+    expect(settledAt({ ...r, sourceTrail: quoted })).toEqual({ from: 25, to: 25, isGui: false })
+    expect(settledAt({ ...r, ruledAt: [70, 40], sourceTrail: quoted })).toEqual({ from: 70, to: 70, isGui: false })
+    expect(settledAt({ ...r, lastChange: { ...lastChange, asOf: { to: 40, by: 'gui' } } })).toEqual({ to: 40, isGui: true })
+  })
+})
+
+it('没给事实时间时，起点必须已知且晚于旧内容上限，界面和裁决的上限不写成出处', () => {
+  const newer = mem('n', { sourceTrail: [anchor({ at: 40 })] })
+  const older = mem('o', { createdAt: 30, sourceTrail: [anchor({ at: 10 })] })
+  expect(factOrder({ newer, older })).toEqual({ kind: 'clear', olderBoundAt: 30 })
+  expect(factOrder({ newer: older, older: newer })).toEqual({ kind: 'unclear', reason: 'not-later' })
+  expect(factOrder({ newer: { ...newer, sourceTrail: [] }, older })).toEqual({ kind: 'unclear', reason: 'newer-missing' })
+  expect(factOrder({ newer, older: { ...older, ruledAt: [35] } })).toEqual({ kind: 'clear' })
+  const change = { at: 35, kind: 'refine', op: 'o' }
+  for (const by of ['gui', 'dreams']) {
+    const previous = { ...older, lastChange: { ...change, by }, factTime: '2025', validFrom: 20 }
+    expect(factOrder({ newer, older: previous })).toEqual({ kind: 'clear' })
+  }
+})
+
+it('核实按分钟展示界面更新时间，配对依据能分辨同一分钟内两边的再次确认', () => {
+  const at = Date.UTC(2025, 11, 21, 3)
+  const a = mem('a', { lastChange: { kind: 'refine', at, op: 'o', by: 'gui' }, factTime: '2024' })
+  const b = mem('b')
+  const prompt = buildTierPrompt({ pair: [a, b], fromKind: 'conflict', dialogue: { blocks: [], refs: new Map(), next: 1 } })
+  const rows = JSON.parse(prompt.user.split('\n')[1]!)
+  expect(rows[0]).toMatchObject({ updatedAt: '2025-12-21T03:00Z', updatedBy: '用户在界面里修改' })
+  expect(rows[0]).not.toHaveProperty('factTime')
+  expect(rows[1]).not.toHaveProperty('updatedBy')
+  expect(rows[1].updatedAt).toBe('2025-03-01T01:00Z')
+  expect(pairBasis([{ ...a, ruledAt: [at + 1] }, b])).not.toBe(pairBasis([a, b]))
+  expect(pairBasis([a, { ...b, ruledAt: [at + 2] }])).not.toBe(pairBasis([a, b]))
+})
+
+it('更新记录按先后列出变化和最近一次改动，遮盖原文和原因里的密钥', () => {
+  const r = mem('a', {
+    changeTrail: [
+      { kind: 'state-change', at: 120000, previous: FAKE_SECRET.sk, reason: '改用新方案' },
+      { kind: 'replace', at: 60000, reason: '部署账号 password: TESTONLY1234' },
+    ],
+    lastChange: { kind: 'correct', at: 180000, op: 'o', reason: FAKE_SECRET.sk },
+  })
+  const history = updateHistory(r)
+  expect(history.changes).toMatchObject([
+    { kind: 'replace', at: '1970-01-01T00:01Z', reason: `部署账号 ${SECRET_MASK}` },
+    { kind: 'state-change', at: '1970-01-01T00:02Z', previous: SECRET_MASK, reason: '改用新方案' },
+  ])
+  expect(history.lastChange).toEqual({ kind: 'correct', reason: SECRET_MASK })
+  expect(JSON.stringify(history)).not.toContain(FAKE_SECRET.sk)
+})
+
+it('旧梦境改写只在锚和写入时间之外能判先后，写入时间不当作原话时间', () => {
+  const old = mem('旧梦境', { sourceTrail: [anchor({ at: 10 })], lastChange: { by: 'dreams', at: 50, kind: 'refine', op: 'o' } })
+  const at = (time: number) => mem('对话', { sourceTrail: [anchor({ at: time })] })
+  expect(factOrder({ newer: old, older: at(9) })).toEqual({ kind: 'clear', olderBoundAt: 9 })
+  for (const time of [10, 30, 50]) {
+    expect(factOrder({ newer: at(time), older: old })).toEqual({ kind: 'unclear', reason: 'not-later' })
+    expect(factOrder({ newer: old, older: at(time) })).toEqual({ kind: 'unclear', reason: 'not-later' })
+  }
+  expect(factOrder({ newer: at(51), older: old })).toEqual({ kind: 'clear' })
+  expect(factOrder({ newer: at(51), older: { ...old, sourceTrail: [] } })).toEqual({ kind: 'unclear', reason: 'older-source-unknown' })
 })

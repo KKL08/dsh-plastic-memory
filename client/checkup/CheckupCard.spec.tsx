@@ -145,6 +145,11 @@ describe('单个范围：最近一次体检做完了', () => {
     expect(lines()).toEqual(['查了 44 条记忆·没有发现新问题'])
   })
 
+  it('体检之后新建了记忆：查了几条不算新建的，改动的照算', () => {
+    openApp({ lastResult: result() }, { totalMemories: 47, changedSinceCheckup: 5, createdSinceCheckup: 3 })
+    expect(lines()).toEqual(['查了 44 条记忆·没有发现新问题·之后有 5 条新增或改动'])
+  })
+
   it('手动体检没看过、看过都写「体检完成」', () => {
     openApp({ lastResult: result({ by: 'manual' }) })
     expect(title()).toBe('体检完成')
@@ -158,6 +163,17 @@ describe('单个范围：最近一次体检做完了', () => {
     openApp({ lastResult: result({ coverage: undefined }) })
     expect(title()).toBe('自动体检完成')
     expect(lines()).toEqual(['查了 44 条记忆·没有发现新问题'])
+  })
+
+  it.each([
+    ['semantic-failed', '内容检查没有完成，这次只更新了规则检查。'],
+    ['model-unavailable', undefined],
+  ] as const)('上一个发布版写的结果没有覆盖，但说明里写着内容检查没做成（%s）：写没查完，不写查了几条', (code, note) => {
+    openApp({ lastResult: result({ by: 'manual', coverage: undefined, notes: [{ code }] }) })
+    expect(title()).toBe('体检没查完')
+    expect(lines().join('\n')).not.toContain('查了 44 条')
+    expect(lines().join('\n')).not.toContain('·没有发现新问题')
+    if (note !== undefined) expect(lines()).toEqual(['查过的部分没有发现新问题', note])
   })
 })
 
@@ -576,6 +592,13 @@ describe('总览', () => {
     openAll(checkups({ allResult: result({ checkupId: 'all1', by: 'manual' }), scopes: every(auto('all1', { by: 'manual' }), { '/w/app': auto('all1', { by: 'manual', coverage: failed }) }) }))
     expect(title()).toBe('全部体检没查完')
     expect(lines().slice(0, 2)).toEqual(['查过的部分没有发现新问题', '有 1 处还有内容没查，下次接着查'])
+  })
+
+  it('「全部」体检里有一处是上一个发布版写的、内容检查没做成：算那一处没查完', () => {
+    const failed = auto('all1', { by: 'manual', coverage: undefined, notes: [{ code: 'semantic-failed' }] })
+    openAll(checkups({ allResult: result({ checkupId: 'all1', by: 'manual' }), scopes: every(auto('all1', { by: 'manual' }), { '/w/app': failed }) }))
+    expect(title()).toBe('全部体检没查完')
+    expect(lines()[0]).toBe('查过的部分没有发现新问题')
   })
 
   it('看过的「全部」结果之后又单独查过一处：写那一处', () => {

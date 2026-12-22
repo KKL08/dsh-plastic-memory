@@ -69,8 +69,8 @@ function scopeCase(input: SummaryInput & { scope: Scope; entry: ScopeEntry; laye
   const autoPaused = isAuto && entry.modelUnavailable !== null ? pausedLine(entry.modelUnavailable, t) : undefined
   const finished = (): Summary => ({
     title: t(latest.result?.by === 'auto'
-      ? isPartial(latest.coverage) ? 'checkup.card.autoPartial' : 'checkup.card.autoDone'
-      : isPartial(latest.coverage) ? 'checkup.card.partial' : 'checkup.card.done'),
+      ? isPartial(latest) ? 'checkup.card.autoPartial' : 'checkup.card.autoDone'
+      : isPartial(latest) ? 'checkup.card.partial' : 'checkup.card.done'),
     lines: finishedLines(input, latest, isUnseen),
   })
 
@@ -138,8 +138,8 @@ function allCase(input: SummaryInput): Summary {
   const wholeSummary = (result: CheckupResult, isUnseen: boolean): Summary => {
     // 这次各范围的结果按体检标识拼回：之后又单独查过的范围，这次查没查全拼不回来，不算没查全，也不说「没有发现新问题」
     const parts = scopes.flatMap(s => (s.lastResult?.checkupId === result.checkupId ? [s.lastResult] : []))
-    const partial = parts.filter(r => isPartial(r.coverage))
-    const isClear = parts.length === scopes.length && parts.every(r => canSayClear(r.coverage))
+    const partial = parts.filter(r => isPartial({ result: r, coverage: r.coverage }))
+    const isClear = parts.length === scopes.length && parts.every(r => canSayClear({ result: r, coverage: r.coverage }))
     return {
       title: t(partial.length > 0 ? 'checkup.card.all.partial' : 'checkup.card.all.done'),
       lines: [
@@ -172,7 +172,7 @@ function allCase(input: SummaryInput): Summary {
   if (stopped.length > 0) return autoSummary(named(stopped, 'checkup.card.all.autoFailed.one', 'checkup.card.all.autoFailed'))
   if (scopes.every(hasNoCheckup)) return { title: t('checkup.page.title.never'), lines: [] }
   const latestAuto = autoScopes.map(entry => ({ entry, ...latestCheckup(entry) })).filter(({ result: r }) => r?.by === 'auto')
-  const partial = latestAuto.filter(({ coverage }) => isPartial(coverage)).map(({ entry }) => entry)
+  const partial = latestAuto.filter(isPartial).map(({ entry }) => entry)
   if (partial.length > 0) return autoSummary(named(partial, 'checkup.card.all.autoPartial.one', 'checkup.card.all.autoPartial'))
   if (autoScopes.length > 0 && latestAuto.length === autoScopes.length) return autoSummary(t('checkup.card.all.autoDone'))
   const waiting = autoScopes.filter(hasNoCheckup)
@@ -256,24 +256,25 @@ function autoFailedRest(input: SummaryInput & { scope: Scope; entry: ScopeEntry 
   const unchecked = coverage === undefined ? 0 : uncheckedCount(coverage)
   return [
     ...(unchecked > 0 ? [{ key: 'rule-only', body: uncheckedText('ruleOnly', scope, unchecked, t) }] : []),
-    ...firstLine([...(isUnseen ? addedLinks(result, input, canSayClear(coverage)) : []), ...usage(result.usageTokens, t)]),
+    ...firstLine([...(isUnseen ? addedLinks(result, input, canSayClear({ result, coverage })) : []), ...usage(result.usageTokens, t)]),
     // 标题已经说了没做完，不再写「内容检查没有完成」
     ...noteLines({ ...result, notes: result.notes.filter(n => n.code !== 'semantic-failed') }, isReadIncomplete, t),
   ]
 }
 
 /** 做完之后的小字：查了几条或还差几条 · 新增 · 用量 · 之后的改动，下面是说明、没比完的组合、待处理读不全，各占一行。 */
-function finishedLines(input: SummaryInput & { scope: Scope; entry: ScopeEntry; layer: ScopeHealth }, { result, coverage }: LatestCheckup, isUnseen: boolean): SummaryLine[] {
+function finishedLines(input: SummaryInput & { scope: Scope; entry: ScopeEntry; layer: ScopeHealth }, latest: LatestCheckup, isUnseen: boolean): SummaryLine[] {
   const { scope, entry, layer, nav, canOpenSettings, isPendingIncomplete, t } = input
-  const total = layer.totalMemories
+  const { result, coverage } = latest
+  const total = layer.totalMemories - (layer.createdSinceCheckup ?? 0)
   const unchecked = coverage === undefined ? 0 : uncheckedCount(coverage)
   const changed = isDreamsScope(entry.checkupDuty) || (result !== undefined && !hasRecord(result)) ? 0 : layer.changedSinceCheckup ?? 0
   const pairs = coverage?.pairs?.pending ?? 0
   return [
     ...firstLine([
-      ...(!isPartial(coverage) ? [t(total === 1 ? 'checkup.card.checked.one' : 'checkup.card.checked', { n: formatNumber(total) })]
+      ...(!isPartial(latest) ? [t(total === 1 ? 'checkup.card.checked.one' : 'checkup.card.checked', { n: formatNumber(total) })]
         : unchecked > 0 ? [uncheckedText('unchecked', scope, unchecked, t)] : []),
-      ...(result !== undefined && isUnseen ? addedLinks(result, input, canSayClear(coverage)) : []),
+      ...(result !== undefined && isUnseen ? addedLinks(result, input, canSayClear(latest)) : []),
       ...usage(result?.usageTokens, t),
       ...(changed > 0 ? [t('checkup.card.changed', { n: formatNumber(changed) })] : []),
     ]),

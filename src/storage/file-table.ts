@@ -1100,7 +1100,8 @@ export class FileTable implements MemoryTable {
           continue
         }
         if (digestMismatch(DIGEST_LINE_RE.exec(frontmatterOf(slot.raw))?.[1], record)) {
-          record = { ...record, updatedAt: slot.mtimeMs, lastConfirmedAt: slot.mtimeMs }
+          // 手改也是用户定下内容：记进 ruledAt，梦境不拿更早的说法改回去
+          record = { ...record, updatedAt: slot.mtimeMs, lastConfirmedAt: slot.mtimeMs, ruledAt: [...(record.ruledAt ?? []), slot.mtimeMs] }
         }
         // 维护点的回写不是一次操作：提交标记原样留着
         const text = encodeRecord(slot.writeOp === undefined ? record : { ...record, lastWriteOp: slot.writeOp }, slot.extras)

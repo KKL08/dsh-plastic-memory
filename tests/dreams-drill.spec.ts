@@ -24,6 +24,7 @@ import {
   DRILL_CANDIDATES_MAX, DRILL_FILL_SYSTEM_PROMPT, DRILL_FIND_HITS, DRILL_READ_MAX_CHARS, DRILL_REQUEST_SYSTEM_PROMPT, DRILL_WINDOW_MESSAGES,
   drillAnchorKey, drillReportOf, newDrillLog, type DrillAnchor, type DrillRequest,
 } from '../src/governance/drill-down.ts'
+import { settledAt } from '../src/governance/memory-timeline.ts'
 import type { Scope } from '../src/scope.ts'
 import { DIALOGUE_QUOTE_TAG } from '../src/search/dialogue-format.ts'
 import { maintainStep, runDreams, type DreamsRunDeps, type DreamsStep } from '../src/tools/dreams-run.ts'
@@ -203,6 +204,7 @@ function deps(): DreamsRunDeps {
     activity: async () => ({ isComplete: !isBusy, workspaces: new Map() }),
     resolveLlm: async () => ({ llm, isSelected: true, fellBack: false }),
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: changeRatio }),
+    changeFloor: 1,
     isGovernanceEnabled: () => true,
     plan: [maintainStep({ store, maxTopics: () => 30 }), ...beforeDrill, step(), ...afterDrill],
     interval: (callback) => {
@@ -270,14 +272,28 @@ async function yieldNow() {
 /** 召回统计、提交标记之外的内容。 */
 const stable = ({ lastWriteOp: _op, recallCount: _c, lastRecalledAt: _a, ...rest }: MemoryRecord) => rest
 
-const REFINED = '项目改用 pnpm。依据：CI 里缓存快、装得快。'
+const ADD = '依据：CI 里缓存快、装得快。'
+const REFINED = '项目改用 pnpm。\n依据：CI 里缓存快、装得快。'
 const requestOf = (id: string, gap: string, extra: Record<string, unknown> = {}) => ({ id, gap, anchor: 1, purpose: 'fill-gap', ...extra })
 /** 细化：依据是 s1 第一轮用户那句（编号 1）。 */
-const REFINE_FROM_USER = { result: 'refine', content: REFINED, evidence: [1] }
+const REFINE_FROM_USER = { result: 'refine', add: ADD, evidence: [1] }
 /** 补回：依据是 s1 第二轮用户那句（开窗 [0,6] 时编号 3：工具结果不编号）。 */
 const RECOVER_FROM_USER = { result: 'recover', content: '用 npm', summary: '那时用 npm', factTime: '2024-03', reason: '后来换成 pnpm', evidence: [3] }
 
 describe('补缺口：依据是用户原话的直接写', () => {
+  it.each([true, false])('旧对话重提 14 天时，补写保留 15 天的原文并另起一行（直接写入 %s）', async direct => {
+    const content = '导出包保留 15 天。\n  由清理任务删除。  '
+    const add = '客户要求能回查两周，当时说的是 14 天。'
+    await seed([{ ...PAGE, content, lastChange: { by: 'gui', kind: 'refine', at: sec(60), op: 'edit' } }])
+    sessions.set('s1', logOf([turn(0, sec(0)), user(1, add, sec(1)), assistant(2, '明白', sec(2))]))
+    requestReplies = [{ requests: [requestOf('mem_p', 'missing-reason')] }]
+    fillReplies = [{ result: 'refine', add, evidence: direct ? [1] : [1, 2] }]
+    expect((await dream()).kind).toBe('completed')
+    const proposals = (await entryOf('run_1'))!.drillDown!.proposals
+    expect((await get('mem_p')).content).toBe(direct ? `${content}\n${add}` : content)
+    expect(proposals.map(p => p.content)).toEqual(direct ? [] : [`${content}\n${add}`])
+  })
+
   it('决定缺依据：读锚指向的那一段，按用户原话细化正文；回执和报告记在这次运行的批次条目上', async () => {
     await seed([DECISION])
     requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]
@@ -372,7 +388,7 @@ describe('推断的交给用户', () => {
   it('只给用户和助手的话编号：工具结果照样给模型看，但不带编号、不能当依据引用', async () => {
     await seed([DECISION])
     requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]
-    fillReplies = [{ result: 'refine', content: REFINED, evidence: [1, 3] }]
+    fillReplies = [{ result: 'refine', add: ADD, evidence: [1, 3] }]
     await dream()
     const lines = fillPrompts[0]!.split('\n')
     expect(lines.find(l => l.includes(USER_REASON))!.startsWith('[#1] ')).toBe(true)
@@ -386,7 +402,7 @@ describe('推断的交给用户', () => {
   it('依据里有助手的话：不写，稿和依据节选进报告（已遮盖）', async () => {
     const [d] = await seed([DECISION])
     requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]
-    fillReplies = [{ result: 'refine', content: `${REFINED}版本见 ${FAKE_SECRET.sk}`, evidence: [1, 2] }]
+    fillReplies = [{ result: 'refine', add: `${ADD}版本见 ${FAKE_SECRET.sk}`, evidence: [1, 2] }]
     expect((await dream()).kind).toBe('completed')
     expect(stable(await get('mem_d'))).toEqual(stable(d!))
     const entry = (await entryOf('run_1'))!
@@ -402,7 +418,7 @@ describe('推断的交给用户', () => {
   it('没给依据：交给用户；引用了没读到的编号：拒收，不写也不交给用户', async () => {
     await seed([DECISION, { ...PAGE, sourceTrail: [anchor('s1', [0, 6], sec(0))] }])
     requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis'), requestOf('mem_p', 'fact-gap')] }]
-    fillReplies = [{ result: 'refine', content: REFINED }, { ...RECOVER_FROM_USER, evidence: [3, 99] }]
+    fillReplies = [{ result: 'refine', add: ADD }, { ...RECOVER_FROM_USER, evidence: [3, 99] }]
     expect((await dream()).kind).toBe('completed')
     const entry = (await entryOf('run_1'))!
     expect(entry.drillDown!.proposals.map(p => p.memoryId)).toEqual(['mem_d'])
@@ -428,7 +444,7 @@ describe('写入时的密钥拦截照常', () => {
     const [d] = await seed([DECISION])
     sessions.set('s1', logOf([turn(0, sec(0)), user(1, `改用 pnpm，registry token 是 ${FAKE_SECRET.github}`, sec(1))]))
     requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]
-    fillReplies = [{ result: 'refine', content: `项目改用 pnpm。依据：token ${FAKE_SECRET.github}`, evidence: [1] }]
+    fillReplies = [{ result: 'refine', add: `依据：token ${FAKE_SECRET.github}`, evidence: [1] }]
     await dream()
     // 交给模型的原文不遮盖
     expect(fillPrompts[0]).toContain(FAKE_SECRET.github)
@@ -503,6 +519,17 @@ describe('请求的核对（经整次运行）', () => {
     fillReplies = [{ result: 'none' }]
     await dream()
     expect(fillPrompts[0]!.match(/命中-\d\d/g)).toHaveLength(DRILL_FIND_HITS)
+    expect(fillPrompts[0]!.match(/命中-\d\d/g)).toEqual(['命中-03', '命中-04', '命中-05', '命中-06', '命中-07', '命中-08', '命中-09', '命中-10'])
+  })
+
+  it('关键词命中超出字符预算时，按日志顺序交出最近的整条消息', async () => {
+    await seed([DECISION])
+    const many = Array.from({ length: 11 }, (_, i) => user(i + 1, `命中-${i}`.padEnd(DRILL_READ_MAX_CHARS / 2, '长'), sec(i + 1)))
+    sessions.set('s1', logOf([turn(0, sec(0)), ...many]))
+    requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis', { query: '命中' })] }]
+    fillReplies = [{ result: 'none' }]
+    await dream()
+    expect(fillPrompts[0]!.match(/命中-\d+/g)).toEqual(['命中-9', '命中-10'])
   })
 })
 
@@ -786,7 +813,7 @@ describe('推断补充的采纳', () => {
   async function handOver() {
     await seed([DECISION, { ...PAGE, sourceTrail: [anchor('s1', [0, 6], sec(0))] }])
     requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis'), requestOf('mem_p', 'fact-gap')] }]
-    fillReplies = [{ result: 'refine', content: REFINED, evidence: [1, 2] }, { ...RECOVER_FROM_USER, evidence: [3, 4] }]
+    fillReplies = [{ result: 'refine', add: ADD, evidence: [1, 2] }, { ...RECOVER_FROM_USER, evidence: [3, 4] }]
     await dream()
     const [refine, recovered] = (await entryOf('run_1'))!.drillDown!.proposals
     return { refine: refine!, recovered: recovered! }
@@ -813,6 +840,23 @@ describe('推断补充的采纳', () => {
     expect(await adoptDrillProposal('run_1', refine.id!, adoptDeps())).toEqual({ kind: 'stale' })
     expect(await undo('run_1', receipt.op)).toMatchObject({ kind: 'undone' })
     expect((await get('mem_d')).content).toBe(DECISION.content)
+  })
+
+  const later = NOW + 1000
+  it('原样采纳细化稿：沿用原来的内容时间', async () => {
+    const { refine } = await handOver()
+    const before = settledAt(await get('mem_d'))
+    const adopted = await adoptDrillProposal('run_1', refine.id!, { ...adoptDeps(), now: () => later })
+    expect(await get('mem_d')).toMatchObject({ content: REFINED, updatedAt: later, lastChange: { by: 'gui' } })
+    expect(settledAt(await get('mem_d'))).toEqual(before)
+    expect(await undo('run_1', (adopted as { receiptOp: string }).receiptOp)).toMatchObject({ kind: 'undone' })
+    expect(settledAt(await get('mem_d'))).toEqual(before)
+  })
+
+  it('带补充要求采纳细化稿：内容是用户当场定的，时间算采纳那一刻', async () => {
+    const { refine } = await handOver()
+    expect(await adoptDrillProposal('run_1', refine.id!, { ...adoptDeps(), now: () => later }, { content: '项目改用 pnpm 10。', summary: '用 pnpm 10' })).toMatchObject({ kind: 'adopted' })
+    expect(settledAt(await get('mem_d'))).toEqual({ from: later, to: later, isGui: true })
   })
 
   it('采纳补回稿：写成这条记忆名下的历史版本，回执记进条目；能单撤', async () => {
@@ -1566,7 +1610,7 @@ describe('报告和跳过清单里的密钥', () => {
     await seed([DECISION, { ...PAGE, sourceTrail: [anchor('s1', [0, 6], sec(0))] }])
     requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis'), requestOf('mem_p', 'fact-gap')] }]
     fillReplies = [
-      { result: 'refine', content: `${REFINED}账号 ${SUSPECTED}`, summary: `用 pnpm ${SUSPECTED}`, evidence: [1, 2] },
+      { result: 'refine', add: `${ADD}账号 ${SUSPECTED}`, summary: `用 pnpm ${SUSPECTED}`, evidence: [1, 2] },
       { result: 'recover', content: `用 npm ${SUSPECTED}`, summary: `那时用 npm ${SUSPECTED}`, factTime: '2024-03', reason: `后来换了 ${SUSPECTED}`, evidence: [3, 4] },
     ]
     await dream()
@@ -1701,7 +1745,7 @@ describe('补回版本的写入顺序与撤销', () => {
   it('单撤补回的那一版后，条目上还有交给用户的稿：条目留着', async () => {
     await seed([DECISION, { ...PAGE, sourceTrail: [anchor('s1', [0, 6], sec(0))] }])
     requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis'), requestOf('mem_p', 'fact-gap')] }]
-    fillReplies = [{ result: 'refine', content: REFINED, evidence: [1, 2] }, RECOVER_FROM_USER]
+    fillReplies = [{ result: 'refine', add: ADD, evidence: [1, 2] }, RECOVER_FROM_USER]
     await dream()
     await adoptAll('run_1')
     const op = (await entryOf('run_1'))!.recoveredVersions![0]!.op

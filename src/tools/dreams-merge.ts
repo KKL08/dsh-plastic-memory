@@ -1,6 +1,7 @@
 import type { MemoryStore } from '../store.ts'
 import { mergePlan } from '../governance/changeset-plans.ts'
 import { buildMergePrompt, mergeBasisFingerprint, mergeBatches, mergeGroupId, parseMergeOutput, planMerges } from '../governance/dreams-merge.ts'
+import { MERGE_MIN_ACTIVE } from '../governance/dreams-gate.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
 import { DREAMS_APPLY_MAX_OPS, type DreamsStep } from './dreams-run.ts'
 import { activeMembers, ask, unreadError } from './dreams-tidy.ts'
@@ -12,6 +13,7 @@ import { activeMembers, ask, unreadError } from './dreams-tidy.ts'
  * 做到一半有一步不成就把已做的撤回。合并稿正文超长、用户撤销过的同一个结论、跨范围的组在应用之前丢掉，列进结果，不落盘。
  * 中断留下的半个组由下次运行开头收尾（dreams-run.ts 第 4 步的 settleOpenGroups）。调模型都在锁外。
  * 合并成了的组，存活那条留给下次运行：这次运行后面的步骤不再改它（合并组还能单撤），下次运行它算变了、照常整理。
+ * 在用记忆不到 MERGE_MIN_ACTIVE 条的范围不合并；攒够之后的第一次把全部成员都当成变了，以前没合并的重复这时一起看。
  * 名额不够整组跳过的，几条记成这次没处理到：下次运行合并照样重试，这次后面的逐条整理照常看它们。
  */
 
@@ -19,15 +21,20 @@ export interface MergeStepDeps {
   store: Pick<MemoryStore, 'readIndex' | 'readRaw'>
   /** 用户撤销过的合并结论。 */
   dreams: Pick<DreamsStore, 'undoneMerges'>
+  /** 在用记忆满几条才合并，缺省 MERGE_MIN_ACTIVE；只有测试会传别的值。 */
+  minActive?: number
 }
 
 export const mergeFragmentsStep = (deps: MergeStepDeps): DreamsStep => ({
   name: 'merge-fragments',
   needsChanges: true,
   async run(ctx) {
+    const minActive = deps.minActive ?? MERGE_MIN_ACTIVE
     const files = await deps.store.readIndex(ctx.scope)
     const all = await activeMembers(deps.store, ctx)
-    const changed = new Set([...all.keys()].filter(id => ctx.isChanged(id)))
+    if (all.size < minActive) return
+    const isFirstTime = ctx.baselineSize() < minActive
+    const changed = new Set([...all.keys()].filter(id => isFirstTime || ctx.isChanged(id)))
     const batches = files === undefined || changed.size === 0 ? [] : mergeBatches(files, all, changed)
     if (files === undefined || batches.length === 0) return
     // 撤销记录读不全：不知道哪些结论用户撤销过，这一轮不合并（按没做完收，下次重来）

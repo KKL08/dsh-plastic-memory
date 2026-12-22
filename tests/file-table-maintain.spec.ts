@@ -358,7 +358,7 @@ describe('维护点动作 ④：手建 / 手编文件回写', () => {
   })
 
   it('digest 存在且不匹配（正文被手改）→ 重算 digest、updatedAt 与 lastConfirmedAt 取 mtime、不写手改标记；再维护不再动', async () => {
-    const original = record({ id: 'mem_e', name: '手编', content: '原文', summary: '摘要' })
+    const original = record({ id: 'mem_e', name: '手编', content: '原文', summary: '摘要', ruledAt: [Date.parse('2026-06-01T00:00:00.000Z')] })
     const path = await writeMem(globalDir(), 'e.md', original)
     await writeFile(path, (await readFile(path, 'utf8')).replace('原文', '用户改过的正文'))
     const edited = await touch(path, Date.now() - 3 * DAY)
@@ -369,6 +369,7 @@ describe('维护点动作 ④：手建 / 手编文件回写', () => {
     expect(fm.digest).toBe(computeDigest('手编', '摘要', '用户改过的正文'))
     expect(fm.updatedAt).toBe(iso(edited))
     expect(fm.lastConfirmedAt).toBe(iso(edited))
+    expect(fm.ruledAt).toEqual(['2026-06-01T00:00:00.000Z', iso(edited)])
     expect(fm.createdAt).toBe(iso(original.createdAt))   // createdAt 不动
     const hit = (await table.locate('mem_e', {}))!.record
     expect(hit.updatedAt).toBe(Date.parse(iso(edited)))

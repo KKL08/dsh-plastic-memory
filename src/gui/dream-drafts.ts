@@ -24,7 +24,7 @@ export interface DraftTarget { memoryId: string; scope: Scope; name?: string; or
 
 /**
  * 展开后的一份稿。itemId 是采纳、忽略时认它的引用，同 source 一起交给 review-drafts（上一版写的下钻稿没有 id）；
- * kind 是采纳动作（回看补记：create、corroborate）或稿的种类（下钻：refine、recovered，开放取值）。
+ * kind 是采纳动作（回看补记：create、corroborate、update、recovered）或稿的种类（下钻：refine、recovered，开放取值）。
  * index：在条目上的位置（回看补记是 items 的下标，下钻是 proposals 的下标），报告按它对回原项。
  * 文字已遮盖：回看补记的 name、summary、content 是稿的；下钻稿的 name 是目标那条的名字（读不到时没有），content、summary 是稿带的。
  * scopes：运行所在的范围和目标所在的范围，去重，运行的在前（关系判断里的那条不算目标）。
@@ -39,7 +39,7 @@ export type ExpandedDraft = {
   target: DraftTarget | undefined
 } & (
   | {
-    source: 'review'; itemId: string; name: string; summary: string
+    source: 'review'; itemId: string; name: string; summary: string; type: string; reason?: string; conversationAt?: number
     /** 关系判断里的那条已有记忆（relation 开放取值）：所在范围，读到时带名字（已遮盖）。 */
     related: { memoryId: string; scope: Scope; relation: string; name?: string } | undefined
   }
@@ -53,6 +53,8 @@ export function draftLookupScopes(entry: PendingDecision): Scope[] {
   const label = entry.workspaces?.[0]
   if (label !== undefined) add(scopeOfLedger(label))
   for (const i of entry.sessionReview?.items ?? []) {
+    const ref = i.draft?.update ?? i.draft?.recover
+    if (ref) add(scopeOfLedger(ref.scopeKey))
     if (i.draft?.adopt.kind === 'corroborate') add(scopeOfLedger(i.draft.adopt.scopeKey))
     if (i.target !== undefined) add(scopeOfLedger(i.target.scopeKey))
   }
@@ -83,13 +85,22 @@ export function expandDreamDrafts(entry: PendingDecision, recordAt: RecordAt, is
   const review = (entry.sessionReview?.items ?? []).flatMap((item, index): ExpandedDraft[] => {
     const { draft } = item
     if (draft === undefined) return []
-    const { name, summary, content } = maskSecretSurface({ name: draft.name, summary: draft.summary, content: draft.content, tags: [] })
-    const target = draft.adopt.kind === 'corroborate' ? targetOf(draft.adopt.memoryId, scopeOfLedger(draft.adopt.scopeKey)) : undefined
+    const { update, recover, adopt } = draft
+    const ref = update ?? recover ?? (adopt.kind === 'corroborate' ? adopt : undefined)
+    const target = ref ? targetOf(ref.memoryId, scopeOfLedger(ref.scopeKey)) : undefined
+    const kind = update ? 'update' : recover ? 'recovered' : adopt.kind
+    const type = (update || recover ? target?.type : undefined) ?? draft.type
+    const times = draft.evidence.flatMap(e => e.at ?? [])
+    const { name, summary, content } = maskSecretSurface({
+      name: update?.name ?? (update || recover ? target?.name : undefined) ?? draft.name,
+      summary: update?.summary ?? draft.summary, content: update?.content ?? draft.content, tags: [],
+    })
     const related = item.target === undefined ? undefined : relatedOf(item.target)
     return [{
-      source: 'review', itemId: item.id, index, kind: draft.adopt.kind, isAdoptable: isDraftAdoptable(item, entry, isRestored),
-      runScope, scopes: scopesOf(target), name, summary, content, target,
-      related,
+      source: 'review', itemId: item.id, index, kind, isAdoptable: isDraftAdoptable(item, entry, isRestored),
+      runScope, scopes: scopesOf(target), name, summary, content, type, target,
+      ...(update?.reason !== undefined ? { reason: maskSecrets(update.reason) } : {}),
+      ...(times.length ? { conversationAt: Math.max(...times) } : {}), related,
     }]
   })
   const drill = (entry.drillDown?.proposals ?? []).map((p, index): ExpandedDraft => {

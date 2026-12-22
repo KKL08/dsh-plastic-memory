@@ -118,6 +118,7 @@ export const checkupZh = {
   'checkup.status.all.count': '{scopes}，共 {n} 条记忆',
   'checkup.status.all.count.one': '{scopes}，共 {n} 条记忆',
   'checkup.status.all.dreamsCount': '{n} 个项目已开启记忆梦境',
+  'checkup.status.all.dreamsCount.one': '{n} 个项目已开启记忆梦境',
   'checkup.status.all.dreamsCountScopes': '{n} 个范围已开启记忆梦境',
   'checkup.status.all.dreamsGlobal': '全局记忆已开启记忆梦境',
 
@@ -371,6 +372,7 @@ export const checkupEn: Record<CheckupLocaleKey, string> = {
   'checkup.status.all.count': '{scopes}, {n} memories in all',
   'checkup.status.all.count.one': '{scopes}, {n} memory in all',
   'checkup.status.all.dreamsCount': 'Brewing Dreams on in {n} projects',
+  'checkup.status.all.dreamsCount.one': 'Brewing Dreams on in {n} project',
   'checkup.status.all.dreamsCountScopes': 'Brewing Dreams on in {n} scopes',
   'checkup.status.all.dreamsGlobal': 'Brewing Dreams is on for global memories',
 

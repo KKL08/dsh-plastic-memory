@@ -4,29 +4,88 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.1] - 2026-12-22
+
+Stable release of 0.2.1. It includes every change from 0.2.1-beta.1 to
+0.2.1-beta.4, plus the changes below. Requires DeepSeek Harness
+v0.2.2-rc.1 or later; tested with v0.3.0-rc.4.
+
+Upgrading from 0.2.1-beta.4:
+
+- The next checkup looks again at memories that were updated after they
+  were first saved. This happens once and uses some extra tokens.
+- Upgrade every place that opens the same memory folder together. An
+  update card accepted on an earlier beta adds a new memory instead of
+  updating the old one.
+
+### Added
+
+- "Confirm in bulk" under Worth a look: tick the memories that haven't
+  been confirmed in a while and confirm they're still valid in one step.
 
 ### Changed
 
-- Testing: `pnpm host:contract` now also checks that the memory snapshot
-  reaches the model again after DeepSeek Harness compacts a
-  conversation, whether by `/compact`, a retry after a context-window
-  overflow, or automatic compaction during a tool loop. The unit tests
-  no longer leave temporary directories behind.
+- With Session review on, Brewing Dreams now updates the original memory
+  when a later conversation changes it, and keeps the old text in its
+  history. When it isn't sure, or the memory is an important one and "Ask
+  me first" is on, the update waits under To do, where you can compare it
+  with the current text. After you accept it, you can undo it.
+- Brewing Dreams now goes by when you last edited a memory, confirmed it,
+  or chose which side of a conflict to keep, so an older conversation no
+  longer changes it back.
+- One Brewing Dreams run can now change up to 30% of a scope's memories
+  (was 20%), or up to 10 if that is more. Duplicates are merged only in
+  scopes with 10 or more active memories.
+- Undoing a restore of a Brewing Dreams run also removes the conflicts
+  the restore had brought back.
+- The checkup and Brewing Dreams overview cards now say whether the last
+  run finished, what it covered, and how many tokens it used. If it
+  didn't finish, they give the reason when it is known, and what happens
+  next. "Checked N memories" counts only memories that were there at the
+  time.
+- If Brewing Dreams can't read its saved model choice, the run is marked
+  as failed and the overview asks you to choose the model again.
+- You can now change how often auto checkup runs at the top of the Memory
+  page, from any tab.
+- Settings are easier to scan: controls sit on the right, each
+  description is one sentence, and details are behind the info button.
+  Semantic search is part of the Search card.
+- Project memories come up for confirmation after 30 days instead of 7,
+  and Procedure memories no longer need periodic confirmation. Periods
+  you have already saved are kept.
+- When you ask for something to be remembered in every project, the agent
+  is now told that it is saved in the current project first and becomes
+  global once you confirm.
+- When the agent updates a memory's title or summary together with its
+  fact time, it now has to send the new body as well, so the summary and
+  the body match.
+- The saved-memories card in chat counts each memory once, however many
+  times it was changed, and counts only the memories actually replaced.
+- Past-conversation passages found by semantic search now list the query
+  terms they contain.
+- Memory files that start with a byte order mark (BOM), as some Windows
+  editors save them, can now be read.
+- On Windows, when a memory conflicts with a line in `AGENTS.md` or
+  another instruction file, you can now have that line edited for you.
+- With the interface in English, the default memory types are described
+  in English.
+- Testing: `pnpm host:contract` also checks that memories reach the model
+  again after a conversation is compacted.
 
 ### Fixed
 
-- Past-conversation passages that semantic search found now list the
-  query terms they contain. They used to say no query term matched, even
-  when the message contained some.
-- The estimate shown before turning on semantic search, or switching its
-  endpoint, is no longer understated when some memory files or folders
-  can't be read. The dialog and the progress line now say it isn't
-  available this time.
-- When Brewing Dreams can't read its saved model choice, the run is now
-  marked as failed and the overview asks you to choose the model again
-  in Settings. Before, the run could finish as if nothing went wrong,
-  or show only a generic error.
+- When Brewing Dreams added a missing reason to a memory, it could also
+  put back older text. It now only adds to the current text.
+- With Settings open in two windows, changing the semantic search
+  endpoint could send the old key to the new endpoint.
+- The token estimate for semantic search was too low when some memory
+  files couldn't be read. It now says the estimate isn't available.
+- After an upgrade, chats started earlier could stop showing which
+  memories they loaded, in both the side panel and the button under the
+  input box, until you sent another message there.
+- On Windows, saving could fail while another program had the file open,
+  and moving a memory between a project and global could leave its past
+  versions behind.
 
 ## [0.2.1-beta.4] - 2026-12-18
 
@@ -171,10 +230,13 @@ Upgrading from 0.2.1-beta.2:
   created move to Recently deleted, and memories saved since then are kept.
   On a project, Full restore puts every memory back to how it was before the
   run. Later runs in the same scope are restored along with it.
-- A restore can be taken back with Undo this restore. Memories and topics
-  you changed after the restore stay as they are. A restore or undo that
-  stops partway can be continued or rolled back from the run record, and
-  Brewing Dreams, checkups and topic organizing wait until it is finished.
+- A restore can be taken back with Undo this restore. The memories it
+  changed return to how they were before the restore, including any edits
+  you made to them since; other memories, and topics you changed after the
+  restore, stay as they are. A restore that stops partway can be continued
+  or rolled back from the run record, and an interrupted undo can be
+  continued. Brewing Dreams, checkups and topic organizing wait until it
+  is finished.
 - The restore dialog has an optional box for what was wrong with the
   tidy-up. The next Brewing Dreams run follows it. Contradictions the
   restored run resolved come back to To do.

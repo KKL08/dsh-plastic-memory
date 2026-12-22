@@ -55,7 +55,7 @@ export function drillAnchorsOf(record: MemoryRecord, versions: readonly HistoryV
 
 /**
  * 代码标出这条记忆的缺口，按 DRILL_GAP_KINDS 的顺序给出：
- * - missing-reason：自己的历史版本（mergedFrom 为空）里结束得最晚的那个 state-change 版本，versionReason 为空；
+ * - missing-reason：最近一次状态变化在自己的历史版本和对应的变化记录里都没有原因；
  * - missing-basis / missing-alternatives：类型是 decision，正文里没有对应的标记（DECISION_BASIS_MARKS / DECISION_ALTERNATIVES_MARKS）；
  * - fact-gap：按事实时间轴比相邻两项，有一对 isFactGap 就标。基础序列是自己的历史版本里补回的（RECOVERED_VERSION）以外那些，
  *   按结束时间排好、最后接上当前记录。替换留下的（REPLACED_VERSION）当时成不成立没核实过，不当事实排：序列在它那一位断开（占位 undefined），
@@ -68,8 +68,13 @@ export function markGaps(input: { record: MemoryRecord; versions: readonly Histo
   const { record } = input
   const own = input.versions.filter(v => v.mergedFrom === undefined).sort(byVersionEnd)
   const gaps: DrillGapKind[] = []
-  const lastState = own.filter(v => v.kind === STATE_CHANGE_VERSION).at(-1)
-  if (lastState !== undefined && versionReason(lastState) === '') gaps.push('missing-reason')
+  const lastState = own.findLast(v => v.kind === STATE_CHANGE_VERSION)
+  // 追加正文只记变化、不留档；合并窗口内的连续修改共用一版，最后一次写入的时间才和变化记录对应。
+  const trail = record.changeTrail?.find(c => c.kind === STATE_CHANGE_VERSION)
+  const versionAt = lastState?.writes.at(-1)?.at ?? lastState?.endedAt
+  const hasVersionReason = lastState !== undefined && (trail === undefined || versionAt! >= trail.at) && versionReason(lastState) !== ''
+  const hasTrailReason = trail !== undefined && (versionAt === undefined || trail.at >= versionAt) && (trail.reason?.trim() ?? '') !== ''
+  if ((lastState || trail) && !hasVersionReason && !hasTrailReason) gaps.push('missing-reason')
   const isDecision = record.type === 'decision'
   if (isDecision && !DECISION_BASIS_MARKS.some(m => record.content.includes(m))) gaps.push('missing-basis')
   if (isDecision && !DECISION_ALTERNATIVES_MARKS.some(m => record.content.includes(m))) gaps.push('missing-alternatives')
@@ -194,11 +199,11 @@ export function noteUnreadable(log: DrillLog, memoryId: string, anchor: DrillAnc
  *    这个会话算「分不清归属」。「可读」的事件：messageText 取得出文字，角色是 user、assistant、tool 之一，user/message 事件的角色
  *    还得是 user（别的来源开的消息不算，同 numberDialogue）。
  * 6. 按关键词找（request.query 给了）：分不清归属 → missed boundary-unknown；否则取 isOwnEvent 为真、可读、正文含关键词（不分大小写）的事件，
- *    最多 DRILL_FIND_HITS 条，一条都没有 → missed no-hits。不定位锚。
+ *    取最近的 DRILL_FIND_HITS 条，一条都没有 → missed no-hits。不定位锚。
  * 7. 开窗（没给 query）：锚起点事件（在第 5 步的事件里找）的时间和 at 对不上（anchorTimeMatches），或会话分不清归属时，带 change 的锚
  *    在第 5 步的事件里按 relocateByTime 找回那一轮，整段平移（终点不超过这些事件的最后一条）；找不回 → unreadable anchor-lost。
  *    不带 change 的旧锚按序号原样读。取范围里可读的事件，最多 DRILL_WINDOW_MESSAGES 条；一条都没有 → unreadable empty。
- * 8. 两种取法都按日志顺序，正文合计到 DRILL_READ_MAX_CHARS 为止（整条地给，第一条总给）。
+ * 8. 正文合计到 DRILL_READ_MAX_CHARS 为止。按关键词找从最近一条往前取，开窗从第一条往后取。整条地给，起始那条总给，最后按日志顺序交出。
  * 9. unreadable 记进 log.unreadable（{ memoryId, sessionId, eventRange（锚原来的）, at, reason }）和 log.attempted；read 的锚记进 attempted；
  *    missed 两样都不记。
  * 前四步是 drillOpen。只读：不写任何文件、侧表。
@@ -215,7 +220,7 @@ export async function drillRead(request: DrillRequest & { pairAnchors?: readonly
   if (request.query !== undefined) {
     if (isUnknown) return { kind: 'missed', reason: 'boundary-unknown' }
     const q = request.query.toLowerCase()
-    picked = own.filter(e => isOwnEvent(sl, e) === true && readableText(e)?.toLowerCase().includes(q) === true).slice(0, DRILL_FIND_HITS)
+    picked = own.filter(e => isOwnEvent(sl, e) === true && readableText(e)?.toLowerCase().includes(q) === true).slice(-DRILL_FIND_HITS).reverse()
     if (picked.length === 0) return { kind: 'missed', reason: 'no-hits' }
   } else {
     let [start, end] = anchor.eventRange
@@ -240,6 +245,7 @@ export async function drillRead(request: DrillRequest & { pairAnchors?: readonly
     chars += len
     events.push(e)
   }
+  if (request.query !== undefined) events.reverse()
   log.attempted.add(drillAnchorKey(anchor))
   return { kind: 'read', sessionId: sid, isArchived: opened.isArchived, events, userSeqs: userSeqsOf(sl, events) }
 }
@@ -478,6 +484,8 @@ export async function adoptDrillProposal(entryId: string, proposalId: string, de
         }
         const r = await applyChangeset([op], {
           entryId, by: 'gui', at: deps.now(), isSecretChecked: false, isUserConfirmed: true,
+          // 原样采纳只是补了原因，内容仍是原来那时定下的；带补充要求的是用户当场定的
+          ...(revised === undefined ? { asOf: 'inherit' as const } : {}),
           afterCommit: () => [drillProposalAdoptedStep({ entryId, proposalId })],
         }, { store: deps.store, snapshots: deps.snapshots, decisions: deps.decisions, ...(deps.log !== undefined ? { log: deps.log } : {}) })
         const o = r.outcomes[0]!
@@ -490,22 +498,25 @@ export async function adoptDrillProposal(entryId: string, proposalId: string, de
         op: proposalId, basis, endedAt: anchor.at,
         build: (current: MemoryRecord, versionId: string) => recoveredVersion(current, { draft, anchor, versionId, op: proposalId, at: deps.now() }),
       }
-      if (found.receipt === undefined) {
-        const written = await writeRecoveredVersion(entryId, scope, input, 'gui', deps)
-        if (written.kind !== 'applied') {
-          return written.kind === 'entry-gone' || written.reason === 'gone' ? { kind: 'gone' }
-            : written.reason === 'history-unreadable' ? { kind: 'failed' } : { kind: 'stale' }
-        }
-      } else {
-        const finished = await finishRecovered(entryId, found.receipt, scope, input, deps)
-        if (finished !== 'written') return { kind: finished }
-      }
+      const written = await adoptRecovered(entryId, found.receipt, scope, input, deps)
+      if (written !== 'written') return { kind: written }
       await deps.decisions.markDrillProposalAdopted(entryId, proposalId, proposalId)
       return { kind: 'adopted', memoryId: basis.memoryId, receiptOp: proposalId }
     })
   } finally {
     await release().catch(() => {})
   }
+}
+
+/** 采纳一份补回稿（补缺口、回看补记共用）：首次照自动补写的路写；条目上已有这份稿的回执时接着上次没走完的做。written 之后由调用方标已采纳。 */
+export async function adoptRecovered(
+  entryId: string, receipt: RecoveredVersionReceipt | undefined, scope: Scope, input: RecoverVersionInput, deps: ReviewDraftDeps,
+): Promise<'written' | 'failed' | 'gone' | 'stale'> {
+  if (receipt !== undefined) return finishRecovered(entryId, receipt, scope, input, deps)
+  const written = await writeRecoveredVersion(entryId, scope, input, 'gui', deps)
+  if (written.kind === 'applied') return 'written'
+  if (written.kind === 'entry-gone' || written.reason === 'gone') return 'gone'
+  return written.reason === 'history-unreadable' ? 'failed' : 'stale'
 }
 
 /**

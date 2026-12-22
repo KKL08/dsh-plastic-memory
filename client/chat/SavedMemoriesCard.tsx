@@ -1,6 +1,7 @@
 /**
  * 折叠区外的交付卡（DESIGN.md「Navigation & Entries」）：默认折叠成一行「这轮记住了 N 条新记忆：首条名称 ›」（名称单行截断），
  * 点了展开成「这一轮记住了 N 条」，再点收起；展开与否只在这一次挂载里，不记。
+ * 标题里的数是记忆条数：同一条这一轮改了几次只算一条；展开后每次改动各占一行，各有自己的改前改后和撤销。
  * 展开后每条一张记忆卡，行尾垃圾桶图标（软删 `/memory forget`，可撤销，不用红）：点了原位换成「删除这条？ 删除 · 取消」，
  * 点「删除」才发，删后原位留「已删除。也能在最近删除里找回。」和「撤销」；
  * 每条右下角「查看详情 ›」（次文字色、常规字重）打开记忆页「记忆查看」并定位到这一条。
@@ -228,25 +229,27 @@ export function SavedMemoriesCard({ sessionId, cwd, saved, now, openDetail }: Sa
     const { name, type, summary, content, tags } = source
     return { ...at, memory: maskSecretSurface({ ...at.memory, name, type, summary, content, tags }, { severity: 'suspected' }) }
   }
-  const candidates = saved.filter(item => current(filled(item)).promotion === 'candidate').length
+  const candidates = new Set(saved.filter(item => current(filled(item)).promotion === 'candidate').map(item => item.memory.id)).size
   const firstName = saved[0] === undefined ? undefined : filled(saved[0]).memory.name
-  const rewritten = saved.filter(item => item.isUpdate === true).length
-  const fresh = saved.length - rewritten
+  // 数的是记忆条数：同一条一轮里改几次算一条，这轮新记又接着改的只算新记
+  const freshIds = new Set(saved.filter(item => item.isUpdate !== true).map(item => item.memory.id))
+  const fresh = freshIds.size
+  const rewritten = new Set(saved.map(item => item.memory.id).filter(id => !freshIds.has(id))).size
   // 替代：视图里认得出的按条目；认不出（改前快照已过保留窗口、条目随之清掉）的按回执计
   const expiredSupersedesOf = (item: SavedMemory): number =>
     library.status !== 'ready' || changesOf(item).some(c => c.kind === 'supersede')
       || now - item.memory.updatedAt <= retentionMs ? 0 : item.supersededCount
   const supersededCount = saved.reduce((n, item) => n + changesOf(item).filter(c => c.kind === 'supersede').length + expiredSupersedesOf(item), 0)
   const title = fresh === 0 ? t('chat.card.title.rewritten', { count: rewritten })
-    : rewritten === 0 ? t('chat.card.title', { count: saved.length }) : t('chat.card.title.mixed', { count: fresh, rewritten })
+    : rewritten === 0 ? t('chat.card.title', { count: fresh }) : t('chat.card.title.mixed', { count: fresh, rewritten })
   const folded = fresh === 0 ? t(rewritten === 1 ? 'chat.card.folded.rewritten.one' : 'chat.card.folded.rewritten', { count: rewritten })
-    : rewritten === 0 ? t(saved.length === 1 ? 'chat.card.folded.one' : 'chat.card.folded', { count: saved.length })
+    : rewritten === 0 ? t(fresh === 1 ? 'chat.card.folded.one' : 'chat.card.folded', { count: fresh })
     : t('chat.card.folded.mixed', { count: fresh, rewritten })
   // 只有新记的时候数字滚动（同一轮又记下一条）；混着改写的句子有两个数，照常换
   const counted = (key: 'chat.card.title' | 'chat.card.folded' | 'chat.card.folded.one') =>
-    withRollingNumber(slot => t(key, { count: slot }), saved.length, String(saved.length))
+    withRollingNumber(slot => t(key, { count: slot }), fresh, String(fresh))
   const titleNode = fresh > 0 && rewritten === 0 ? counted('chat.card.title') : title
-  const foldedNode = fresh > 0 && rewritten === 0 ? counted(saved.length === 1 ? 'chat.card.folded.one' : 'chat.card.folded') : folded
+  const foldedNode = fresh > 0 && rewritten === 0 ? counted(fresh === 1 ? 'chat.card.folded.one' : 'chat.card.folded') : folded
   // 和删除、撤销同一个作用域：全局记忆落在全局；本项目记忆落在服务端给会话定的项目（cwd 可能是项目子目录），都不知道时只带 id
   const detail = (memory: SavedMemory['memory']) => {
     const scope = scopeOf(memory)

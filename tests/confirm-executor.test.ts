@@ -37,6 +37,8 @@ describe('memory_confirm refresh', () => {
     expect(r.kind).toBe('refreshed')
     expect((await deps.store.get('mem_a'))!.lastConfirmedAt).toBe(5000)
     expect((await deps.store.get('mem_a'))!.updatedAt).toBe(1)
+    // 分不清是不是用户的意思，不当成用户认定过内容
+    expect(await deps.store.get('mem_a')).not.toHaveProperty('ruledAt')
   })
 
   it('目标不存在或已删除返回 error', async () => {

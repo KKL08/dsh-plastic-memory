@@ -186,10 +186,20 @@ const SCHEMAS = {
   workspaces: workspaceMapViewSchema,
 } as const
 
-/** 视图文件内容 → ViewState。版本号不认识按「需要刷新」处理。 */
+/**
+ * 视图文件内容 → ViewState。版本号不认识按「需要刷新」处理。
+ * 「这次对话」视图例外：它要等这个对话的下一条消息才重写，refresh-views 不管它，所以升级前写的按现在的形状读，读得懂就照常显示。
+ */
 export function parseView<N extends ViewName>(name: N, text: string): ViewState<ViewMap[N]> {
   let json: unknown
   try { json = JSON.parse(text) } catch (err) { return { status: 'error', message: String(err) } }
+  if (name === 'session') {
+    const written = (json as { version?: unknown } | null)?.version
+    if (typeof written === 'number' && written < GUI_VIEW_VERSION) {
+      const earlier = sessionViewSchema.safeParse({ ...(json as object), version: GUI_VIEW_VERSION })
+      return earlier.success ? { status: 'ready', data: earlier.data as ViewMap[N] } : { status: 'outdated' }
+    }
+  }
   if (typeof json !== 'object' || json === null || (json as { version?: unknown }).version !== GUI_VIEW_VERSION) {
     return { status: 'outdated' }
   }

@@ -33,18 +33,18 @@ describe('refresh-views', () => {
     }
   })
 
-  it('视图版本 26：开着旧页面的升级后，磁盘上旧版本（25）的全局视图和体检视图经 refresh-views 按新版本重新生成', async () => {
-    expect(GUI_VIEW_VERSION).toBe(26)
+  it('视图版本 27：开着旧页面的升级后，磁盘上旧版本（26）的全局视图和体检视图经 refresh-views 按新版本重新生成', async () => {
+    expect(GUI_VIEW_VERSION).toBe(27)
     const e = env()
     await seedPair(e)
     await mkdir(join(root, GUI_VIEW_DIR), { recursive: true })
-    for (const file of [...Object.values(GUI_VIEW_FILES), GUI_CHECKUP_VIEW_FILE]) await writeFile(join(root, GUI_VIEW_DIR, file), JSON.stringify({ version: 25 }))
+    for (const file of [...Object.values(GUI_VIEW_FILES), GUI_CHECKUP_VIEW_FILE]) await writeFile(join(root, GUI_VIEW_DIR, file), JSON.stringify({ version: 26 }))
     ok(await e.run({ cmd: 'refresh-views' }))
-    expect(pendingViewSchema.parse(await e.readView('pending')).version).toBe(26)
-    expect(healthViewSchema.parse(await e.readView('health')).version).toBe(26)
-    expect(libraryViewSchema.parse(await e.readView('library')).version).toBe(26)
-    expect(deletedViewSchema.parse(await e.readView('deleted')).version).toBe(26)
-    expect((await e.readCheckupView()).version).toBe(26)
+    expect(pendingViewSchema.parse(await e.readView('pending')).version).toBe(27)
+    expect(healthViewSchema.parse(await e.readView('health')).version).toBe(27)
+    expect(libraryViewSchema.parse(await e.readView('library')).version).toBe(27)
+    expect(deletedViewSchema.parse(await e.readView('deleted')).version).toBe(27)
+    expect((await e.readCheckupView()).version).toBe(27)
   })
 
   it('磁盘上是旧版（版本 4，没有建议整理）的待处理视图：按新版本重写', async () => {

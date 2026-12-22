@@ -503,6 +503,8 @@ describe('还原到这次运行之前', () => {
       [counts({ created: 0 }), '记忆梦境这次动过的 3 条记忆回到运行前。之后新存的记忆保留。', ['最近删除', '又改过', '不会还原']],
       [counts({ restored: 0 }), '记忆梦境这次新建的 2 条记忆移到最近删除。之后新存的记忆保留。', ['回到运行前', '又改过', '不会还原']],
       [counts({ restored: 0, created: 0, skipped: 1 }), '这次运行没有要还原的记忆。有 1 条不会还原', ['最近删除', '又改过']],
+      [counts({ restored: 0, created: 0, historyOnly: 1 }), '这次给 1 条记忆补回的历史版本会移除，这 1 条现在的内容不变。', ['没有要还原的记忆', '回到运行前', '最近删除']],
+      [counts({ created: 0, changedAfter: 1, historyOnly: 2 }), '记忆梦境这次动过的 3 条记忆回到运行前。之后新存的记忆保留。其中 1 条在这之后又改过，也会回到运行前的样子。这次给 2 条记忆补回的历史版本会移除，这 2 条现在的内容不变。', []],
     ]
     for (const [c, text, absent] of cases) {
       const { unmount } = renderDreams({ scope: { kind: 'global' }, report: reportResult([restorable({ scope: GLOBAL })]), respond: respondWith(c) })
@@ -894,6 +896,21 @@ describe('完整还原和撤回这次还原', () => {
     expect(entry()).toHaveAttribute('aria-disabled', 'true')
     answers[0]!({ ok: true, cmd: 'restore-dreams-run', dreamsRestore: counts() })
     await waitFor(() => { expect(within(runs()[0]!).queryByRole('status')).toBeNull() })
+  })
+
+  it.each([
+    [{ restored: 0, changedAfter: 0, historyOnly: 1 }, '还原时从 1 条记忆移除的历史版本会放回来，这 1 条现在的内容不变。', false],
+    [{ restored: 2, changedAfter: 0, historyOnly: 1 }, '还原时从 1 条记忆移除的历史版本会放回来，这 1 条现在的内容不变。', true],
+  ])('撤回的确认框写清只放回历史版本的几条：%o', async (dreamsRestoreUndo, text, hasChanged) => {
+    renderDreams({
+      report: withUndo([restoredRun()], [{ scope: APP, chain: 'pd_run1', restoredAt: NOW - 60_000 }]),
+      respond: c => (c.cmd === 'undo-dreams-restore' ? { ok: true, cmd: c.cmd, dreamsRestoreUndo } : undefined),
+    })
+    await waitFor(() => { expect(head(runs()[0]!)).toHaveTextContent('已还原') })
+    fireEvent.click(within(runs()[0]!).getByRole('button', { name: UNDO }))
+    const box = await screen.findByRole('dialog', { name: UNDO })
+    expect(box).toHaveTextContent(text)
+    expect(box.textContent.includes('条记忆回到还原之前的样子')).toBe(hasChanged)
   })
 
   it('撤回执行中：确认框关上，入口旁写正在撤回，入口不可用', async () => {
@@ -1933,6 +1950,85 @@ describe('运行中跳过的', () => {
     renderDreams({ locale: 'en', report: reportResult([run({ names, review: reviewOf(items) })]) })
     fireEvent.click(await screen.findByRole('button', { name: 'Chats read' }))
     expect(await screen.findByText('Skipped: What it was working on changed during this run, so Brewing Dreams left it alone. The next run will look again.')).toBeInTheDocument()
+  })
+})
+
+describe('回看补记更新了已有记忆', () => {
+  const written = (o: Parameters<typeof draftItem>[0]) => draftItem({ draft: undefined, draftState: undefined, isAdoptable: false, ...o })
+  const row = (text: string) => within(within(runs()[0]!).getByRole('list', { name: '改了哪些记忆' })).getAllByRole('listitem').find(li => li.textContent?.includes(text))!
+  const edited = (op: string) => change({ op, memoryId: 'm1', details: [{ memoryId: 'm1', kind: 'edit', fields: ['content'], before: { content: '用 npm。' }, after: { content: '用 pnpm。' } }] })
+  const openSessions = async (name = '看了哪些对话') => { fireEvent.click(await screen.findByRole('button', { name })) }
+
+  it('更新的一条：写按后来的对话更新了哪条，改前改后收在这一行里；没有单条撤销；同一回执不再单列，不带「重要」', async () => {
+    renderDreams({ report: reportResult([run({ names, changes: [edited('op_u')], review: reviewOf([written({ action: 'updated', receiptOp: 'op_u', memoryId: 'm1' })]) })]) })
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('按后来的对话更新了「包管理」') })
+    expect(within(within(runs()[0]!).getByRole('list', { name: '改了哪些记忆' })).getAllByRole('listitem')).toHaveLength(1)
+    expect(within(row('更新了')).queryByRole('button', { name: '撤销' })).toBeNull()
+    expect(row('更新了')).not.toHaveTextContent('重要')
+    fireEvent.click(within(row('更新了')).getByRole('button', { name: '看改前改后' }))
+    expect(row('更新了')).toHaveTextContent('改前：「用 npm。」')
+    expect(row('更新了')).toHaveTextContent('改后：「用 pnpm。」')
+    expect(runs()[0]!.querySelector('.pm-dreams-run-summary')).toHaveTextContent('改了 1 条记忆')
+  })
+
+  it('更新的是重要记忆：行首带「重要」标签', async () => {
+    renderDreams({ report: reportResult([run({ names, changes: [edited('op_u')], review: reviewOf([written({ action: 'updated', isImportant: true, receiptOp: 'op_u', memoryId: 'm1' })]) })]) })
+    await waitFor(() => { expect(runs()[0]).toHaveTextContent('按后来的对话更新了「包管理」') })
+    expect(row('更新了').querySelector('.pm-dreams-row-main')!.firstElementChild).toHaveTextContent(/^重要$/)
+  })
+
+  it('补回历史版本的一条：用补缺口补回那一句，没有撤销；不算进会话那一行的几条里', async () => {
+    renderDreams({ report: reportResult([run({ names, review: reviewOf([written({ action: 'recovered', receiptOp: 'op_v', memoryId: 'm1' })]) })]) })
+    await waitFor(() => { expect(row('补回了')).toHaveTextContent(/^补回了「包管理」的一个历史版本$/) })
+    await openSessions()
+    expect(runs()[0]).toHaveTextContent('读到第 214 条，补记 0 条、补出处 0 条、交给你 0 份')
+  })
+
+  it('会话那一行：更新过才写更新几条，为 0 时和原来一样', async () => {
+    const items = [written({ id: 'u1', action: 'updated', receiptOp: 'op_u', memoryId: 'm1' }), written({ id: 'c1', action: 'created', receiptOp: 'op_c', memoryId: 'm2' })]
+    renderDreams({ report: reportResult([run({ names, changes: [edited('op_u')], review: reviewOf(items) })]) })
+    await openSessions()
+    expect(runs()[0]).toHaveTextContent('读到第 214 条，补记 1 条、更新 1 条、补出处 0 条、交给你 0 份')
+  })
+
+  it('说的是更早情况的那条：在「看了哪些对话」里写现在的内容没有改，不带原因码；没有计进跳过几处也看得到', async () => {
+    renderDreams({ report: reportResult([run({ names, review: reviewOf([written({ action: 'skipped', reason: 'older-than-update' })]) })]) })
+    await openSessions()
+    expect(runs()[0]).toHaveTextContent('跳过：说的是更早的情况，现在的内容没有改')
+    expect(runs()[0]).not.toHaveTextContent('older-than-update')
+    expect(runs()[0]).not.toHaveTextContent('运行中跳过了')
+  })
+
+  it('交给你的更新稿：忽略过的照列改完的正文；采纳过的写已采纳、能单撤，带改前改后', async () => {
+    const draft = { type: 'reference', name: '包管理', summary: '用 pnpm', content: '用 pnpm。', reason: '统一工具', conversationAt: NOW, adopt: { kind: 'update', memoryId: 'm1', scope: APP, name: '包管理', original: '用 npm。' } }
+    const items = [
+      draftItem({ id: 'h1', draft, draftState: 'adopted', receiptOp: 'op_u', memoryId: 'm1', isAdoptable: false }),
+      draftItem({ id: 'h2', draft: { ...draft, name: '缩进', content: '缩进两格。' }, draftState: 'dismissed', isAdoptable: false }),
+    ]
+    renderDreams({ report: reportResult([run({ names, changes: [edited('op_u')], review: reviewOf(items) })]) })
+    await waitFor(() => { expect(row('交给你：「包管理」')).toHaveTextContent('已采纳') })
+    expect(within(row('交给你：「包管理」')).getByRole('button', { name: '撤销' })).toBeInTheDocument()
+    fireEvent.click(within(row('交给你：「包管理」')).getByRole('button', { name: '看改前改后' }))
+    expect(row('交给你：「包管理」')).toHaveTextContent('改前：「用 npm。」')
+    await openSessions()
+    const dismissed = within(runs()[0]!).getAllByRole('listitem').find(li => li.textContent?.includes('交给你：「缩进」'))!
+    expect(dismissed).toHaveTextContent('已忽略')
+    expect(dismissed).toHaveTextContent('缩进两格。')
+  })
+
+  it('英文界面', async () => {
+    const items = [
+      written({ id: 'u1', action: 'updated', isImportant: true, receiptOp: 'op_u', memoryId: 'm1' }),
+      written({ id: 'v1', action: 'recovered', receiptOp: 'op_v', memoryId: 'm2' }),
+      written({ id: 's1', action: 'skipped', reason: 'older-than-update' }),
+    ]
+    renderDreams({ locale: 'en', report: reportResult([run({ names, changes: [edited('op_u')], review: reviewOf(items) })]) })
+    expect(await screen.findByText('Updated "包管理" from a later conversation')).toBeInTheDocument()
+    expect(screen.getByText('Important')).toBeInTheDocument()
+    expect(screen.getByText('Restored an earlier version of "提交信息"')).toBeInTheDocument()
+    await openSessions('Chats read')
+    expect(screen.getByText('Read through message 214: 0 saved, 1 updated, 0 sources added, 0 for you')).toBeInTheDocument()
+    expect(screen.getByText('Skipped: Refers to an earlier state; the current content was kept')).toBeInTheDocument()
   })
 })
 

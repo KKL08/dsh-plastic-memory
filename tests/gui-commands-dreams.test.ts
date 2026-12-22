@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { NoReviewList } from '../src/storage/no-review.ts'
 import { STATE_DIR, workspaceDirName } from '../src/storage/paths.ts'
 import { sameScope } from '../src/scope.ts'
-import { basisOf, scanFingerprint, scopeKeyOf } from '../src/governance/changeset.ts'
+import { basisOf, fieldDigest, scanFingerprint, scopeKeyOf } from '../src/governance/changeset.ts'
 import type { DreamsEnd, ReviewReportItem } from '../src/governance/schema.ts'
 import type { PendingTable } from '../src/governance/decisions.ts'
 import type { IndexPlan } from '../src/topic-ops.ts'
@@ -624,6 +624,21 @@ describe('draft-edit 拿梦境的稿作原记忆', () => {
     const body = ok(await e.run(editOf({ decisionId: 'pd_d', itemId: 'pd_d:drill:1', source: 'drill' })))
     expect(originalIn(prompts[0]!.user)).toEqual([{ id: 'mem_w', name: '包管理', summary: '用 pnpm', tags: ['工具'], content: '项目用 pnpm。依据：CI 装得快。' }])
     expect(body.draft).toEqual({ content: '改后的正文', summary: '' })
+  })
+
+  it('更新稿：原记忆取改完的正文、摘要，标签取目标，名称改名时取改后的', async () => {
+    const { llm, prompts } = scripted(modelSays)
+    const e = env({ withDreams: true, workspacePath: WS, llm })
+    const memory = await seedWorkspace(e, { tags: ['工具'] })
+    const item = draftItem('d1')
+    const update = {
+      memoryId: memory.id, scopeKey: scopeKeyOf(memory), content: '项目用 bun。', summary: '用 bun', name: '包管理用 bun', change: 'state-change' as const, previous: 'pnpm',
+      before: { digest: fieldDigest(memory, 'content'), to: NOW },
+    }
+    await dreamsBatchWithDrafts(e, 'pd_r', [{ ...item, draft: { ...item.draft!, update } }])
+    const body = ok(await e.run(editOf({ decisionId: 'pd_r', itemId: 'd1' })))
+    expect(originalIn(prompts[0]!.user)).toEqual([{ id: memory.id, name: '包管理用 bun', summary: '用 bun', tags: ['工具'], content: '项目用 bun。' }])
+    expect(body.draft).toEqual({ content: '改后的正文', summary: '改后的摘要' })
   })
 
   it('补证稿、补回稿：invalid-args，不调模型', async () => {

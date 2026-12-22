@@ -36,7 +36,7 @@ export { detectSecrets } from '../secrets.ts'
  */
 
 /** 视图 schema 的版本号：视图是派生缓存，形状变了就换号，客户端读到不认识的号按「需要刷新」处理。 */
-export const GUI_VIEW_VERSION = 26
+export const GUI_VIEW_VERSION = 27
 
 /** 视图文件所在目录（相对记忆根目录，POSIX 分隔）。 */
 export const GUI_VIEW_DIR = '.state/gui'
@@ -355,8 +355,8 @@ export function dreamDraftKey(ref: DreamDraftRef): string {
   return `draft:${ref.decisionId}|${ref.source ?? 'review'}:${ref.itemId}`
 }
 
-/** 待处理里梦境稿的种类：回看补记的 create 新建一条、corroborate 给一条补出处，下钻的 refine 补充一条、recovered 补回一个历史版本。 */
-export const DREAM_DRAFT_KINDS = ['create', 'corroborate', 'refine', 'recovered'] as const
+/** 待处理里梦境稿的种类：回看补记的 create 新建、corroborate 补出处、update 更新，补缺口的 refine 补充，两处的 recovered 补回历史版本。 */
+export const DREAM_DRAFT_KINDS = ['create', 'corroborate', 'update', 'refine', 'recovered'] as const
 export type DreamDraftKind = (typeof DREAM_DRAFT_KINDS)[number]
 
 /** 待处理项。冲突、体检的四种新发现、提升候选、超限来自待决账本（带 decisionId）；密钥、读不出的文件与建议整理从预读数据派生，不入账本。
@@ -440,6 +440,8 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
     left: memoryCardSchema.nullable(), right: memoryCardSchema.nullable(), current: z.string().optional(),
     /** 同横向冲突。 */
     isMemberUnlocated: z.literal(true).optional(),
+    /** 同横向冲突的 reviewed；这种卡不写梦境下一轮会处理。 */
+    dreamsNote: z.literal('reviewed').optional().catch(undefined),
   }),
   /**
    * 例外提示：范围更窄的一条另有做法。横向是两条记忆；纵向是一条记忆加指令文件里的出处 baselineRef。
@@ -485,8 +487,8 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
    * ref 带来源，采纳、忽略、交给模型改时原样带回。文字（name、summary、content、target 的名字和原文）已遮盖，按纯文本显示：
    * 回看补记的稿 name、type、summary、content 都是稿的；下钻稿 name 是目标那条的名字（读不到时缺省），content 是补上后的内容，
    * summary 是稿带的摘要（补回的那一版必有，细化可缺省）。provenance：回看补记的稿模型给的来历（开放取值，stated 是用户说过）。
-   * reason：下钻稿模型写的理由。isGlobalCandidate：回看补记的稿建议放进全局。
-   * target：稿作用的那条记忆（补证、细化、补回；新建没有）：所在范围、名字、现在的正文和类型，读不到时只有 memoryId 和 scope。
+   * reason：更新稿或下钻稿的理由。isGlobalCandidate：回看补记的稿建议放进全局。
+   * target：稿作用的那条记忆（补证、更新、细化、补回；新建没有）：所在范围、名字、现在的正文和类型，读不到时只有 memoryId 和 scope。
    * isGone：它已经不在了（所在范围读全了也找不到，或已进最近删除、被取代）；所在范围有文件读不出、找不到它时不带。
    * related：新建稿关系判断里的那条已有记忆（relation 开放取值，conflict 是矛盾），名字读不到时缺省。
    * runAt：这次运行收尾的时刻；conversationAt：回看补记的稿依据的消息里最晚的事件时刻，消息都没记时刻、下钻稿没有。
@@ -717,6 +719,8 @@ export const healthScopeSchema = z.object({
    * 从没体检过、旧进程写的视图没有。
    */
   changedSinceCheckup: z.number().int().nonnegative().optional(),
+  /** 其中新建的几条（创建时间晚于 lastCheckupAt）：总条数减去它就是那次体检查了几条。何时没有同上。 */
+  createdSinceCheckup: z.number().int().nonnegative().optional(),
   /**
    * 本作用域被用户忽略、没有计分的建议（issues 里已不含它们），按问题类型、再按第一条记忆名排；条数即长度。
    * memories 是涉及的记忆（内容重复两条，按 id 排序），名称与摘要已遮盖密钥；取消忽略按 type + 这些 id 发 unignore-advice。
@@ -1433,6 +1437,8 @@ const restoreCountsSchema = z.object({
   laterRuns: z.number().int().positive().optional(),
   /** 梦境处理掉、这次还原会重新挂回待处理的矛盾数；没有时不带（升级前的运行不挂，不算）。 */
   findings: z.number().int().positive().optional(),
+  /** 只拿掉补回的历史版本、现在的内容不动的几条；没有时不带。 */
+  historyOnly: z.number().int().positive().optional(),
 })
 
 /**
@@ -1528,7 +1534,7 @@ export const dreamsRunReportSchema = z.object({
     unavailable: z.object({ reason: z.string() }).optional(),
     sessions: z.array(z.object({ sessionId: z.string(), title: z.string().optional(), state: z.string(), reason: z.string().optional(), throughSeq: z.number().optional() })),
     items: z.array(z.object({
-      id: z.string(), sessionId: z.string(), kind: z.string(), action: z.string(), reason: z.string().optional(),
+      id: z.string(), sessionId: z.string(), kind: z.string(), action: z.string(), reason: z.string().optional(), isImportant: z.literal(true).optional(),
       receiptOp: z.string().optional(), memoryId: z.string().optional(), isUndone: z.literal(true).optional(),
       /** 写下的那条撤不了的原因（见 RUN_BLOCK_REASONS）。 */
       blockReason: runBlockReasonSchema.optional(),
@@ -1537,8 +1543,9 @@ export const dreamsRunReportSchema = z.object({
       target: z.object({ memoryId: z.string(), relation: z.string(), scope: scopeSchema.optional(), name: z.string().optional() }).optional(),
       draft: z.object({
         type: z.string(), name: z.string(), summary: z.string(), content: z.string(), isGlobalCandidate: z.literal(true).optional(),
-        /** 补证时目标所在的范围和名字（全局记忆写全局那条的名字）；目标找不到时没有 name。 */
-        adopt: z.object({ kind: z.string(), memoryId: z.string().optional(), scope: scopeSchema.optional(), name: z.string().optional() }),
+        conversationAt: z.number().optional(), reason: z.string().optional(),
+        /** 采纳时要改的目标，更新稿还带上当前正文。 */
+        adopt: z.object({ kind: z.string(), memoryId: z.string().optional(), scope: scopeSchema.optional(), name: z.string().optional(), original: z.string().optional() }),
       }).optional(),
       draftState: z.string().optional(),
       isAdoptable: z.boolean(),
@@ -2408,8 +2415,8 @@ const commandResultShapes = z.discriminatedUnion('ok', [
     dreamsRestore: restoreCountsSchema.optional(),
     /** restore-dreams-run 带 option: full 的预览：完整还原的条数，形状同 dreamsRestore。 */
     dreamsRestoreFull: restoreCountsSchema.optional(),
-    /** undo-dreams-restore：放回还原前的条数（清单里此刻还在的）和其中还原之后又改过撤回会改回的部分的（只上锁、调注入档位的不算）。 */
-    dreamsRestoreUndo: z.object({ restored: z.number().int().nonnegative(), changedAfter: z.number().int().nonnegative() }).optional(),
+    /** undo-dreams-restore：放回还原前的条数（清单里此刻还在的）和其中还原之后又改过撤回会改回的部分的（只上锁、调注入档位的不算）；historyOnly 只放回历史版本的几条，没有时不带。 */
+    dreamsRestoreUndo: z.object({ restored: z.number().int().nonnegative(), changedAfter: z.number().int().nonnegative(), historyOnly: z.number().int().positive().optional() }).optional(),
     /** dreams-report：运行报告。 */
     dreamsReport: dreamsReportSchema.optional(),
     /** prepare-rule-edit：凭据 id 和确认块要显示的内容（发现路径；真实路径和它不同时另给；改前改后整行；所在小节的标题路径）。 */

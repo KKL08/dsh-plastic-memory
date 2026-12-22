@@ -193,15 +193,16 @@ describe('四道门槛', () => {
 })
 
 describe('一次运行的改动量上限', () => {
-  it('上限条数是本范围在用条数乘比例取整，小库不算成 0', () => {
-    expect(changeQuota(100, 0.2)).toBe(20)
-    expect(changeQuota(11, 0.2)).toBe(2)
-    expect(changeQuota(4, 0.2)).toBe(1)
-    expect(changeQuota(0, 0.2)).toBe(1)
+  it('上限条数是本范围在用条数乘比例取整，不低于 10 条', () => {
+    expect(changeQuota(100, 0.3)).toBe(30)
+    expect(changeQuota(37, 0.3)).toBe(11)
+    expect(changeQuota(36, 0.3)).toBe(10)
+    expect(changeQuota(12, 0.3)).toBe(10)
+    expect(changeQuota(3, 0.3)).toBe(10)
   })
 
-  it('比例默认 0.2；不在 (0, 1] 里的用默认值并报出来', () => {
-    expect(DREAMS_DEFAULTS.maxChangeRatio).toBe(0.2)
+  it('比例默认 0.3；不在 (0, 1] 里的用默认值并报出来', () => {
+    expect(DREAMS_DEFAULTS.maxChangeRatio).toBe(0.3)
     expect(resolveDreamsConfig({ maxChangeRatio: 1 })).toEqual({ config: { ...DREAMS_DEFAULTS, maxChangeRatio: 1 }, badKeys: [] })
     for (const bad of [0, -0.1, 1.5, Number.NaN, '0.3']) {
       expect(resolveDreamsConfig({ maxChangeRatio: bad })).toEqual({ config: DREAMS_DEFAULTS, badKeys: ['maxChangeRatio'] })

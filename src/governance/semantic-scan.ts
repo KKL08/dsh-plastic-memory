@@ -6,6 +6,7 @@ import { SEVERITY_BY_TYPE, type Finding } from './schema.ts'
 import { maskDiagnostic, maskSecretSurface, maskSecrets } from '../secrets.ts'
 import { estimateTokens } from '../snapshot.ts'
 import { formatValidity } from '../validity.ts'
+import { scanTimes } from './memory-timeline.ts'
 import { SCAN_CONTENT_FIELDS, type ScanContentField } from './changeset.ts'
 
 /** 语义层的 LLM 抽象：纯逻辑只依赖这个接口，真机接线在 index.ts。 */
@@ -98,7 +99,10 @@ export function buildSemanticPrompt(
     : baseline.isNothingPicked === true ? '## 权威配置基线（AGENTS.md/CLAUDE.md）\n（这一批没有挑出相关的规则条，跳过垂直冲突检测）'
       : `## 权威配置基线（AGENTS.md/CLAUDE.md）\n${baseline.text}`
   return {
-    system: SYSTEM_PROMPT,
+    // 增量说明只随带更新时间的批次发送，未变的行仍沿用原来的体检结果。
+    system: records.some(r => scanTimes(r).updatedAt !== undefined)
+      ? SYSTEM_PROMPT + '\nupdatedAt 是现在这份内容最近一次更新的时间。比较新旧时优先看 updatedAt。'
+      : SYSTEM_PROMPT,
     user: `${project !== undefined ? `${projectSection(maskSecrets(project), baseline !== null)}\n\n` : ''}${baselineSection}\n\n## 记忆列表（共 ${records.length} 条）\n${records.map(r => {
       const count = versions?.get(r.id)
       return semanticMemoryLine(r) + (count === 'unknown' || (count !== undefined && count > 0) ? `\n  versions: ${count}` : '')
@@ -140,7 +144,9 @@ export function semanticMemoryLine(record: MemoryRecord): string {
     const value = LINE_FIELDS[field](r)
     return value === undefined ? [] : [`  ${field}: ${value}`]
   })
-  lines.push(`  recordedAt: ${new Date(r.createdAt).toISOString().slice(0, 16)}Z`)
+  const { recordedAt, updatedAt } = scanTimes(r)
+  lines.push(`  recordedAt: ${recordedAt}`)
+  if (updatedAt !== undefined) lines.push(`  updatedAt: ${updatedAt}`)
   const latest = anchorsOf(r)[0]
   if (latest !== undefined) lines.push(`  sourceMode: ${anchorSourceMode(latest)}`)
   const change = readChangeKind(r.lastChange?.kind)

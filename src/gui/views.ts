@@ -180,7 +180,7 @@ export function buildPendingView(input: ViewInput): PendingView {
       const current = e.plan?.kind === 'as-versions' && e.memoryIds.includes(e.plan.current) ? { current: e.plan.current } : {}
       const copies = memberCopies(input, e)
       const [left, right] = copies.map(c => cardOfCopy(c, data))
-      items.push({ kind, level: PENDING_LEVEL_OF_KIND[kind], ...base, summary: e.summary, left: left ?? null, right: right ?? null, ...current, ...unlocatedMark(copies) })
+      items.push({ kind, level: PENDING_LEVEL_OF_KIND[kind], ...base, summary: e.summary, left: left ?? null, right: right ?? null, ...current, ...unlocatedMark(copies), ...(isDreamsReviewed(e, copies) ? { dreamsNote: 'reviewed' as const } : {}) })
     }
     else if (kind === 'exception' || kind === 'rule-exception') {
       // 至少一条（契约 min 1）：账本里成员数不合的跳过
@@ -291,30 +291,29 @@ export function buildPendingView(input: ViewInput): PendingView {
 
 /**
  * 记忆梦境交给用户、此刻能采纳的稿（展开、遮盖、归属见 dream-drafts.ts），一份一项：按运行从新到旧（同一时刻的按批次 id），
- * 同一次运行里按卡上的名字排（运行记录里「有 N 份稿」跳到的就是这里排在第一的那份）。稿的目标按记下的作用域从预读里取（copyAt），这次没读到的只带 id 和范围。
+ * 同一次运行里按卡上的名字排，同名的先排说得更晚的（运行记录里「有 N 份稿」跳到的就是这里排在第一的那份）。稿的目标按记下的作用域从预读里取（copyAt），这次没读到的只带 id 和范围。
  */
 function dreamDraftItems(input: ViewInput): PendingItem[] {
   const recordAt: RecordAt = (scope, memoryId) => copyAt(input.data, scope, memoryId)?.record
   const runs = input.settled.filter(e => kindOf(e) === 'brewing-dreams-run')
     .sort((a, b) => b.settled!.at - a.settled!.at || a.id.localeCompare(b.id))
   return runs.flatMap(e => expandDreamDrafts(e, recordAt, at => !isScopeIncomplete(input, at), input.restoredRuns?.has(e.id) === true).filter(d => d.isAdoptable).map(d => dreamDraftItem(e, d))
-    .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '')))
+    .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '') || (b.conversationAt ?? 0) - (a.conversationAt ?? 0)))
 }
 
 function dreamDraftItem(entry: PendingDecision, d: ExpandedDraft): Extract<PendingItem, { kind: 'dreams-draft' }> {
   const common = {
     kind: 'dreams-draft' as const, level: PENDING_LEVEL_OF_KIND['dreams-draft'],
-    // 能采纳的稿种类只有这四种（isDraftAdoptable、isDrillProposalAdoptable 已判）
     draftKind: d.kind as DreamDraftKind, runAt: entry.settled!.at, scopes: d.scopes,
     ...(d.summary !== undefined ? { summary: d.summary } : {}), content: d.content, ...(d.target !== undefined ? { target: d.target } : {}),
   }
   if (d.source === 'review') {
     const item = entry.sessionReview!.items[d.index]!
     const draft = item.draft!
-    const times = draft.evidence.flatMap(e => (e.at === undefined ? [] : [e.at]))
     return {
-      ...common, ref: { decisionId: entry.id, itemId: d.itemId, source: 'review' }, name: d.name, type: draft.type, provenance: item.kind,
-      ...(times.length > 0 ? { conversationAt: Math.max(...times) } : {}), ...(draft.isGlobalCandidate === true ? { isGlobalCandidate: true as const } : {}),
+      ...common, ref: { decisionId: entry.id, itemId: d.itemId, source: 'review' }, name: d.name, type: d.type, provenance: item.kind,
+      ...(d.reason !== undefined ? { reason: d.reason } : {}),
+      ...(d.conversationAt !== undefined ? { conversationAt: d.conversationAt } : {}), ...(draft.isGlobalCandidate === true ? { isGlobalCandidate: true as const } : {}),
       ...(d.related !== undefined ? { related: d.related } : {}), excerpts: item.excerpts,
     }
   }
@@ -406,6 +405,11 @@ function importantPendingItem(input: ViewInput, e: PendingDecision): Extract<Pen
   }
 }
 
+/** 梦境核实过这一对、拿不准：条目带核实记录，依据和两条此刻的扫描指纹一致。 */
+function isDreamsReviewed(e: PendingDecision, [a, b]: ReturnType<typeof memberCopies>): boolean {
+  return a !== undefined && b !== undefined && e.dreamsReview !== undefined && e.dreamsReview.basis === pairBasis([a.record, b.record])
+}
+
 /**
  * 横向冲突卡上和记忆梦境有关的说明。两条都按条目记下的副本读到了才判：
  * - reviewed：条目带梦境的核实记录，依据和两条此刻的扫描指纹一致（梦境看过、拿不准，依据不变就不会再看）；
@@ -416,7 +420,7 @@ function importantPendingItem(input: ViewInput, e: PendingDecision): Extract<Pen
 function dreamsNoteOf(input: ViewInput, e: PendingDecision, copies: ReturnType<typeof memberCopies>): { dreamsNote?: 'reviewed' | 'pending' } {
   const [a, b] = copies
   if (copies.length !== 2 || a === undefined || b === undefined) return {}
-  if (e.dreamsReview !== undefined && e.dreamsReview.basis === pairBasis([a.record, b.record])) return { dreamsNote: 'reviewed' }
+  if (isDreamsReviewed(e, copies)) return { dreamsNote: 'reviewed' }
   // 梦境跳过用户点名的条目，不会拿起它
   if (isUserRaised(e)) return {}
   const identity = entryCopies(e)
@@ -678,7 +682,9 @@ export function buildHealthView(input: ViewInput): HealthView {
         issues: FINDING_TYPES.filter(t => r.health.counts[t] > 0).map(type => ({ type, count: r.health.counts[type] })),
         lastCheckupAt: r.lastCheckupAt,
         // 上次体检后新增或改过的：更新时间晚于上次体检的（不用 editedSinceScan，它的基准是内容检查缓存的时刻）
-        ...(lastAt !== null ? { changedSinceCheckup: r.records.filter(rec => rec.updatedAt > lastAt).length } : {}),
+        ...(lastAt !== null
+          ? { changedSinceCheckup: r.records.filter(rec => rec.updatedAt > lastAt).length, createdSinceCheckup: r.records.filter(rec => rec.createdAt > lastAt).length }
+          : {}),
         ignored: ignoredOfScope(r.ignored, scopeView(input.data, scope).byId),
         deductions: deductionsOf(r.health),
         ...(r.coverage !== undefined ? { coverage: r.coverage } : {}),

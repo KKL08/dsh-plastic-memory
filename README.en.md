@@ -10,7 +10,7 @@
 
 [简体中文](README.md) · **English**
 
-![Version](https://img.shields.io/badge/version-0.2.1--beta.4-blue)
+![Version](https://img.shields.io/badge/version-0.2.1-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-DeepSeek%20Harness%20%E2%89%A5v0.2.2--rc.1-4D6BFF)
 
@@ -18,25 +18,26 @@
 
 </div>
 
-A long-term memory plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) that saves memories automatically, brings them back when needed and keeps them in good health. It notes the information worth keeping from everyday chats and tasks, offers that context in later work, and maintains the quality of what it remembers through checkups and background tidying.
+A long-term memory plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) that automatically saves and maintains the information that matters from your everyday conversations, and can search both the memories it distills and the original text of past conversations. What to remember, how to search, how memories are maintained and more can be configured and combined to suit your needs.
 
 ## New in 0.2.1
 
-- **Brewing Dreams** (experimental feature): tidies memories on its own in the background while idle. You can turn it on for all memories, for global memories only, or for a single project.
+- **Search past conversations**: memory files hold distilled information, while excerpts from past conversations keep fuller context, and in most cases the two work best together. In this release the memory search tool can also find excerpts from past conversations. By default it searches both, and you can turn on just one: memories only suits general, long-lived, reusable information and uses less context; past conversations only suits complex, fast-changing situations where the agent needs to search and reason on its own.
+- **Semantic search** (optional, off by default): beyond keywords, vector search finds memories and past conversations that mean something similar and ranks them together with keyword matches. Connect a cloud or locally deployed (Ollama) embedding model through an OpenAI-compatible endpoint.
+- **Brewing Dreams** (experimental): tidies memories on its own in the background while idle. You can turn it on for all memories, for global memories only, or for a single project. It is an experimental feature that you turn on yourself, and it will change substantially as we improve it.
 - **Organized by topic**: when the model saves a memory, it files it under a topic on its own; Brewing Dreams later reorganizes the topics, and you can also trigger this by hand on the Memory page. In a new chat, memories that are not loaded in full are listed by topic in an index.
 - **Links, premises and version history**: memories can link to each other. A decision also records which memories it is based on and what they said at the time; if a premise changes later, a checkup reminds you to revisit the decision. When the situation a memory describes changes, the model updates that memory and keeps the earlier state as a past version, noting when it stopped applying and why. A memory's Details on the Memory page show its link graph and every past version.
-- **Search past conversations**: memory files hold distilled information, while excerpts from past conversations keep fuller context, and in most cases the two work best together. In this release the memory search tool can also find excerpts from past conversations. By default it searches both, and you can turn on just one: memories only suits general, long-lived, reusable information and uses less context; past conversations only suits complex, fast-changing situations where the agent needs to search and reason on its own.
-- **Lighter, finer checkups**: memories that were already checked and have not changed keep their last result, so a new checkup only looks at new and changed memories. Comparisons with `AGENTS.md` and `CLAUDE.md` go rule by rule, and memory conflicts are now split into contradictions, exceptions and missed changes.
+- **Lighter, finer checkups**: memories that were already checked and have not changed keep their last result, so a new checkup only looks at new and changed memories. Memory conflicts are now split into contradictions, exceptions and missed changes.
 - **More flexible settings**: the settings page now has four tabs: What to remember, How to use, How to manage and Other settings. New options fall into four groups:
   - **Model choice**: checkups and Brewing Dreams can each use their own model and reasoning effort.
   - **Search strategy**: search memory files only, past conversations only, or both.
   - **Brewing Dreams policy**: before changing an important memory, it asks for your approval first by default, or you can have it make the change directly, and you can restore the run if you don't like the result; you can also choose which memory types count as important. It can run on all memories, global memories only, or a single project.
-  - **Version history**: every version is kept by default, or turn on automatic cleanup to keep only the last few days of versions (14 by default); versions a decision is based on are always kept.
+  - **Version history**: past versions are kept indefinitely by default. You can also turn on automatic cleanup to keep only the last 14 days of versions; versions a decision is based on are always kept.
 
 <table align="center">
   <tr>
-    <td align="center" width="50%"><img src="assets/screenshots/dreams.png" alt="The Brewing Dreams view on the Memory page" width="100%"><br>Brewing Dreams: keeps your memories organized</td>
     <td align="center" width="50%"><img src="assets/screenshots/settings-search.png" alt="Search strategy in settings" width="100%"><br>Search: memories only, past conversations only, or both</td>
+    <td align="center" width="50%"><img src="assets/screenshots/dreams.png" alt="The Brewing Dreams view on the Memory page" width="100%"><br>Brewing Dreams: keeps your memories organized</td>
   </tr>
 </table>
 
@@ -84,7 +85,7 @@ Everyone works with agents in their own way, and memory shouldn't be a rigid pre
   </tr>
   <tr>
     <td align="center" width="50%"><img src="assets/screenshots/chat-card-quiet.png" alt="Memory card collapsed to one line" width="100%"><br>Cards stay collapsed so your flow isn't interrupted; expand when needed</td>
-    <td align="center" width="50%"><img src="assets/screenshots/settings-type-dialog.png" alt="A memory type of your own" width="100%"><br>Customize memory types and scene combinations</td>
+    <td align="center" width="50%"><img src="assets/screenshots/settings-type-dialog.png" alt="A memory type of your own" width="100%"><br>Create your own memory types</td>
   </tr>
 </table>
 
@@ -109,16 +110,10 @@ Requires DeepSeek Harness v0.2.2-rc.1 or later, and supports v0.3.0-rc.4. The pl
 
 **Command line**: replace `web` with the profile you want to install into, then restart.
 
-Stable (currently 0.2.0):
+Stable (currently 0.2.1):
 
 ```bash
 dsh plugin --profile web add dsh-plastic-memory
-```
-
-Beta (currently 0.2.1-beta.4):
-
-```bash
-dsh plugin --profile web add dsh-plastic-memory@beta
 ```
 
 Installation details and upgrade notes
@@ -144,9 +139,10 @@ The guides are currently available in Chinese only.
 
 | Guide | Contents |
 | --- | --- |
-| [Using the interface](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/interface.md) | The Memory page, right sidebar, chat cards and settings page, and what each can do |
 | [Plugin architecture](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/how-it-works.md) | How the plugin is built: how it writes, injects, searches and tidies memories, and the tools the model can call |
+| [Using the interface](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/interface.md) | The Memory page, right sidebar, chat cards and settings page, and what each can do |
 | [Memory types and scenes](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/memory-types.md) | The five base types, scenes, how memories are brought in, custom types, rules for subagent memories |
+| [Searching memories and past conversations](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/search.md) | How a search runs, how results are ranked, what can't be found, and what semantic search adds |
 | [Memory file settings](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/files.md) | Where memories live, what the fields in each file do (validity, locking, links, recall mode), and what to watch for when editing by hand or backing up |
 | [Plugin configuration](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/configuration.md) | Every plugin option in `cordis.patch.yml`, and which settings are adjusted in the interface |
 
@@ -156,14 +152,27 @@ Bug reports and feature suggestions are welcome in [Issues](https://github.com/K
 
 ## Data and privacy
 
-- Memories are stored as local files on your device, by default under `~/.dsh/memories`.
-- Search also covers the text of your past conversations by default, so the plugin keeps a second copy of it on this machine (the conversation archive), matching DeepSeek Harness's session logs, by default under `~/.dsh/plastic-memory/` and outside the memory folder. If you don't need it, set Search strategy to Memories only and turn off Attach source quotes to memories on the settings page, then delete it there.
-- The same folder holds a few more files used only on this machine: an operation log (writes that have not finished), a lookup file (memory IDs and file names) and usage counts, none of which contain memory text, plus checkup results, which hold the conclusions of checkups.
-- The following is sent to the model service you set up in DeepSeek Harness; checkups and Brewing Dreams can each use a different model, chosen on the settings page:
-  - **In a chat**: memories brought in and past-conversation text returned by search.
-  - **Checkups**: the memories being checked, the instruction files they are compared with, and the source conversations read to verify a contradiction.
-  - **Brewing Dreams**: the memories it tidies and the conversations it reads.
-- The plugin blocks secrets (such as `sk-…`) from being written; content that looks like a secret is saved only after you confirm. Secrets already in your memories, or written by accident, are masked when brought into a chat or shown in the interface, and checkups flag them as the highest-priority risk.
+**Stored on your computer**
+
+- Memories are local files, stored by default in `~/.dsh/memories`.
+- To search past conversations, the plugin copies their text into a local SQLite database, `dialogue-records.sqlite`, stored by default in a subfolder of `~/.dsh/plastic-memory/`. If you don't want past conversations searched, or only need to search memories, set Search strategy to Memories only and turn off Attach source quotes to memories on the settings page, then select Delete… under Conversation archive to remove the stored copy.
+- The same folder also holds working data such as indexes and checkup results, without the text of your memories.
+
+**Sent to models**
+
+The following is sent to the model you set up in DeepSeek Harness:
+
+- **Chats**: memories brought in and past-conversation text returned by search.
+- **Checkups and conflict suggestions**: the related memories, instruction files and source conversations.
+- **Brewing Dreams**: the memories it tidies and the related conversations.
+- **Organizing the index**: the topic list and the names and summaries of memories.
+
+**Semantic search** is off by default. Once it is on, your memories, the text of your conversations and your search queries are sent to the embedding model you set up; with a cloud service, they are sent to the cloud.
+
+**Secret protection**
+
+- Secrets (such as `sk-…`) are not saved when detected; content that looks like a secret is saved only after you confirm.
+- Secrets already in your memories are masked when brought into a chat or shown in the interface, and checkups flag them as the highest-priority risk.
 
 ## Where the name comes from
 

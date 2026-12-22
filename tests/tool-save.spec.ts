@@ -385,7 +385,7 @@ describe('renderSaveResult', () => {
   it('saved/updated 无 warnings 时渲染文案不改变', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const result = await executeSave(
-      { ...base, name: 'clean content', content: 'just regular text', summary: 'summary' },
+      { ...base, scope: 'workspace', name: 'clean content', content: 'just regular text', summary: 'summary' },
       fakeExec(),
       makeDeps(store),
     )

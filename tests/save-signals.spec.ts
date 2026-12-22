@@ -203,7 +203,7 @@ describe('管线保存信号', () => {
   it('同一轮连续新建多条，结果里不出现数量提示', async () => {
     const deps = signalDeps()
     for (let i = 0; i < 5; i++) {
-      const result = await runSavePipeline(candidate({ force: true }), deps)
+      const result = await runSavePipeline(candidate({ force: true, scope: 'workspace' }), deps)
       if (result.kind !== 'saved') throw new Error(result.kind)
       expect(result.warnings ?? []).toEqual([])
     }

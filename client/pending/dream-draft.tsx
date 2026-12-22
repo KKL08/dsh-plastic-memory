@@ -1,8 +1,8 @@
 /**
  * 待处理「建议关注」里记忆梦境交给用户的稿，和别的卡同一副骨架：标题（按稿的种类）→ 说明行（只写日期，不写是哪次对话）→
- * 稿画成的记忆卡（补出处的稿画要补出处的那条）→ 建议块（「建议」「理由」）→ 回看补记的稿接依据原话、下钻的稿接收起的「对照原文」→
+ * 稿画成的记忆卡（补出处的稿画要补出处的那条）→ 建议块（「建议」「理由」）→ 回看补记的稿接依据原话 → 更新、补充、补回的稿接收起的「对照原文」→
  * 底行「其他处理」「按建议处理」，右上角的叉是「忽略」。
- * 「其他处理」只有能改稿的两种（新建、补充）有：交给模型改稿后采纳，或直接忽略。补出处、补回历史版本的稿没有可改的内容，不出。
+ * 「其他处理」只有能改稿的三种（新建、更新、补充）有：交给模型改稿后采纳，或直接忽略。补出处、补回历史版本的稿没有可改的内容，不出。
  * 采纳、忽略发 review-drafts；做成了交给列表收成一行结果（DreamDraftResult）。采纳时稿要作用的那条改过或不在了：卡留着写明原因，
  * 只剩「忽略」；忽略时这份稿刚在别处处理过：交给列表在卡外写一句没有生效。模型写的正文、理由、节选一律按纯文本显示。
  */
@@ -24,8 +24,8 @@ import { ActionRow, COMMON_REQUESTS, PlanBlock, type Option } from './unified.ts
 type Draft = Extract<PendingItem, { kind: 'dreams-draft' }>
 type Adopted = Extract<Outcome, { kind: 'draft-adopted' }>
 
-/** 下钻的稿内容超过几行收起。 */
-const DRILL_LINES = 4
+/** 对着一条已有记忆改的稿内容超过几行收起。 */
+const TARGETED_LINES = 4
 
 /**
  * 上一次批量处理里这份稿没做成的原因：忙、失败（采纳、忽略都算），或采纳时它要作用的那条改过、不在了。
@@ -92,7 +92,7 @@ export function DreamDraftCard({ item, session, now, onDone, onRefused }: CardPr
       <DraftMemory item={item} card={card} now={now} />
       <DraftPlan item={item} now={now} />
       {item.ref.source === 'drill' ? null : <Evidence item={item} />}
-      {item.target?.original !== undefined && item.ref.source === 'drill' ? <OriginalFold text={item.target.original} /> : null}
+      {item.target?.original !== undefined && isTargeted(item) ? <OriginalFold text={item.target.original} /> : null}
       {shownRefused !== undefined ? <p className="pm-pending-error" role="status">{refusedText(t, item, shownRefused)}</p> : null}
       {shownRetry !== undefined ? <p className="pm-pending-error" role="status">{t(`dreams.drafts.${shownRetry}`)}</p> : null}
       {shownRefused !== undefined ? null
@@ -121,6 +121,11 @@ export function DreamDraftCard({ item, session, now, onDone, onRefused }: CardPr
   )
 }
 
+/** 按要求改过再采纳的那一句：只有能改稿的三种有（canHandOff）。 */
+const REVISED_KEYS = {
+  create: 'dreams.drafts.adopted.createRevised', update: 'dreams.drafts.adopted.updateRevised', refine: 'dreams.drafts.adopted.refineRevised',
+} as const
+
 /**
  * 稿处理后的一行结果。采纳：「已采纳」+ 写下了什么，带「撤销」（按回执撤这一笔）和「去修改 ›」（跳到写下的那条），下面画稿；
  * 撤销做成后原地换成「已撤销」，不再给撤销、去修改（稿不会回到等你定，列表不必等它回来）。忽略：「已忽略」，不带撤销，不画稿。
@@ -146,7 +151,7 @@ export function DreamDraftResult({ item, outcome, session, now, nav, onUndone, o
   const { revised, receiptOp, memoryId } = outcome
   const shown = isUndone || revised === undefined ? item : { ...item, content: revised.content, ...(revised.summary !== undefined ? { summary: revised.summary } : {}) }
   const body = isUndone ? t('dreams.drafts.adopted.undone')
-    : revised !== undefined ? t(item.draftKind === 'refine' ? 'dreams.drafts.adopted.refineRevised' : 'dreams.drafts.adopted.createRevised', { name })
+    : revised !== undefined ? t(REVISED_KEYS[item.draftKind as keyof typeof REVISED_KEYS], { name })
       : adoptedText(t, item, name)
   return (
     <ResultShell
@@ -176,22 +181,22 @@ export function DreamDraftResult({ item, outcome, session, now, nav, onUndone, o
 
 /**
  * 稿的正文：不带栏头，只画竖线和正文，不带信息行（稿还不是一条记忆，信息行的时间会和说明行的日期打架）；
- * 下钻的稿内容超过 4 行收起。
+ * 更新、补充、补回的稿内容超过 4 行收起，下面写摘要。
  */
 function DraftMemory({ item, card, now }: { item: Draft; card: MemoryCardData; now: number }) {
-  const isDrill = item.ref.source === 'drill'
+  const hasTarget = isTargeted(item)
   return (
     <RulingSide label={card.name}>
-      <MemoryCard memory={card} now={now} hideMeta collapsible {...(isDrill ? { collapsedLines: DRILL_LINES } : {})} />
-      {isDrill && item.summary !== undefined
-        ? <p className="pm-draft-summary"><DrillSummary item={item} /></p>
+      <MemoryCard memory={card} now={now} hideMeta collapsible {...(hasTarget ? { collapsedLines: TARGETED_LINES } : {})} />
+      {hasTarget && item.summary !== undefined
+        ? <p className="pm-draft-summary"><DraftSummary item={item} /></p>
         : null}
     </RulingSide>
   )
 }
 
-/** 下钻稿带的摘要那一行：细化写「摘要改成」，补回写「那一版的摘要」。 */
-function DrillSummary({ item }: { item: Draft }) {
+/** 稿带的摘要那一行：更新、补充写「摘要改成」，补回写「那一版的摘要」。 */
+function DraftSummary({ item }: { item: Draft }) {
   const t = useT()
   return <>{t(item.draftKind === 'recovered' ? 'dreams.drafts.summary.recovered' : 'dreams.drafts.summary.refine', { summary: item.summary ?? '' })}</>
 }
@@ -201,8 +206,12 @@ function DrillSummary({ item }: { item: Draft }) {
  * 没说不在（所在范围有文件读不出）写名字读不到、在哪。
  */
 export function draftName(t: Translate, item: Draft): string {
-  if (item.name !== undefined) return item.name
-  const { target } = item
+  return item.name ?? targetName(t, item)
+}
+
+/** 稿要改的那条现在的名字（更新稿可能换名字，回看补记的稿总带着稿自己的名字）：读到了用它，读不到时同 draftName。 */
+function targetName(t: Translate, { target }: Draft): string {
+  if (target?.name !== undefined) return target.name
   if (target === undefined || target.isGone === true) return t('dreams.runs.gone')
   return target.scope.kind === 'global' ? t('dreams.runs.nameUnreadable.global') : t('dreams.runs.nameUnreadable.workspace', { scope: baseName(target.scope.workspacePath) })
 }
@@ -226,8 +235,11 @@ function cardOf(item: Draft, name: string): MemoryCardData {
   }
 }
 
-/** 能交给模型改的稿：新建、补充。补出处只补出处、补回只记进历史，没有可改的稿。 */
-const canHandOff = (item: Draft) => item.draftKind === 'create' || item.draftKind === 'refine'
+/** 能交给模型改的稿：新建、更新、补充。补出处只补出处、补回只记进历史，没有可改的稿。 */
+const canHandOff = (item: Draft) => item.draftKind in REVISED_KEYS
+
+/** 对着一条已有记忆改的稿：更新、补充、补回（回看补记和下钻都会交来补回的稿）。 */
+const isTargeted = (item: Draft) => item.draftKind === 'update' || item.draftKind === 'refine' || item.draftKind === 'recovered'
 
 /** 「应用」时的改后稿：补充的稿不带摘要时也不写摘要。 */
 const revisedFor = (item: Draft, draft: EditDraft): RevisedDraft => (item.draftKind === 'refine' && item.summary === undefined
@@ -236,7 +248,8 @@ const revisedFor = (item: Draft, draft: EditDraft): RevisedDraft => (item.draftK
 
 /**
  * 说明行：回看补记的稿写那段对话的日期（依据的消息都没记时刻时，改说记忆梦境哪天回看时得出的，日期是运行那天）；
- * 新建的稿来自用户原话时说「你说过」，不说「推断」。下钻的稿写运行那天整理时发现哪条缺了什么；那条已经读不到时只说它不在了，不写替代名。
+ * 新建的稿来自用户原话时说「你说过」，不说「推断」；更新的稿写哪条还是之前的内容，不是用户明说的只说可能变了。
+ * 补充、补回的稿写运行那天整理时发现哪条缺了什么；回看补记交来的补回稿，内容来自对话，写哪天的对话提到。要改的那条已经不在时只说它不在了，不写替代名。
  */
 function noteOf(t: Translate, item: Draft, now: number): string {
   const day = (ms: number) => formatCalendarDay(ms, now, t)
@@ -249,21 +262,31 @@ function noteOf(t: Translate, item: Draft, now: number): string {
       return t(isStated ? 'pending.draft.note.createStated' : 'pending.draft.note.create', { date: day(talk) })
     }
     case 'corroborate': return talk !== undefined ? t('pending.draft.note.corroborate', { date: day(talk) }) : t('pending.draft.note.corroborateByRun', ran)
+    case 'update': {
+      if (item.target?.isGone === true) return t('pending.draft.note.updateGone', ran)
+      const name = targetName(t, item)
+      if (talk === undefined) return t('pending.draft.note.updateByRun', { ...ran, name })
+      return t(item.provenance === 'stated' ? 'pending.draft.note.updateStated' : 'pending.draft.note.update', { date: day(talk), name })
+    }
     case 'refine': case 'recovered':
       if (item.target?.isGone === true) return t('pending.draft.note.drillGone', ran)
-      return t(`pending.draft.note.${item.draftKind}`, { ...ran, name: draftName(t, item) })
+      if (item.ref.source === 'review') {
+        const name = targetName(t, item)
+        return talk === undefined ? t('pending.draft.note.recoveredSaidByRun', { ...ran, name }) : t('pending.draft.note.recoveredSaid', { date: day(talk), name })
+      }
+      return t(`pending.draft.note.${item.draftKind}`, { ...ran, name: targetName(t, item) })
   }
 }
 
-/** 补出处的目标在全局、运行在项目里（卡写「全局记忆」）。 */
+/** 要补出处、要更新的那条在全局、运行在项目里（卡写「全局记忆」）。 */
 function isGlobalTarget(item: Draft): boolean {
-  // 补出处的稿都带目标（服务端按 adopt.memoryId 给出）
+  // 补出处、更新的稿都带目标（服务端给出）
   return item.target!.scope.kind === 'global' && runScopeOf(item).kind !== 'global'
 }
 
 /**
  * 建议块：「建议」只写采纳做什么；「理由」只写说明行之外的信息，没有就不出这一行，同一句话不在卡上读两遍。
- * 新建：原话来的写和哪条接近、所以交给你定，建议放进全局的写采纳后先记在本项目；补出处：写内容不变；下钻：模型写的理由。
+ * 新建：原话来的写和哪条接近、所以交给你定，建议放进全局的写采纳后先记在本项目；补出处：写内容不变；其余：模型写的理由。
  */
 function DraftPlan({ item, now }: { item: Draft; now: number }) {
   const t = useT()
@@ -275,6 +298,7 @@ function DraftPlan({ item, now }: { item: Draft; now: number }) {
 function suggestionOf(t: Translate, item: Draft, now: number): string {
   switch (item.draftKind) {
     case 'create': return t('pending.draft.advice.create')
+    case 'update': return t(isGlobalTarget(item) ? 'pending.draft.advice.updateGlobal' : 'pending.draft.advice.update')
     case 'refine': case 'recovered': return t(`pending.draft.advice.${item.draftKind}`)
     case 'corroborate': {
       const isGlobal = isGlobalTarget(item)
@@ -288,7 +312,7 @@ function suggestionOf(t: Translate, item: Draft, now: number): string {
 /** 「理由」的几句（按先后接起来）：只写为什么交给你，采纳的后果在卡底（afterOf）。 */
 function reasonsOf(t: Translate, item: Draft): string[] {
   switch (item.draftKind) {
-    case 'refine': case 'recovered': return item.reason === undefined ? [] : [item.reason]
+    case 'update': case 'refine': case 'recovered': return item.reason ? [item.reason] : []
     case 'corroborate': return [t('pending.draft.why.corroborate')]
     case 'create': {
       const { related } = item
@@ -313,6 +337,7 @@ function afterOf(t: Translate, item: Draft): string | undefined {
 /** 采纳做成后那一句：写下了什么。补出处的目标在全局、运行在项目里时另写全局的说法（全局那条名字读不到时写明）。 */
 function adoptedText(t: Translate, item: Draft, name: string): string {
   switch (item.draftKind) {
+    case 'update': return t('dreams.drafts.adopted.update', { name })
     case 'refine': return t('dreams.drafts.adopted.refine', { name })
     case 'recovered': return t('dreams.drafts.adopted.recovered', { name })
     case 'create': return t('dreams.drafts.adopted.create', { name })
@@ -324,16 +349,14 @@ function adoptedText(t: Translate, item: Draft, name: string): string {
   }
 }
 
-/** 采纳回目标改过、不在了时那一句：下钻的稿写目标那条的名字。 */
+/** 采纳回目标改过、不在了时那一句：更新、补充、补回的稿写目标那条的名字。 */
 function refusedText(t: Translate, item: Draft, outcome: 'stale' | 'gone'): string {
-  if (item.ref.source === 'drill') return t(outcome === 'stale' ? 'dreams.drafts.stale.drill' : 'dreams.drafts.gone.drill', { name: draftName(t, item) })
+  if (isTargeted(item)) return t(outcome === 'stale' ? 'dreams.drafts.stale.drill' : 'dreams.drafts.gone.drill', { name: targetName(t, item) })
   return t(outcome === 'stale' ? 'dreams.drafts.stale' : 'dreams.drafts.gone')
 }
 
-/** 采纳写到的那一条在哪个范围：补出处的是目标所在的范围（可能是全局），其余是运行所在的范围。 */
-function writtenScope(item: Draft): Scope {
-  return item.draftKind === 'corroborate' ? item.target!.scope : runScopeOf(item)
-}
+/** 采纳写到的那一条在哪个范围：有目标的是目标所在的范围（可能是全局），新建的是运行所在的范围。 */
+const writtenScope = (item: Draft): Scope => item.target?.scope ?? runScopeOf(item)
 
 /** 运行所在的范围：稿归的范围里排第一个（契约保证至少有它）。 */
 const runScopeOf = (item: Draft): Scope => item.scopes[0]!
@@ -368,7 +391,7 @@ function OriginalFold({ text }: { text: string }) {
 }
 
 /**
- * 「其他处理」面板（只有能改稿的两种有）：直接处理一项「忽略」，常用要求「纠正内容」「补充信息」；生成发 draft-edit 带这份稿的引用，
+ * 「其他处理」面板（只有能改稿的三种有）：直接处理一项「忽略」，常用要求「纠正内容」「补充信息」；生成发 draft-edit 带这份稿的引用，
  * 对照左栏是「梦境的稿」；「应用」发带改后稿的采纳。
  */
 function DraftOther({ item, card, session, unavailable, onClose, onDismiss, onApply }: {
@@ -397,7 +420,7 @@ function DraftOther({ item, card, session, unavailable, onClose, onDismiss, onAp
   )
 }
 
-/** 稿卡的依据行、下钻稿的摘要行和展开的原文。 */
+/** 稿卡的依据行、摘要行和展开的原文。 */
 export const dreamDraftCss = `
 .pm-draft-evidence { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .pm-draft-summary { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); overflow-wrap: anywhere; }

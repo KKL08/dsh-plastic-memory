@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Plastic Memory",
-    "description": "A memory plugin that saves automatically, recalls on demand and keeps memories healthy.",
+    "description": "Saves and maintains memories automatically and searches both memories and past conversations, with flexible settings for what to remember, how to search and how memories are maintained.",
     "detail": "locale/detail.en.md"
   }
 }

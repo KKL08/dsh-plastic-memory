@@ -255,7 +255,10 @@ for (const [kindIndex, kind] of undoKinds.entries()) {
             })
           }
           const expected = [...end]
-          if (!hasLaterChange) for (const i of kind === 'guiBatch' ? [0, 1] : [id === 'a' ? 0 : 1]) expected[i] = before[i]
+          if (!hasLaterChange) for (const i of kind === 'guiBatch' ? [0, 1] : [id === 'a' ? 0 : 1]) {
+            // 模型改的撤回来，多记一个撤销的时间
+            expected[i] = kind === 'modelRewrite' || kind === 'preciseEdit' ? { ...before[i]!, ruledAt: [STORE_NOW] } : before[i]
+          }
           expect(await recordsOf(w)).toEqual(expected)
         },
       }

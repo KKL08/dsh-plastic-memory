@@ -11,9 +11,9 @@ it('指南交代会话去重、多窗口节选及按 id 取全文；工具说明
     store: new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()), registry: buildTypeRegistry({ template: 'coding', customTypes: {} }),
     host: { contextOf: async () => ({ workspacePath: undefined, session: { id: 's', lastSeq: 0 } }) },
   })
-  const guide = await readFile(new URL('../guide/how-it-works.md', import.meta.url), 'utf8')
-  expect(guide).toContain('本会话已给过且内容未变')
-  expect(guide).toContain('最多三个命中片段')
-  expect(guide).toContain('query 填 id')
+  const guide = await readFile(new URL('../guide/search.md', import.meta.url), 'utf8')
+  expect(guide).toContain('已经给过全文、内容也没有变的记忆')
+  expect(guide).toContain('最多给三个包含关键词的片段')
+  expect(guide).toContain('用记忆 id 再查一次')
   expect(tool.description).toContain('query 填它的 id')
 })

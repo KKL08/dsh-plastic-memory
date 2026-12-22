@@ -184,6 +184,7 @@ export function MissedChangeCard({ item, session, now, typeLabel, onDone, onRefu
       title={titleOf(item, t, session)}
       aside={isChoosing || isAsking ? undefined : <TierDismiss unavailable={action.unavailable} onClick={() => { resolve('dismiss') }} />}
     >
+      {item.dreamsNote === 'reviewed' ? <p className="pm-pending-hint">{t('pending.dreams.reviewed')}</p> : null}
       <PairBox
         left={left} right={right} missing={t(item.isMemberUnlocated === true ? 'conflict.unread' : 'conflict.missing')} now={now} typeLabel={typeLabel}
         projectName={projectNameOf(session)} onOpenFail={() => { action.fail(t('pending.openFailed')) }}

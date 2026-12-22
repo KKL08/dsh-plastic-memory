@@ -215,7 +215,7 @@ describe('更新带接替之后的撤销', () => {
   it.each([
     ['全部接替上', false],
     ['部分跳过', true],
-  ])('%s：改写和每条接替各自能立即撤销，撤完主记录和接替的旧条目回到原样，跳过的目标没有账目、撤销不动它', async (_label, hasSkipped) => {
+  ])('%s：改写和每条接替各自能立即撤销，撤完主记录和接替的旧条目回到原样、只多记撤销的时间，跳过的目标没有账目、撤销不动它', async (_label, hasSkipped) => {
     const e = env()
     const b1 = await create(e, '旧一')
     const b2 = await create(e, '旧二')
@@ -233,7 +233,7 @@ describe('更新带接替之后的撤销', () => {
     expect(supersedeEntries.map(d => d.memoryIds).sort()).toEqual([[b1.id], [b2.id]].sort())
     expect((await e.undo(rewrite!.id)).kind).toBe('undone')
     for (const entry of supersedeEntries) expect((await e.undo(entry.id)).kind).toBe('undone')
-    expect(await current(e, target.id)).toEqual(before)
+    expect(await current(e, target.id)).toEqual({ ...before, ruledAt: [e.clock.now] })
     expect([(await current(e, b1.id)).status, (await current(e, b2.id)).status]).toEqual(['active', 'active'])
     expect(await current(e, skipped.id)).toEqual(skippedBefore)
   })
@@ -284,7 +284,7 @@ describe('和状态变化一起', () => {
     const rewrite = (await e.decisions.listSettled()).find(d => d.kind === 'rewrite')!
     expect(rewrite.fingerprint).toBe(editFingerprint(now))
     expect((await e.undo(rewrite.id)).kind).toBe('undone')
-    expect(await current(e, made.id)).toEqual(before)
+    expect(await current(e, made.id)).toEqual({ ...before, ruledAt: [e.clock.now] })
     expect(await versionsOf(e, made.id)).toEqual([])
   })
 

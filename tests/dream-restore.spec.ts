@@ -777,9 +777,12 @@ describe('清单的边界、拒绝和中断后的收尾', () => {
       await apply(e, run, [editOp(await must(e, 'mem_a'), 'o-a', { summary: '梦境改的摘要' })])
       await e.decisions.appendRecoveredVersion(run, { op: 'op_recovered', memoryId: 'mem_b', scopeKey: 'global', versionId: '20260103T000000000Z', at: e.clock.now })
       await e.store.history.write(layer, versionOf(await must(e, 'mem_b'), '20260103T000000000Z', 'op_recovered'))
+      // 甲又改过又补过历史：算在动过的里，不重复算
+      await e.decisions.appendRecoveredVersion(run, { op: 'op_recovered_a', memoryId: 'mem_a', scopeKey: 'global', versionId: '20260104T000000000Z', at: e.clock.now })
+      await e.store.history.write(layer, versionOf(await must(e, 'mem_a'), '20260104T000000000Z', 'op_recovered_a'))
     })
     await e.store.update({ id: 'mem_b' }, r => ({ ...r, content: '运行之后手改的乙。' }), G)
-    expect(ok(await preview(e, chain)).dreamsRestore).toMatchObject({ restored: 1, skipped: 0 })
+    expect(ok(await preview(e, chain)).dreamsRestore).toMatchObject({ restored: 1, skipped: 0, historyOnly: 1 })
     ok(await restore(e, chain))
     const b = await must(e, 'mem_b')
     expect(b.content).toBe('运行之后手改的乙。')

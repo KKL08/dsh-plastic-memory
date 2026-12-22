@@ -10,6 +10,9 @@ import { RETENTION_MS } from '../src/retention.ts'
 import { GUI_VIEW_DIR, deletedViewSchema, libraryViewSchema, type MemoryCommand, type MemoryCommandResult } from '../src/gui/contract.ts'
 import { runSavePipeline } from '../src/pipeline.ts'
 import { scopeAt, type Scope } from '../src/scope.ts'
+import { basisOf } from '../src/governance/changeset.ts'
+import { settledAt, usableDates } from '../src/governance/memory-timeline.ts'
+import { applyChangeset } from '../src/tools/changeset.ts'
 import { locateCopy } from '../src/tools/workspace-gate.ts'
 import { candidate, record } from './helpers/record.ts'
 import { FAKE_SECRET } from './helpers/secrets.ts'
@@ -1191,6 +1194,27 @@ describe('apply-edits（整理所选：应用全部）', () => {
   const files = async (e: ReturnType<typeof env>, workspacePath = SESSION_WS) =>
     Promise.all(SEED.map(async m => { const at = await e.store.locate(m.id, scopeAt(workspacePath)); return at === undefined ? undefined : [at.filePath, await memoryText(at.filePath)] }))
   const statusOf = async (e: ReturnType<typeof env>, id: string) => (await locateCopy(e.store, id, wsScope))?.status
+
+  it('界面改过的内容算改的那一刻，梦境接着整理后，时间不变，旧的事实时间仍不能比先后', async () => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_c', scope: 'workspace', workspacePath: SESSION_WS, content: '保留 30 天', factTime: '2020-01' }))
+    const now = async () => (await locateCopy(e.store, 'mem_c', wsScope))!
+    e.clock.now = LATER
+    ok(await apply(e, { ops: [await edit(e, 'mem_c', { content: '保留 15 天' })], keep: [] }))
+    const time = { from: LATER, to: LATER, isGui: true }
+    expect(settledAt(await now())).toEqual(time)
+    expect(usableDates(await now())).toEqual({})
+
+    const read = await now()
+    await e.decisions.addChangeRun('run', { kind: 'edit', summary: '补原因', workspaces: [SESSION_WS], memoryIds: [] }, 'batch-edited', LATER + 1)
+    const result = await applyChangeset([{ id: 'reason', kind: 'edit', scopeKey: SESSION_WS, memoryId: read.id, basis: [basisOf(read)],
+      expect: { content: read.content }, patch: { content: '保留 15 天，因为磁盘不够' } }],
+    { entryId: 'run', by: 'dreams', at: LATER + 1000, isSecretChecked: true }, e)
+    expect(result.outcomes[0]?.kind).toBe('applied')
+    expect((await now()).updatedAt).toBe(LATER + 1000)
+    expect(settledAt(await now())).toEqual(time)
+    expect(usableDates(await now())).toEqual({})
+  })
 
   it('混合批次：按计划顺序逐项写，每项各拍一份改前快照，删除项进最近删除并清掉指向它们的账本条目，记一条带逐项回执的 batch-edited', async () => {
     const e = env()

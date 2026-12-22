@@ -253,7 +253,7 @@ describe('梦境设置的两个下拉', () => {
     fireEvent.keyDown(menu(), { key: 'Escape' })
     fireEvent.click(reviewButton())
     expect(within(menu()).getByText('app 的回看补记')).toBeInTheDocument()
-    expect(menu()).toHaveTextContent('记忆梦境每次运行时把这个项目的新对话读一遍，补上你说过、没存成记忆的。')
+    expect(menu()).toHaveTextContent('记忆梦境每次运行时把这个项目的新对话读一遍，补上你说过、没存成记忆的；你后来改了说法的，更新原来那条记忆。')
   })
 
   it('项目：两个下拉第一项都是跟随默认（当前默认值）；梦境的选了发 set-dreams，回看补记的选了发 set-session-review', () => {
@@ -327,7 +327,7 @@ describe('梦境设置的两个下拉', () => {
     fireEvent.click(reviewButton())
     expect(labels(reviewGroup())).toEqual(['开', '关'])
     expect(within(reviewGroup()).getByRole('menuitemradio', { name: '关' })).toHaveAttribute('aria-checked', 'true')
-    expect(reviewGroup()).toHaveTextContent('记忆梦境每次运行时把项目的新对话读一遍，补上你说过、没存成记忆的。没单独设置的项目都按这里的默认值')
+    expect(reviewGroup()).toHaveTextContent('记忆梦境每次运行时把项目的新对话读一遍，补上你说过、没存成记忆的；你后来改了说法的，更新原来那条记忆。没单独设置的项目都按这里的默认值')
     expect(within(reviewGroup()).getByRole('group', { name: '单独设置的，不跟这里' })).toHaveTextContent('blog · 开')
     fireEvent.click(within(reviewGroup()).getByRole('menuitem', { name: 'blog 改回跟随' }))
     expect(commands()).toContainEqual({ cmd: 'set-session-review', scope: BLOG, enabled: 'follow' })

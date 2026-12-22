@@ -479,7 +479,7 @@ describe('同一次运行里刚合并的保留方', () => {
   }
   /** 计划：维护 → 合并零碎记忆 → 回看补记（插件计划里的先后），合并做完时记下 A 的文件原文。 */
   async function dreamWithMerge(onMerged: (text: string) => void = () => {}) {
-    const merge = mergeFragmentsStep({ store: w.store, dreams: w.dreams })
+    const merge = mergeFragmentsStep({ store: w.store, dreams: w.dreams, minActive: 1 })
     const watched: DreamsStep = { ...merge, async run(ctx) { await merge.run(ctx); onMerged(await fileOf(KEEPER.id)) } }
     return runDreams(W, { by: 'manual' }, { ...runDeps(w), plan: [maintainStep({ store: w.store, maxTopics: () => 30 }), watched, sessionReviewStep(reviewDeps(w))] })
   }

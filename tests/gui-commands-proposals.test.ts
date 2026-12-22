@@ -271,6 +271,7 @@ describe('apply-proposal（采纳融合建议：保留方改写成融合稿，�
     const body = ok(await adopt(e2, entry.id, suggestion.id))
     expect(body.memoryIds).toEqual(['mem_a', 'mem_b'])
     expect((await e2.store.get('mem_b'))!.status).toBe('deleted')
+    expect((await e2.store.get('mem_a'))!.ruledAt).toEqual([LATER])
     expect((await e2.decisions.listSettled()).map(d => [d.id, d.settled?.verdict])).toEqual([[entry.id, 'plan-applied']])
     ok(await e2.run({ cmd: 'undo', decisionId: entry.id }))
     expect(await files(e2)).toEqual(before)

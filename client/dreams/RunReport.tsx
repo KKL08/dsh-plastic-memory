@@ -362,7 +362,7 @@ function RestoreUndoControl({ undo, runner, onChanged }: { undo: RestoreUndoEntr
 /** 撤回的确认框：还原动过的几条回到还原之前、还原之后新存的不受影响；之后又改过的接在后面。焦点先在「取消」。 */
 function UndoRestoreDialog({ counts, onCancel, onConfirm }: { counts: NonNullable<Ok['dreamsRestoreUndo']>; onCancel: () => void; onConfirm: () => void }) {
   const t = useT()
-  const { restored: n, changedAfter: k } = counts
+  const { restored: n, changedAfter: k, historyOnly: h = 0 } = counts
   const effect = t(n === 1 ? 'dreams.restore.undo.effect.one' : 'dreams.restore.undo.effect', { n: formatNumber(n) })
   return (
     <Dialog
@@ -378,7 +378,8 @@ function UndoRestoreDialog({ counts, onCancel, onConfirm }: { counts: NonNullabl
       )}
     >
       <div className="pm-restore-text">
-        <p>{k > 0 ? t('conflict.twoSentences', { first: effect, second: t(k === 1 ? 'dreams.restore.undo.changedAfter.one' : 'dreams.restore.undo.changedAfter', { k: formatNumber(k) }) }) : effect}</p>
+        {n > 0 || h === 0 ? <p>{k > 0 ? t('conflict.twoSentences', { first: effect, second: t(k === 1 ? 'dreams.restore.undo.changedAfter.one' : 'dreams.restore.undo.changedAfter', { k: formatNumber(k) }) }) : effect}</p> : null}
+        {h > 0 ? <p>{t(h === 1 ? 'dreams.restore.undo.historyOnly.one' : 'dreams.restore.undo.historyOnly', { n: formatNumber(h) })}</p> : null}
       </div>
     </Dialog>
   )
@@ -609,8 +610,9 @@ function Run({ run, isRestorable, undo, entryOf, scope, isFirst, runner, retenti
   // 这次停留里被这几种行认领过的回执 op：撤完后报告里没了回执，也不再当成一条单独的改动列出来
   for (const op of [...receiptItems.map(i => i.receiptOp!), ...filled.flatMap(f => (f.receiptOp === undefined ? [] : [f.receiptOp])), ...adopted.map(p => p.receiptOp!)]) claimed.current.add(op)
   const detailsOf = (op: string | undefined) => (op === undefined ? [] : run.changes.find(c => (c.ops ?? [c.op]).includes(op) && c.kind === 'edit')?.details ?? [])
-  const receiptRow = (key: string, op: string | undefined, head: ReactNode, lines: readonly ReactNode[], details: readonly Detail[], undo: ReactNode): Row => ({
-    key, head: <span className="pm-dreams-row-text">{head}</span>, lines, details, undo,
+  const importantChip = <Chip variant="neutral">{t('dreams.result.important')}</Chip>
+  const receiptRow = (key: string, op: string | undefined, head: ReactNode, lines: readonly ReactNode[], details: readonly Detail[], undo: ReactNode, isImportant = false): Row => ({
+    key, head: <>{isImportant ? importantChip : null}<span className="pm-dreams-row-text">{head}</span></>, lines, details, undo,
     feedbackId: undo === null || op === undefined ? undefined : opKey(run.entryId, op),
   })
   const rows: Row[] = [
@@ -629,7 +631,7 @@ function Run({ run, isRestorable, undo, entryOf, scope, isFirst, runner, retenti
       key: `group|${run.entryId}|${r.group}`,
       head: (
         <>
-          {r.isImportant === true ? <Chip variant="neutral">{t('dreams.result.important')}</Chip> : null}
+          {r.isImportant === true ? importantChip : null}
           <span className="pm-dreams-row-text">{t(resultKey(r.change), { newer: nameOf(t, run, r.newer), older: nameOf(t, run, r.older) })}</span>
         </>
       ),
@@ -649,9 +651,10 @@ function Run({ run, isRestorable, undo, entryOf, scope, isFirst, runner, retenti
     )),
     ...receiptItems.map(item => receiptRow(
       `r|${item.id}`, item.receiptOp, reviewItemText(t, run, item),
-      item.action === 'handed' && item.draftState !== 'open' ? [handedState(t, item)] : [], [],
+      item.action === 'handed' && item.draftState !== 'open' ? [handedState(t, item)] : [], foldDetails(detailsOf(item.receiptOp)),
       // 只有交给你又被采纳的稿能单撤；采纳后又撤的状态行已写，不再挂已撤销
       item.action === 'handed' && item.draftState === 'adopted' && item.isUndone !== true ? adoptedUndo(false, item.receiptOp, item.memoryId, item.blockReason) : null,
+      item.isImportant,
     )),
   ]
   const shownRows = isAllRows ? rows : rows.slice(0, SHOWN_ROWS)
@@ -769,12 +772,8 @@ function RestoreDialog({ counts, isFullOffered, full, isCountingFull, onChooseFu
   const isWaiting = choice === 'full' && full === undefined
   const waitingText = isCountingFull ? t('dreams.restore.full.counting') : t('dreams.restore.full.failed')
   const chosen = choice === 'full' ? full : counts
-  const k = counts.changedAfter
-  const keepText = k > 0
-    ? t('conflict.twoSentences', { first: restoreEffect(t, counts), second: t(k === 1 ? 'dreams.restore.changedAfter.one' : 'dreams.restore.changedAfter', { k: formatNumber(k) }) })
-    : restoreEffect(t, counts)
   const options: ReadonlyArray<{ value: RestoreChoice; title: string; text: string }> = [
-    { value: 'default', title: t('dreams.restore.option.keep'), text: keepText },
+    { value: 'default', title: t('dreams.restore.option.keep'), text: defaultEffect(t, counts) },
     ...(isFullOffered ? [{ value: 'full' as const, title: t('dreams.restore.option.full'), text: full !== undefined ? fullEffect(t, full) : t('dreams.restore.full.uncounted') }] : []),
   ]
   const later = counts.laterRuns ?? 0
@@ -844,8 +843,19 @@ function fullEffect(t: Translate, { restored: m, created: n }: RestoreOutcome): 
   return t('dreams.restore.full.none')
 }
 
-/** 默认选项的说明：动过的、新建的各有几条，为 0 的半句省掉；都没有时说没有要还原的记忆。英文按单复数取句子。 */
-function restoreEffect(t: Translate, { restored: n, created: m }: RestoreOutcome): string {
+/** 默认选项的说明：动过、新建的几条，其中之后又改过的，最后是只移除历史版本的；都没有时说没有要还原的记忆。 */
+function defaultEffect(t: Translate, counts: RestoreOutcome): string {
+  const { restored, created, changedAfter: k, historyOnly: h = 0 } = counts
+  const sentences = [
+    ...(restored + created > 0 || h === 0 ? [changedEffect(t, counts)] : []),
+    ...(k > 0 ? [t(k === 1 ? 'dreams.restore.changedAfter.one' : 'dreams.restore.changedAfter', { k: formatNumber(k) })] : []),
+    ...(h > 0 ? [t(h === 1 ? 'dreams.restore.historyOnly.one' : 'dreams.restore.historyOnly', { n: formatNumber(h) })] : []),
+  ]
+  return sentences.reduce((first, second) => t('conflict.twoSentences', { first, second }))
+}
+
+/** 动过的、新建的各有几条，为 0 的半句省掉。英文按单复数取句子。 */
+function changedEffect(t: Translate, { restored: n, created: m }: RestoreOutcome): string {
   const params = { n: formatNumber(n), m: formatNumber(m) }
   if (n > 0 && m > 0) {
     const key: LocaleKey = n === 1 ? (m === 1 ? 'dreams.restore.effect.oneEach' : 'dreams.restore.effect.oneChanged')
@@ -1069,11 +1079,14 @@ function filledText(t: Translate, run: DreamsRunReport, f: Filled | Proposal): s
       : t('dreams.drill.filledOther', { name, code: f.kind })
 }
 
-/** 会话结果 → 文案；不认识的写「没读完」带原文代码。 */
+/** 会话结果 → 文案；更新过已有记忆的才写更新几条；不认识的写「没读完」带原文代码。 */
 function sessionStateText(t: Translate, s: NonNullable<DreamsRunReport['review']>['sessions'][number], items: readonly ReviewItem[]): ReactNode {
-  const count = (action: string) => formatNumber(items.filter(i => i.sessionId === s.sessionId && i.action === action).length)
+  const numberOf = (action: string) => items.filter(i => i.sessionId === s.sessionId && i.action === action).length
+  const count = (action: string) => formatNumber(numberOf(action))
   switch (s.state) {
-    case 'reviewed': return t('dreams.review.state.reviewed', { seq: formatNumber(s.throughSeq ?? 0), a: count('created'), b: count('corroborated'), c: count('handed') })
+    case 'reviewed': return t(numberOf('updated') > 0 ? 'dreams.review.state.reviewedUpdated' : 'dreams.review.state.reviewed', {
+      seq: formatNumber(s.throughSeq ?? 0), a: count('created'), b: count('corroborated'), c: count('handed'), d: count('updated'),
+    })
     case 'no-new-messages': return t('dreams.review.state.noNew')
     case 'invalid': return t('dreams.review.state.invalid')
     case 'failed': return t('dreams.review.state.failed')
@@ -1154,10 +1167,14 @@ function reviewItemText(t: Translate, run: DreamsRunReport, item: ReviewItem): R
   switch (item.action) {
     case 'created': return t('dreams.review.item.created', { name: itemName(t, run, item) })
     case 'corroborated': return t('dreams.review.item.corroborated', { name: itemName(t, run, item) })
+    case 'updated': return t('dreams.review.item.updated', { name: itemName(t, run, item) })
+    case 'recovered': return t('dreams.drill.recovered', { name: itemName(t, run, item) })
     case 'already-anchored': return t('dreams.review.item.alreadyAnchored', { name: itemName(t, run, item) })
     case 'skipped': {
       // 跳过的原因用运行跳过那一行的同一套句子；回看补记这一步不是体检，按原因码归组
       const reason = item.reason ?? ''
+      // 不计进跳过几处，不归进原因组
+      if (reason === 'older-than-update') return t('dreams.review.item.skipped', { reason: t('dreams.review.item.olderThanUpdate') })
       const group = skipGroupOf('session-review', reason)
       return skipText(t, group, [reason], text => t('dreams.review.item.skipped', { reason: text }))
     }

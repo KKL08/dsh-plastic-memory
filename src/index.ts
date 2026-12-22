@@ -186,7 +186,7 @@ export interface Config {
     idleMinutes: Volatile<number>
     /** 最近七天后台用量的上限（token）：到了就不再开始新的一次；0 为不限。 */
     weeklyTokenCap: Volatile<number>
-    /** 一次运行最多改动本范围在用记忆的比例（0 到 1）；整理的各步共用这一份，同一条记忆做几个操作只算一条。 */
+    /** 一次运行最多改动本范围在用记忆的比例（0 到 1），按比例算出的上限不到 10 条时取 10 条；整理的各步共用这一份，同一条记忆做几个操作只算一条。 */
     maxChangeRatio: Volatile<number>
     /** 处理矛盾的档位：gatekeep（把关，缺省）或 trust（信任）。开放取值：不认识的值按把关档跑，并记一条告警。 */
     tier: Volatile<string>
@@ -795,6 +795,7 @@ export async function apply(ctx: Context, config: Config) {
     // 回看补记（记忆梦境的一步）和它的未回看计数共用：不经 resolveCwd，列会话不往会话归属对照里记
     const reviewDeps: SessionReviewDeps = {
       store, dreams, host, noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd), types: () => registry.all(),
+      tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get(),
       config: () => dreamsConfig().config, now: () => Date.now(),
     }
     // 记忆梦境：独立定时检查门槛
