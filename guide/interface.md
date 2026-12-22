@@ -19,7 +19,7 @@
 <table>
   <tr>
     <td align="center"><img src="../assets/screenshots/chat-card-quiet.png" alt="收起的卡片" width="380"><br>卡片默认收起</td>
-    <td align="center"><img src="../assets/screenshots/chat-card-quiet-open.png" alt="展开的卡片" width="380"><br>点开看详情，更改可一键撤销</td>
+    <td align="center"><img src="../assets/screenshots/chat-card-quiet-open.png" alt="展开的卡片" width="380"><br>点开看这轮记了什么、改了什么</td>
   </tr>
 </table>
 
@@ -153,7 +153,7 @@
 
 <table>
   <tr>
-    <td align="center"><img src="../assets/screenshots/dreams.png" alt="记忆梦境" width="600"><br>概览、需要你决策的事、运行记录和梦境设置</td>
+    <td align="center"><img src="../assets/screenshots/dreams.png" alt="记忆梦境" width="600"><br>概览、需要你决策的事和运行记录</td>
   </tr>
 </table>
 
@@ -165,7 +165,7 @@
 
 <table>
   <tr>
-    <td align="center"><img src="../assets/screenshots/memory-browse.png" alt="记忆查看" width="380"><br>按类型浏览</td>
+    <td align="center"><img src="../assets/screenshots/memory-browse.png" alt="记忆查看" width="380"><br>可按主题、类型或时间线浏览</td>
     <td align="center"><img src="../assets/screenshots/memory-edit.png" alt="修改记忆" width="380"><br>修改记忆可以自己改，也可以让模型代劳</td>
   </tr>
 </table>
@@ -210,7 +210,7 @@
 
 <table>
   <tr>
-    <td align="center"><img src="../assets/screenshots/settings-search.png" alt="怎么用：检索和记忆溯源" width="380"><br>怎么用：检索和溯源配置</td>
+    <td align="center"><img src="../assets/screenshots/settings-search.png" alt="怎么用：检索策略和语义检索" width="380"><br>怎么用：检索策略和语义检索</td>
     <td align="center"><img src="../assets/screenshots/settings-dreams.png" alt="怎么管：记忆梦境" width="380"><br>怎么管：记忆梦境的运行策略，模型配置和预算</td>
   </tr>
 </table>
