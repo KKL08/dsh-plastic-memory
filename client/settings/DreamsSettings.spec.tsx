@@ -86,18 +86,17 @@ const capLess = () => within(capGroup()).getByRole('button', { name: '少 50 万
 
 const TIER_RESIDENT = '梦境要改重要记忆时，先等你确认，还是直接改。'
 const TIER_INFO = [
-  '重要记忆：下面「哪些类型算重要记忆」里勾选的类型中，你亲口说的记忆；模型推断出来的不算。',
   '先问你：梦境要改重要记忆时，先放进记忆页「待处理」里等你确认；不重要的直接改。',
   '梦境自主优化：重要记忆也直接改，梦境报告里排最前、标「重要」，可以撤销。',
   '两档都一样：梦境没把握的改动一律交给你定；上了锁的记忆只提醒，不改。',
 ]
 const tierControl = () => within(part()).getByRole('tablist', { name: '改重要记忆前' })
 const tierHint = () => tierControl().closest('.pm-setting')!.querySelector('.pm-setting-hint')!
-const tierInfo = () => within(tierHint() as HTMLElement).getByRole('button', { name: '关于改重要记忆前' })
-const tierParagraphs = () => [...tierHint().querySelector('.pm-info-pop')!.children].map(el => el.textContent)
+const tierInfo = () => within(tierControl().closest('.pm-setting') as HTMLElement).getByRole('button', { name: '关于改重要记忆前' })
+const tierParagraphs = () => [...tierControl().closest('.pm-setting')!.querySelector('.pm-info-pop')!.children].map(el => el.textContent)
 
 describe('改重要记忆前', () => {
-  it('缺省选中先问你；常驻一句，重要记忆是什么、两档、两档共通的一条逐段收进「i」，不随选项换', () => {
+  it('缺省选中先问你；常驻一句，两档、两档共通的一条逐段收进「i」，不随选项换', () => {
     setup()
     expect(tier('先问你')).toHaveAttribute('aria-selected', 'true')
     expect(tierHint().textContent).toBe(TIER_RESIDENT)
@@ -120,7 +119,6 @@ describe('改重要记忆前', () => {
     expect(control).toHaveAccessibleDescription('Whether Brewing Dreams waits for your confirmation or goes ahead when it wants to change an important memory.')
     fireEvent.click(within(item).getByRole('button', { name: 'About before changing important memories' }))
     expect([...item.querySelector('.pm-info-pop')!.children].map(el => el.textContent)).toEqual([
-      "Important memories: in the types checked under Which types count as important below, memories that come from what you said yourself; ones inferred by the model don't count.",
       'Ask me first: before Brewing Dreams changes an important memory, it puts the change under To do on the Memory page for you to confirm. Other memories are changed directly.',
       'Let Brewing Dreams handle it: important memories are changed too, listed first in the Brewing Dreams report and marked Important, and can be undone.',
       "Either way: changes Brewing Dreams isn't sure about are always left to you, and locked memories only get a reminder and are never changed.",
@@ -142,7 +140,7 @@ describe('改重要记忆前', () => {
     expect(tier('先问你')).toHaveAttribute('aria-selected', 'false')
     expect(tier('梦境自主优化')).toHaveAttribute('aria-selected', 'false')
     const UNKNOWN = '配置文件里的「yolo」认不出，先按「先问你」处理。'
-    expect(tierHint().innerHTML).toMatch(new RegExp(`^<span id="[^"]+" class="pm-hint-text pm-hint-text--fw-end">${UNKNOWN}<br>${TIER_RESIDENT}</span>`))
+    expect(tierHint().innerHTML).toBe(`${UNKNOWN}<br>${TIER_RESIDENT}`)
     expect(tierControl()).toHaveAccessibleDescription(UNKNOWN + TIER_RESIDENT)
     fireEvent.click(tierInfo())
     expect(tierParagraphs()).toEqual(TIER_INFO)
@@ -337,21 +335,21 @@ describe('模型、用量、入口', () => {
     expect(within(part()).getByRole('combobox', { name: '记忆梦境用的模型' })).toBeDisabled()
   })
 
-  it('用量写最近 7 天已用多少；上限在加减器里，不在这一行重复', () => {
+  it('用量并进说明，写最近 7 天已用多少；上限在加减器里，不在说明里重复', () => {
     setup()
-    expect(capItem()).toHaveTextContent('最近 7 天已用约 12,000 token')
+    expect(capGroup()).toHaveAccessibleDescription('用量达到上限后暂停运行，最近 7 天已用约 12,000 token。')
     expect(part()).not.toHaveTextContent('/ 200,000 token')
   })
 
   it('用量读不到（视图没有 dreams）', () => {
     setup({ view: checkups({ dreams: null }) })
-    expect(part()).toHaveTextContent('读不到用量记录')
+    expect(capGroup()).toHaveAccessibleDescription('用量达到上限后暂停运行，现在读不到用量记录。')
     expect(part()).not.toHaveTextContent('本周已用约 0')
   })
 
   it('用量记录读不全（isComplete 假）：写读不到，不写 0', () => {
     setup({ view: checkups({ dreams: overview({ isComplete: false, weekTokens: 0 }) }) })
-    expect(part()).toHaveTextContent('读不到用量记录')
+    expect(capGroup()).toHaveAccessibleDescription('用量达到上限后暂停运行，现在读不到用量记录。')
     expect(part()).not.toHaveTextContent('本周已用约 0')
   })
 
@@ -361,17 +359,16 @@ describe('模型、用量、入口', () => {
     expect(onOpenMemoryPage).toHaveBeenCalledWith({ view: 'dreams', scope: { kind: 'all' } })
   })
 
-  it('入口的说明写在那里按范围开启，「i」里写别的窗口要装这一版插件；卡下没有脚注', () => {
+  it('入口的说明写在那里按范围开启和现在的默认值，没有「i」；卡下没有脚注', () => {
     setup()
-    expect(within(part()).getByRole('button', { name: '去记忆页「记忆梦境」 ›' })).toHaveAccessibleDescription('在那里按范围开启，查看每次的报告。')
-    fireEvent.click(within(part()).getByRole('button', { name: '关于开启和查看报告' }))
-    expect(within(part()).getByText('别的窗口里开着的会话，那个窗口也装了这一版插件才能被识别到。')).toBeInTheDocument()
+    expect(within(part()).getByRole('button', { name: '去记忆页「记忆梦境」 ›' })).toHaveAccessibleDescription('在那里按范围开启、查看每次的报告，现在默认开着。')
+    expect(within(part()).queryByRole('button', { name: '关于开启和查看报告' })).toBeNull()
     expect(part().lastElementChild).toHaveClass('pm-group-card')
   })
 })
 
 describe('每周用量上限', () => {
-  it('缺省 2,000,000，减号不可点；每点一次加 50 万，到 10,000,000 加号不可点；说明写按最近 7 天累计、手动运行也停、可调范围', () => {
+  it('缺省 2,000,000，减号不可点；每点一次加 50 万，到 10,000,000 加号不可点；「i」里写手动运行也停、什么时候恢复', () => {
     setup()
     expect(capGroup()).toHaveTextContent('2,000,000 token')
     expect(capLess()).toBeDisabled()
@@ -380,9 +377,8 @@ describe('每周用量上限', () => {
     for (let i = 0; i < 15; i += 1) fireEvent.click(capMore())
     expect(capGroup()).toHaveTextContent('10,000,000 token')
     expect(capMore()).toBeDisabled()
-    expect(capGroup()).toHaveAccessibleDescription('最近 7 天的 token 用量达到上限后，暂停运行。')
     fireEvent.click(within(capItem()).getByRole('button', { name: '关于每周用量上限' }))
-    expect(within(capItem()).getByText('手动运行同样受限，用量回落到上限以下后恢复。可调 200 万到 1,000 万。')).toBeInTheDocument()
+    expect(within(capItem()).getByText('手动运行同样受限，用量回落到上限以下后恢复。')).toBeInTheDocument()
   })
 
   it('保存确认写「每周用量上限：2,000,000 token → 2,500,000 token」，保存后写 brewingDreams.weeklyTokenCap', async () => {
@@ -397,9 +393,16 @@ describe('每周用量上限', () => {
   it('配置文件里写 0：显示不设上限，减号不可点，点加号回到 2,000,000', () => {
     setup({ value: { brewingDreams: { weeklyTokenCap: 0 } } })
     expect(capGroup()).toHaveTextContent('不设上限（配置文件里写的 0）')
+    expect(capGroup()).toHaveAccessibleDescription('最近 7 天已用约 12,000 token。')
     expect(capLess()).toBeDisabled()
     fireEvent.click(capMore())
     expect(capGroup()).toHaveTextContent('2,000,000 token')
+    expect(capGroup()).toHaveAccessibleDescription('用量达到上限后暂停运行，最近 7 天已用约 12,000 token。')
+  })
+
+  it('没有上限、用量也读不到：只写读不到', () => {
+    setup({ value: { brewingDreams: { weeklyTokenCap: 0 } }, view: checkups({ dreams: null }) })
+    expect(capGroup()).toHaveAccessibleDescription('现在读不到用量记录。')
   })
 
   it('配置文件里写范围外或不在 50 万整数倍上的值：照实显示，点一下落到范围里最近的整档', () => {
@@ -441,29 +444,28 @@ describe('体检在配置文件里关了', () => {
 describe('开启和查看报告：现在的默认值', () => {
   const entry = () => within(part()).getByText('开启和查看报告', { selector: '.pm-setting-label' }).closest('.pm-setting') as HTMLElement
 
-  it('默认开着：写「现在：默认开着」', () => {
+  it('默认开着：说明末尾写现在默认开着', () => {
     setup({ view: checkups({ dreams: overview({ defaultEnabled: true }) }) })
-    expect(within(entry()).getByText('现在：默认开着')).toBeInTheDocument()
-    expect(within(entry()).queryByText('现在：默认关着')).toBeNull()
+    expect(within(entry()).getByText('在那里按范围开启、查看每次的报告，现在默认开着。')).toBeInTheDocument()
   })
 
-  it('默认关着：写「现在：默认关着」', () => {
+  it('默认关着：说明末尾写现在默认关着', () => {
     setup({ view: checkups({ dreams: overview({ defaultEnabled: false }) }) })
-    expect(within(entry()).getByText('现在：默认关着')).toBeInTheDocument()
+    expect(within(entry()).getByText('在那里按范围开启、查看每次的报告，现在默认关着。')).toBeInTheDocument()
   })
 
-  it('视图里读不到梦境总况：不显示这一行，链接和说明照常', () => {
+  it('视图里读不到梦境总况：说明里不写默认值，链接照常', () => {
     setup({ view: checkups({ dreams: null }) })
-    expect(within(entry()).queryByText(/^现在：/)).toBeNull()
+    expect(within(entry()).getByText('在那里按范围开启，查看每次的报告。')).toBeInTheDocument()
     expect(within(entry()).getByRole('button', { name: '去记忆页「记忆梦境」 ›' })).toBeInTheDocument()
   })
-  it('梦境记录读不全（isComplete 假）：同记忆页按读不到处理，不显示这一行', () => {
+  it('梦境记录读不全（isComplete 假）：同记忆页按读不到处理，说明里不写默认值', () => {
     setup({ view: checkups({ dreams: overview({ isComplete: false, defaultEnabled: false }) }) })
-    expect(within(entry()).queryByText(/^现在：/)).toBeNull()
+    expect(within(entry()).getByText('在那里按范围开启，查看每次的报告。')).toBeInTheDocument()
   })
 })
 
-const CONDITIONS = '自动运行还需满足「更多运行条件」：记忆变化、新消息任一项达到下限，并且达到最短空闲时间。手动运行不受这些条件限制。'
+const MANUAL = '手动运行不受间隔和「更多运行条件」限制。'
 const MORE_HINT = '记忆变化最少、新消息最少、最短空闲时间'
 const intervalGroup = () => within(part()).getByRole('group', { name: '两次运行的最短间隔' })
 const intervalItem = () => intervalGroup().closest('.pm-setting') as HTMLElement
@@ -485,17 +487,17 @@ describe('两次运行的最短间隔', () => {
     expect(within(intervalGroup()).getByRole('button', { name: '少 1 天' })).toBeDisabled()
   })
 
-  it('四个条件怎么配合写在间隔的「i」里，「更多运行条件」收起时也点得开；步进念到的只有正文', () => {
+  it('间隔的「i」里写手动运行不受限制，「更多运行条件」收起时也点得开；步进念到的只有正文', () => {
     setup()
     expect(more()).toHaveAttribute('aria-expanded', 'false')
     expect(intervalGroup()).toHaveAccessibleDescription('上次运行完成后，再次自动运行前的最短间隔。')
-    expect(within(intervalItem()).queryByText(CONDITIONS)).toBeNull()
+    expect(within(intervalItem()).queryByText(MANUAL)).toBeNull()
     fireEvent.click(within(intervalItem()).getByRole('button', { name: '关于两次运行的最短间隔' }))
-    expect(within(intervalItem()).getByText(CONDITIONS)).toBeInTheDocument()
+    expect(within(intervalItem()).getByText(MANUAL)).toBeInTheDocument()
     expect(intervalGroup()).toHaveAccessibleDescription('上次运行完成后，再次自动运行前的最短间隔。')
   })
 
-  it('英文界面：折叠行写出三项，间隔的「i」里写四个条件怎么配合', () => {
+  it('英文界面：折叠行写出三项，间隔的「i」里写手动运行不受限制', () => {
     const form = createFakeConfigForm()
     render(<PanelShell gateway={createFakeGateway({ views: { checkups: checkups(), library: library([]) } })} t={createTranslator(en)}><SettingsPage form={form} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
     fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: /^How to manage/ }))
@@ -506,7 +508,7 @@ describe('两次运行的最短间隔', () => {
     expect(row).toHaveAccessibleDescription('Minimum changed memories, minimum new messages, minimum idle time')
     const intervalRow = within(group.closest('.pm-setting') as HTMLElement)
     fireEvent.click(intervalRow.getByRole('button', { name: 'About Minimum interval between runs' }))
-    expect(intervalRow.getByText("Automatic runs also have to meet More run conditions: either Minimum changed memories or Minimum new messages is reached, and Minimum idle time has passed. Manual runs aren't limited by these conditions.")).toBeInTheDocument()
+    expect(intervalRow.getByText("Manual runs aren't limited by the interval or by More run conditions.")).toBeInTheDocument()
   })
 
   it('配置文件里写 45 天：照实显示，加号置灰，减一次到 30 天；写 0.5 天照实显示，加一次到 1 天', () => {
@@ -559,7 +561,7 @@ describe('记忆梦境的「更多运行条件」', () => {
     expect(row.nextElementSibling).toHaveAttribute('hidden')
   })
 
-  it('点开后依次是记忆变化最少、新消息最少、最短空闲时间，各显示缺省值、说明，「i」里有可调范围；按钮指向折叠区，折叠区里不重复四个条件那句', () => {
+  it('点开后依次是记忆变化最少、新消息最少、最短空闲时间，各显示缺省值、说明，「i」里有缺省值；按钮指向折叠区', () => {
     setup()
     fireEvent.click(more())
     expect(more()).toHaveAttribute('aria-expanded', 'true')
@@ -571,12 +573,11 @@ describe('记忆梦境的「更多运行条件」', () => {
     expect(stepGroup('记忆变化最少')).toHaveAccessibleDescription('上次运行完成后，新增、删除或修改的记忆数量下限。')
     expect(stepGroup('新消息最少')).toHaveAccessibleDescription('回看补记尚未读取的用户消息数量下限。')
     expect(stepGroup('最短空闲时间')).toHaveAccessibleDescription('相关项目的会话全部停止后，开始运行前的最短等待时间。')
-    const ranges: Array<[string, string]> = [['记忆变化最少', '默认 30 条，可调 10–200 条。'], ['新消息最少', '默认 50 条，可调 10–500 条。'], ['最短空闲时间', '默认 30 分钟，可调 5–120 分钟。']]
+    const ranges: Array<[string, string]> = [['记忆变化最少', '默认 30 条。'], ['新消息最少', '默认 50 条。'], ['最短空闲时间', '默认 30 分钟。']]
     for (const [name, range] of ranges) {
       fireEvent.click(within(stepItem(name)).getByRole('button', { name: `关于${name}` }))
       expect(within(stepItem(name)).getByText(range)).toBeInTheDocument()
     }
-    expect(body).not.toHaveTextContent('手动运行不受这些条件限制')
     fireEvent.click(more())
     expect(within(part()).queryByRole('group', { name: '记忆变化最少' })).toBeNull()
   })

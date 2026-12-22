@@ -292,7 +292,6 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
             label={t('settings.dialogueBudget.label')}
             labelId={`${id}-dialogue-budget`}
             hint={t('settings.dialogueBudget.hint')}
-            info={aboutInfo(t, 'settings.dialogueBudget.label', ['settings.dialogueBudget.info.range', 'settings.dialogueBudget.info.quotes'])}
             disabled={isMemoryOnly}
           >
             <Stepper
@@ -435,7 +434,6 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
           <SettingsSideItem
             label={t('settings.deleted.label')}
             hint={t(rules.days === 1 ? 'settings.deleted.hint.one' : 'settings.deleted.hint', { days: rules.days })}
-            info={aboutInfo(t, 'settings.deleted.label', ['settings.deleted.info'])}
           >
             <SettingsHinted>
               {hintId => <button type="button" className="pm-link pm-settings-link" aria-describedby={hintId} onClick={() => { onOpenMemoryPage({ view: 'deleted', scope: ALL_SCOPE }) }}>{t('settings.deleted.open')}</button>}
@@ -553,17 +551,16 @@ const onOff = (t: Translate, isOn: boolean) => t(isOn ? 'settings.on' : 'setting
 /** 「更多运行条件」里收着的三项（按页面上的顺序）。 */
 const DREAMS_MORE = ['dreamsMinChanges', 'dreamsMinMessages', 'dreamsIdleMinutes'] as const
 
-/** 六个步进项各自的文案：标签、值（valueOne 是 n 为 1 时的单数，检索上限读出来不会小于 3,000、体检上限按 token 计，都没有）、两个按钮的读屏名、说明、说明后「i」里的各段。 */
-const STEP_TEXT: Record<StepField, { label: LocaleKey; value: LocaleKey; valueOne?: LocaleKey; less: LocaleKey; more: LocaleKey; hint: LocaleKey; info: readonly LocaleKey[] }> = {
+/** 六个步进项各自的文案：标签、值（valueOne 是 n 为 1 时的单数，检索上限读出来不会小于 3,000、体检上限按 token 计，都没有）、两个按钮的读屏名、说明、项名后「i」里的各段。 */
+const STEP_TEXT: Record<StepField, { label: LocaleKey; value: LocaleKey; valueOne?: LocaleKey; less: LocaleKey; more: LocaleKey; hint: LocaleKey; info?: readonly LocaleKey[] }> = {
   searchOutputBudget: {
     label: 'settings.searchOutput.label', value: 'settings.searchOutput.value',
     less: 'settings.searchOutput.less', more: 'settings.searchOutput.more', hint: 'settings.searchOutput.hint',
-    info: ['settings.searchOutput.info.range'],
   },
   dreamsIntervalDays: {
     label: 'settings.dreamsInterval.label', value: 'settings.dreamsInterval.value', valueOne: 'settings.dreamsInterval.value.one',
     less: 'settings.dreamsInterval.less', more: 'settings.dreamsInterval.more', hint: 'settings.dreamsInterval.hint',
-    info: ['settings.dreamsInterval.info.conditions', 'settings.dreamsInterval.info.range', 'settings.dreamsInterval.info.retry'],
+    info: ['settings.dreamsInterval.info.manual', 'settings.dreamsInterval.info.range', 'settings.dreamsInterval.info.retry'],
   },
   dreamsMinChanges: {
     label: 'settings.dreamsChanges.label', value: 'settings.dreamsChanges.value', valueOne: 'settings.dreamsChanges.value.one',
@@ -616,7 +613,7 @@ function StepItem({ id, field, fields, isEdited = false, locked, offHint, edit }
       label={t(text.label)}
       labelId={labelId}
       hint={offHint ?? t(text.hint)}
-      info={offHint === undefined ? aboutInfo(t, text.label, text.info) : undefined}
+      info={offHint === undefined && text.info !== undefined ? aboutInfo(t, text.label, text.info) : undefined}
       disabled={offHint !== undefined}
       badge={isEdited ? <span className="pm-scene-tag">{t('settings.more.editedTag')}</span> : undefined}
     >
@@ -654,7 +651,7 @@ function historyLabelText(t: Translate, days: number | undefined): string {
 
 /**
  * 自动清理历史版本的常驻说明，不随开关变：默认长期保留、打开后清掉多少天以前的（天数不能用时换成先不清理）。
- * 历史版本是什么、在哪看、到期直接清掉放在句末的「i」里。
+ * 历史版本是什么、在哪看、到期直接清掉放在名称后的「i」里。
  */
 function historyHintText(t: Translate, days: number | undefined): string {
   if (days === undefined) return t('settings.history.hintUnusable')
@@ -882,9 +879,9 @@ function MigrationNote({ draft }: { draft: ReturnType<typeof useSettingsDraft> }
 }
 
 /** 两个模型选择项各自的文案：标签、「跟随」的叫法、能选时的说明和「i」、读不出时的说明。 */
-const SELECTION_TEXT: Record<ModelSelectionKey, { label: LocaleKey; follow: LocaleKey; hint: LocaleKey; info: LocaleKey; unreadable: LocaleKey }> = {
+const SELECTION_TEXT: Record<ModelSelectionKey, { label: LocaleKey; follow: LocaleKey; hint: LocaleKey; info?: LocaleKey; unreadable: LocaleKey }> = {
   checkup: { label: 'settings.checkupModel.label', follow: 'settings.checkupModel.follow', hint: 'settings.checkupModel.hint', info: 'settings.checkupModel.info', unreadable: 'settings.checkupModel.unreadable' },
-  dreams: { label: 'settings.dreamsModel.label', follow: 'settings.dreamsModel.follow', hint: 'settings.dreamsModel.hint', info: 'settings.dreamsModel.info', unreadable: 'settings.dreamsModel.unreadable' },
+  dreams: { label: 'settings.dreamsModel.label', follow: 'settings.dreamsModel.follow', hint: 'settings.dreamsModel.hint', unreadable: 'settings.dreamsModel.unreadable' },
 }
 
 /**
@@ -962,7 +959,7 @@ function ModelSelectionItem({ id, selectionKey, choices, offHint }: {
       label={t(text.label)}
       htmlFor={id}
       hint={hint}
-      info={isNoted ? aboutInfo(t, text.label, [text.info]) : undefined}
+      info={isNoted && text.info !== undefined ? aboutInfo(t, text.label, [text.info]) : undefined}
       disabled={isOff}
       status={isNoted
         ? (
@@ -1025,18 +1022,21 @@ function DreamsItems({ id, saved, fields: f, counts, locked, offHint, choices, e
   const extras = focusTypes.filter(name => !pool.includes(name))
   const toggle = (name: string) => { edit({ dreamsFocusTypes: toggleFocusType(saved, f, name, counts) }) }
   const edited = editedFields(f, DREAMS_MORE)
-  // 常驻一句，档位认不出时先说按哪档处理；重要记忆是什么、两档各怎么做收进「i」
+  // 常驻一句，档位认不出时先说按哪档处理；两档各怎么做收进「i」
   const tierHint = isTier(f.dreamsTier)
     ? t('settings.dreamsTier.hint')
     : [<Fragment key="unknown">{t('settings.dreamsTier.unknown', { value: f.dreamsTier })}<br /></Fragment>, t('settings.dreamsTier.hint')]
   const tierInfo = (
     <InfoPopover label={t('settings.dreamsTier.infoLabel')}>
-      <span>{t('settings.dreamsTier.important')}</span>
       <span>{t('settings.dreamsTier.gatekeep.hint')}</span>
       <span>{t('settings.dreamsTier.trust.hint')}</span>
       <span>{t('settings.dreamsTier.both')}</span>
     </InfoPopover>
   )
+  const hasCap = f.dreamsWeeklyCap !== 0
+  const capHint = defaults.kind === 'ready'
+    ? t(hasCap ? 'settings.dreamsCap.hint' : 'settings.dreamsCap.hint.noCap', { a: formatNumber(defaults.overview.weekTokens) })
+    : t(hasCap ? 'settings.dreamsCap.hint.unreadable' : 'settings.dreamsCap.hint.noCapUnreadable')
   const focusLabel = `${id}-dreams-focus`
   const check = (name: string, isExtra: boolean) => {
     const checkId = `${id}-dreams-focus-${name}`
@@ -1052,9 +1052,7 @@ function DreamsItems({ id, saved, fields: f, counts, locked, offHint, choices, e
     <>
       <SettingsSideItem
         label={t('settings.dreamsOpen.label')}
-        hint={t('settings.dreamsOpen.hint')}
-        info={aboutInfo(t, 'settings.dreamsOpen.label', ['settings.dreamsOpen.info'])}
-        status={defaults.kind === 'ready' ? <p className="pm-setting-value">{t(defaults.enabled ? 'settings.dreamsOpen.on' : 'settings.dreamsOpen.off')}</p> : null}
+        hint={t(defaults.kind !== 'ready' ? 'settings.dreamsOpen.hint' : defaults.enabled ? 'settings.dreamsOpen.hint.on' : 'settings.dreamsOpen.hint.off')}
       >
         <SettingsHinted>
           {hintId => <button type="button" className="pm-link pm-settings-link" aria-describedby={hintId} onClick={onOpen}>{t('settings.dreamsOpen.link')}</button>}
@@ -1084,10 +1082,9 @@ function DreamsItems({ id, saved, fields: f, counts, locked, offHint, choices, e
       <SettingsSideItem
         label={t('settings.dreamsCap.label')}
         labelId={`${id}-dreams-cap`}
-        hint={offHint ?? t('settings.dreamsCap.hint')}
+        hint={offHint ?? capHint}
         info={isOff ? undefined : aboutInfo(t, 'settings.dreamsCap.label', ['settings.dreamsCap.info'])}
         disabled={isOff}
-        status={<p className="pm-setting-value">{defaults.kind === 'ready' ? t('settings.dreamsCap.used', { a: formatNumber(defaults.overview.weekTokens) }) : t('dreams.status.week.unreadable')}</p>}
       >
         <Stepper
           labelledBy={`${id}-dreams-cap`}

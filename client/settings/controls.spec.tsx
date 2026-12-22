@@ -1,5 +1,5 @@
 // 设置页的居中弹层：aria-modal 弹层把键盘焦点关在里面，Esc 关闭，关闭后焦点回到打开它的按钮。步进器置灰时数值一起降色。
-// 说明句末的「i」：点击、悬停打开，再点、点外面、Esc、Tab 关闭，Esc 后焦点回按钮；出卡左右挪回、下方放不下翻到上方。
+// 设置项名称后的「i」：点击、悬停打开，再点、点外面、Esc、Tab 关闭，Esc 后焦点回按钮；出卡左右挪回、下方放不下翻到上方。
 import { describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen } from '@testing-library/react'
 import { useState } from 'react'
@@ -80,7 +80,7 @@ describe('Stepper', () => {
 describe('InfoPopover', () => {
   const POP = '旧有记忆作为历史版本存储归档。'
   const show = () => {
-    renderInShell(<div className="pm-group-card"><div className="pm-setting"><p>说明。<InfoPopover label="关于历史版本">{POP}</InfoPopover></p></div><button type="button">别处</button></div>)
+    renderInShell(<div className="pm-group-card"><div className="pm-setting"><span>历史版本<InfoPopover label="关于历史版本">{POP}</InfoPopover></span><p className="pm-setting-hint">说明。</p></div><button type="button">别处</button></div>)
     return screen.getByRole('button', { name: '关于历史版本' })
   }
 
@@ -235,8 +235,43 @@ describe('InfoPopover', () => {
     expect(withControl(16, 90, 60)).not.toHaveAttribute('data-side')
   })
 
-  it('样式：弹出从按钮底下往下开、宽 300px；按钮 20×20（不压住按钮的实测在界面测试里）', () => {
-    expect(controlsCss).toMatch(/\.pm-info-pop \{[^}]*top: calc\(100% \+ \d+px\)/)
+  it('往下开时落在这一项的说明下面，不盖住说明；算上说明的高度放不下就翻到上方', () => {
+    const withHint = (buttonTop: number) => {
+      layout({ card: [0, 800], button: [100, buttonTop], pop: [100, 60] })
+      const button = show()
+      const hint = button.closest('.pm-setting')!.querySelector('.pm-setting-hint')!
+      hint.getBoundingClientRect = () => ({ left: 16, top: buttonTop + 22, right: 400, bottom: buttonTop + 40, width: 384, height: 18, x: 16, y: buttonTop + 22, toJSON: () => ({}) })
+      fireEvent.click(button)
+      return document.querySelector<HTMLElement>('.pm-info-pop')!
+    }
+    // 按钮高 20，说明的下边比按钮的下边低 20
+    const pop = withHint(300)
+    expect(pop.style.getPropertyValue('--pm-info-drop')).toBe('20px')
+    expect(pop).not.toHaveAttribute('data-side')
+    expect(controlsCss).toMatch(/\.pm-info-pop \{[^}]*top: calc\(100% \+ 4px \+ var\(--pm-info-drop, 0px\)\)/)
+    cleanup()
+    // 窗口高 768：弹出下边不算说明是 744，放得下；算上是 764，离底边不到 12px
+    expect(withHint(660)).toHaveAttribute('data-side', 'top')
+  })
+
+  it('说明下面还有状态行（没有可用模型）：弹出落在整段文字下面，状态行也不盖住', () => {
+    layout({ card: [0, 800], button: [100, 300], pop: [100, 60] })
+    const button = show()
+    const hint = button.closest('.pm-setting')!.querySelector('.pm-setting-hint')!
+    const bottomAt = (el: Element, bottom: number) => { el.getBoundingClientRect = () => ({ left: 16, top: 300, right: 400, bottom, width: 384, height: bottom - 300, x: 16, y: 300, toJSON: () => ({}) }) }
+    bottomAt(hint, 340)
+    const text = document.createElement('div')
+    text.className = 'pm-setting-text'
+    bottomAt(text, 380)
+    hint.replaceWith(text)
+    text.append(hint)
+    fireEvent.click(button)
+    // 按钮的下边在 320，整段文字的下边在 380
+    expect(document.querySelector<HTMLElement>('.pm-info-pop')!.style.getPropertyValue('--pm-info-drop')).toBe('60px')
+  })
+
+  it('样式：弹出从说明下面往下开、宽 300px；按钮 20×20', () => {
+    expect(controlsCss).toMatch(/\.pm-info-pop \{[^}]*top: calc\(100% \+ \d+px/)
     expect(controlsCss).toMatch(/\.pm-info-pop \{[^}]*width: 300px/)
     expect(controlsCss).toMatch(/\.pm-info-btn \{[^}]*width: 20px; height: 20px/)
   })

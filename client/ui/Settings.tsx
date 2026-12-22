@@ -12,7 +12,7 @@
  *   SettingsSideItem 是左右排的一项：标签、说明、状态行在左，控件在右、垂直居中（同宿主「字号」一行）；控件多的（复选框、长输入框、记录库）用上下排的 SettingsItem。
  *   项的动作按钮（删除）放在项名那一行的行尾（action）；跳转链接由调用方写在控件位置。
  *   说明带 id，项里的控件经 useSettingsHintId 挂上 aria-describedby（读屏念完名字接着念说明）。
- *   说明句末可跟一个「i」（info，调用方传 settings/controls 的 InfoPopover），点开看背景；id 只包说明文字，「i」和弹出不进控件的说明。
+ *   项名后可跟一个「i」（info，调用方传 settings/controls 的 InfoPopover），点开看背景；它在标签外面，不进控件的名字和说明。
  * - 「记什么」的卡片里是两段小卡（.pm-subgroup：场景、记忆类型），段与段之间同样一条细线；每段前一个小标题（.pm-subgroup-title），
  *   小卡排成网格（.pm-tiles，同宿主 Agent 预设的卡片网格），卡身 .pm-tile-main、卡脚 .pm-tile-foot（细线隔开的操作），
  *   单选卡的整个卡身是单选框（.pm-tile-radio 盖满卡身），选中同宿主外观方块：平台底色 + bluish-400 描边；新建是网格最后一张虚线卡（.pm-tile-add）。
@@ -107,7 +107,7 @@ interface ItemProps {
   badge?: ReactNode
   /** 项名那一行行尾的动作按钮（如删除），和控件一样拿得到这一项说明的 id。 */
   action?: ReactNode
-  /** 跟在说明最后一句后面的「i」（InfoPopover）；要有 hint 才显示，不进控件的读屏说明。 */
+  /** 跟在项名后面的「i」（InfoPopover），排在小标签（badge）前面；不进控件的名字和读屏说明。 */
   info?: ReactNode
 }
 
@@ -124,29 +124,17 @@ export function SettingsHinted({ children }: { children: (hintId: string | undef
   return <>{children(useSettingsHintId())}</>
 }
 
-/** 全角标点：句末是它时「i」往回收（全角标点自带右半边空白）。 */
-const FULL_WIDTH_END = /[\u3000-\u303f\uff00-\uffef]$/
-
-/** 说明的最后一段文字：说明是几段拼成的数组时取末段。 */
-const lastText = (children: ReactNode) => (Array.isArray(children) ? children.at(-1) : children)
-
-/**
- * 设置项的一段说明。没有 info 时 id 在整段上；有 info 时 id 只包说明文字，「i」跟在句末、留在 id 外面，
- * 控件的 aria-describedby 指向 id，读屏念到的就只有说明文字。
- */
-export function SettingsHint({ id, info, children }: { id: string; info?: ReactNode; children: ReactNode }) {
-  if (info === undefined) return <p className="pm-setting-hint" id={id}>{children}</p>
-  const tail = lastText(children)
-  const isFullWidthEnd = typeof tail === 'string' && FULL_WIDTH_END.test(tail)
-  return <p className="pm-setting-hint"><span id={id} className={isFullWidthEnd ? 'pm-hint-text pm-hint-text--fw-end' : 'pm-hint-text'}>{children}</span>{info}</p>
+/** 设置项的一段说明，控件的 aria-describedby 指向它的 id。 */
+export function SettingsHint({ id, children }: { id: string; children: ReactNode }) {
+  return <p className="pm-setting-hint" id={id}>{children}</p>
 }
 
 /** 一项的说明：带稳定的 id，项里的控件经 HintIdContext 拿到它。 */
-function useItemHint(hint: ReactNode, info: ReactNode) {
+function useItemHint(hint: ReactNode) {
   const id = useId()
   const hintId = hint === undefined ? undefined : id
   return {
-    hint: hintId === undefined ? null : <SettingsHint id={hintId} info={info}>{hint}</SettingsHint>,
+    hint: hintId === undefined ? null : <SettingsHint id={hintId}>{hint}</SettingsHint>,
     control: (children: ReactNode) => <HintIdContext.Provider value={hintId}>{children}</HintIdContext.Provider>,
   }
 }
@@ -154,14 +142,15 @@ function useItemHint(hint: ReactNode, info: ReactNode) {
 const itemClass = (base: string, { disabled = false, sub = false }: Pick<ItemProps, 'disabled' | 'sub'>) =>
   [base, disabled && 'pm-setting--disabled', sub && 'pm-setting--sub'].filter(Boolean).join(' ')
 
-function ItemLabel({ label, htmlFor, labelId, badge }: Pick<ItemProps, 'label' | 'htmlFor' | 'labelId' | 'badge'>) {
+function ItemLabel({ label, htmlFor, labelId, badge, info }: Pick<ItemProps, 'label' | 'htmlFor' | 'labelId' | 'badge' | 'info'>) {
   const text = <label className="pm-setting-label" htmlFor={htmlFor} id={labelId}>{label}</label>
-  return badge === undefined ? text : <span className="pm-setting-head">{text}{badge}</span>
+  const name = info === undefined ? text : <span className="pm-setting-name">{text}{info}</span>
+  return badge === undefined ? name : <span className="pm-setting-head">{name}{badge}</span>
 }
 
 /** 卡里的一项：标签在上（有行尾动作时和它排成一行），控件和说明在下。 */
-export function SettingsItem({ children, hint, info, action, ...props }: ItemProps & { children: ReactNode }) {
-  const item = useItemHint(hint, info)
+export function SettingsItem({ children, hint, action, ...props }: ItemProps & { children: ReactNode }) {
+  const item = useItemHint(hint)
   return (
     <div className={itemClass('pm-setting', props)}>
       {action === undefined ? <ItemLabel {...props} /> : <div className="pm-setting-row"><ItemLabel {...props} />{item.control(action)}</div>}
@@ -175,12 +164,12 @@ export function SettingsItem({ children, hint, info, action, ...props }: ItemPro
  * 左右排的一项：控件（children）在右，左边是标签、说明和说明下的状态行。
  * 控件放下后左边不足 240px 时，控件换到说明下面、左对齐；按这一项自己的宽度换行（flex-wrap），不看整页宽度。
  */
-export function SettingsSideItem({ children, hint, info, status, ...props }: Omit<ItemProps, 'action' | 'sub'> & {
-  /** 说明下面的状态行（现在是什么、读不出、没存上）。 */
+export function SettingsSideItem({ children, hint, status, ...props }: Omit<ItemProps, 'action' | 'sub'> & {
+  /** 说明下面的状态行（读不出、没存上）。 */
   status?: ReactNode
   children: ReactNode
 }) {
-  const item = useItemHint(hint, info)
+  const item = useItemHint(hint)
   return (
     <div className={itemClass('pm-setting pm-setting--side', props)}>
       <div className="pm-setting-text">
@@ -194,8 +183,8 @@ export function SettingsSideItem({ children, hint, info, status, ...props }: Omi
 }
 
 /** 开关一项：开关是 children（id 给 htmlFor），放在右边。 */
-export function SettingsSwitchItem({ children, hint, info, ...props }: ItemProps & { children: ReactNode }) {
-  const item = useItemHint(hint, info)
+export function SettingsSwitchItem({ children, hint, ...props }: ItemProps & { children: ReactNode }) {
+  const item = useItemHint(hint)
   return (
     <div className={itemClass('pm-setting pm-setting--switch', props)}>
       <div className="pm-setting-text">
@@ -268,10 +257,10 @@ export const settingsCss = `
 .pm-setting-text { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
 .pm-setting-row { display: flex; align-self: stretch; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; }
 .pm-setting-head { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* 「i」和项名排在同一行文字里：项名折行时跟在最后一个字后面 */
+.pm-setting-name { font-size: 13px; line-height: 1.5; }
 .pm-setting-label { font-size: 13px; font-weight: 500; line-height: 1.5; color: var(--pm-text); }
 .pm-setting-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-3); }
-/* 句末有「i」时右边留出它的位置，见 settings/controls.tsx 的 .pm-info */
-.pm-setting-hint:has(.pm-info) { padding-right: 24px; }
 .pm-setting--disabled .pm-setting-label { color: var(--pm-text-3); }
 /* 折叠行：整行一个按钮，和上一项之间的细线照旧由 .pm-setting + .pm-setting 画 */
 .pm-more { flex-direction: row; align-items: center; gap: 12px; width: 100%; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; }

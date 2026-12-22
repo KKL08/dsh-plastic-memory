@@ -703,8 +703,9 @@ describe('检索策略和溯源的说明', () => {
       '主动核对：在以上几种情况基础上，会更加主动溯源核对，包括记忆内容简略、记忆是模型推断还未确认、问起某类记忆的来源等。',
     ]
     const NOTE = '另外，「记忆附带出处原话」开着时，Agent 先看附带的原话，不够再回到原对话。'
-    const paragraphs = () => [...hintOf('核对溯源策略').querySelector('.pm-info-pop')!.children].map(el => el.textContent)
-    const info = () => within(hintOf('核对溯源策略') as HTMLElement).getByRole('button', { name: '关于核对溯源策略' })
+    const evidence = () => hintOf('核对溯源策略').closest('.pm-setting') as HTMLElement
+    const paragraphs = () => [...evidence().querySelector('.pm-info-pop')!.children].map(el => el.textContent)
+    const info = () => within(evidence()).getByRole('button', { name: '关于核对溯源策略' })
     setup()
     open('怎么用')
     const control = screen.getByRole('tablist', { name: '核对溯源策略' })
@@ -714,7 +715,7 @@ describe('检索策略和溯源的说明', () => {
     expect(paragraphs()).toEqual([...LINES, NOTE])
     expect(control).toHaveAccessibleDescription(RESIDENT)
     fireEvent.click(info())
-    expect(hintOf('核对溯源策略').querySelector('.pm-info-pop')).toBeNull()
+    expect(evidence().querySelector('.pm-info-pop')).toBeNull()
     fireEvent.click(sw('记忆附带出处原话'))
     fireEvent.click(info())
     expect(paragraphs()).toEqual(LINES)

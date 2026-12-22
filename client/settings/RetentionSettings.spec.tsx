@@ -1,6 +1,6 @@
-// 设置页「怎么管」→ 存储里的保留设置：自动清理历史版本开关的读写、常驻说明和句末「i」的弹出，和最近删除的保留天数。
+// 设置页「怎么管」→ 存储里的保留设置：自动清理历史版本开关的读写、常驻说明和名称后「i」的弹出，和最近删除的保留天数。
 import { describe, expect, it } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { CheckupView, HealthView, LibraryView } from '../../src/gui/contract.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
@@ -70,14 +70,12 @@ describe('存储里的历史版本', () => {
     expect(hintOf(LABEL)).toBe(ruleHint(14))
   })
 
-  it('说明句末的「i」点开是两段背景：什么时候存、在哪看；开启后到期直接清掉', () => {
+  it('名称后的「i」点开是两段背景：什么时候存、在哪看；开启后到期直接清掉', () => {
     setup()
     expect(within(item(LABEL)).queryByText(INFO[0]!)).toBeNull()
     fireEvent.click(infoButton())
     expect(within(item(LABEL)).getByText(INFO[0]!)).toBeInTheDocument()
     expect(within(item(LABEL)).getByText(INFO[1]!)).toBeInTheDocument()
-    // 「i」排在说明文字后面、同一段里
-    expect(infoButton().closest('.pm-setting-hint')).toBe(item(LABEL).querySelector('.pm-setting-hint'))
   })
 
   it('开关的读屏说明只有常驻说明：不带「i」的名字，弹出开着时也不带弹出文字', () => {
@@ -215,19 +213,5 @@ describe('英文界面', () => {
     setup(ones)
     expect(hintOf('删除的记忆')).toContain('删掉的记忆留 1 天')
     expect(hintOf('自动清理 1 天以前的历史版本')).toBe(ruleHint(1))
-  })
-})
-
-describe('调小保留天数的后果', () => {
-  it('删除的记忆一项的「i」：天数在配置文件里改，改小后超出的部分在下次清理时删掉、不能恢复', () => {
-    setup()
-    fireEvent.click(within(item('删除的记忆')).getByRole('button', { name: '关于删除的记忆' }))
-    expect(within(item('删除的记忆')).getByText('天数在配置文件里改，改小后超出的部分在下次清理时删掉，不能恢复。')).toBeInTheDocument()
-    cleanup()
-    const gateway = createFakeGateway({ views: views(), respond: respond as never })
-    render(<PanelShell gateway={gateway} t={createTranslator(en)}><SettingsPage form={createFakeConfigForm({ value: section({}) })} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
-    fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: 'How to manage' }))
-    fireEvent.click(within(item('Deleted memories')).getByRole('button', { name: 'About Deleted memories' }))
-    expect(within(item('Deleted memories')).getByText("The number of days is set in the config file. If you lower it, anything older is removed at the next cleanup and can't be restored.")).toBeInTheDocument()
   })
 })
