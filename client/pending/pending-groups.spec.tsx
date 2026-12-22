@@ -22,11 +22,11 @@ describe('待处理：按三档分组', () => {
   it('新来的卡命令进行中、视图先刷新掉它：卡片不重挂，按钮仍是进行中', async () => {
     const { gateway } = setup([secret], { respond: () => new Promise<never>(() => {}) })
     act(() => { gateway.setView('pending', view(secret, horizontal)) })
-    const card = screen.getByRole('heading', { level: 3, name: '测试里怎么准备数据库，两条记忆互相矛盾' }).closest('article')!
+    const card = cardOfTitle('测试里怎么准备数据库，两条记忆互相矛盾')
     pickDirect('保留 A', card)
     await act(async () => { fireEvent.click(within(card.querySelector('.pm-soft-confirm') as HTMLElement).getByRole('button', { name: '保留 A' })) })
     act(() => { gateway.setView('pending', view(secret)) })
-    const after = screen.getByRole('heading', { level: 3, name: '测试里怎么准备数据库，两条记忆互相矛盾' }).closest('article')!
+    const after = cardOfTitle('测试里怎么准备数据库，两条记忆互相矛盾')
     expect(after).toBe(card)
   })
 

@@ -8,7 +8,7 @@ import { ALL_SCOPE, createNavStore } from '../nav.ts'
 import { memory, NOW } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { PendingTab } from './PendingTab.tsx'
-import { SESSION, cardOfTitle, config, expectReasonOnly, horizontal, scannedHealth, setup, view } from './test-pending.tsx'
+import { SESSION, cardOfTitle, config, expectReasonOnly, horizontal, scannedHealth, setup, view, rowLabels, keepA, MODEL, directLabels } from './test-pending.tsx'
 
 // 冲突类卡片统一排法：横向冲突和「重要、等你定」按状态排卡面（不能生成、能生成有内容、能生成没内容、成员读不到、生成中），
 // 「其他处理」输入区的常用处理按卡计算，方案块和建议块的三行写法与依据折叠。
@@ -23,7 +23,6 @@ const B = memory({ id: 'b', name: 'mock-db-in-tests', content: '测试里 mock �
 const GLOBAL_B = { ...B, scope: 'global' as const, workspacePath: undefined }
 const OLD = memory({ id: 'old', name: 'port-8100', content: '服务监听 8100。', createdAt: NOW - 9 * DAY, digest: 'sha1:old', updatedAt: 333 })
 const NEW = memory({ id: 'new', name: 'port-8200', content: '服务监听 8200。', createdAt: NOW - DAY, digest: 'sha1:new', updatedAt: 444 })
-const keepA: Suggestion = { id: 'sg_1', action: 'keep-a', reason: 'A 是你明确说过的。', isSourced: false, ops: [{ kind: 'keep', memoryId: 'a' }, { kind: 'forget', memoryId: 'b' }] }
 
 const card = (extra: Partial<Horizontal> = {}): PendingItem => ({ ...horizontal, left: A, right: B, ...extra }) as PendingItem
 const CONFLICT_VERDICTS = ['keep-left', 'keep-right', 'keep-both', 'dismiss', 'not-conflict', 'exception', 'as-versions'] as const
@@ -43,11 +42,8 @@ const lockedMissed: Held = { ...heldBase, decisionId: 'd-lm', fromKind: 'missed-
 
 const DIRECT = ['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突']
 const itemOf = (text: string) => screen.getByText(text).closest('.pm-pending-item') as HTMLElement
-const rowLabels = (card: HTMLElement) => [...card.querySelectorAll('.pm-unified-actions > button')].map(b => b.textContent)
-const intents = () => within(screen.getByRole('group', { name: '直接处理' })).getAllByRole('button').map(b => b.textContent)
 /** 要求框下面「常用要求」那一组的按钮名（点了只填要求）。 */
 const commons = () => within(screen.getByRole('group', { name: '常用要求' })).getAllByRole('button').map(b => b.textContent)
-const MODEL = { model: 'deepseek-v4-flash' }
 const UNREAD_HINT = '有一条记忆没读到，先点「立即体检」'
 const GONE_HINT = '有一条记忆找不到了，先重新体检'
 /** 会话拿不到模型、且同页别处问过（点一条建议整理的「按建议处理」）：卡片只读已知的模型状态，页面加载时不问。 */
@@ -166,12 +162,12 @@ describe('横向冲突卡：按状态排卡面', () => {
   it('输入区的直接处理按卡算：同一范围五项去掉建议本身那项，一条全局一条项目多出记成例外', () => {
     const first = setup([card({ suggestion: keepA })], MODEL)
     fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
-    expect(intents()).toEqual(['保留 B', '新的替换旧的', '都保留，不算冲突'])
+    expect(directLabels()).toEqual(['保留 B', '新的替换旧的', '都保留，不算冲突'])
     expect(commons()).toEqual(['两者融合', '以一条为准'])
     first.unmount()
     setup([card({ right: GLOBAL_B, suggestion: keepA })], MODEL)
     fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
-    expect(intents()).toEqual(['保留 B', '新的替换旧的', '都保留，不算冲突', '记成例外'])
+    expect(directLabels()).toEqual(['保留 B', '新的替换旧的', '都保留，不算冲突', '记成例外'])
     expect(commons()).toEqual(['两者融合', '以一条为准'])
   })
 })
@@ -244,17 +240,17 @@ describe('「重要、等你定」：按状态排卡面', () => {
   it('输入区的直接处理：原是冲突的同横向卡，和服务端给的裁决取交集；原是漏记的变化的只有两个直接裁决；两者融合在常用要求', () => {
     const first = setup([heldConflict], MODEL)
     fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
-    expect(intents()).toEqual(['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突'])
+    expect(directLabels()).toEqual(['保留 A', '保留 B', '新的替换旧的', '都保留，不算冲突'])
     expect(commons()).toEqual(['两者融合', '分情形合成一条'])
     first.unmount()
     const second = setup([{ ...heldConflict, verdicts: ['adopt', 'keep-right', 'dismiss'] }], MODEL)
     fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
-    expect(intents()).toEqual(['保留 B'])
+    expect(directLabels()).toEqual(['保留 B'])
     expect(commons()).toEqual(['两者融合', '分情形合成一条'])
     second.unmount()
     setup([heldMissed], MODEL)
     fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
-    expect(intents()).toEqual(['新的替换旧的', '都保留，不算冲突'])
+    expect(directLabels()).toEqual(['新的替换旧的', '都保留，不算冲突'])
     expect(commons()).toEqual(['两者融合', '分情形合成一条'])
   })
 
@@ -597,12 +593,12 @@ describe('垂直冲突卡并入统一排法', () => {
   it('直接处理（项目记忆）：以文件为准删除这条、都保留不算冲突，顺序不变，改写这条记忆在常用要求，建议是改写时不再列改写；删除先原位确认再发 resolve', async () => {
     const first = setup([verticalCard({ noSuggestion: { code: 'not-generated' } })], MODEL)
     fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
-    expect(intents()).toEqual(['以文件为准，删除这条', '都保留，不算冲突'])
+    expect(directLabels()).toEqual(['以文件为准，删除这条', '都保留，不算冲突'])
     expect(commons()).toEqual(['改写这条记忆', '限定适用范围'])
     first.unmount()
     const { commands } = setup([verticalCard({ suggestion: rewriteV })], MODEL)
     fireEvent.click(screen.getByRole('button', { name: '其他处理' }))
-    expect(intents()).toEqual(['以文件为准，删除这条', '都保留，不算冲突'])
+    expect(directLabels()).toEqual(['以文件为准，删除这条', '都保留，不算冲突'])
     expect(commons()).toEqual(['限定适用范围'])
     fireEvent.click(screen.getByRole('button', { name: '以文件为准，删除这条' }))
     expect(commands()).toEqual([])

@@ -1,9 +1,9 @@
 // 记忆查看「按主题」：分组切换、主题组的折叠与说明、概况行和「整理一次索引」、索引读不到时退回按类型、搜索命中主题整组列出。
 // 对假网关断言画出什么、发了哪些命令。
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
-import {
-  GUI_VIEW_VERSION, type CheckupView, type LibraryView, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type TopicGroup, type TopicGroups,
+import type {
+  CheckupView, LibraryView, MemoryCard, MemoryCommand, MemoryCommandResult, TopicGroup, TopicGroups,
 } from '../../src/gui/contract.ts'
 import type { BorrowedSession } from '../gateway.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
@@ -11,6 +11,7 @@ import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
 import { createNavStore, type PageScope } from '../nav.ts'
 import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { checkupScope, checkupView, libraryView } from '../test-views.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import type { FoldMemory, GroupingMemory } from './groups.tsx'
 import { LibraryTab } from './LibraryTab.tsx'
@@ -19,8 +20,6 @@ const app = { kind: 'workspace', workspacePath: '/w/app' } as const
 const session: BorrowedSession = { kind: 'ready', sessionId: 's1', cwd: '/w/app' }
 const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR
-
-afterEach(() => { vi.restoreAllMocks() })
 
 const card = (id: string, content: string, patch: Partial<MemoryCard> = {}) => memory({ id, content, filePath: `/m/app-1/${id}.md`, ...patch })
 
@@ -35,10 +34,10 @@ const cards = [
 ]
 
 function library(items: MemoryCard[] = cards): LibraryView {
-  return {
-    version: GUI_VIEW_VERSION, memoryRoot: '/m', layers: [{ layer: app, items }], directoryIssues: [],
+  return libraryView({
+    layers: [{ layer: app, items }],
     typeOrder: ['preference', 'knowledge'], typeLabels: { preference: '行为偏好', knowledge: '事实与经验' },
-  }
+  })
 }
 
 const group = (name: string, ids: string[], patch: Partial<TopicGroup> = {}): TopicGroup => ({
@@ -62,10 +61,7 @@ type Respond = (command: MemoryCommand) => MemoryCommandResult | Promise<MemoryC
 const answer = (value: TopicGroups, rest: Respond = c => ({ ok: true, cmd: c.cmd })): Respond => c => (c.cmd === 'topic-groups' ? { ok: true, cmd: c.cmd, topics: value } : rest(c))
 
 function checkups(isInProgress: boolean): CheckupView {
-  return {
-    version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', allResult: null, model: null,
-    scopes: [{ scope: app, isCheckable: true, frequency: 'manual', isOwn: false, lastCheckupAt: null, nextCheckupAt: null, isDue: false, isInProgress, failure: null, modelUnavailable: null, lastResult: null }],
-  }
+  return checkupView({ scopes: [checkupScope({ scope: app, isInProgress })] })
 }
 
 async function setup(respond: Respond, opts: { scope?: PageScope; grouping?: GroupingMemory; fold?: FoldMemory; views?: FakeGatewayInit['views'] } = {}) {

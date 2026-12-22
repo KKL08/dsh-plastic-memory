@@ -1,9 +1,9 @@
 // 宿主网关：它本身就是进程边界的适配层，这里给它一个假的宿主 ctx（远程调用 + 标准 props），断言它发出的命令与读出的视图。
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
 import { z } from 'zod'
-import { GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, type CheckupView, type PendingItem, type PendingView, type SessionView, RETENTION_MS } from '../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, type CheckupView, type PendingItem, type PendingView, type SessionView } from '../src/gui/contract.ts'
 import { createHostGateway, decodeExecution, fileAddress, MEMORY_ROOT_CONFIG_KEY, MEMORY_ROOT_KEY, parseView, PROBE_INCOMPLETE, viewPath, type BorrowedSession } from './gateway.ts'
 import { createFakeConfigForm, DEFAULT_SECTION } from './settings/config-form.fake.ts'
 import { ENTRY_ID } from './settings/config.ts'
@@ -13,6 +13,7 @@ import { en, zh } from './locales.ts'
 import { ALL_SCOPE, createNavStore } from './nav.ts'
 import { PendingTab } from './pending/PendingTab.tsx'
 import { fakeHostContext, memory } from './test-utils.tsx'
+import { checkupView, libraryView, pendingView } from './test-views.ts'
 import { PanelShell } from './ui/PanelShell.tsx'
 import type { ConfigFormSnapshot, HostContext, RemoteResult, ResourceSnapshot, SessionListState, SessionSummary, WorkspaceFileStat } from './host.ts'
 
@@ -80,7 +81,7 @@ describe('decodeExecution', () => {
 })
 
 describe('parseView', () => {
-  const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], typeLabels: {} }
+  const pending: PendingView = pendingView()
   it('合法视图 → ready；版本号不认识 → outdated；结构不对 → error', () => {
     expect(parseView('pending', JSON.stringify(pending))).toEqual({ status: 'ready', data: pending })
     expect(parseView('pending', JSON.stringify({ ...pending, version: GUI_VIEW_VERSION + 1 }))).toEqual({ status: 'outdated' })
@@ -132,14 +133,14 @@ describe('parseView', () => {
   })
 
   it('体检视图按契约校验：合法 → ready；缺字段 → error；版本不认识 → outdated', () => {
-    const checkups: CheckupView = { version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 7, allResult: null, model: null, scopes: [] }
+    const checkups: CheckupView = checkupView({ defaultFrequency: 7 })
     expect(parseView('checkups', JSON.stringify(checkups))).toEqual({ status: 'ready', data: checkups })
     expect(parseView('checkups', JSON.stringify({ version: GUI_VIEW_VERSION, governanceEnabled: true })).status).toBe('error')
     expect(parseView('checkups', JSON.stringify({ ...checkups, version: GUI_VIEW_VERSION - 1 }))).toEqual({ status: 'outdated' })
   })
 
   it('同版本号、没有自动体检所选模型的体检视图（上一个发布版的进程写的）→ ready，不判成过期或结构错误', () => {
-    const { model: _model, ...older } = { version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 7, allResult: null, model: null, scopes: [] } satisfies CheckupView
+    const { model: _model, ...older } = checkupView({ defaultFrequency: 7 })
     expect(parseView('checkups', JSON.stringify(older))).toEqual({ status: 'ready', data: older })
   })
 
@@ -152,7 +153,7 @@ describe('parseView', () => {
 })
 
 describe('createHostGateway', () => {
-  const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', items: [], typeLabels: {} }
+  const pending: PendingView = pendingView({ dot: 'amber' })
   const sessions = list(summary('s1', { cwd: '/w/app', retainedBy: { mainView: 1 } }))
   let executed: string[]
   let resources: Record<string, ResourceSnapshot<WorkspaceFileStat>>
@@ -195,7 +196,6 @@ describe('createHostGateway', () => {
     executed = []; resources = {}; files = {}
     openWorkspacePath = vi.fn(async () => ({ ok: true as const, value: { opened: true } }))
   })
-  afterEach(() => { vi.useRealTimers() })
 
   /** 要断言「之后没再发命令」的用例开头装上：假计时器跟着真实时间走（waitFor 照常轮询），断言前再用 settle 跑完排着的计时器。 */
   const useFakeClock = () => { vi.useFakeTimers({ shouldAdvanceTime: true }) }
@@ -227,7 +227,7 @@ describe('createHostGateway', () => {
     const card = (id: string) => ({ id, name: id, type: 'preference', scope: 'global' as const, summary: '', content: 'x', tags: [], createdAt: 1, updatedAt: 1, lastConfirmedAt: 1, filePath: '' })
     // m8 在别层还有在用的同 id 副本：删掉的那份虽然列在最近删除里，不算删了
     files[deletedPath] = JSON.stringify({ version: GUI_VIEW_VERSION, generatedAt: 5, items: [{ memory: card('m9'), deletedAt: 1, purgeAt: 2 }, { memory: card('m8'), deletedAt: 1, purgeAt: 2 }] })
-    files[libraryPath] = JSON.stringify({ version: GUI_VIEW_VERSION, generatedAt: 5, memoryRoot: '/h/memories', directoryIssues: [], inactiveIds: [], hasUnreadFiles: false, layers: [{ layer: { kind: 'global' }, items: [card('m8')] }] })
+    files[libraryPath] = JSON.stringify(libraryView({ generatedAt: 5, memoryRoot: '/h/memories', inactiveIds: [], hasUnreadFiles: false, layers: [{ layer: { kind: 'global' }, items: [card('m8')] }] }))
     const gateway = createHostGateway(fakeCtx())(props)
     const { result } = renderHook(() => {
       const session = gateway.useSession(undefined)
@@ -513,7 +513,7 @@ describe('createHostGateway', () => {
   it('体检视图：读 checkups.json；版本不认识时同样请服务端重写一次再读', async () => {
     localStorage.setItem(MEMORY_ROOT_KEY, '/h/memories')
     const checkupsPath = '/h/memories/.state/gui/checkups.json'
-    const checkups: CheckupView = { version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', allResult: null, model: null, scopes: [] }
+    const checkups: CheckupView = checkupView()
     resources[fileAddress('s1', checkupsPath)] = { status: 'live', value: { absolutePath: checkupsPath, version: 'v1' }, failure: undefined }
     files[checkupsPath] = JSON.stringify({ ...checkups, version: GUI_VIEW_VERSION - 1 })
     const ctx = fakeCtx()

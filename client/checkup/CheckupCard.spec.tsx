@@ -1,9 +1,8 @@
 // 体检页概览卡：一行标题说最近一次体检做完没有，下面的小字说查了多少、新增几件、用了多少 token、差多少没查。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import {
-  GUI_VIEW_VERSION, RETENTION_MS,
-  type AutoCheckupFrequency, type CheckupCoverage, type CheckupResult, type CheckupView, type HealthView, type LibraryView, type MemoryCommandResult, type PendingView, type Scope,
+import type {
+  AutoCheckupFrequency, CheckupCoverage, CheckupResult, CheckupView, HealthView, LibraryView, MemoryCommandResult, PendingView, Scope,
 } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
@@ -11,6 +10,7 @@ import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
 import { createNavStore, openMemoryPage, type PageScope } from '../nav.ts'
 import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { checkupScope, checkupView, healthLayer, healthView, libraryView, pendingView } from '../test-views.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 
 const GLOBAL: Scope = { kind: 'global' }
@@ -41,38 +41,34 @@ function checkups({ all = 7, scopes = {}, allResult = null, governanceEnabled = 
   allResult?: CheckupResult | null
   governanceEnabled?: boolean
 } = {}): CheckupView {
-  const entry = (scope: Scope, key: Key): Entry => ({
-    checkupDuty: 'full', scope, isCheckable: true, frequency: all, isOwn: false, lastCheckupAt: NOW - HOUR, nextCheckupAt: null, isDue: false,
-    isInProgress: false, failure: null, modelUnavailable: null, lastResult: null, ...scopes[key],
+  const entry = (scope: Scope, key: Key): Entry => checkupScope({
+    checkupDuty: 'full', scope, frequency: all, lastCheckupAt: NOW - HOUR,
+    ...scopes[key],
   })
-  return {
-    version: GUI_VIEW_VERSION, governanceEnabled, defaultFrequency: all, allResult, model: null,
+  return checkupView({
+    governanceEnabled, defaultFrequency: all, allResult,
     scopes: [entry(GLOBAL, 'global'), entry(APP, '/w/app'), entry(BLOG, '/w/blog')],
-  }
+  })
 }
 function health(app: Partial<Layer> = {}): HealthView {
-  const none = { points: 0, types: [] }
-  const layer = (scope: Scope, totalMemories: number, o: Partial<Layer> = {}): Layer => ({
-    layer: scope, totalMemories, score: 90, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt: NOW - HOUR, ignored: [],
-    deductions: { rule: none, content: none, freshness: none }, ...o,
-  })
-  return { version: GUI_VIEW_VERSION, governanceEnabled: true, layers: [layer(GLOBAL, 2), layer(APP, 44, app), layer(BLOG, 1)] }
+  const layer = (scope: Scope, totalMemories: number, o: Partial<Layer> = {}): Layer => healthLayer({ layer: scope, totalMemories, score: 90, lastCheckupAt: NOW - HOUR, ...o })
+  return healthView({ layers: [layer(GLOBAL, 2), layer(APP, 44, app), layer(BLOG, 1)] })
 }
 
 const g1 = memory({ id: 'g1', name: 'g1', scope: 'global', workspacePath: undefined })
 const a1 = memory({ id: 'a1', name: 'a1' })
 const b1 = memory({ id: 'b1', name: 'b1', workspacePath: '/w/blog' })
-const library: LibraryView = {
-  version: GUI_VIEW_VERSION, memoryRoot: '/h/memories', directoryIssues: [],
+const library: LibraryView = libraryView({
+  memoryRoot: '/h/memories',
   layers: [{ layer: GLOBAL, items: [g1] }, { layer: APP, items: [a1] }, { layer: BLOG, items: [b1] }],
-}
-const pending: PendingView = {
-  version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', typeLabels: {},
+})
+const pending: PendingView = pendingView({
+  dot: 'amber',
   items: [
     { kind: 'conflict-horizontal', level: 'your-call', decisionId: 'c1', firstSeenAt: 1, summary: '全局和 app 说法相反', left: g1, right: a1 },
     { kind: 'advice', level: 'advice', type: 'stale', memories: [a1] },
   ],
-}
+})
 
 function open(scope: PageScope, init: FakeGatewayInit = {}, { locale = 'zh', openSettings }: { locale?: 'zh' | 'en'; openSettings?: () => void } = {}) {
   const nav = createNavStore(undefined, openSettings === undefined ? {} : { openSettings })
@@ -111,8 +107,6 @@ beforeEach(() => {
 afterEach(() => {
   // 任何情形的概览卡都不说有几件要决策，这件事由下面那一块说
   expect(document.querySelector('.pm-summary')?.textContent ?? '').not.toMatch(/需要你决策|没有要你决定的事|waiting on/)
-  vi.useRealTimers()
-  vi.restoreAllMocks()
 })
 
 describe('单个范围：最近一次体检做完了', () => {

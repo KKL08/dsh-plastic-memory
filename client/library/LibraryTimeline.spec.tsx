@@ -1,9 +1,9 @@
 // 记忆查看「时间线」（实验）：分组切换的第三格、主题收起和展开、固定最近 30 天和「只看变过的」、三种段和空档的画法、图例和摘要、
 // 共用的顶轴和横向滚动、点一段进详情并定位、返回后筛选和位置照旧、索引读不到时退回按类型。对假网关断言画出什么、发了哪些命令。
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, within } from '@testing-library/react'
-import {
-  GUI_VIEW_VERSION, type LibraryView, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type MemoryDetail, type Timeline, type TimelineLane, type TimelineTopic,
+import type {
+  LibraryView, MemoryCard, MemoryCommand, MemoryCommandResult, MemoryDetail, Timeline, TimelineLane, TimelineTopic,
 } from '../../src/gui/contract.ts'
 import type { BorrowedSession, PluginConfig } from '../gateway.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
@@ -13,6 +13,7 @@ import { createNavStore } from '../nav.ts'
 import { themeCss } from '../ui/theme.ts'
 import { timelineCss } from './timeline.tsx'
 import { memory, NOW, renderInShell, stubPrototype } from '../test-utils.tsx'
+import { libraryView } from '../test-views.ts'
 import type { GroupingMemory } from './groups.tsx'
 import { LibraryTab } from './LibraryTab.tsx'
 
@@ -33,10 +34,10 @@ const cards = [
 ]
 
 function library(): LibraryView {
-  return {
-    version: GUI_VIEW_VERSION, memoryRoot: '/m', layers: [{ layer: app, items: cards }], directoryIssues: [],
+  return libraryView({
+    layers: [{ layer: app, items: cards }],
     typeOrder: ['preference', 'knowledge'], typeLabels: { preference: '行为偏好', knowledge: '事实与经验' },
-  }
+  })
 }
 
 const lane = (id: string, name: string, patch: Partial<TimelineLane> = {}): TimelineLane => ({
@@ -437,8 +438,10 @@ describe('点一段进详情', () => {
     container.style.overflowY = 'auto'
     Object.defineProperty(container, 'clientHeight', { configurable: true, value: room })
     const calls: { el: Element; block: ScrollLogicalPosition | undefined; isOpen: boolean }[] = []
-    Element.prototype.scrollIntoView = vi.fn(function (this: Element, arg?: boolean | ScrollIntoViewOptions) {
-      calls.push({ el: this, block: typeof arg === 'object' ? arg.block : undefined, isOpen: this.querySelector('.pm-history-body') !== null })
+    stubPrototype(Element.prototype, 'scrollIntoView', {
+      value: function (this: Element, arg?: boolean | ScrollIntoViewOptions) {
+        calls.push({ el: this, block: typeof arg === 'object' ? arg.block : undefined, isOpen: this.querySelector('.pm-history-body') !== null })
+      },
     })
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
       const height = this.classList.contains('pm-history-row') ? (this.querySelector('.pm-history-body') !== null ? rowOpen : 60) : 0
@@ -446,7 +449,6 @@ describe('点一段进详情', () => {
     })
     return calls
   }
-  afterEach(() => { vi.restoreAllMocks(); delete (Element.prototype as Partial<Element>).scrollIntoView })
 
   it('点旧版那一段：展开的内容读到后，把整行（连同展开内容）再滚到中间，不让底部留在屏幕外', async () => {
     const { container } = await setup(answer(timeline(), withDetail))

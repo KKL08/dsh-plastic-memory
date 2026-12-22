@@ -1,13 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type CheckupView, type HealthView, type MemoryCommand, type PendingItem } from '../../src/gui/contract.ts'
+import type { CheckupView, HealthView, MemoryCommand, PendingItem } from '../../src/gui/contract.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import { useGateway } from '../gateway.ts'
 import { FLASH_MS } from '../library/shared.tsx'
 import { ALL_SCOPE, createNavStore } from '../nav.ts'
-import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { memory, NOW, renderInShell, stubPrototype } from '../test-utils.tsx'
+import { checkupScope, checkupView, healthLayer, healthView } from '../test-views.ts'
 import { PendingTab } from './PendingTab.tsx'
-import { SESSION, config, horizontal, vertical, promote, secret, overflow, unreadable, tidy, view, scannedHealth, setup, ruleConflict, directGroup } from './test-pending.tsx'
+import { SESSION, config, horizontal, vertical, promote, secret, overflow, unreadable, tidy, view, scannedHealth, setup, ruleConflict, directGroup, rowOfTitle, cardOfTitle } from './test-pending.tsx'
 
 
 describe('待处理：确认收起后的键盘焦点', () => {
@@ -28,7 +29,7 @@ describe('待处理：确认收起后的键盘焦点', () => {
     const { gateway } = setup([promote, vertical], {
       respond: command => new Promise((resolve) => { answer = () => { resolve({ ok: true, cmd: command.cmd }) } }),
     })
-    const button = within(screen.getByRole('heading', { level: 3, name: '这条适合所有项目' }).closest('article')!).getByRole('button', { name: '按建议处理' })
+    const button = within(cardOfTitle('这条适合所有项目')).getByRole('button', { name: '按建议处理' })
     await press(button)
     act(() => { gateway.setView('pending', view(vertical)) })
     expect(button).toHaveFocus()
@@ -148,15 +149,8 @@ describe('待处理：两态与空状态', () => {
   })
 
   it('上次体检按选中的范围取：项目范围只看那个项目，「总览」取最近一次', () => {
-    const layer = (l: HealthView['layers'][number]['layer'], at: number | null): HealthView['layers'][number] => ({
-      layer: l, totalMemories: 1, score: 1, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt: at, ignored: [],
-      deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } },
-    })
-    const health: HealthView = {
-      version: GUI_VIEW_VERSION,
-      governanceEnabled: true,
-      layers: [layer({ kind: 'global' }, new Date(2026, 9, 16, 9).getTime()), layer({ kind: 'workspace', workspacePath: '/w/app' }, new Date(2026, 9, 3, 9).getTime())],
-    }
+    const layer = (l: HealthView['layers'][number]['layer'], at: number | null): HealthView['layers'][number] => healthLayer({ layer: l, totalMemories: 1, score: 1, lastCheckupAt: at })
+    const health: HealthView = healthView({ layers: [layer({ kind: 'global' }, new Date(2026, 9, 16, 9).getTime()), layer({ kind: 'workspace', workspacePath: '/w/app' }, new Date(2026, 9, 3, 9).getTime())] })
     const gateway = createFakeGateway({ session: SESSION, config, views: { pending: view(), health } })
     const { unmount } = renderInShell(<PendingTab nav={createNavStore()} session={SESSION} scope={{ kind: 'workspace', workspacePath: '/w/app' }} workspacePath="/w/app" now={NOW} />, gateway)
     expect(screen.getByRole('status')).toHaveTextContent('上次体检 10 月 3 日')
@@ -167,13 +161,7 @@ describe('待处理：两态与空状态', () => {
 
   it('项目记忆删光了（健康视图不列它）：上次体检取体检视图，不写成「还没体检过」', () => {
     const old = { kind: 'workspace' as const, workspacePath: '/w/old' }
-    const checkups: CheckupView = {
-      version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', allResult: null, model: null,
-      scopes: [{
-        scope: old, isCheckable: false, frequency: 7, isOwn: true, lastCheckupAt: new Date(2026, 9, 5, 9).getTime(), nextCheckupAt: null, isDue: false,
-        isInProgress: false, failure: null, modelUnavailable: null, lastResult: null,
-      }],
-    }
+    const checkups: CheckupView = checkupView({ scopes: [checkupScope({ scope: old, isCheckable: false, frequency: 7, isOwn: true, lastCheckupAt: new Date(2026, 9, 5, 9).getTime() })] })
     const gateway = createFakeGateway({ session: SESSION, config, views: { pending: view(), health: scannedHealth(null), checkups } })
     renderInShell(<PendingTab nav={createNavStore()} session={SESSION} scope={old} workspacePath="/w/app" now={NOW} />, gateway)
     expect(screen.getByRole('status')).toHaveTextContent('上次体检 10 月 5 日')
@@ -181,13 +169,7 @@ describe('待处理：两态与空状态', () => {
 
   it('体检视图还在读：先不写上次体检，读到了再写（不闪「还没体检过」）', () => {
     const old = { kind: 'workspace' as const, workspacePath: '/w/old' }
-    const checkups: CheckupView = {
-      version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', allResult: null, model: null,
-      scopes: [{
-        scope: old, isCheckable: false, frequency: 7, isOwn: true, lastCheckupAt: new Date(2026, 9, 5, 9).getTime(), nextCheckupAt: null, isDue: false,
-        isInProgress: false, failure: null, modelUnavailable: null, lastResult: null,
-      }],
-    }
+    const checkups: CheckupView = checkupView({ scopes: [checkupScope({ scope: old, isCheckable: false, frequency: 7, isOwn: true, lastCheckupAt: new Date(2026, 9, 5, 9).getTime() })] })
     const gateway = createFakeGateway({ session: SESSION, config, views: { pending: view(), health: scannedHealth(null), checkups: { status: 'loading' } } })
     renderInShell(<PendingTab nav={createNavStore()} session={SESSION} scope={old} workspacePath="/w/app" now={NOW} />, gateway)
     expect(screen.getByRole('status')).not.toHaveTextContent('还没体检过')
@@ -212,14 +194,12 @@ describe('待处理：两态与空状态', () => {
 // 入口带记忆 id 打开待处理：含这条记忆的卡（冲突任一方、提升候选、密钥）滚入视野并高亮一次。
 describe('待处理：直达某条记忆', () => {
   const scrollIntoView = vi.fn()
-  beforeEach(() => { vi.useFakeTimers(); scrollIntoView.mockClear(); Element.prototype.scrollIntoView = scrollIntoView })
-  afterEach(() => { vi.useRealTimers(); delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView })
-  const cardOf = (title: string) => screen.getByRole('heading', { level: 3, name: title }).closest('.pm-pending-row')!
+  beforeEach(() => { vi.useFakeTimers(); stubPrototype(Element.prototype, 'scrollIntoView', { value: scrollIntoView }) })
 
   it('记忆在横向冲突的 B 方：那张冲突卡高亮并滚入视野，播完收起', () => {
     const nav = createNavStore({ view: 'todo', memoryId: 'b' })
     setup([vertical, horizontal, promote], {}, nav)
-    const row = cardOf('测试里怎么准备数据库，两条记忆互相矛盾')
+    const row = rowOfTitle('测试里怎么准备数据库，两条记忆互相矛盾')
     expect(row).toHaveClass('pm-flash')
     expect(document.querySelectorAll('.pm-flash')).toHaveLength(1)
     expect(scrollIntoView).toHaveBeenCalledTimes(1)
@@ -231,11 +211,11 @@ describe('待处理：直达某条记忆', () => {
   it('提升候选、垂直冲突、密钥都认它们那条记忆；入口换一条再高亮一次', () => {
     const nav = createNavStore({ view: 'todo', memoryId: 'p' })
     setup([secret, vertical, promote], {}, nav)
-    expect(cardOf('这条适合所有项目')).toHaveClass('pm-flash')
+    expect(rowOfTitle('这条适合所有项目')).toHaveClass('pm-flash')
     act(() => { nav.navigate({ view: 'todo', memoryId: 'v' }) })
-    expect(cardOf('包管理器和基线矛盾')).toHaveClass('pm-flash')
+    expect(rowOfTitle('包管理器和基线矛盾')).toHaveClass('pm-flash')
     act(() => { nav.navigate({ view: 'todo', memoryId: 's' }) })
-    expect(cardOf('这条记忆里有密钥')).toHaveClass('pm-flash')
+    expect(rowOfTitle('这条记忆里有密钥')).toHaveClass('pm-flash')
   })
 
   it('目标不在待处理里：不高亮、不滚动', () => {
@@ -248,16 +228,14 @@ describe('待处理：直达某条记忆', () => {
 // 记忆查看「去处理 ›」、这一对已有卡时：按账本条目定位那一张卡，别的入口字段让位。
 describe('待处理：定位到某一张卡', () => {
   const scrollIntoView = vi.fn()
-  beforeEach(() => { vi.useFakeTimers(); scrollIntoView.mockClear(); Element.prototype.scrollIntoView = scrollIntoView })
-  afterEach(() => { vi.useRealTimers(); delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView })
-  const cardOf = (title: string) => screen.getByRole('heading', { level: 3, name: title }).closest('.pm-pending-row')!
+  beforeEach(() => { vi.useFakeTimers(); stubPrototype(Element.prototype, 'scrollIntoView', { value: scrollIntoView }) })
   /** 同一条记忆 a 也在另一张横向卡上。 */
   const other: PendingItem = { ...horizontal, decisionId: 'd-other', summary: '另一张卡，也含 a', firstSeenAt: 0 }
   const top = () => document.querySelector('.pm-pending')
 
   it('只闪那一张：同一条记忆在另一张卡上不闪；闪的那张滚入视野', () => {
     setup([other, horizontal, vertical], {}, createNavStore({ view: 'todo', decisionId: 'd-h' }))
-    const row = cardOf('测试里怎么准备数据库，两条记忆互相矛盾')
+    const row = rowOfTitle('测试里怎么准备数据库，两条记忆互相矛盾')
     expect(row).toHaveClass('pm-flash')
     expect(document.querySelectorAll('.pm-flash')).toHaveLength(1)
     expect(scrollIntoView.mock.contexts.at(-1)).toBe(row)
@@ -265,7 +243,7 @@ describe('待处理：定位到某一张卡', () => {
 
   it('同时带记忆、组、跳到「新」：只认那一张卡，不定位组、不闪按记忆找到的卡', () => {
     setup([other, horizontal, vertical], {}, createNavStore({ view: 'todo', decisionId: 'd-v', memoryId: 'a', level: 'must-fix', newItem: 'any' }))
-    const row = cardOf('包管理器和基线矛盾')
+    const row = rowOfTitle('包管理器和基线矛盾')
     expect(row).toHaveClass('pm-flash')
     expect(document.querySelectorAll('.pm-flash')).toHaveLength(1)
     expect(row).toHaveFocus()
@@ -277,14 +255,14 @@ describe('待处理：定位到某一张卡', () => {
     expect(document.querySelector('.pm-flash')).toBeNull()
     expect(top()).toHaveFocus()
     act(() => { gateway.setView('pending', view(other, horizontal)) })
-    expect(cardOf('测试里怎么准备数据库，两条记忆互相矛盾')).toHaveClass('pm-flash')
+    expect(rowOfTitle('测试里怎么准备数据库，两条记忆互相矛盾')).toHaveClass('pm-flash')
     expect(document.querySelectorAll('.pm-flash')).toHaveLength(1)
   })
 
   it('闪着时又定位到一张还没出现的卡：旧卡停闪，停在处理视图顶部', () => {
     const nav = createNavStore({ view: 'todo', decisionId: 'd-h' })
     setup([other, horizontal, vertical], {}, nav)
-    expect(cardOf('测试里怎么准备数据库，两条记忆互相矛盾')).toHaveClass('pm-flash')
+    expect(rowOfTitle('测试里怎么准备数据库，两条记忆互相矛盾')).toHaveClass('pm-flash')
     act(() => { nav.update({ view: 'todo', decisionId: 'd-missing' }) })
     expect(document.querySelector('.pm-flash')).toBeNull()
     expect(top()).toHaveFocus()
@@ -295,7 +273,7 @@ describe('待处理：定位到某一张卡', () => {
     setup([other, horizontal, vertical], {}, nav)
     act(() => { vi.advanceTimersByTime(FLASH_MS / 2) })
     act(() => { nav.update({ view: 'todo', decisionId: 'd-v' }) })
-    const row = cardOf('包管理器和基线矛盾')
+    const row = rowOfTitle('包管理器和基线矛盾')
     expect(row).toHaveClass('pm-flash')
     expect(document.querySelectorAll('.pm-flash')).toHaveLength(1)
     act(() => { vi.advanceTimersByTime(FLASH_MS / 2 + 1) })
@@ -305,14 +283,11 @@ describe('待处理：定位到某一张卡', () => {
   })
 
   /** 上次体检把 d-h 算作新增：从体检页结果行的链接「跳到新的」进来时闪它。 */
-  const newCheckups: CheckupView = {
-    version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', model: null, scopes: [],
-    allResult: { checkupId: 'ck-new', by: 'manual', completedAt: NOW - 1000, added: { keys: ['decision:d-h'], pending: 1, advice: 0 }, notes: [] },
-  }
+  const newCheckups: CheckupView = checkupView({ allResult: { checkupId: 'ck-new', by: 'manual', completedAt: NOW - 1000, added: { keys: ['decision:d-h'], pending: 1, advice: 0 }, notes: [] } })
   const fromNewItem = () => {
     const nav = createNavStore({ view: 'todo', newItem: 'any' })
     setup([], { views: { pending: view(other, horizontal, vertical), health: scannedHealth(NOW), checkups: newCheckups } }, nav)
-    expect(cardOf('测试里怎么准备数据库，两条记忆互相矛盾')).toHaveClass('pm-flash')
+    expect(rowOfTitle('测试里怎么准备数据库，两条记忆互相矛盾')).toHaveClass('pm-flash')
     return nav
   }
 
@@ -320,7 +295,7 @@ describe('待处理：定位到某一张卡', () => {
     const nav = fromNewItem()
     act(() => { vi.advanceTimersByTime(FLASH_MS / 2) })
     act(() => { nav.update({ view: 'todo', decisionId: 'd-v' }) })
-    expect(cardOf('包管理器和基线矛盾')).toHaveClass('pm-flash')
+    expect(rowOfTitle('包管理器和基线矛盾')).toHaveClass('pm-flash')
     expect(document.querySelectorAll('.pm-flash')).toHaveLength(1)
   })
 
@@ -328,7 +303,7 @@ describe('待处理：定位到某一张卡', () => {
     const nav = fromNewItem()
     act(() => { vi.advanceTimersByTime(FLASH_MS / 2) })
     act(() => { nav.update({ view: 'todo', decisionId: 'd-v' }) })
-    const row = cardOf('包管理器和基线矛盾')
+    const row = rowOfTitle('包管理器和基线矛盾')
     act(() => { vi.advanceTimersByTime(FLASH_MS / 2 + 1) })
     expect(row).toHaveClass('pm-flash')
     act(() => { vi.advanceTimersByTime(FLASH_MS / 2) })
@@ -358,8 +333,7 @@ describe('待处理：定位到某一张卡', () => {
 // 健康页「去处理 ›」带组标识进来：焦点落在那一组的标题上并滚入视野；组已经没有了（处理完）就落在待处理顶部。
 describe('待处理：定位到组', () => {
   const scrollIntoView = vi.fn()
-  beforeEach(() => { scrollIntoView.mockClear(); Element.prototype.scrollIntoView = scrollIntoView })
-  afterEach(() => { delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView })
+  beforeEach(() => { stubPrototype(Element.prototype, 'scrollIntoView', { value: scrollIntoView }) })
   const advice: PendingItem = { kind: 'advice', level: 'advice', type: 'expired', memories: [memory({ id: 'e1', validTo: NOW - 1 })] }
   const top = () => document.querySelector('.pm-pending')
 

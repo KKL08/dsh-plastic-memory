@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { useState } from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import type { MemoryCard, MemoryCommandResult } from '../../src/gui/contract.ts'
@@ -11,7 +11,7 @@ import { EDIT_MODE_STORAGE_KEY, EditModes, readEditMode } from './edit-modes.tsx
 import { EditPanel } from './edit.tsx'
 import { ModelEditPanel } from './model-edit.tsx'
 
-// 两段切换的外壳单独测：方式偏好的本地存储、目标版本变了丢弃晚到的结果。挂在卡片上的行为见 PendingTab.spec.tsx。
+// 两段切换的外壳单独测：方式偏好的本地存储、目标版本变了丢弃晚到的结果。挂在卡片上的行为见 pending-edit.spec.tsx。
 
 const SESSION = { kind: 'ready', sessionId: 's1', cwd: '/w/app' } as const
 const target = memory({ id: 'b1', name: '发版流程', content: '先跑测试，再打包，再发版。', digest: 'sha1:b1', updatedAt: 111 })
@@ -59,8 +59,6 @@ function setup(card: MemoryCard = target, respond?: FakeGatewayInit['respond']) 
 const tab = (name: string) => screen.getByRole('tab', { name })
 
 describe('两段切换的方式偏好', () => {
-  afterEach(() => { vi.restoreAllMocks() })
-
   it('没存过、存的不是认得的值：按默认「让模型改」', () => {
     expect(readEditMode()).toBe('model')
     localStorage.setItem(EDIT_MODE_STORAGE_KEY, 'something-else')
@@ -123,7 +121,7 @@ describe('模型一侧的请求序号', () => {
     expect(screen.getByText('正在生成修改……')).toBeInTheDocument()
     rerender({ ...target, content: '别处改的', updatedAt: 222, digest: 'sha1:b1x' })
     expect(screen.getByRole('textbox', { name: /想怎么改/ })).toHaveValue('短一点')
-    await act(async () => { resolve({ ok: true, cmd: 'draft-edit', draft: { content: '先跑单测。', summary: 's' } } as MemoryCommandResult) })
+    await act(async () => { resolve({ ok: true, cmd: 'draft-edit', draft: { content: '先跑单测。', summary: 's' } }) })
     expect(screen.queryByRole('region', { name: '改后' })).toBeNull()
     expect(screen.getByRole('button', { name: '生成修改' })).toBeInTheDocument()
   })

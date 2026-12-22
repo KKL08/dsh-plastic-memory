@@ -1,17 +1,16 @@
 // 设置页「检索」卡里的「语义检索」：开关和灰底块什么时候出、保存行写缺什么、开启前的外发提醒、换地址先清 key、key 随整页保存进凭据库、测试连接、检测本机 Ollama、进度一行。
-import { afterEach, describe, expect, it } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { MemoryCommand, MemoryCommandResult, SemanticState } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import type { HostCredentialState } from '../gateway.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
-import { NOW, renderInShell } from '../test-utils.tsx'
+import { deferred, NOW, renderInShell } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { createFakeConfigForm, DEFAULT_SECTION } from './config-form.fake.ts'
 import { SettingsPage } from './SettingsPage.tsx'
-
-afterEach(cleanup)
+import { clickDialogSave, confirmLines, save, saveDialog } from './test-settings.tsx'
 
 const KEY_REF = 'PLASTIC_MEMORY_EMBEDDING_API_KEY'
 const TEST_KEY = 'sk-test-only'
@@ -48,15 +47,6 @@ const input = (name: string) => within(section()).getByLabelText(name)
 const type = (name: string, text: string) => { fireEvent.change(input(name), { target: { value: text } }) }
 const semanticSwitch = () => within(section()).getByRole('switch', { name: '语义检索' })
 const toggle = () => { fireEvent.click(semanticSwitch()) }
-const saveButton = () => screen.getByRole('button', { name: '保存' })
-const dialog = () => screen.getByRole('dialog', { name: '保存这些改动？' })
-
-/** 等一个外部可控的结果：测试里决定什么时候回来。 */
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((r) => { resolve = r })
-  return { promise, resolve }
-}
 
 describe('开关和灰底块', () => {
   it('关着时检索卡里只多一行开关，排在最后，旁边没有别的按钮；打开页面不发检测、测试、进度，也不读写 key 的值', () => {
@@ -116,19 +106,19 @@ describe('开关和灰底块', () => {
     setup()
     toggle()
     const MISSING = '语义检索还没填接口地址，填好后才能保存。'
-    expect(saveButton()).toBeDisabled()
-    expect(saveButton()).toHaveAccessibleDescription(MISSING)
+    expect(save()).toBeDisabled()
+    expect(save()).toHaveAccessibleDescription(MISSING)
     expect(screen.queryByText(/项改动未保存/)).toBeNull()
     type('接口地址', '  ')
     expect(input('接口地址')).not.toHaveAttribute('aria-invalid')
-    expect(saveButton()).toHaveAccessibleDescription(MISSING)
+    expect(save()).toHaveAccessibleDescription(MISSING)
     type('接口地址', 'https://embed.test/v1')
     expect(screen.queryByText(MISSING)).toBeNull()
     expect(within(section()).getByText('开启语义检索要先填模型。')).toBeInTheDocument()
-    expect(saveButton()).toBeDisabled()
+    expect(save()).toBeDisabled()
     type('模型', 'emb')
-    expect(saveButton()).toBeEnabled()
-    expect(saveButton()).toHaveAccessibleDescription('3 项改动未保存（怎么用）')
+    expect(save()).toBeEnabled()
+    expect(save()).toHaveAccessibleDescription('3 项改动未保存（怎么用）')
   })
 
   it('英文界面：保存行同样写还没填接口地址', () => {
@@ -148,17 +138,17 @@ describe('开关和灰底块', () => {
   it('存着开、清空地址又关掉：能存，保存行不说缺地址', () => {
     setup({ semantic: ON })
     type('接口地址', '')
-    expect(saveButton()).toBeDisabled()
+    expect(save()).toBeDisabled()
     toggle()
-    expect(saveButton()).toBeEnabled()
-    expect(saveButton()).toHaveAccessibleDescription('2 项改动未保存（怎么用）')
+    expect(save()).toBeEnabled()
+    expect(save()).toHaveAccessibleDescription('2 项改动未保存（怎么用）')
   })
 
   it('配置文件里存着开、地址空着：只改别的项时能存，保存行照常写未保存几项', () => {
     setup({ semantic: { enabled: true } })
     fireEvent.click(screen.getByRole('switch', { name: '记忆附带出处原话' }))
-    expect(saveButton()).toBeEnabled()
-    expect(saveButton()).toHaveAccessibleDescription('1 项改动未保存（怎么用）')
+    expect(save()).toBeEnabled()
+    expect(save()).toHaveAccessibleDescription('1 项改动未保存（怎么用）')
   })
 
   it('地址不合要求：框下标红；这时关掉开关，灰底块和红字还在；改对了也不收起、焦点还在框里，拨开关才收', () => {
@@ -167,7 +157,7 @@ describe('开关和灰底块', () => {
     type('接口地址', 'embed.test/v1')
     expect(within(section()).getByText(/地址要以 http:\/\/ 或 https:\/\/ 开头/)).toBeInTheDocument()
     expect(input('接口地址')).toHaveAttribute('aria-invalid', 'true')
-    expect(saveButton()).toBeDisabled()
+    expect(save()).toBeDisabled()
     toggle()
     expect(semanticSwitch()).toHaveAttribute('aria-checked', 'false')
     expect(input('接口地址')).toHaveAttribute('aria-invalid', 'true')
@@ -190,8 +180,8 @@ describe('开关和灰底块', () => {
     type('接口地址', 'embed.test/v1')
     toggle()
     type('接口地址', 'http://embed.test/v1')
-    fireEvent.click(saveButton())
-    await act(async () => { fireEvent.click(within(dialog()).getByRole('button', { name: '保存' })) })
+    fireEvent.click(save())
+    await clickDialogSave()
     await waitFor(() => { expect(within(section()).queryByLabelText('接口地址')).toBeNull() })
   })
 })
@@ -199,8 +189,8 @@ describe('开关和灰底块', () => {
 describe('关着时有 key 的失败提示', () => {
   const stored = { [KEY_REF]: { configured: true, writable: true } }
   const confirmSave = async () => {
-    fireEvent.click(saveButton())
-    const confirm = within(dialog()).getByRole('button', { name: '保存' })
+    fireEvent.click(save())
+    const confirm = within(saveDialog()).getByRole('button', { name: '保存' })
     await waitFor(() => { expect(confirm).not.toHaveAttribute('aria-disabled') })
     await act(async () => { fireEvent.click(confirm) })
   }
@@ -253,8 +243,8 @@ describe('关着时有 key 的失败提示', () => {
     type('接口地址', 'https://new.test/v1')
     toggle()
     expect(within(section()).queryByLabelText('接口地址')).toBeNull()
-    await act(async () => { fireEvent.click(saveButton()) })
-    await act(async () => { fireEvent.click(within(dialog()).getByRole('button', { name: '保存' })) })
+    await act(async () => { fireEvent.click(save()) })
+    await clickDialogSave()
     expect(within(section()).getByText('读不到或改不了凭据库，已存的 key 没清掉，这次的改动没有保存。')).toBeInTheDocument()
     expect(input('接口地址')).toHaveValue('https://new.test/v1')
     expect(form.calls).toEqual([])
@@ -268,8 +258,8 @@ describe('开启前的确认', () => {
     toggle()
     type('接口地址', 'https://embed.test/v1')
     type('模型', 'emb')
-    fireEvent.click(saveButton())
-    const box = dialog()
+    fireEvent.click(save())
+    const box = saveDialog()
     expect(within(box).getByText('开启后，记忆和历史对话的正文、以后的新消息、每次检索的查询，都会发给 embed.test。')).toBeInTheDocument()
     expect(within(box).getByText('正在估算条数和 token…')).toBeInTheDocument()
     expect(within(box).getByText('关闭或换接口会删掉已算好的向量。')).toBeInTheDocument()
@@ -294,9 +284,9 @@ describe('开启前的确认', () => {
     toggle()
     type('接口地址', 'https://embed.test/v1')
     type('模型', 'emb')
-    fireEvent.click(saveButton())
+    fireEvent.click(save())
     expect(sent(gateway)).toContainEqual({ cmd: 'semantic-state', estimateDialogue: memoryQuotes })
-    expect(await within(dialog()).findByText(memoryQuotes ? /对话原文 56,789 段，约 2,345,678 token/ : /约 900 token。.*不发对话原文/)).toBeInTheDocument()
+    expect(await within(saveDialog()).findByText(memoryQuotes ? /对话原文 56,789 段，约 2,345,678 token/ : /约 900 token。.*不发对话原文/)).toBeInTheDocument()
   })
 
   it('取消就不开启：配置不写', async () => {
@@ -304,8 +294,8 @@ describe('开启前的确认', () => {
     toggle()
     type('接口地址', 'https://embed.test/v1')
     type('模型', 'emb')
-    fireEvent.click(saveButton())
-    fireEvent.click(within(dialog()).getByRole('button', { name: '取消' }))
+    fireEvent.click(save())
+    fireEvent.click(within(saveDialog()).getByRole('button', { name: '取消' }))
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(form.calls).toEqual([])
   })
@@ -315,9 +305,9 @@ describe('开启前的确认', () => {
     toggle()
     type('接口地址', 'https://embed.test/v1')
     type('模型', 'emb')
-    fireEvent.click(saveButton())
-    expect(within(dialog()).getAllByRole('listitem').map(el => el.textContent)).toContain('语义检索：关 → 开')
-    const confirm = within(dialog()).getByRole('button', { name: '保存' })
+    fireEvent.click(save())
+    expect(confirmLines()).toContain('语义检索：关 → 开')
+    const confirm = within(saveDialog()).getByRole('button', { name: '保存' })
     await waitFor(() => { expect(confirm).not.toHaveAttribute('aria-disabled') })
     await act(async () => { fireEvent.click(confirm) })
     await waitFor(() => { expect(form.calls).toHaveLength(1) })
@@ -335,8 +325,8 @@ describe('开启前的确认', () => {
     toggle()
     type('接口地址', 'http://127.0.0.1:11434')
     type('模型', 'bge-m3:latest')
-    fireEvent.click(saveButton())
-    expect(within(dialog()).getByText('开启后，记忆和历史对话的正文、以后的新消息、每次检索的查询，都会发给本机的这个服务（127.0.0.1:11434）。')).toBeInTheDocument()
+    fireEvent.click(save())
+    expect(within(saveDialog()).getByText('开启后，记忆和历史对话的正文、以后的新消息、每次检索的查询，都会发给本机的这个服务（127.0.0.1:11434）。')).toBeInTheDocument()
   })
 
   it('原文收录关着：只报记忆条数，写明不发原文', async () => {
@@ -344,16 +334,16 @@ describe('开启前的确认', () => {
     toggle()
     type('接口地址', 'https://embed.test/v1')
     type('模型', 'emb')
-    fireEvent.click(saveButton())
-    expect(await within(dialog()).findByText('现有记忆 1,234 条，约 900 token。现在检索策略是「只查记忆」、没开「记忆附带出处原话」，不发对话原文；以后打开其中一项，对话原文也会发，不再确认。')).toBeInTheDocument()
+    fireEvent.click(save())
+    expect(await within(saveDialog()).findByText('现有记忆 1,234 条，约 900 token。现在检索策略是「只查记忆」、没开「记忆附带出处原话」，不发对话原文；以后打开其中一项，对话原文也会发，不再确认。')).toBeInTheDocument()
   })
 
   it('开着时只换模型：外发对象没变，不再过外发提醒，写明旧向量要删掉重算', () => {
     setup({ semantic: { enabled: true, baseUrl: 'https://embed.test/v1', model: 'emb' } })
     type('模型', 'emb-2')
-    fireEvent.click(saveButton())
-    expect(within(dialog()).queryByText(/都会发给/)).toBeNull()
-    expect(within(dialog()).getByText('换了模型，已算好的向量会删掉，按新模型重算。')).toBeInTheDocument()
+    fireEvent.click(save())
+    expect(within(saveDialog()).queryByText(/都会发给/)).toBeNull()
+    expect(within(saveDialog()).getByText('换了模型，已算好的向量会删掉，按新模型重算。')).toBeInTheDocument()
   })
 })
 
@@ -377,11 +367,11 @@ describe('开着时改接口地址', () => {
     type('接口地址', 'https://new.test/v1')
     expect(within(section()).getByText(before)).toBeInTheDocument()
     const reads = gateway.credentialReads.length
-    fireEvent.click(saveButton())
+    fireEvent.click(save())
     expect(gateway.credentialReads.slice(reads)).toEqual([KEY_REF])
     expect(screen.queryByRole('dialog')).toBeNull()
     await act(async () => { reading.resolve({ configured, writable: true }) })
-    const box = within(dialog())
+    const box = within(saveDialog())
     const notice = '接口地址改了，已存的 key 会先清除。'
     if (configured) expect(box.getByText(notice)).toBeInTheDocument()
     else expect(box.queryByText(notice)).toBeNull()
@@ -411,8 +401,8 @@ describe('开着时改接口地址', () => {
     type('接口地址', 'https://new.test/v1')
     expect(within(section()).getByText('接口地址改了：保存时会先清除已存的 key。新地址要用 key 的话填在这里，和地址一起保存。')).toBeInTheDocument()
     expect(input('新的 API key')).not.toBeDisabled()
-    await act(async () => { fireEvent.click(saveButton()) })
-    const box = dialog()
+    await act(async () => { fireEvent.click(save()) })
+    const box = saveDialog()
     expect(within(box).getByText(/都会发给 new\.test。/)).toBeInTheDocument()
     expect(within(box).getByText('接口地址改了，已存的 key 会先清除。')).toBeInTheDocument()
     expect(within(box).getByText(`如果还设置了环境变量 ${KEY_REF}，清除后会把环境变量里的 key 发给新地址。`)).toBeInTheDocument()
@@ -431,8 +421,8 @@ describe('开着时改接口地址', () => {
   it('旧 key 没清掉：配置不写，就地说这次没存', async () => {
     const { form } = setup({ semantic: saved, gateway: { credentials: { [KEY_REF]: { configured: true, writable: true } }, credentialOk: false } })
     type('接口地址', 'https://new.test/v1')
-    await act(async () => { fireEvent.click(saveButton()) })
-    const confirm = within(dialog()).getByRole('button', { name: '保存' })
+    await act(async () => { fireEvent.click(save()) })
+    const confirm = within(saveDialog()).getByRole('button', { name: '保存' })
     await waitFor(() => { expect(confirm).not.toHaveAttribute('aria-disabled') })
     await act(async () => { fireEvent.click(confirm) })
     expect(await within(section()).findByText('读不到或改不了凭据库，已存的 key 没清掉，这次的改动没有保存。')).toBeInTheDocument()
@@ -442,9 +432,9 @@ describe('开着时改接口地址', () => {
   it('读不到 key 的状态：也先删，删不掉就不写新地址', async () => {
     const { form, gateway } = setup({ semantic: saved, gateway: { credentials: null } })
     type('接口地址', 'https://new.test/v1')
-    await act(async () => { fireEvent.click(saveButton()) })
-    expect(within(dialog()).getByText('接口地址改了，已存的 key 会先清除。')).toBeInTheDocument()
-    const confirm = within(dialog()).getByRole('button', { name: '保存' })
+    await act(async () => { fireEvent.click(save()) })
+    expect(within(saveDialog()).getByText('接口地址改了，已存的 key 会先清除。')).toBeInTheDocument()
+    const confirm = within(saveDialog()).getByRole('button', { name: '保存' })
     await waitFor(() => { expect(confirm).not.toHaveAttribute('aria-disabled') })
     await act(async () => { fireEvent.click(confirm) })
     expect(await within(section()).findByText('读不到或改不了凭据库，已存的 key 没清掉，这次的改动没有保存。')).toBeInTheDocument()
@@ -455,9 +445,9 @@ describe('开着时改接口地址', () => {
   it('key 来自环境变量：清不掉，确认框写明换地址后也会发给新地址', async () => {
     const { form, gateway } = setup({ semantic: saved, gateway: { credentials: { [KEY_REF]: { configured: true, writable: true, source: 'env' } } } })
     type('接口地址', 'https://new.test/v1')
-    await act(async () => { fireEvent.click(saveButton()) })
-    expect(within(dialog()).getByText(`key 来自环境变量 ${KEY_REF}，换地址后也会发给新地址；不想这样，先改环境变量。`)).toBeInTheDocument()
-    const confirm = within(dialog()).getByRole('button', { name: '保存' })
+    await act(async () => { fireEvent.click(save()) })
+    expect(within(saveDialog()).getByText(`key 来自环境变量 ${KEY_REF}，换地址后也会发给新地址；不想这样，先改环境变量。`)).toBeInTheDocument()
+    const confirm = within(saveDialog()).getByRole('button', { name: '保存' })
     await waitFor(() => { expect(confirm).not.toHaveAttribute('aria-disabled') })
     await act(async () => { fireEvent.click(confirm) })
     await waitFor(() => { expect(form.calls).toHaveLength(1) })
@@ -467,9 +457,9 @@ describe('开着时改接口地址', () => {
   it('没存过 key：不删，直接写新地址', async () => {
     const { form, gateway } = setup({ semantic: saved })
     type('接口地址', 'https://new.test/v1')
-    await act(async () => { fireEvent.click(saveButton()) })
-    expect(within(dialog()).queryByText(/已存的 key 会先清除/)).toBeNull()
-    const confirm = within(dialog()).getByRole('button', { name: '保存' })
+    await act(async () => { fireEvent.click(save()) })
+    expect(within(saveDialog()).queryByText(/已存的 key 会先清除/)).toBeNull()
+    const confirm = within(saveDialog()).getByRole('button', { name: '保存' })
     await waitFor(() => { expect(confirm).not.toHaveAttribute('aria-disabled') })
     await act(async () => { fireEvent.click(confirm) })
     await waitFor(() => { expect(form.calls).toHaveLength(1) })
@@ -479,16 +469,16 @@ describe('开着时改接口地址', () => {
   it('关掉时确认框写明会删掉已算好的向量', () => {
     setup({ semantic: saved })
     toggle()
-    fireEvent.click(saveButton())
-    expect(within(dialog()).getByText('关闭后会删掉已算好的向量，再开要全部重新算一遍。')).toBeInTheDocument()
-    expect(within(dialog()).queryByText(/都会发给/)).toBeNull()
+    fireEvent.click(save())
+    expect(within(saveDialog()).getByText('关闭后会删掉已算好的向量，再开要全部重新算一遍。')).toBeInTheDocument()
+    expect(within(saveDialog()).queryByText(/都会发给/)).toBeNull()
   })
 })
 
 describe('key 随整页保存写进凭据库', () => {
   const confirmSave = async () => {
-    fireEvent.click(saveButton())
-    const confirm = within(dialog()).getByRole('button', { name: '保存' })
+    fireEvent.click(save())
+    const confirm = within(saveDialog()).getByRole('button', { name: '保存' })
     await waitFor(() => { expect(confirm).not.toHaveAttribute('aria-disabled') })
     await act(async () => { fireEvent.click(confirm) })
   }
@@ -498,9 +488,9 @@ describe('key 随整页保存写进凭据库', () => {
     const field = input('新的 API key')
     fireEvent.change(field, { target: { value: TEST_KEY } })
     expect(gateway.credentialWrites).toEqual([])
-    fireEvent.click(saveButton())
-    expect(within(dialog()).getByText('语义检索的 API key：写入新填的 key')).toBeInTheDocument()
-    const confirm = within(dialog()).getByRole('button', { name: '保存' })
+    fireEvent.click(save())
+    expect(within(saveDialog()).getByText('语义检索的 API key：写入新填的 key')).toBeInTheDocument()
+    const confirm = within(saveDialog()).getByRole('button', { name: '保存' })
     await act(async () => { fireEvent.click(confirm) })
     await waitFor(() => { expect(gateway.credentialWrites).toEqual([{ op: 'set', ref: KEY_REF, value: TEST_KEY }]) })
     expect(within(section()).getByText('已设置')).toBeInTheDocument()
@@ -534,11 +524,11 @@ describe('key 随整页保存写进凭据库', () => {
     expect(within(section()).getByText('保存时会清除已存的 key。')).toBeInTheDocument()
     fireEvent.click(within(section()).getByRole('button', { name: '不清除' }))
     expect(within(section()).queryByText('保存时会清除已存的 key。')).toBeNull()
-    expect(saveButton()).toBeDisabled()
+    expect(save()).toBeDisabled()
     fireEvent.click(within(section()).getByRole('button', { name: '清除' }))
-    fireEvent.click(saveButton())
-    expect(within(dialog()).getByText('语义检索的 API key：清除已存的 key')).toBeInTheDocument()
-    const confirm = within(dialog()).getByRole('button', { name: '保存' })
+    fireEvent.click(save())
+    expect(within(saveDialog()).getByText('语义检索的 API key：清除已存的 key')).toBeInTheDocument()
+    const confirm = within(saveDialog()).getByRole('button', { name: '保存' })
     await act(async () => { fireEvent.click(confirm) })
     await waitFor(() => { expect(gateway.credentialWrites).toEqual([{ op: 'unset', ref: KEY_REF }]) })
     expect(within(section()).getByText('未设置')).toBeInTheDocument()
@@ -550,7 +540,7 @@ describe('key 随整页保存写进凭据库', () => {
     await confirmSave()
     expect(await within(section()).findByText('key 没存进去，再试一次。')).toBeInTheDocument()
     expect(input('新的 API key')).toHaveValue(TEST_KEY)
-    expect(saveButton()).not.toBeDisabled()
+    expect(save()).not.toBeDisabled()
   })
 
   it('key 来自环境变量（宿主照样报可写）：写明从哪读到、换地址也会跟着发，不给清除，可以在这里存一个优先用的', () => {

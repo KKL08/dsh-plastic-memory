@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { useState } from 'react'
 import {
-  GUI_VIEW_VERSION, pendingItemKey,
-  type AutoCheckupFrequency, type CheckupResult, type CheckupView, type HealthView, type LibraryView, type MemoryCommandResult, type PendingView, type Scope, RETENTION_MS,
+  pendingItemKey,
+  type AutoCheckupFrequency, type CheckupResult, type CheckupView, type HealthView, type LibraryView, type MemoryCommandResult, type PendingView, type Scope,
 } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { PROBE_INCOMPLETE, type MemoryGateway } from '../gateway.ts'
@@ -11,7 +11,8 @@ import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
 import { createNavStore, openMemoryPage, type NavTarget } from '../nav.ts'
-import { gatewayViaChannel, gatewayViaCommand, memory, NOW, PING_OK, renderInShell } from '../test-utils.tsx'
+import { deferred, gatewayViaChannel, gatewayViaCommand, memory, NOW, PING_OK, renderInShell, stubPrototype } from '../test-utils.tsx'
+import { checkupScope, checkupView, healthLayer, healthView, libraryView, pendingView } from '../test-views.ts'
 import { slotCss } from '../styles.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { FLASH_MS } from '../library/shared.tsx'
@@ -46,23 +47,19 @@ const KEY = {
 }
 const TITLE = { c1: '全局和 app 说法相反', c2: '两条全局记忆打架', p1: '这条适合所有项目', stale: '很久没确认', expired: '已过有效期' }
 
-const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', typeLabels: {}, items }
-const library: LibraryView = {
-  version: GUI_VIEW_VERSION, memoryRoot: '/h/memories', directoryIssues: [],
+const pending: PendingView = pendingView({ dot: 'amber', items })
+const library: LibraryView = libraryView({
+  memoryRoot: '/h/memories',
   layers: [{ layer: GLOBAL, items: [g1, g2] }, { layer: APP, items: [a1, a2] }, { layer: BLOG, items: [b1] }],
-}
+})
 
 type Deductions = HealthView['layers'][number]['deductions']
-const NO_DEDUCTIONS: Deductions = { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } }
 
 function healthScope(scope: Scope, total: number, overrides: Partial<HealthView['layers'][number]> = {}): HealthView['layers'][number] {
-  return {
-    layer: scope, totalMemories: total, score: 90, tier: 'green', gate: { secret: false }, issues: [],
-    lastCheckupAt: NOW - DAY, ignored: [], deductions: NO_DEDUCTIONS, ...overrides,
-  }
+  return healthLayer({ layer: scope, totalMemories: total, score: 90, lastCheckupAt: NOW - DAY, ...overrides })
 }
 function health({ governanceEnabled = true, app = {} }: { governanceEnabled?: boolean; app?: Partial<HealthView['layers'][number]> } = {}): HealthView {
-  return { version: GUI_VIEW_VERSION, governanceEnabled, layers: [healthScope(GLOBAL, 2), healthScope(APP, 2, app), healthScope(BLOG, 1)] }
+  return healthView({ governanceEnabled, layers: [healthScope(GLOBAL, 2), healthScope(APP, 2, app), healthScope(BLOG, 1)] })
 }
 
 type ScopeEntry = CheckupView['scopes'][number]
@@ -76,12 +73,11 @@ function checkups({ all = 'manual', scopes = {}, allResult = null, governanceEna
   allResult?: CheckupResult | null
   governanceEnabled?: boolean
 } = {}): CheckupView {
-  const entry = (scope: Scope): ScopeEntry => ({
-    checkupDuty: 'full', scope, isCheckable: true, frequency: all, isOwn: false, lastCheckupAt: NOW - DAY, nextCheckupAt: null, isDue: false,
-    isInProgress: false, failure: null, modelUnavailable: null, lastResult: null,
+  const entry = (scope: Scope): ScopeEntry => checkupScope({
+    checkupDuty: 'full', scope, frequency: all, lastCheckupAt: NOW - DAY,
     ...scopes[scope.kind === 'global' ? 'global' : scope.workspacePath],
   })
-  return { version: GUI_VIEW_VERSION, governanceEnabled, defaultFrequency: all, allResult, model: null, scopes: [entry(GLOBAL), entry(APP), entry(BLOG)] }
+  return checkupView({ governanceEnabled, defaultFrequency: all, allResult, scopes: [entry(GLOBAL), entry(APP), entry(BLOG)] })
 }
 
 const views = { pending, library, health: health(), checkups: checkups() }
@@ -116,21 +112,9 @@ const groupTitles = (group: string) => {
   return [...section.querySelectorAll('.pm-pending-row')].map(row => row.querySelector('h3')?.textContent)
 }
 
-function deferred() {
-  let resolve!: (r: MemoryCommandResult) => void
-  const promise = new Promise<MemoryCommandResult>((r) => { resolve = r })
-  return { promise, resolve }
-}
-
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(NOW)
-})
-afterEach(() => {
-  delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
-  vi.useRealTimers()
-  vi.unstubAllGlobals()
-  vi.restoreAllMocks()
 })
 
 /** 体检页「需要你决策的事」那一块。 */
@@ -258,7 +242,7 @@ describe('健康分明细', () => {
   })
 
   it('健康分明细和需要你决策的事的档名行是同一个分档行：能展开的带同一个箭头；有密钥不能展开的一行不是按钮、没有箭头', () => {
-    const deductions: Deductions = { ...NO_DEDUCTIONS, freshness: { points: 2, types: ['stale'] } }
+    const deductions: Deductions = { ...healthLayer().deductions, freshness: { points: 2, types: ['stale'] } }
     const { gateway } = open(APP, { views: { health: health({ app: { deductions } }) } })
     const healthRow = () => box().querySelector<HTMLElement>('.pm-disclosure')!
     for (const row of [healthRow(), tierRow('需处理')]) {
@@ -589,7 +573,7 @@ describe('概览卡：新增的链接', () => {
 
   it('「新增 N 条等你决定 ›」切到处理视图，第一条带「新」的条目滚到视野中间、闪一次并接住焦点', () => {
     const scroll = vi.fn()
-    Element.prototype.scrollIntoView = scroll
+    stubPrototype(Element.prototype, 'scrollIntoView', { value: scroll })
     open(APP, withResult)
     fireEvent.click(within(live()).getByRole('button', { name: '新增 1 件待处理 ›' }))
     expect(tab(/处理/)).toHaveAttribute('aria-selected', 'true')
@@ -599,14 +583,14 @@ describe('概览卡：新增的链接', () => {
   })
 
   it('「新增 N 件建议关注 ›」跳到建议关注里第一条带「新」的', () => {
-    Element.prototype.scrollIntoView = vi.fn()
+    stubPrototype(Element.prototype, 'scrollIntoView', { value: vi.fn() })
     open(APP, withResult)
     fireEvent.click(within(live()).getByRole('button', { name: '新增 1 件建议关注 ›' }))
     expect(rowOf(TITLE.expired)).toHaveClass('pm-flash')
   })
 
   it('系统减弱动态效果时不闪，改成焦点描边', () => {
-    Element.prototype.scrollIntoView = vi.fn()
+    stubPrototype(Element.prototype, 'scrollIntoView', { value: vi.fn() })
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)' }))
     open(APP, withResult)
     fireEvent.click(within(live()).getByRole('button', { name: '新增 1 件待处理 ›' }))
@@ -619,7 +603,7 @@ describe('概览卡：新增的链接', () => {
     vi.useRealTimers()
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     vi.setSystemTime(NOW)
-    Element.prototype.scrollIntoView = vi.fn()
+    stubPrototype(Element.prototype, 'scrollIntoView', { value: vi.fn() })
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)' }))
     open(APP, withResult)
     fireEvent.click(within(live()).getByRole('button', { name: '新增 1 件待处理 ›' }))
@@ -631,7 +615,7 @@ describe('概览卡：新增的链接', () => {
   })
 
   it('项目体检顺带发现的全局新增另写「全局记忆新增 N 条 ›」，点了切到全局并看到这条带「新」', () => {
-    Element.prototype.scrollIntoView = vi.fn()
+    stubPrototype(Element.prototype, 'scrollIntoView', { value: vi.fn() })
     const withGlobal = result({ added: { keys: [], pending: 0, advice: 0 }, globalAdded: { keys: [KEY.c2], pending: 1, advice: 0 } })
     const { nav } = open(APP, { views: { checkups: checkups({ scopes: { '/w/app': { lastResult: withGlobal } } }) } })
     expect(lines()).toEqual(['查了 2 条记忆·全局记忆新增 1 条 ›'])

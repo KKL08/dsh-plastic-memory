@@ -1,13 +1,14 @@
 // 「全部记忆」tab：对假网关断言渲染出什么、每个动作发出了哪条命令或宿主调用。
 import { StrictMode } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, MAX_BATCH_EDIT, checkupKey, type EditPlan, type LibraryView, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type PendingView, RETENTION_MS } from '../../src/gui/contract.ts'
+import { MAX_BATCH_EDIT, checkupKey, type EditPlan, type LibraryView, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type PendingView } from '../../src/gui/contract.ts'
 import type { BorrowedSession } from '../gateway.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { createNavStore, type PageScope } from '../nav.ts'
 import { EDIT_MODE_STORAGE_KEY } from '../pending/edit-modes.tsx'
-import { expectFootButtonsGrouped, memory, mockMemoryTextOverflow, NOW, renderInShell } from '../test-utils.tsx'
+import { expectFootButtonsGrouped, memory, mockMemoryTextOverflow, NOW, renderInShell, stubPrototype } from '../test-utils.tsx'
+import { libraryView, pendingView } from '../test-views.ts'
 import { LibraryTab, libraryTabCss } from './LibraryTab.tsx'
 import type { FoldMemory, GroupingMemory } from './groups.tsx'
 import { FLASH_MS } from './shared.tsx'
@@ -27,16 +28,14 @@ const DAY = 24 * HOUR
 const byType = (): GroupingMemory => ({ current: 'type' })
 
 function library(patch: Partial<LibraryView> = {}): LibraryView {
-  return {
-    version: GUI_VIEW_VERSION, memoryRoot: '/m',
+  return libraryView({
     layers: [
       { layer: { kind: 'global' }, items: [memory({ id: 'g1', scope: 'global', workspacePath: undefined, content: '回答用中文', filePath: '/m/global/zh.md' })] },
       { layer: app, items: [memory({ id: 'a1', filePath: '/m/app-1/a1.md' }), memory({ id: 'a2', content: '提交前跑 typecheck', filePath: '/m/app-1/a2.md' })] },
       { layer: { kind: 'workspace', workspacePath: '/w/blog' }, items: [memory({ id: 'b1', workspacePath: '/w/blog', filePath: '/m/blog-1/b1.md' })] },
     ],
-    directoryIssues: [],
     ...patch,
-  }
+  })
 }
 
 /** 一个项目按类型分组：偏好 1 条，事实与经验 5 条（第 4、5 条收在「展开其余」里），退役的人物 1 条。 */
@@ -123,16 +122,12 @@ describe('全部记忆', () => {
 
   it('很长的记忆折叠成几行、可「展开」；搜索时整段显示，命中的字不会藏在折叠里', () => {
     mockMemoryTextOverflow()
-    try {
-      renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: library() } }))
-      expect(screen.getAllByRole('button', { name: '展开' })).toHaveLength(2)
-      expect(document.querySelectorAll('.pm-mc-text--clamped')).toHaveLength(2)
-      fireEvent.change(screen.getByRole('searchbox', { name: '搜索记忆' }), { target: { value: 'typecheck' } })
-      expect(screen.queryByRole('button', { name: '展开' })).toBeNull()
-      expect(document.querySelector('.pm-mc-text--clamped')).toBeNull()
-    } finally {
-      vi.restoreAllMocks()
-    }
+    renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: library() } }))
+    expect(screen.getAllByRole('button', { name: '展开' })).toHaveLength(2)
+    expect(document.querySelectorAll('.pm-mc-text--clamped')).toHaveLength(2)
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索记忆' }), { target: { value: 'typecheck' } })
+    expect(screen.queryByRole('button', { name: '展开' })).toBeNull()
+    expect(document.querySelector('.pm-mc-text--clamped')).toBeNull()
   })
 
   it('没有版本（digest）的行尾只有「详情」「删除」（幽灵按钮）和「打开文件」（纯图标）；没有「在访达中显示」', () => {
@@ -148,7 +143,7 @@ describe('全部记忆', () => {
       layers: [{ layer: app, items: [memory({ id: 'a1', updatedAt: NOW - HOUR }), memory({ id: 'a2', type: 'mystery', content: '提交前跑 typecheck', updatedAt: NOW - 2 * HOUR })] }],
       typeOrder: ['preference'],
     })
-    const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], typeLabels: { preference: '行为偏好' } }
+    const pending: PendingView = pendingView({ typeLabels: { preference: '行为偏好' } })
     const { unmount } = renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: view, pending } }))
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['行为偏好1', 'mystery1'])
     expect(document.querySelector('.pm-mc-meta .pm-chip')).toBeNull()
@@ -159,7 +154,7 @@ describe('全部记忆', () => {
 
   it('待处理视图没有这个类型时，用全部记忆视图自带的 typeLabels', () => {
     const view = library({ layers: [{ layer: app, items: [memory({ id: 'a1', type: 'domain-term' })] }], typeLabels: { 'domain-term': '术语' } })
-    const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], typeLabels: {} }
+    const pending: PendingView = pendingView()
     renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: view, pending } }))
     expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent('术语1')
   })
@@ -530,8 +525,7 @@ describe('全部记忆', () => {
 
   describe('单个范围按类型分组', () => {
     const scrollIntoView = vi.fn()
-    beforeEach(() => { scrollIntoView.mockClear(); Element.prototype.scrollIntoView = scrollIntoView })
-    afterEach(() => { delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView })
+    beforeEach(() => { stubPrototype(Element.prototype, 'scrollIntoView', { value: scrollIntoView }) })
 
     it('组按 typeOrder 排、退役类型在后，标题写类型和条数；每组先露 3 条（新的在前），其余收在「展开其余 N 条」里', () => {
       renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { library: typed() } }))
@@ -659,8 +653,7 @@ describe('全部记忆', () => {
 
   describe('带 memoryId 打开', () => {
     const scrollIntoView = vi.fn()
-    beforeEach(() => { vi.useFakeTimers(); scrollIntoView.mockClear(); Element.prototype.scrollIntoView = scrollIntoView })
-    afterEach(() => { vi.useRealTimers(); delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView })
+    beforeEach(() => { vi.useFakeTimers(); stubPrototype(Element.prototype, 'scrollIntoView', { value: scrollIntoView }) })
 
     it('目标行滚入视野并高亮一次；视图刷新不重播，播完收起，入口再导航一次会重播', () => {
       const gateway = createFakeGateway({ views: { library: library() } })
@@ -747,7 +740,7 @@ describe('记忆查看：单条修改', () => {
   const other = memory({ id: 'a2', name: '提交前检查', content: '提交前跑 typecheck', summary: '提交前', digest: 'sha1:a2', updatedAt: 222, filePath: '/m/app-1/a2.md' })
   const base = { updatedAt: 111, digest: 'sha1:a1' }
   const view = (items = [target, other]) => library({ layers: [{ layer: app, items }] })
-  const drafted = (draft: object = {}): MemoryCommandResult => ({ ok: true, cmd: 'draft-edit', draft: { content: '每周四发版，先跑测试再打包。', summary: '发版的节奏', ...draft }, model: 'deepseek-v4-flash' } as MemoryCommandResult)
+  const drafted = (draft: object = {}): MemoryCommandResult => ({ ok: true, cmd: 'draft-edit', draft: { content: '每周四发版，先跑测试再打包。', summary: '发版的节奏', ...draft }, model: 'deepseek-v4-flash' })
   const edited: MemoryCommandResult = { ok: true, cmd: 'edit-memory', decisionId: 'pd_e', memoryIds: ['a1'], snapshotId: 'snap_e', filePath: '/m/app-1/a1.md' }
   const respondWith = (draft: object = {}) => (command: MemoryCommand): MemoryCommandResult | Promise<MemoryCommandResult> =>
     command.cmd === 'draft-edit' ? drafted(draft) : command.cmd === 'edit-memory' ? edited : { ok: true, cmd: command.cmd }
@@ -774,8 +767,6 @@ describe('记忆查看：单条修改', () => {
   const write = (text: string) => { fireEvent.change(ask(), { target: { value: text } }) }
   const generate = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: '生成修改' })) }) }
   const apply = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: '应用' })) }) }
-
-  afterEach(() => { vi.useRealTimers() })
 
   it('行尾依次是「修改」（小号次按钮）·「详情」「删除」（幽灵）·「打开文件」（纯图标，读屏名称和悬停提示都是「打开文件」）', () => {
     const { gateway } = setup()

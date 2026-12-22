@@ -1,22 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type PendingItem } from '../../src/gui/contract.ts'
+import type { MemoryCard, MemoryCommand, MemoryCommandResult, PendingItem } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { ALL_SCOPE, createNavStore } from '../nav.ts'
 import { expectFootButtonsGrouped, memory, NOW, renderInShell } from '../test-utils.tsx'
+import { libraryView } from '../test-views.ts'
 import { PendingTab } from './PendingTab.tsx'
 import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
-import { SESSION, config, secret, view, scannedHealth, setup, cardOfTitle, directLabels, pickDirect, rowLabels } from './test-pending.tsx'
+import { SESSION, config, secret, view, scannedHealth, setup, cardOfTitle, directLabels, pickDirect, rowLabels, click } from './test-pending.tsx'
 
+const stale: PendingItem = { kind: 'advice', level: 'advice', type: 'stale', memories: [memory({ id: 's9', name: '很久的', digest: 'sha1:s9' })] }
 
 describe('待处理：自己动手改', () => {
   const layer = { kind: 'workspace', workspacePath: '/w/app' } as const
   const long = `发版流程：${'先跑测试再打包，'.repeat(30)}`
   const target = memory({ id: 'b1', name: '发版流程', type: 'project', content: long, summary: '发版的步骤', tags: ['发版', 'npm'], digest: 'sha1:b1', updatedAt: 111, filePath: '/m/app/b1.md' })
   const bloat: PendingItem = { kind: 'advice', level: 'advice', type: 'bloat', memories: [target] }
-  const stale: PendingItem = { kind: 'advice', level: 'advice', type: 'stale', memories: [memory({ id: 's9', name: '很久的', digest: 'sha1:s9' })] }
   const base = { updatedAt: 111, digest: 'sha1:b1' }
   const edited = { ok: true as const, cmd: 'edit-memory', decisionId: 'pd_e', memoryIds: ['b1'], snapshotId: 'snap_e', filePath: '/m/app/release.md' }
   const respondEdit = (command: MemoryCommand): MemoryCommandResult => (command.cmd === 'edit-memory' ? edited : { ok: true, cmd: command.cmd })
@@ -221,7 +222,7 @@ describe('待处理：两条内容重复的合并按打开时的两条核对', (
     const right = memory({ id: 'r2', name: '被字句', content: '少用被字句。', summary: '少被字句', tags: ['写作', '中文'], createdAt: 1, updatedAt: 22, digest: 'sha1:r2' })
     const pairOf = (...memories: MemoryCard[]): PendingItem => ({ kind: 'advice', level: 'advice', type: 'redundancy', memories })
     const draftThen = (rest: (command: MemoryCommand) => MemoryCommandResult) => (command: MemoryCommand): MemoryCommandResult => (command.cmd === 'draft-edit'
-      ? { ok: true, cmd: 'draft-edit', draft: { content: '中文写作避免翻译腔，少用被字句。', summary: '中文写作要自然' } } as MemoryCommandResult
+      ? { ok: true, cmd: 'draft-edit', draft: { content: '中文写作避免翻译腔，少用被字句。', summary: '中文写作要自然' } }
       : rest(command))
     /** 「按建议处理」：按内容重复的默认要求出合并稿。 */
     const startMerge = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: '按建议处理' })) }) }
@@ -268,12 +269,11 @@ describe('待处理：三条以上内容重复的合并', () => {
   }
   const respond = (command: MemoryCommand): MemoryCommandResult => {
     if (command.cmd === 'plan-edits') return { ok: true, cmd: 'plan-edits', plan, model: 'deepseek-v4-flash' } as MemoryCommandResult
-    if (command.cmd === 'draft-plan') return { ok: true, cmd: 'draft-plan', drafts: [{ memoryId: 'd1', draft: { content: '三条合成的内容。', summary: '合成' } }] } as MemoryCommandResult
+    if (command.cmd === 'draft-plan') return { ok: true, cmd: 'draft-plan', drafts: [{ memoryId: 'd1', draft: { content: '三条合成的内容。', summary: '合成' } }] }
     if (command.cmd === 'apply-edits') return { ok: true, cmd: 'apply-edits', decisionId: 'pd_b', memoryIds: ['d1', 'd2', 'd3'], snapshotId: 'snap_b' }
     return { ok: true, cmd: command.cmd }
   }
-  const cardOf = () => screen.getByRole('heading', { level: 3, name: '内容重复' }).closest('article')!
-  const click = async (name: string | RegExp) => { await act(async () => { fireEvent.click(screen.getByRole('button', { name })) }) }
+  const cardOf = () => cardOfTitle('内容重复')
 
   it('同一作用域、都能改：说明写可以合并，卡片底部「合并」', () => {
     setup([group(three)])
@@ -347,7 +347,7 @@ describe('待处理：三条以上内容重复的合并', () => {
 
   it('应用只完成一部分：结果卡写「只完成了一部分」，列出停在这次改动的和被别处改过的，不写已合并', async () => {
     const partly = (command: MemoryCommand): MemoryCommandResult => (command.cmd === 'apply-edits'
-      ? { ok: true, cmd: 'apply-edits', decisionId: 'pd_b', isPartial: true, memoryIds: ['d1'], unrecordedIds: ['d2'], snapshotId: 'snap_b' } as MemoryCommandResult
+      ? { ok: true, cmd: 'apply-edits', decisionId: 'pd_b', isPartial: true, memoryIds: ['d1'], unrecordedIds: ['d2'], snapshotId: 'snap_b' }
       : respond(command))
     setup([group(three)], { respond: partly })
     await click('合并')
@@ -366,9 +366,8 @@ describe('待处理：按建议处理与交给模型整理', () => {
   const layer = { kind: 'workspace', workspacePath: '/w/app' } as const
   const target = memory({ id: 'b1', name: '发版流程', type: 'project', content: '先跑测试，再打包，再发版。', summary: '发版的步骤', tags: ['发版'], digest: 'sha1:b1', updatedAt: 111 })
   const bloat: PendingItem = { kind: 'advice', level: 'advice', type: 'bloat', memories: [target] }
-  const stale: PendingItem = { kind: 'advice', level: 'advice', type: 'stale', memories: [memory({ id: 's9', name: '很久的', digest: 'sha1:s9' })] }
   const base = { updatedAt: 111, digest: 'sha1:b1' }
-  const drafted = (draft: object): MemoryCommandResult => ({ ok: true, cmd: 'draft-edit', draft: { content: '先跑单测，再发版。', summary: '发版的步骤', ...draft }, model: 'deepseek-v4-flash' } as MemoryCommandResult)
+  const drafted = (draft: object): MemoryCommandResult => ({ ok: true, cmd: 'draft-edit', draft: { content: '先跑单测，再发版。', summary: '发版的步骤', ...draft }, model: 'deepseek-v4-flash' })
   const edited = { ok: true as const, cmd: 'edit-memory', decisionId: 'pd_e', memoryIds: ['b1'], snapshotId: 'snap_e', filePath: '/m/app/b1.md' }
   /** 生成回给定的稿子，其余命令照常成功。 */
   const respondWith = (draft: object = {}) => (command: MemoryCommand): MemoryCommandResult =>
@@ -572,7 +571,7 @@ describe('待处理：按建议处理与交给模型整理', () => {
     // 和整理所选同一套命令协议：记忆已不在换本地文案，不显示服务端原话
     ['记忆已不在', { ok: false, cmd: 'draft-edit', code: 'not-found', detail: '不存在或已处理：b1' }, '这条记忆已经不在了，可能在别处删掉了。列表已更新。'],
   ] as const)('生成失败（%s）：卡片写原因，可以重试', async (_label, failure, message) => {
-    const replies: MemoryCommandResult[] = [failure as MemoryCommandResult, drafted({})]
+    const replies: MemoryCommandResult[] = [failure, drafted({})]
     const { commands } = setup([bloat], { respond: command => (command.cmd === 'draft-edit' ? replies.shift()! : { ok: true, cmd: command.cmd }) })
     await adopt()
     expect(screen.getByRole('alert')).toHaveTextContent(message)
@@ -676,7 +675,7 @@ describe('待处理：改写类建议的卡底按钮', () => {
     kind: 'advice', level: 'advice', type: 'redundancy',
     memories: [memory({ id: 'r1', content: '避免翻译腔。', digest: 'sha1:r1', createdAt: 2 }), memory({ id: 'r2', content: '少用被字句。', digest: 'sha1:r2', createdAt: 1 })],
   }
-  const drafted: MemoryCommandResult = { ok: true, cmd: 'draft-edit', draft: { content: '先跑单测，再发版。', summary: '发版的步骤' } } as MemoryCommandResult
+  const drafted: MemoryCommandResult = { ok: true, cmd: 'draft-edit', draft: { content: '先跑单测，再发版。', summary: '发版的步骤' } }
 
   it('篇幅过长、表述含糊只有「其他处理」「按建议处理」两个按钮；按建议处理不用写要求，按建议类型默认处理', async () => {
     const { commands } = setup([bloat, { ...bloat, type: 'unclear', memories: [{ ...target, id: 'u1', digest: 'sha1:u1' }] }], {
@@ -718,7 +717,7 @@ describe('待处理：放错层只给挪层', () => {
     renderInShell(<PendingTab nav={createNavStore()} session={session} scope={ALL_SCOPE} workspacePath={pageProject ?? undefined} now={NOW} />, gateway)
     return { gateway, commands: () => gateway.executed.map(e => e.command) }
   }
-  const cardOf = () => screen.getByRole('heading', { level: 3, name: '放错层' }).closest('article')!
+  const cardOf = () => cardOfTitle('放错层')
   /** 全局 → 项目、已知项目不止一个：「按建议处理」先展开选项目。 */
   const openPicker = () => { fireEvent.click(within(cardOf()).getByRole('button', { name: '按建议处理' })) }
 
@@ -763,7 +762,7 @@ describe('待处理：放错层只给挪层', () => {
     setupMove([toProject], {
       views: {
         pending: view(toProject), health: scannedHealth(NOW),
-        library: { version: GUI_VIEW_VERSION, memoryRoot: '/m', directoryIssues: [], layers: [{ layer: { kind: 'global' }, items: [] }, layer('/w/clients/web'), layer('/w/admin/web')] },
+        library: libraryView({ layers: [{ layer: { kind: 'global' }, items: [] }, layer('/w/clients/web'), layer('/w/admin/web')] }),
       },
     })
     openPicker()
@@ -779,7 +778,7 @@ describe('待处理：放错层只给挪层', () => {
       currentWorkspace: '/w/blog',
       views: {
         pending: view(toProject), health: scannedHealth(NOW),
-        library: { version: GUI_VIEW_VERSION, memoryRoot: '/m', directoryIssues: [], layers: [{ layer: { kind: 'global' }, items: [] }, { layer: { kind: 'workspace', workspacePath: '/w/docs' }, items: [] }] },
+        library: libraryView({ layers: [{ layer: { kind: 'global' }, items: [] }, { layer: { kind: 'workspace', workspacePath: '/w/docs' }, items: [] }] }),
       },
     }, null)
     openPicker()
@@ -866,7 +865,7 @@ describe('类型显示名', () => {
 
   it('改过名的预设类型显示配置里的名字（和右侧栏、记忆查看同名）', () => {
     setup([typedSecret('procedure')], { config: { ...config, customTypes: { procedure: { label: '发版手册' } } } })
-    expect(chipsOf(screen.getByRole('heading', { level: 3, name: '这条记忆里有密钥' }).closest('article')!)).toContain('发版手册')
+    expect(chipsOf(cardOfTitle('这条记忆里有密钥'))).toContain('发版手册')
   })
 
   it('英文界面下卡片里的类型写英文名，不用视图里的中文名', () => {

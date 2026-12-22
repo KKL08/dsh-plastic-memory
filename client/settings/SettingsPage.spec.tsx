@@ -1,30 +1,28 @@
 // 插件设置页：四个标签页各自的渲染、revision 冻结与冲突提示、非法值、配置文件关掉体检时置灰、状态卡。场景与类型见 Scenes.spec.tsx。
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type CheckupView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type ModelChoices, type ModelSelection, type PendingView, RETENTION_MS } from '../../src/gui/contract.ts'
+import type { CheckupView, HealthView, LibraryView, MemoryCommand, MemoryCommandResult, ModelChoices, ModelSelection, PendingView } from '../../src/gui/contract.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import { createHostGateway, type ViewState } from '../gateway.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { fakeHostContext, gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
+import { checkupView, healthLayer, healthView, libraryView, pendingView } from '../test-views.ts'
 import { createNavStore } from '../nav.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
-import { createFakeConfigForm, DEFAULT_SECTION, type FakeConfigForm } from './config-form.fake.ts'
+import { createFakeConfigForm, DEFAULT_SECTION } from './config-form.fake.ts'
 import { SettingsPage } from './SettingsPage.tsx'
 import { summarize } from './StatusCard.tsx'
+import { clickDialogSave, clickSave, confirmLines, save, saveDialog } from './test-settings.tsx'
 
 const t = createTranslator(zh)
 
-const library = (count: number, memoryRoot = '/home/me/.dsh/memories'): LibraryView => ({
-  version: GUI_VIEW_VERSION, memoryRoot, directoryIssues: [],
+const library = (count: number, memoryRoot = '/home/me/.dsh/memories'): LibraryView => libraryView({
+  memoryRoot,
   layers: [{ layer: { kind: 'global' }, items: Array.from({ length: count }, (_, i) => memory({ id: `m${i}` })) }],
 })
-const health = (lastCheckupAt: number | null): HealthView => ({
-  version: GUI_VIEW_VERSION,
-  governanceEnabled: true,
-  layers: [{ layer: { kind: 'global' }, totalMemories: 1, score: 90, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt, ignored: [], deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } } }],
-})
-const pending = (items: PendingView['items'] = []): PendingView => ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items, typeLabels: {} })
+const health = (lastCheckupAt: number | null): HealthView => healthView({ layers: [healthLayer({ totalMemories: 1, score: 90, lastCheckupAt })] })
+const pending = (items: PendingView['items'] = []): PendingView => pendingView({ items })
 
 function setup(opts: { value?: Record<string, unknown>; views?: boolean; writable?: boolean } = {}) {
   const form = createFakeConfigForm({ ...(opts.value ? { value: opts.value } : {}), ...(opts.writable === false ? { writable: false } : {}) })
@@ -37,19 +35,8 @@ function setup(opts: { value?: Record<string, unknown>; views?: boolean; writabl
 const section = (patch: Record<string, unknown>) => ({ ...structuredClone(DEFAULT_SECTION), ...patch })
 const tab = (group: string, name: string) => within(screen.getByRole('tablist', { name: group })).getByRole('tab', { name })
 const radio = (name: string) => screen.getByRole('radio', { name })
-const save = () => screen.getByRole('button', { name: '保存' })
 /** 点页内顶部的标签换页（标签名后面可能带着未保存的小圆点）。 */
 const open = (name: string) => { fireEvent.click(within(screen.getByRole('tablist', { name: '设置分页' })).getByRole('tab', { name: new RegExp(`^${name}`) })) }
-
-const confirmDialog = () => screen.getByRole('dialog', { name: '保存这些改动？' })
-
-/** 点保存，再在确认弹窗里点保存。 */
-async function clickSave(form: FakeConfigForm) {
-  const before = form.calls.length
-  fireEvent.click(save())
-  await act(async () => { fireEvent.click(within(confirmDialog()).getByRole('button', { name: '保存' })) })
-  await waitFor(() => { expect(form.calls.length).toBe(before + 1) })
-}
 
 describe('四个标签页的渲染', () => {
   it('记什么：场景、记忆类型各一张列表，页面上不写当前场景的说明', () => {
@@ -118,9 +105,9 @@ describe('四个标签页的渲染', () => {
     fireEvent.click(tab('主题色', '大肥鱼主题色'))
     const reads = gateway.credentialReads.length
     fireEvent.click(save())
-    expect(within(confirmDialog()).getAllByRole('listitem').map(el => el.textContent)).toEqual(['主题色：艾拉主题色 → 大肥鱼主题色'])
-    expect(within(confirmDialog()).queryByText(/重新带入记忆/)).toBeNull()
-    await act(async () => { fireEvent.click(within(confirmDialog()).getByRole('button', { name: '保存' })) })
+    expect(confirmLines()).toEqual(['主题色：艾拉主题色 → 大肥鱼主题色'])
+    expect(within(saveDialog()).queryByText(/重新带入记忆/)).toBeNull()
+    await clickDialogSave()
     await waitFor(() => { expect(form.calls).toHaveLength(1) })
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['accent'], value: 'blue-whale' }])
     expect(gateway.credentialReads).toHaveLength(reads)
@@ -168,7 +155,7 @@ describe('保存：revision 冻结、冲突、非法值', () => {
     fireEvent.change(screen.getByLabelText('接口地址'), { target: { value: 'https://new.test/v1' } })
     await act(async () => { fireEvent.click(save()) })
     expect(describe.mock.calls).toEqual([[[ref]], [[ref]]])
-    const box = within(confirmDialog())
+    const box = within(saveDialog())
     const notice = '接口地址改了，已存的 key 会先清除。'
     if (after === undefined) expect(box.getByText(notice)).toBeInTheDocument()
     else expect(box.queryByText(notice)).toBeNull()
@@ -184,15 +171,15 @@ describe('保存：revision 冻结、冲突、非法值', () => {
     open('怎么管')
     fireEvent.click(tab('提醒的灵敏度', '积极'))
     fireEvent.click(save())
-    const items = within(confirmDialog()).getAllByRole('listitem').map(el => el.textContent)
+    const items = confirmLines()
     expect(items).toEqual([
       '当前场景：编码 → 办公',
       '带入上限（token）：4000 → 5000',
       '提醒的灵敏度：标准 → 积极',
     ])
-    expect(within(confirmDialog()).getByText('保存后不再新增「可复用流程」类记忆，已有的仍会带入、能搜到。')).toBeInTheDocument()
-    expect(within(confirmDialog()).getByText('保存后，已开着的对话发下一条消息时会重新带入记忆，这条消息多用一些 token。')).toBeInTheDocument()
-    fireEvent.click(within(confirmDialog()).getByRole('button', { name: '取消' }))
+    expect(within(saveDialog()).getByText('保存后不再新增「可复用流程」类记忆，已有的仍会带入、能搜到。')).toBeInTheDocument()
+    expect(within(saveDialog()).getByText('保存后，已开着的对话发下一条消息时会重新带入记忆，这条消息多用一些 token。')).toBeInTheDocument()
+    fireEvent.click(within(saveDialog()).getByRole('button', { name: '取消' }))
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(form.calls).toHaveLength(0)
     open('记什么')
@@ -205,7 +192,7 @@ describe('保存：revision 冻结、冲突、非法值', () => {
     fireEvent.click(radio('办公'))
     save().focus()
     fireEvent.click(save())
-    await waitFor(() => { expect(within(confirmDialog()).getByRole('button', { name: '关闭' })).toHaveFocus() })
+    await waitFor(() => { expect(within(saveDialog()).getByRole('button', { name: '关闭' })).toHaveFocus() })
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
     await waitFor(() => { expect(save()).toHaveFocus() })
@@ -510,7 +497,6 @@ describe('状态卡', () => {
 })
 
 describe('设置项的说明和控件关联', () => {
-  afterEach(() => { vi.restoreAllMocks() })
 
   it.each(['怎么用', '怎么管', '其他设置'])('%s：带说明的每一项，说明都念在它的控件上', (name) => {
     vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
@@ -524,7 +510,7 @@ describe('设置项的说明和控件关联', () => {
   it('体检用的模型选了带推理强度的模型：模型、推理强度两个下拉都念得到说明', async () => {
     const choices: ModelChoices = [{ id: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-pro', name: 'DeepSeek Pro', efforts: [{ id: 'high', name: '高' }] }] }]
     const model: ModelSelection = { provider: 'deepseek-official', model: 'deepseek-pro', reasoningEffort: 'high' }
-    const checkups: CheckupView = { version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', allResult: null, model, selections: { checkup: model, expansion: null }, scopes: [] }
+    const checkups: CheckupView = checkupView({ model, selections: { checkup: model, expansion: null } })
     const gateway = createFakeGateway({
       views: { pending: pending(), health: health(NOW), library: library(3), checkups },
       respond: command => command.cmd === 'list-models' ? { ok: true, cmd: command.cmd, providers: choices } : { ok: true, cmd: command.cmd },
@@ -568,7 +554,6 @@ function undescribed(panel: HTMLElement): { count: number; missing: string[] } {
 
 describe('记忆文件位置「在访达中显示」', () => {
   const onPlatform = (platform: string) => { vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform) }
-  afterEach(() => { vi.restoreAllMocks() })
 
   it.each([
     ['MacIntel', '在访达中显示'],
@@ -603,7 +588,7 @@ describe('体检用的模型', () => {
     { id: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-pro', name: 'DeepSeek Pro', efforts: [{ id: 'high', name: '高' }] }] },
     { id: 'provider-x', name: 'Provider X', models: [{ id: 'model-x', name: 'Model X', efforts: [] }] },
   ]
-  const checkups = (model: ModelSelection | null): CheckupView => ({ version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', allResult: null, model, selections: { checkup: model, expansion: null }, scopes: [] })
+  const checkups = (model: ModelSelection | null): CheckupView => checkupView({ model, selections: { checkup: model, expansion: null } })
 
   function setupModel(opts: { model?: ModelSelection | null; checkupsView?: ViewState<CheckupView>; value?: Record<string, unknown>; respond?: (command: MemoryCommand) => MemoryCommandResult | Promise<MemoryCommandResult>; session?: 'none' } = {}) {
     const gateway = createFakeGateway({
@@ -1070,8 +1055,8 @@ describe('体检小节的「单次体检的 token 上限」', () => {
     expect(cap()).toHaveTextContent('250,000 token')
     expect(screen.getByRole('tab', { name: /^怎么管/ }).querySelector('.pm-dirty-dot')).not.toBeNull()
     fireEvent.click(save())
-    expect(within(confirmDialog()).getAllByRole('listitem').map(el => el.textContent)).toEqual(['单次体检的 token 上限：200,000 token → 250,000 token'])
-    await act(async () => { fireEvent.click(within(confirmDialog()).getByRole('button', { name: '保存' })) })
+    expect(confirmLines()).toEqual(['单次体检的 token 上限：200,000 token → 250,000 token'])
+    await clickDialogSave()
     await waitFor(() => { expect(form.calls).toHaveLength(1) })
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['governance', 'scan', 'tokenCap'], value: 250_000 }])
   })
@@ -1192,9 +1177,9 @@ describe('怎么用 › 检索：每次检索最多返回', () => {
     expect(screen.getByRole('tab', { name: /^怎么用/ }).querySelector('.pm-dirty-dot')).not.toBeNull()
     expect(screen.getByRole('tab', { name: /^怎么管/ }).querySelector('.pm-dirty-dot')).toBeNull()
     fireEvent.click(save())
-    expect(within(confirmDialog()).getAllByRole('listitem').map(el => el.textContent)).toEqual(['每次检索最多返回：8,000 字 → 7,000 字'])
-    expect(within(confirmDialog()).queryByText(/重新带入记忆/)).toBeNull()
-    await act(async () => { fireEvent.click(within(confirmDialog()).getByRole('button', { name: '保存' })) })
+    expect(confirmLines()).toEqual(['每次检索最多返回：8,000 字 → 7,000 字'])
+    expect(within(saveDialog()).queryByText(/重新带入记忆/)).toBeNull()
+    await clickDialogSave()
     await waitFor(() => { expect(form.calls).toHaveLength(1) })
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['search', 'outputCharBudget'], value: 7000 }])
   })

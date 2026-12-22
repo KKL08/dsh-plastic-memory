@@ -1,14 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
-import {
-  GUI_VIEW_VERSION, RETENTION_MS,
-  type AutoCheckupFrequency, type CheckupView, type HealthView, type LibraryView, type PendingView, type Scope,
+import type {
+  AutoCheckupFrequency, CheckupView, HealthView, LibraryView, PendingView, Scope,
 } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
 import { createNavStore, openMemoryPage, type NavTarget } from '../nav.ts'
 import { slotCss } from '../styles.ts'
 import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { checkupScope, checkupView, healthLayer, healthView, libraryView, pendingView } from '../test-views.ts'
 
 const GLOBAL: Scope = { kind: 'global' }
 const APP: Scope = { kind: 'workspace', workspacePath: '/w/app' }
@@ -28,35 +28,31 @@ const items: PendingView['items'] = [
   { kind: 'advice', level: 'advice', type: 'expired', memories: [a2] },
   { kind: 'conflict-horizontal', level: 'your-call', decisionId: 'c2', firstSeenAt: 2, summary: '全局两条打架', left: g1, right: g1 },
 ]
-const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', typeLabels: {}, items }
-const library: LibraryView = {
-  version: GUI_VIEW_VERSION, memoryRoot: '/h/memories', directoryIssues: [],
+const pending: PendingView = pendingView({ dot: 'amber', items })
+const library: LibraryView = libraryView({
+  memoryRoot: '/h/memories',
   layers: [{ layer: GLOBAL, items: [g1] }, { layer: APP, items: [a1, a2] }, { layer: BLOG, items: [b1] }],
-}
+})
 
 type ScopeHealth = HealthView['layers'][number]
 function healthScope(scope: Scope, total: number, overrides: Partial<ScopeHealth> = {}): ScopeHealth {
-  return {
-    layer: scope, totalMemories: total, score: 91, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt: NOW - DAY, ignored: [],
-    deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } }, ...overrides,
-  }
+  return healthLayer({
+    layer: scope, totalMemories: total, score: 91, lastCheckupAt: NOW - DAY,
+    ...overrides,
+  })
 }
 function health(overrides: { global?: Partial<ScopeHealth>; app?: Partial<ScopeHealth>; blog?: Partial<ScopeHealth> } = {}): HealthView {
-  return {
-    version: GUI_VIEW_VERSION, governanceEnabled: true,
-    layers: [healthScope(GLOBAL, 1, { score: 95, ...overrides.global }), healthScope(APP, 2, overrides.app), healthScope(BLOG, 1, { score: 88, ...overrides.blog })],
-  }
+  return healthView({ layers: [healthScope(GLOBAL, 1, { score: 95, ...overrides.global }), healthScope(APP, 2, overrides.app), healthScope(BLOG, 1, { score: 88, ...overrides.blog })] })
 }
 
 type ScopeEntry = CheckupView['scopes'][number]
 /** 体检视图夹具：每个范围默认普通职责、跟随默认频率、昨天体检过；scopes 按范围键（global 或项目路径）覆盖字段。 */
 function checkups({ all = 7, scopes = {} }: { all?: AutoCheckupFrequency; scopes?: Record<string, Partial<ScopeEntry>> } = {}): CheckupView {
-  const entry = (scope: Scope): ScopeEntry => ({
-    checkupDuty: 'full', scope, isCheckable: true, frequency: all, isOwn: false, lastCheckupAt: NOW - DAY, nextCheckupAt: null, isDue: false,
-    isInProgress: false, failure: null, modelUnavailable: null, lastResult: null,
+  const entry = (scope: Scope): ScopeEntry => checkupScope({
+    checkupDuty: 'full', scope, frequency: all, lastCheckupAt: NOW - DAY,
     ...scopes[scope.kind === 'global' ? 'global' : scope.workspacePath],
   })
-  return { version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: all, allResult: null, model: null, scopes: [entry(GLOBAL), entry(APP), entry(BLOG)] }
+  return checkupView({ defaultFrequency: all, scopes: [entry(GLOBAL), entry(APP), entry(BLOG)] })
 }
 /** 开了记忆梦境的范围：职责是梦境，上次运行在 run.at。 */
 const dreamsOn = (at: number): Partial<ScopeEntry> => ({
@@ -86,10 +82,6 @@ const head = () => document.querySelector<HTMLElement>('.pm-head')!
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(NOW)
-})
-afterEach(() => {
-  vi.useRealTimers()
-  vi.restoreAllMocks()
 })
 
 describe('页签', () => {

@@ -1,11 +1,12 @@
 // 记忆查看多选后的「处理所选…」：选两条时的「这两条互相矛盾」，交给模型看、结果、失败、导航。对假网关断言发了什么、画了什么。
 import { describe, expect, it } from 'vitest'
 import { act, fireEvent, screen, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type LibraryView, type MemoryCard, type MemoryCommand, type MemoryCommandResult } from '../../src/gui/contract.ts'
+import type { LibraryView, MemoryCard, MemoryCommand, MemoryCommandResult } from '../../src/gui/contract.ts'
 import type { BorrowedSession } from '../gateway.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import { createNavStore } from '../nav.ts'
 import { expectFootButtonsGrouped, memory, NOW, renderInShell } from '../test-utils.tsx'
+import { libraryView } from '../test-views.ts'
 import { BatchEdit, toBatchItems } from './batch-edit.tsx'
 import type { GroupingMemory } from './groups.tsx'
 import { LibraryTab } from './LibraryTab.tsx'
@@ -18,7 +19,7 @@ const m1 = pick('m1', 'e2e-before-release', '发版前跑端到端测试。')
 const m2 = pick('m2', 'e2e-nightly', '端到端测试改到每晚跑。')
 const m3 = pick('m3', 'unit-vitest', '单元测试用 vitest。')
 const ref = (m: MemoryCard) => ({ memoryId: m.id, layer: app, base: { updatedAt: m.updatedAt, digest: m.digest! } })
-const view = (items: MemoryCard[] = [m1, m2, m3]): LibraryView => ({ version: GUI_VIEW_VERSION, memoryRoot: '/m', layers: [{ layer: app, items }], directoryIssues: [] })
+const view = (items: MemoryCard[] = [m1, m2, m3]): LibraryView => libraryView({ layers: [{ layer: app, items }] })
 const byType = (): GroupingMemory => ({ current: 'type' })
 const created = (suggestion?: 'ready' | 'not-conflict' | 'none' | 'held'): MemoryCommandResult =>
   ({ ok: true, cmd: 'raise-conflict', decisionId: 'pd_new', raise: 'created', ...(suggestion !== undefined ? { suggestion } : {}) })

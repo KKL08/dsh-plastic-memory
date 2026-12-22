@@ -2,11 +2,12 @@ import { renderHook } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { GUI_VIEW_VERSION, RETENTION_MS, type MemoryCommand, type MemoryCommandResult, type PendingView } from '../src/gui/contract.ts'
 import { createFakeGateway, takeContractViolations } from './gateway.fake.ts'
+import { pendingView } from './test-views.ts'
 
 // 假网关和真网关、服务端一样按契约把关：界面发出服务端会拒收的命令、测试喂了真网关会判失败的回复或视图，用例要失败。
 
 const SESSION = { kind: 'ready', sessionId: 's1', cwd: '/w/app' } as const
-const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], typeLabels: {} }
+const pending: PendingView = pendingView()
 /** 缺必填的 typeLabels：真网关读到这份文件判成 error。 */
 const offContractPending = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [] } as unknown as PendingView
 

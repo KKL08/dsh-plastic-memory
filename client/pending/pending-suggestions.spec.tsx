@@ -10,7 +10,7 @@ import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { Icon } from '../ui/Icon.tsx'
-import { SESSION, config, A, B, horizontal, view, scannedHealth, setup, rowLabels, openOther, directLabels, pickDirect } from './test-pending.tsx'
+import { SESSION, config, A, B, horizontal, view, scannedHealth, setup, rowLabels, openOther, directLabels, pickDirect, keepA } from './test-pending.tsx'
 
 
 describe('横向冲突卡的处理建议', () => {
@@ -95,20 +95,16 @@ describe('横向冲突卡的处理建议', () => {
 
   it('命令成功而视图一直没带来建议：等够时间回到「给出建议」，不一直转', async () => {
     vi.useFakeTimers()
-    try {
-      setup([withState({ noSuggestion: { code: 'not-generated' } })], {
-        respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-h' }) as MemoryCommandResult,
-      })
-      fireEvent.click(within(block()).getByRole('button', { name: '给出建议' }))
-      await act(async () => { await vi.advanceTimersByTimeAsync(0) }) // 命令结果回来，开始等视图
-      await act(async () => { await vi.advanceTimersByTimeAsync(WAIT_FOR_VIEW_MS - 1) })
-      expect(within(block()).getByText('正在生成建议……')).toBeInTheDocument()
-      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
-      expect(within(block()).queryByText('正在生成建议……')).toBeNull()
-      expect(within(block()).getByRole('button', { name: '给出建议' })).toBeInTheDocument()
-    } finally {
-      vi.useRealTimers()
-    }
+    setup([withState({ noSuggestion: { code: 'not-generated' } })], {
+      respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-h' }),
+    })
+    fireEvent.click(within(block()).getByRole('button', { name: '给出建议' }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) }) // 命令结果回来，开始等视图
+    await act(async () => { await vi.advanceTimersByTimeAsync(WAIT_FOR_VIEW_MS - 1) })
+    expect(within(block()).getByText('正在生成建议……')).toBeInTheDocument()
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(within(block()).queryByText('正在生成建议……')).toBeNull()
+    expect(within(block()).getByRole('button', { name: '给出建议' })).toBeInTheDocument()
   })
 
   it('「停止」只是不再等：回到没有建议，迟到的失败不显示', async () => {
@@ -255,7 +251,6 @@ describe('横向冲突卡的处理建议', () => {
 
 describe('体检之后的建议：「正在生成」、名额用完、「全部补上」', () => {
   type Horizontal = Extract<PendingItem, { kind: 'conflict-horizontal' }>
-  const keepA: Suggestion = { id: 'sg_1', action: 'keep-a', reason: 'A 是你明确说过的。', isSourced: false, ops: [{ kind: 'keep', memoryId: 'a' }, { kind: 'forget', memoryId: 'b' }] }
   /** 第 n 条横向冲突（各自两条记忆）。 */
   const pair = (n: number, extra: Partial<Horizontal>): PendingItem => ({
     ...horizontal, decisionId: `d${n}`, summary: `第 ${n} 对互相矛盾`, preferredId: `a${n}`,
@@ -432,7 +427,7 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
   })
 
   it('采纳后结果卡：「已保留」写留下那条的名称，写「按模型建议处理。」和去向（被删那条也写名称），带撤销、焦点落在「撤销」；撤销发 undo，视图带回后建议还在', async () => {
-    const { gateway, commands } = setup([withState({ suggestion: keepA })], { respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-h' }) as MemoryCommandResult })
+    const { gateway, commands } = setup([withState({ suggestion: keepA })], { respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-h' }) })
     await press(screen.getByRole('button', { name: '按建议处理' }))
     expect(await screen.findByText('已保留「postgres-in-tests」')).toBeInTheDocument()
     expect(screen.getByText('按模型建议处理。「mock-db-in-tests」已删除，可在「最近删除」恢复。')).toBeInTheDocument()
@@ -499,7 +494,7 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
 
   it('采纳融合后结果卡：「已融合成一条」，保留的那条显示融合稿，写来由和去向，撤销发 undo（冲突条目）', async () => {
     const { commands } = setup([withState({ suggestion: merged })], {
-      respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-h', memoryIds: ['a', 'b'], snapshotId: 'snap' }) as MemoryCommandResult,
+      respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-h', memoryIds: ['a', 'b'], snapshotId: 'snap' }),
     })
     await press(screen.getByRole('button', { name: '按建议处理' }))
     expect(await screen.findByText('已融合成一条')).toBeInTheDocument()
@@ -514,7 +509,7 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
     const { commands } = setup([withState({ suggestion: merged })], {
       respond: command => (command.cmd === 'undo'
         ? { ok: false, cmd: command.cmd, code: 'stale', detail: '融合稿之后又被改过' }
-        : { ok: true, cmd: command.cmd, decisionId: 'd-h', memoryIds: ['a', 'b'], snapshotId: 'snap' }) as MemoryCommandResult,
+        : { ok: true, cmd: command.cmd, decisionId: 'd-h', memoryIds: ['a', 'b'], snapshotId: 'snap' }),
     })
     await press(screen.getByRole('button', { name: '按建议处理' }))
     expect(await screen.findByText('已融合成一条')).toBeInTheDocument()
@@ -528,7 +523,7 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
 
   it('融合稿写进 B 时：建议块写 A 进最近删除，结果写 A 的名称', async () => {
     const intoB: Suggestion = { ...merged, ops: [{ kind: 'forget', memoryId: 'a' }, { ...merged.ops[0]!, memoryId: 'b' } as Suggestion['ops'][number]] }
-    setup([withState({ suggestion: intoB })], { respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-h' }) as MemoryCommandResult })
+    setup([withState({ suggestion: intoB })], { respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-h' }) })
     expect(screen.getByText('融合后（写进 B，A 进最近删除）')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
     expect(await screen.findByText('按模型建议处理。「postgres-in-tests」已删除，可在「最近删除」恢复。')).toBeInTheDocument()
@@ -556,7 +551,7 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
 
   it('采纳融合只完成了一部分、卡片从视图里走了：页面顶部不写「都处理完了」', async () => {
     const { gateway } = setup([withState({ suggestion: merged })], {
-      respond: command => ({ ok: true, cmd: command.cmd, snapshotId: 'snap', isPartial: true, decisionId: 'pd_batch', memoryIds: ['a'], unrecordedIds: [] }) as unknown as MemoryCommandResult,
+      respond: command => ({ ok: true, cmd: command.cmd, snapshotId: 'snap', isPartial: true, decisionId: 'pd_batch', memoryIds: ['a'], unrecordedIds: [] }),
     })
     await press(screen.getByRole('button', { name: '按建议处理' }))
     expect(await screen.findByText('只完成了一部分')).toBeInTheDocument()
@@ -618,7 +613,7 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
 
   it('败方含高危密钥：确认写「将彻底删除、不可恢复」；彻底删除后结果卡没有撤销', async () => {
     const { commands } = setup([withState({ right: { ...B, hasSecret: true }, noSuggestion: { code: 'has-secret' } })], {
-      respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-h', isHardDeleted: true }) as MemoryCommandResult,
+      respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-h', isHardDeleted: true }),
     })
     pickDirect('保留 A')
     expect(screen.getByText('保留 A：B 含密钥，将彻底删除、不可恢复。')).toBeInTheDocument()
@@ -632,7 +627,7 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
 
   it('采纳时要删的那条含高危密钥：后果和确认都写「将彻底删除、不可恢复」，确认后才发 apply-proposal；结果卡写按模型建议、没有撤销', async () => {
     const { commands } = setup([withState({ right: { ...B, hasSecret: true }, suggestion: keepA })], {
-      respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-h', isHardDeleted: true }) as MemoryCommandResult,
+      respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-h', isHardDeleted: true }),
     })
     expect(screen.getByText('「mock-db-in-tests」含密钥，会彻底删除、不可恢复。')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
@@ -651,7 +646,7 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
   })
 
   it('采纳时建议已失效（服务端回 stale）：不落盘，卡片退化成没有建议、写明原因，只剩「其他处理」，不报通用错误', async () => {
-    setup([withState({ suggestion: keepA })], { respond: command => ({ ok: false, cmd: command.cmd, code: 'stale', detail: '建议已失效', memoryIds: ['a', 'b'] }) as MemoryCommandResult })
+    setup([withState({ suggestion: keepA })], { respond: command => ({ ok: false, cmd: command.cmd, code: 'stale', detail: '建议已失效', memoryIds: ['a', 'b'] }) })
     await press(screen.getByRole('button', { name: '按建议处理' }))
     expect(await screen.findByText('这两条刚被改过，建议已失效。下次体检会重新给建议，现在可以在「其他处理」里直接选处理方式。')).toBeInTheDocument()
     expect(screen.queryByText('A 是你明确说过的，B 是推断的。')).toBeNull()
@@ -665,7 +660,7 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
   })
 
   it('建议失效后视图带来更新的原因（模型判断不了）：写视图给的原因，不再写「建议已失效」', async () => {
-    const { gateway } = setup([withState({ suggestion: keepA })], { respond: command => ({ ok: false, cmd: command.cmd, code: 'stale', detail: '建议已失效', memoryIds: ['a', 'b'] }) as MemoryCommandResult })
+    const { gateway } = setup([withState({ suggestion: keepA })], { respond: command => ({ ok: false, cmd: command.cmd, code: 'stale', detail: '建议已失效', memoryIds: ['a', 'b'] }) })
     await press(screen.getByRole('button', { name: '按建议处理' }))
     await screen.findByText(/建议已失效/)
     act(() => { gateway.setView('pending', view(withState({ noSuggestion: { code: 'undecided', reason: '两条同一天写的，分不出哪条对。' } }))) })
@@ -691,7 +686,7 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
     const { gateway, commands } = setup([withState({ suggestion: keepA })], {
       respond: command => (command.cmd === 'apply-proposal' && command.suggestionId === 'sg_1'
         ? { ok: false, cmd: command.cmd, code: 'stale', detail: '建议已失效', memoryIds: ['a', 'b'] }
-        : { ok: true, cmd: command.cmd, decisionId: 'd-h' }) as MemoryCommandResult,
+        : { ok: true, cmd: command.cmd, decisionId: 'd-h' }),
     })
     fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
     await screen.findByText(/建议已失效/)
@@ -711,14 +706,14 @@ describe('横向冲突卡：采纳建议、直接处理', () => {
     expect(screen.getByRole('button', { name: '其他处理' })).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
     expect(commands()).toHaveLength(1)
-    await act(async () => { answer({ ok: false, cmd: 'apply-proposal', code: 'failed', detail: '磁盘满了' } as MemoryCommandResult) })
+    await act(async () => { answer({ ok: false, cmd: 'apply-proposal', code: 'failed', detail: '磁盘满了' }) })
     expect(await screen.findByRole('alert')).toHaveTextContent('磁盘满了')
     expect(screen.getByRole('button', { name: '按建议处理' })).not.toHaveAttribute('aria-disabled')
     expect(screen.getByText('A 是你明确说过的，B 是推断的。')).toBeInTheDocument()
   })
 
   it('采纳时条目已在别处处理（not-found）：交给列表提示别处已处理', async () => {
-    setup([withState({ suggestion: keepA })], { respond: command => ({ ok: false, cmd: command.cmd, code: 'not-found' }) as MemoryCommandResult })
+    setup([withState({ suggestion: keepA })], { respond: command => ({ ok: false, cmd: command.cmd, code: 'not-found' }) })
     fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
     await waitFor(() => { expect(document.querySelector('.pm-pending-refused')).not.toBeNull() })
   })

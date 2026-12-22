@@ -7,7 +7,7 @@ import { en } from '../locales.ts'
 import { memory, NOW, renderInShell } from '../test-utils.tsx'
 import { PendingTab } from './PendingTab.tsx'
 import { globalDefaultCss } from './global-default.tsx'
-import { config, horizontal, scannedHealth, SESSION, setup, tidy, view } from './test-pending.tsx'
+import { config, horizontal, scannedHealth, SESSION, setup, tidy, view, cardOfTitle } from './test-pending.tsx'
 
 // 「几个项目另有规定」卡：只告知，主按钮去记忆查看的全局列表定位这条，右上角的「不再提醒」（保留这条全局记忆）直接生效、能撤销（撤销带这次保留的身份）。
 // 断言卡上显示什么、每个按钮发出的命令和参数，以及结果行、撤销、失败时的一行原因
@@ -23,11 +23,11 @@ const THREE = card([
   project('/me/work/infra', [{ kind: 'rule', file: 'AGENTS.md', quote: '所有代码缩进用 tab。' }]),
 ])
 const TITLE = '3 个项目另有规定'
-const cardEl = (title = TITLE) => screen.getByRole('heading', { level: 3, name: title }).closest('article') as HTMLElement
+const cardEl = (title = TITLE) => cardOfTitle(title)
 const rowsOf = (el: HTMLElement) => [...el.querySelectorAll('.pm-gd-row')] as HTMLElement[]
 const namesOf = (el: HTMLElement) => rowsOf(el).map(r => r.querySelector('.pm-gd-name')!.textContent)
 const actionsOf = (el: HTMLElement) => [...el.querySelectorAll(':scope .pm-pending-actions > button')].map(b => b.textContent)
-const kept = (command: MemoryCommand): MemoryCommandResult => (command.cmd === 'resolve' ? { ok: true, cmd: 'resolve', decisionId: 'd-g', keepId: 'keep_1' } : { ok: true, cmd: command.cmd }) as MemoryCommandResult
+const kept = (command: MemoryCommand): MemoryCommandResult => (command.cmd === 'resolve' ? { ok: true, cmd: 'resolve', decisionId: 'd-g', keepId: 'keep_1' } : { ok: true, cmd: command.cmd })
 
 describe('默认态', () => {
   it('标题、「总览」里的「全局记忆」胶囊、全局记忆、项目列表、原话时点、建议块、说明、主按钮和右上角的「不再提醒」', () => {
@@ -146,7 +146,7 @@ describe('右上角的「不再提醒」（保留这条全局记忆）', () => {
     await act(async () => { fireEvent.click(within(cardEl()).getByRole('button', { name: '不再提醒' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-g', verdict: 'dismiss', keep: { cardFingerprint: 'cf-1', base: { updatedAt: 1234, digest: 'sha1:g' } } }])
     for (const name of ['去改这条记忆', '不再提醒']) expect(within(cardEl()).getByRole('button', { name })).toHaveAttribute('aria-disabled', 'true')
-    await act(async () => { release({ ok: true, cmd: 'resolve', decisionId: 'd-g', keepId: 'keep_1' } as MemoryCommandResult) })
+    await act(async () => { release({ ok: true, cmd: 'resolve', decisionId: 'd-g', keepId: 'keep_1' }) })
   })
 
   it('成功：列表、说明和按钮原位换成结果行（标题同叉名「不再提醒」、后果、撤销），全局记忆还在；撤销带这次保留的身份', async () => {
@@ -193,7 +193,7 @@ describe('右上角的「不再提醒」（保留这条全局记忆）', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '撤销' })) })
     // 撤销还没返回：这份视图是撤销之前写的
     act(() => { gateway.setView('pending', view(tidy)) })
-    await act(async () => { release({ ok: true, cmd: 'undo', decisionId: 'd-g' } as MemoryCommandResult) })
+    await act(async () => { release({ ok: true, cmd: 'undo', decisionId: 'd-g' }) })
     expect(within(cardEl()).getByRole('button', { name: '不再提醒' })).toBeInTheDocument()
     expect(screen.queryByText('没有要处理的事')).toBeNull()
   })
@@ -236,20 +236,20 @@ describe('右上角的「不再提醒」（保留这条全局记忆）', () => {
   })
 
   it('卡或全局记忆刚变过（stale）：按钮行下写一行原因，卡留着', async () => {
-    setup([THREE], { respond: c => ({ ok: false, cmd: c.cmd, code: 'stale', detail: '服务端原话' }) as MemoryCommandResult })
+    setup([THREE], { respond: c => ({ ok: false, cmd: c.cmd, code: 'stale', detail: '服务端原话' }) })
     await act(async () => { fireEvent.click(within(cardEl()).getByRole('button', { name: '不再提醒' })) })
     expect(within(cardEl()).getByText(/这张卡或这条全局记忆刚变过，刷新后再看。$/)).toBeInTheDocument()
     expect(within(cardEl()).getByRole('button', { name: '不再提醒' })).toBeInTheDocument()
   })
 
   it('写锁不可用：沿用现有的说法', async () => {
-    setup([THREE], { respond: c => ({ ok: false, cmd: c.cmd, code: 'lock-unavailable', detail: 'x' }) as MemoryCommandResult })
+    setup([THREE], { respond: c => ({ ok: false, cmd: c.cmd, code: 'lock-unavailable', detail: 'x' }) })
     await act(async () => { fireEvent.click(within(cardEl()).getByRole('button', { name: '不再提醒' })) })
     expect(within(cardEl()).getByText(/现在拿不到记忆目录的写锁，这次没有修改。$/)).toBeInTheDocument()
   })
 
   it('正被别处处理（claimed）：原因写在这张卡的按钮行下面，不在卡外；卡和按钮留着', async () => {
-    setup([THREE, tidy], { respond: c => ({ ok: false, cmd: c.cmd, code: 'claimed', detail: 'x' }) as MemoryCommandResult })
+    setup([THREE, tidy], { respond: c => ({ ok: false, cmd: c.cmd, code: 'claimed', detail: 'x' }) })
     await act(async () => { fireEvent.click(within(cardEl()).getByRole('button', { name: '不再提醒' })) })
     const el = cardEl()
     const line = within(el).getByText('这次操作没有生效：这一条正在别处处理，或者刚在别处处理完。')
@@ -259,7 +259,7 @@ describe('右上角的「不再提醒」（保留这条全局记忆）', () => {
   })
 
   it('旧结果行的撤销被拒（之后又保留过或已转回待处理）：结果行下写一行原因', async () => {
-    setup([THREE], { respond: c => (c.cmd === 'undo' ? { ok: false, cmd: 'undo', code: 'stale', detail: 'x' } as MemoryCommandResult : kept(c)) })
+    setup([THREE], { respond: c => (c.cmd === 'undo' ? { ok: false, cmd: 'undo', code: 'stale', detail: 'x' } : kept(c)) })
     await act(async () => { fireEvent.click(within(cardEl()).getByRole('button', { name: '不再提醒' })) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '撤销' })) })
     expect(within(cardEl()).getByText(/这张卡或这条全局记忆刚变过，刷新后再看。$/)).toBeInTheDocument()
@@ -274,7 +274,7 @@ describe('「全部补上」', () => {
       ...horizontal, decisionId: `d${n}`, summary: `第 ${n} 对互相矛盾`, preferredId: `a${n}`, noSuggestion: { code: 'not-generated' },
       left: memory({ id: `a${n}`, name: `A${n}`, content: `A${n} 的内容`, digest: `sha1:a${n}` }), right: memory({ id: `b${n}`, name: `B${n}`, content: `B${n} 的内容`, digest: `sha1:b${n}` }),
     } as Horizontal)
-    const { commands } = setup([pair(1), pair(2), THREE], { respond: (command) => ({ ok: true, cmd: command.cmd, ...('decisionId' in command ? { decisionId: command.decisionId } : {}) }) as MemoryCommandResult })
+    const { commands } = setup([pair(1), pair(2), THREE], { respond: (command) => ({ ok: true, cmd: command.cmd, ...('decisionId' in command ? { decisionId: command.decisionId } : {}) }) })
     const row = document.querySelector('.pm-suggest-all') as HTMLElement
     expect(row).toHaveTextContent('2 条还没有建议')
     fireEvent.click(within(row).getByRole('button', { name: '全部补上' }))

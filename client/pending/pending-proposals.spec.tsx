@@ -297,7 +297,7 @@ describe('横向冲突卡：其他处理', () => {
   })
 
   it('生成时两条已被别处改过（draft-proposal 回 stale）：不出方案，回到输入区并提示，写的要求还在', async () => {
-    setup([card({ suggestion: keepA })], { respond: command => ({ ok: false, cmd: command.cmd, code: 'stale', memoryIds: ['a', 'b'] }) as MemoryCommandResult })
+    setup([card({ suggestion: keepA })], { respond: command => ({ ok: false, cmd: command.cmd, code: 'stale', memoryIds: ['a', 'b'] }) })
     open()
     write('两者融合')
     await generate()
@@ -353,7 +353,7 @@ describe('横向冲突卡：其他处理', () => {
   })
 
   it('生成时条目已在别处处理（not-found）：交给列表提示别处已处理', async () => {
-    setup([card({ suggestion: keepA })], { respond: command => ({ ok: false, cmd: command.cmd, code: 'not-found' }) as MemoryCommandResult })
+    setup([card({ suggestion: keepA })], { respond: command => ({ ok: false, cmd: command.cmd, code: 'not-found' }) })
     open()
     write('两者融合')
     await generate()
@@ -396,7 +396,7 @@ describe('垂直冲突卡：同一张处理卡', () => {
     return labels
   }
   const labelsOf = (row: HTMLElement) => [...row.querySelectorAll('button')].map(b => b.textContent)
-  const adopted = (command: MemoryCommand): MemoryCommandResult => ({ ok: true, cmd: command.cmd, decisionId: 'd-v', memoryIds: ['v'], snapshotId: 'snap' }) as MemoryCommandResult
+  const adopted = (command: MemoryCommand): MemoryCommandResult => ({ ok: true, cmd: command.cmd, decisionId: 'd-v', memoryIds: ['v'], snapshotId: 'snap' })
 
   it('没有建议：说明行写还没让模型看过，下面一行「其他处理」「给出建议」，直接处理收进「其他处理」；「给出建议」只发 suggest', async () => {
     const { commands } = setup([card({ noSuggestion: { code: 'not-generated' } })])
@@ -415,7 +415,7 @@ describe('垂直冲突卡：同一张处理卡', () => {
 
   it('采纳改写没有做完、卡片从视图里走了：结果卡写没有做完，页面顶部不写「都处理完了」', async () => {
     const { gateway } = setup([card({ suggestion: rewrite })], {
-      respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-v', memoryIds: ['v'], snapshotId: 'snap', isPartial: true }) as MemoryCommandResult,
+      respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-v', memoryIds: ['v'], snapshotId: 'snap', isPartial: true }),
     })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '按建议处理' })) })
     expect(await screen.findByText('这次改写没有做完，这条记忆现在的内容以记忆列表为准。撤销可退回这次留下的改动。')).toBeInTheDocument()
@@ -458,7 +458,7 @@ describe('垂直冲突卡：同一张处理卡', () => {
 
   it('删除建议、这条含高危密钥：后果和确认都写彻底删除，确认后才发 apply-proposal；结果没有撤销', async () => {
     const { commands } = setup([card({ memory: { ...V, hasSecret: true }, suggestion: del })], {
-      respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-v', isHardDeleted: true }) as MemoryCommandResult,
+      respond: command => ({ ok: true, cmd: command.cmd, decisionId: 'd-v', isHardDeleted: true }),
     })
     expect(screen.getByText('这条记忆含密钥，会彻底删除、不可恢复。')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
@@ -507,7 +507,7 @@ describe('垂直冲突卡：同一张处理卡', () => {
 
   it('给出建议时服务端回缺基线（指令文件读不到或在体检后改过）：原位写原因', async () => {
     setup([card({ noSuggestion: { code: 'not-generated' } })], {
-      respond: command => ({ ok: false, cmd: command.cmd, code: 'no-baseline', detail: '这条记忆对应的指令文件读不到，或在体检后改过。重新体检后再试。未做任何改动' }) as MemoryCommandResult,
+      respond: command => ({ ok: false, cmd: command.cmd, code: 'no-baseline', detail: '这条记忆对应的指令文件读不到，或在体检后改过。重新体检后再试。未做任何改动' }),
     })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '给出建议' })) })
     expect(await screen.findByRole('alert')).toHaveTextContent('这条记忆对应的指令文件读不到，或在体检后改过。重新体检后再试。')
@@ -525,7 +525,7 @@ describe('垂直冲突卡：同一张处理卡', () => {
   })
 
   it('采纳时建议已失效（服务端回 stale）：不落盘，退化成没有建议并写明原因，下面一行「其他处理」「给出建议」', async () => {
-    setup([card({ suggestion: rewrite })], { respond: command => ({ ok: false, cmd: command.cmd, code: 'stale', detail: '建议已失效' }) as MemoryCommandResult })
+    setup([card({ suggestion: rewrite })], { respond: command => ({ ok: false, cmd: command.cmd, code: 'stale', detail: '建议已失效' }) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '按建议处理' })) })
     expect(await screen.findByText('这条记忆或指令文件刚被改过，建议已失效。可以重新给出建议，或在「其他处理」里直接选处理方式。')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '按建议处理' })).toBeNull()

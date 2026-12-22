@@ -1,5 +1,5 @@
 // 设置页「怎么管 › 记忆梦境（Brewing Dreams）」：入口、模型、改重要记忆前、重要记忆的类型、本周用量；体检关了时置灰。
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { GUI_VIEW_VERSION, type CheckupView, type DeletedView, type DreamsOverview, type LibraryView, type MemoryCommand, type ModelChoices, type SelectionRead } from '../../src/gui/contract.ts'
 import type { ViewState } from '../gateway.ts'
@@ -8,8 +8,10 @@ import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { checkupView, libraryView } from '../test-views.ts'
 import { createFakeConfigForm, DEFAULT_SECTION } from './config-form.fake.ts'
 import { SettingsPage } from './SettingsPage.tsx'
+import { clickDialogSave, confirmLines, save, saveDialog } from './test-settings.tsx'
 
 const CHOICES: ModelChoices = [{ id: 'deepseek', name: 'DeepSeek', models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', efforts: [] }] }]
 
@@ -17,18 +19,14 @@ const overview = (o: Partial<DreamsOverview> = {}): DreamsOverview =>
   ({ isComplete: true, defaultEnabled: true, defaultSessionReview: false, weekTokens: 12_000, weekCap: 200_000, ...o })
 
 function checkups({ dreams = overview(), selection = null }: { dreams?: DreamsOverview | null; selection?: SelectionRead | 'missing' } = {}): CheckupView {
-  return {
-    version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', allResult: null, model: null, scopes: [],
+  return checkupView({
     selections: { checkup: null, expansion: null, ...(selection === 'missing' ? {} : { dreams: selection }) },
     ...(dreams === null ? {} : { dreams }),
-  }
+  })
 }
 
 /** 全部记忆视图：每个类型名一条记忆（全局层）。 */
-const library = (types: string[]): LibraryView => ({
-  version: GUI_VIEW_VERSION, memoryRoot: '/m', directoryIssues: [],
-  layers: [{ layer: { kind: 'global' }, items: types.map((type, i) => memory({ id: `m${i}`, type })) }],
-})
+const library = (types: string[]): LibraryView => libraryView({ layers: [{ layer: { kind: 'global' }, items: types.map((type, i) => memory({ id: `m${i}`, type })) }] })
 /** 最近删除视图：每个类型名一条。 */
 const deleted = (types: string[]): DeletedView => ({
   version: GUI_VIEW_VERSION,
@@ -85,7 +83,6 @@ const capGroup = () => within(part()).getByRole('group', { name: '每周用量�
 const capItem = () => capGroup().closest('.pm-setting') as HTMLElement
 const capMore = () => within(capGroup()).getByRole('button', { name: '多 50 万' })
 const capLess = () => within(capGroup()).getByRole('button', { name: '少 50 万' })
-const confirmLines = () => within(screen.getByRole('dialog', { name: '保存这些改动？' })).getAllByRole('listitem').map(el => el.textContent)
 
 const TIER_RESIDENT = '梦境要改重要记忆时，先等你确认，还是直接改。'
 const TIER_INFO = [
@@ -133,10 +130,10 @@ describe('改重要记忆前', () => {
   it('改成梦境自主优化进草稿：保存确认写「改重要记忆前：先问你 → 梦境自主优化」和生效提示，保存后写 brewingDreams.tier', async () => {
     const { form } = setup()
     fireEvent.click(tier('梦境自主优化'))
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    fireEvent.click(save())
     expect(confirmLines()).toContain('改重要记忆前：先问你 → 梦境自主优化')
-    expect(screen.getByRole('dialog', { name: '保存这些改动？' })).toHaveTextContent('「改重要记忆前」和重要记忆的类型，从下次梦境运行起生效。')
-    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+    expect(saveDialog()).toHaveTextContent('「改重要记忆前」和重要记忆的类型，从下次梦境运行起生效。')
+    await clickDialogSave()
     expect((form.getSnapshot().value as { brewingDreams: { tier: string } }).brewingDreams.tier).toBe('trust')
   })
 
@@ -184,18 +181,18 @@ describe('哪些类型算重要记忆', () => {
     expect(boxes[boxes.length - 1]).toBe(box)
     fireEvent.click(box)
     expect(box).not.toBeChecked()
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    fireEvent.click(save())
     expect(confirmLines()).toContain('重要记忆的类型：去掉「决定」')
-    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+    await clickDialogSave()
     expect((form.getSnapshot().user as { brewingDreams: { focusTypes: string[] } }).brewingDreams.focusTypes).toEqual(['preference', 'profile'])
   })
 
   it('编码场景、没存过时只改了别的梦境设置并保存：不写重要记忆的类型，保存后仍不列决定', async () => {
     const { form } = setup({ value: { template: 'coding' } })
     fireEvent.click(tier('梦境自主优化'))
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    fireEvent.click(save())
     expect(confirmLines().some(l => l?.startsWith('重要记忆的类型：'))).toBe(false)
-    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+    await clickDialogSave()
     expect(form.getSnapshot().user).toEqual({ brewingDreams: { tier: 'trust' } })
     expect(within(part()).queryByRole('checkbox', { name: /决定/ })).toBeNull()
   })
@@ -205,10 +202,10 @@ describe('哪些类型算重要记忆', () => {
     pickScene('办公')
     expect(focus('决定')).toBeChecked()
     fireEvent.click(focus('决定'))
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    fireEvent.click(save())
     expect(confirmLines()).toContain('重要记忆的类型：去掉「决定」')
-    expect(screen.getByRole('dialog', { name: '保存这些改动？' })).toHaveTextContent('「改重要记忆前」和重要记忆的类型，从下次梦境运行起生效。')
-    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+    expect(saveDialog()).toHaveTextContent('「改重要记忆前」和重要记忆的类型，从下次梦境运行起生效。')
+    await clickDialogSave()
     expect(form.getSnapshot().user).toEqual({ template: 'office', brewingDreams: { focusTypes: ['preference', 'profile'] } })
   })
 
@@ -234,9 +231,9 @@ describe('哪些类型算重要记忆', () => {
     fireEvent.click(focus('用户画像'))
     pickScene('办公')
     expect(checkedFocus()).toEqual([focus('用户画像'), focus('行为偏好'), focus('决定')])
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    fireEvent.click(save())
     expect(confirmLines().some(l => l?.startsWith('重要记忆的类型：'))).toBe(false)
-    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+    await clickDialogSave()
     expect(form.getSnapshot().user).toEqual({ template: 'office' })
     expect(checkedFocus()).toEqual([focus('用户画像'), focus('行为偏好'), focus('决定')])
   })
@@ -249,8 +246,8 @@ describe('哪些类型算重要记忆', () => {
 
   describe('没存过时缺省里当前场景没有的类型：按库里有没有这类记忆决定列不列', () => {
     const saveAndRead = async (form: ReturnType<typeof setup>['form']) => {
-      fireEvent.click(screen.getByRole('button', { name: '保存' }))
-      await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+      fireEvent.click(save())
+      await clickDialogSave()
       return (form.getSnapshot().user as { brewingDreams?: { focusTypes?: string[] } }).brewingDreams?.focusTypes
     }
 
@@ -286,9 +283,9 @@ describe('哪些类型算重要记忆', () => {
       const { form } = setup({ value: { template: 'office' } })
       fireEvent.click(focus('决定'))
       pickScene('编码')
-      fireEvent.click(screen.getByRole('button', { name: '保存' }))
+      fireEvent.click(save())
       expect(confirmLines().some(l => l?.startsWith('重要记忆的类型：'))).toBe(false)
-      await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+      await clickDialogSave()
       expect(form.getSnapshot().user).toEqual({ template: 'coding' })
     })
 
@@ -313,9 +310,9 @@ describe('哪些类型算重要记忆', () => {
     const removed = within(part()).getAllByRole('checkbox').find(c => (c as HTMLInputElement).checked)!
     fireEvent.click(before)
     fireEvent.click(removed)
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    fireEvent.click(save())
     expect(confirmLines().find(l => l?.startsWith('重要记忆的类型：'))).toMatch(/^重要记忆的类型：加上「.+」；去掉「.+」$/)
-    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+    await clickDialogSave()
     const saved = (form.getSnapshot().value as { brewingDreams: { focusTypes: string[] } }).brewingDreams.focusTypes
     expect(saved).toEqual(['preference', 'knowledge'])
   })
@@ -391,9 +388,9 @@ describe('每周用量上限', () => {
   it('保存确认写「每周用量上限：2,000,000 token → 2,500,000 token」，保存后写 brewingDreams.weeklyTokenCap', async () => {
     const { form } = setup()
     fireEvent.click(capMore())
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    fireEvent.click(save())
     expect(confirmLines()).toEqual(['每周用量上限：2,000,000 token → 2,500,000 token'])
-    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+    await clickDialogSave()
     expect((form.getSnapshot().value as { brewingDreams: { weeklyTokenCap: number } }).brewingDreams.weeklyTokenCap).toBe(2_500_000)
   })
 
@@ -530,9 +527,9 @@ describe('两次运行的最短间隔', () => {
     for (let i = 0; i < 4; i += 1) fireEvent.click(within(intervalGroup()).getByRole('button', { name: '少 1 天' }))
     expect(group('怎么管').querySelector('.pm-dirty-dot')).not.toBeNull()
     expect(group('怎么用').querySelector('.pm-dirty-dot')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    fireEvent.click(save())
     expect(confirmLines()).toEqual(['两次运行的最短间隔：7 天 → 3 天'])
-    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+    await clickDialogSave()
     expect(form.calls.at(-1)!.ops).toEqual([{ op: 'set', path: ['brewingDreams', 'minIntervalDays'], value: 3 }])
   })
 })
@@ -648,9 +645,9 @@ describe('记忆梦境的「更多运行条件」', () => {
     expect(stepGroup('记忆变化最少')).toHaveTextContent('30 条')
     expect(stepGroup('新消息最少')).toHaveTextContent('50 条')
     fireEvent.click(stepButton('最短空闲时间', '多 5 分钟'))
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    fireEvent.click(save())
     expect(confirmLines()).toEqual(['最短空闲时间：30 分钟 → 35 分钟'])
-    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: '保存这些改动？' })).getByRole('button', { name: '保存' })) })
+    await clickDialogSave()
     expect(form.calls.at(-1)!.ops).toEqual([{ op: 'set', path: ['brewingDreams', 'idleMinutes'], value: 35 }])
   })
 

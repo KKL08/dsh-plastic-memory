@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import {
   GUI_VIEW_VERSION,
-  type AutoCheckupFrequency, type CheckupView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type PendingView, type Scope, RETENTION_MS,
+  type AutoCheckupFrequency, type CheckupView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type PendingView, type Scope,
 } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
@@ -10,7 +10,8 @@ import { en, zh } from '../locales.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
 import { createNavStore, openMemoryPage } from '../nav.ts'
 import { slotCss } from '../styles.ts'
-import { gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
+import { deferred, gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
+import { checkupScope, checkupView, healthLayer, healthView, libraryView, pendingView } from '../test-views.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 
 const GLOBAL: Scope = { kind: 'global' }
@@ -27,22 +28,16 @@ const z1 = memory({ id: 'z1', name: 'z1', workspacePath: '/w/zeta' })
 const conflictItems: PendingView['items'] = [
   { kind: 'conflict-horizontal', level: 'your-call', decisionId: 'c1', firstSeenAt: 1, summary: '全局和 app 说法相反', left: g1, right: a1 },
 ]
-const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', typeLabels: {}, items: conflictItems }
-const library: LibraryView = {
-  version: GUI_VIEW_VERSION, memoryRoot: '/h/memories', directoryIssues: [],
+const pending: PendingView = pendingView({ dot: 'amber', items: conflictItems })
+const library: LibraryView = libraryView({
+  memoryRoot: '/h/memories',
   layers: [{ layer: GLOBAL, items: [g1] }, { layer: APP, items: [a1, a2] }, { layer: BLOG, items: [b1] }, { layer: ZETA, items: [z1] }],
-}
+})
 
 function healthScope(scope: Scope): HealthView['layers'][number] {
-  return {
-    layer: scope, totalMemories: 1, score: 90, tier: 'green', gate: { secret: false }, issues: [],
-    lastCheckupAt: NOW - 86_400_000, ignored: [],
-    deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } },
-  }
+  return healthLayer({ layer: scope, totalMemories: 1, score: 90, lastCheckupAt: NOW - 86_400_000 })
 }
-const health = (governanceEnabled = true): HealthView => ({
-  version: GUI_VIEW_VERSION, governanceEnabled, layers: [healthScope(GLOBAL), healthScope(APP), healthScope(BLOG), healthScope(ZETA)],
-})
+const health = (governanceEnabled = true): HealthView => healthView({ governanceEnabled, layers: [healthScope(GLOBAL), healthScope(APP), healthScope(BLOG), healthScope(ZETA)] })
 
 /** 体检视图夹具：own 是单独设置了的范围（键：global 或项目路径）；zeta 不在视图里，当作刚加的新项目。 */
 function checkups({ all = 'manual', own = {}, inProgress = [], governanceEnabled = true, model = null }: {
@@ -55,12 +50,12 @@ function checkups({ all = 'manual', own = {}, inProgress = [], governanceEnabled
   const scope = (s: Scope): CheckupView['scopes'][number] => {
     const key = s.kind === 'global' ? 'global' : s.workspacePath
     const isOwn = own[key] !== undefined
-    return {
-      checkupDuty: 'full', scope: s, isCheckable: true, frequency: own[key] ?? all, isOwn, lastCheckupAt: NOW - 86_400_000, nextCheckupAt: null, isDue: false,
-      isInProgress: inProgress.includes(key), failure: null, modelUnavailable: null, lastResult: null,
-    }
+    return checkupScope({
+      checkupDuty: 'full', scope: s, frequency: own[key] ?? all, isOwn, lastCheckupAt: NOW - 86_400_000,
+      isInProgress: inProgress.includes(key),
+    })
   }
-  return { version: GUI_VIEW_VERSION, governanceEnabled, defaultFrequency: all, allResult: null, model, scopes: [scope(GLOBAL), scope(APP), scope(BLOG)] }
+  return checkupView({ governanceEnabled, defaultFrequency: all, model, scopes: [scope(GLOBAL), scope(APP), scope(BLOG)] })
 }
 
 const views = { pending, library, health: health(), checkups: checkups() }
@@ -86,14 +81,6 @@ const option = (name: RegExp | string) => within(menu()).getByRole('menuitemradi
 const checkedOption = () => within(menu()).getAllByRole('menuitemradio').filter(el => el.getAttribute('aria-checked') === 'true')
 const daysInput = () => within(menu()).getByRole('textbox')
 const overrides = () => within(menu()).queryAllByRole('menuitem').map(el => el.closest('li')!.querySelector('.pm-auto-own-label')!.textContent)
-
-/** 可以手动放行的命令结果：模拟体检进行中。 */
-function deferred() {
-  let resolve!: (r: MemoryCommandResult) => void
-  let reject!: (error: Error) => void
-  const promise = new Promise<MemoryCommandResult>((r, j) => { resolve = r; reject = j })
-  return { promise, resolve, reject }
-}
 
 describe('立即体检：按范围发出的 scan 目标', () => {
   it('「总览」不带参数；全局只查全局层；项目带它的路径', async () => {
@@ -782,7 +769,6 @@ describe('自动体检按钮与菜单：情况表', () => {
     at(400)
     openMenu()
     expect(menu()).toHaveClass('pm-auto-menu--start')
-    vi.restoreAllMocks()
   })
 
   it('什么都没设：「总览」写默认手动体检；项目写手动体检（跟随），菜单第一项「跟随默认（仅手动）」打勾', () => {

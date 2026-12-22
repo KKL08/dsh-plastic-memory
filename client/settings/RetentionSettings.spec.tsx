@@ -1,28 +1,24 @@
 // 设置页「怎么管」→ 存储里的保留设置：自动清理历史版本开关的读写、常驻说明和句末「i」的弹出，和最近删除的保留天数。
 import { describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type CheckupView, type HealthView, type LibraryView, type PendingView, RETENTION_MS } from '../../src/gui/contract.ts'
+import type { CheckupView, HealthView, LibraryView } from '../../src/gui/contract.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
 import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { checkupView, healthLayer, healthView, libraryView, pendingView } from '../test-views.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
-import { createFakeConfigForm, DEFAULT_SECTION, type FakeConfigForm } from './config-form.fake.ts'
+import { createFakeConfigForm, DEFAULT_SECTION } from './config-form.fake.ts'
 import { SettingsPage } from './SettingsPage.tsx'
+import { clickDialogSave, clickSave, confirmLines, save, saveDialog } from './test-settings.tsx'
 
-const library = (): LibraryView => ({
-  version: GUI_VIEW_VERSION, memoryRoot: '/home/me/.dsh/memories', directoryIssues: [],
+const library = (): LibraryView => libraryView({
+  memoryRoot: '/home/me/.dsh/memories',
   layers: [{ layer: { kind: 'global' }, items: [memory({ id: 'm1' })] }],
 })
-const health = (): HealthView => ({
-  version: GUI_VIEW_VERSION, governanceEnabled: true,
-  layers: [{ layer: { kind: 'global' }, totalMemories: 1, score: 90, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt: NOW, ignored: [], deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } } }],
-})
-const pending = (): PendingView => ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], typeLabels: {} })
-const checkups = (): CheckupView => ({
-  version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', allResult: null, model: null, scopes: [], selections: { checkup: null, expansion: null },
-})
-const views = () => ({ pending: pending(), health: health(), library: library(), checkups: checkups() })
+const health = (): HealthView => healthView({ layers: [healthLayer({ totalMemories: 1, score: 90, lastCheckupAt: NOW })] })
+const checkups = (): CheckupView => checkupView({ selections: { checkup: null, expansion: null } })
+const views = () => ({ pending: pendingView(), health: health(), library: library(), checkups: checkups() })
 const respond = (command: { cmd: string }) => command.cmd === 'dialogue-records-state'
   ? { ok: true as const, cmd: command.cmd, dialogueRecords: { status: 'ready' as const } }
   : command.cmd === 'list-models' ? { ok: true as const, cmd: command.cmd, providers: [] } : { ok: true as const, cmd: command.cmd }
@@ -49,17 +45,8 @@ const INFO = [
 ]
 const infoButton = (label = LABEL) => within(item(label)).getByRole('button', { name: '关于历史版本' })
 const manageTab = () => within(screen.getByRole('tablist', { name: '设置分页' })).getByRole('tab', { name: /^怎么管/ })
-const save = () => screen.getByRole('button', { name: '保存' })
-const dialog = () => screen.getByRole('dialog', { name: '保存这些改动？' })
 /** 确认框改动列表下面的影响，逐句。 */
-const effects = () => [...dialog().querySelectorAll('.pm-settings-effects p')].map(el => el.textContent)
-
-async function clickSave(form: FakeConfigForm) {
-  const before = form.calls.length
-  fireEvent.click(save())
-  await act(async () => { fireEvent.click(within(dialog()).getByRole('button', { name: '保存' })) })
-  await waitFor(() => { expect(form.calls.length).toBe(before + 1) })
-}
+const effects = () => [...saveDialog().querySelectorAll('.pm-settings-effects p')].map(el => el.textContent)
 
 describe('存储里的历史版本', () => {
   it('在存储小节里，排在对话原文记录库之后、删除的记忆之前；是一个默认关的开关，没有三选一', () => {
@@ -114,7 +101,7 @@ describe('存储里的历史版本', () => {
     expect(infoButton(label)).toBeInTheDocument()
     fireEvent.click(cleanupSwitch(label))
     fireEvent.click(save())
-    expect(within(dialog()).getAllByRole('listitem').map(el => el.textContent)).toEqual([`${label}：关 → 开`])
+    expect(confirmLines()).toEqual([`${label}：关 → 开`])
     expect(effects()).toEqual([])
   })
 
@@ -125,9 +112,9 @@ describe('存储里的历史版本', () => {
     expect(manageTab()).toHaveAccessibleName('怎么管，有未保存的修改')
     expect(form.calls).toHaveLength(0)
     fireEvent.click(save())
-    expect(within(dialog()).getAllByRole('listitem').map(el => el.textContent)).toEqual([`${LABEL}：关 → 开`])
+    expect(confirmLines()).toEqual([`${LABEL}：关 → 开`])
     expect(effects()).toEqual(['保存后会清掉 14 天以前的历史版本。'])
-    await act(async () => { fireEvent.click(within(dialog()).getByRole('button', { name: '保存' })) })
+    await clickDialogSave()
     await waitFor(() => { expect(form.calls).toHaveLength(1) })
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['history', 'cleanupOldVersions'], value: true }])
     expect(form.value.history).toEqual({ mergeWindowMinutes: 30, cleanupOldVersions: true })
@@ -138,7 +125,7 @@ describe('存储里的历史版本', () => {
     setup(section({ history: { cleanupOldVersions: true, keepAllDays: 14 } }))
     fireEvent.click(cleanupSwitch())
     fireEvent.click(save())
-    expect(within(dialog()).getAllByRole('listitem').map(el => el.textContent)).toEqual([`${LABEL}：开 → 关`])
+    expect(confirmLines()).toEqual([`${LABEL}：开 → 关`])
     expect(effects()).toEqual([])
   })
 
