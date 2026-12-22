@@ -1,9 +1,9 @@
 // 记忆查看里的记忆详情：行尾「详情」打开，历史版本区、一层关联图；对假网关断言画出什么、发了哪些命令。
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import {
-  GUI_VIEW_VERSION, type HistoryEntry, type LibraryView, type LinkEdge, type MemoryCommand, type MemoryCommandResult, type MemoryDetail, type PendingView,
-  type RecentAction, type VersionDetail, RETENTION_MS,
+import type {
+  HistoryEntry, LibraryView, LinkEdge, MemoryCommand, MemoryCommandResult, MemoryDetail, PendingView,
+  RecentAction, VersionDetail,
 } from '../../src/gui/contract.ts'
 import type { BorrowedSession } from '../gateway.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
@@ -12,6 +12,7 @@ import { en, zh } from '../locales.ts'
 import { ALL_SCOPE, createNavStore, type NavStore, type PageScope } from '../nav.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { libraryView, pendingView } from '../test-views.ts'
 import { LibraryTab } from './LibraryTab.tsx'
 import { relationGraphCss } from './RelationGraph.tsx'
 import type { GroupingMemory } from './groups.tsx'
@@ -25,7 +26,7 @@ const byType = (): GroupingMemory => ({ current: 'type' })
 const deploy = memory({ id: 'a1', name: '部署方式', content: '部署走 release 分支', digest: 'd1' })
 
 function library(): LibraryView {
-  return { version: GUI_VIEW_VERSION, memoryRoot: '/m', layers: [{ layer: app, items: [deploy, memory({ id: 'a2', content: '提交前跑 typecheck', digest: 'd2' })] }], directoryIssues: [] }
+  return libraryView({ layers: [{ layer: app, items: [deploy, memory({ id: 'a2', content: '提交前跑 typecheck', digest: 'd2' })] }] })
 }
 
 const version = (patch: Partial<HistoryEntry> = {}): HistoryEntry => ({
@@ -49,7 +50,7 @@ function setup(respond: Respond, nav: NavStore = createNavStore({ view: 'library
 }
 
 /** 空的待处理视图：读到了、没有矛盾。 */
-const noPending = (): PendingView => ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', typeLabels: {}, items: [] })
+const noPending = (): PendingView => pendingView()
 
 const okDetail = (d: MemoryDetail): Respond => command =>
   command.cmd === 'memory-detail' ? { ok: true, cmd: command.cmd, detail: d } : { ok: true, cmd: command.cmd }
@@ -360,7 +361,7 @@ const node = (name: string) => within(graph()).getByRole('button', { name })
 /** 待处理视图里一组「等你决定」的矛盾：这一条和另一条。 */
 function conflictWith(other: ReturnType<typeof memory> | null): PendingView {
   const items: PendingView['items'] = [{ kind: 'conflict-horizontal', level: 'your-call', decisionId: 'c1', firstSeenAt: NOW, summary: '两条说法相反', left: deploy, right: other }]
-  return { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', typeLabels: {}, items }
+  return pendingView({ dot: 'amber', items })
 }
 
 /** 节点在图里的横坐标（节点组的 translate）。 */
@@ -545,7 +546,6 @@ describe('关联图', () => {
   })
 
   describe('窄面板', () => {
-    afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
     it('不够两栏宽时上下排：这一条在上，邻居依次缩进排在下面，不分左右', async () => {
       vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
       vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
@@ -928,7 +928,7 @@ describe('最近的处理', () => {
 
   it('撤销提升还在路上时离开了详情：撤销成功后不把人拉回搬回的位置', async () => {
     let finish: (r: MemoryCommandResult) => void = () => {}
-    const { nav } = setup(respondWith([detail({ recentActions: [row({ kind: 'promote', returnScope: global })] })], command => new Promise(resolve => { finish = resolve }).then(() => ({ ok: true, cmd: command.cmd }) as MemoryCommandResult)))
+    const { nav } = setup(respondWith([detail({ recentActions: [row({ kind: 'promote', returnScope: global })] })], command => new Promise(resolve => { finish = resolve }).then(() => ({ ok: true, cmd: command.cmd }))))
     await openDetail()
     await confirmUndo(rows()[0]!)
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '返回列表' })) })

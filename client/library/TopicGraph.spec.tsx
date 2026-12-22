@@ -2,8 +2,8 @@
 // 对假网关断言画出什么、发了哪些命令。
 import { describe, expect, it } from 'vitest'
 import { act, fireEvent, screen, within } from '@testing-library/react'
-import {
-  GUI_VIEW_VERSION, type LibraryView, type LinkEdge, type MemoryCommand, type MemoryCommandResult, type MemoryDetail, type PendingView, type TopicGraph, type TopicGroups, RETENTION_MS,
+import type {
+  LibraryView, LinkEdge, MemoryCommand, MemoryCommandResult, MemoryDetail, PendingView, TopicGraph, TopicGroups,
 } from '../../src/gui/contract.ts'
 import type { BorrowedSession } from '../gateway.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
@@ -11,6 +11,7 @@ import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
 import { createNavStore } from '../nav.ts'
 import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { libraryView, pendingView } from '../test-views.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import type { GroupingMemory } from './groups.tsx'
 import { LibraryTab } from './LibraryTab.tsx'
@@ -21,9 +22,9 @@ const names = ['发版走 release 分支', '发版前跑 typecheck', '打 tag �
 const cards = names.map((content, i) => memory({ id: `r${i + 1}`, name: `发版${i + 1}`, content, digest: `d${i + 1}` }))
 
 function library(): LibraryView {
-  return { version: GUI_VIEW_VERSION, memoryRoot: '/m', layers: [{ layer: app, items: cards }], directoryIssues: [] }
+  return libraryView({ layers: [{ layer: app, items: cards }] })
 }
-const noPending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', typeLabels: {}, items: [] }
+const noPending: PendingView = pendingView()
 
 const TOPIC = { status: 'member', fileName: 'release.md', name: '发版', count: 8 } as const
 const detail = (id: string, patch: Partial<MemoryDetail> = {}): MemoryDetail => ({
