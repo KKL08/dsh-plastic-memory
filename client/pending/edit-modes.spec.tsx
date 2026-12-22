@@ -11,7 +11,7 @@ import { EDIT_MODE_STORAGE_KEY, EditModes, readEditMode } from './edit-modes.tsx
 import { EditPanel } from './edit.tsx'
 import { ModelEditPanel } from './model-edit.tsx'
 
-// 两段切换的外壳单独测：方式偏好的本地存储、目标版本变了丢弃晚到的结果。挂在卡片上的行为见 PendingTab.spec.tsx。
+// 两段切换的外壳单独测：方式偏好的本地存储、目标版本变了丢弃晚到的结果。挂在卡片上的行为见 pending-edit.spec.tsx。
 
 const SESSION = { kind: 'ready', sessionId: 's1', cwd: '/w/app' } as const
 const target = memory({ id: 'b1', name: '发版流程', content: '先跑测试，再打包，再发版。', digest: 'sha1:b1', updatedAt: 111 })
