@@ -10,6 +10,7 @@ import { apply, inject } from '../index.tsx'
 import { zh } from '../locales.ts'
 import { createNavStore, PANEL_ID } from '../nav.ts'
 import { fakeHostContext, memory } from '../test-utils.tsx'
+import { libraryView } from '../test-views.ts'
 import { createComposerDock, DOCK_ID, DOCK_ORDER } from './dock.tsx'
 import { memoryShare } from './MemoryButton.tsx'
 
@@ -79,10 +80,7 @@ describe('弹层数字', () => {
 
   it('新写入只数还在的：在这里或别处删掉的、全部记忆里已经没有的都不算（和右侧栏同一口径）', async () => {
     const card = (id: string) => memory({ id, workspacePath: '/w/app' })
-    const library: LibraryView = {
-      version: GUI_VIEW_VERSION, memoryRoot: '/m', directoryIssues: [],
-      layers: [{ layer: { kind: 'global' }, items: [] }, { layer: { kind: 'workspace', workspacePath: '/w/app' }, items: [card('c'), card('d')] }],
-    }
+    const library: LibraryView = libraryView({ layers: [{ layer: { kind: 'global' }, items: [] }, { layer: { kind: 'workspace', workspacePath: '/w/app' }, items: [card('c'), card('d')] }] })
     const { gateway } = setup({ view: sessionView({ savedIds: ['c', 'd', 'e'] }), library })
     expect(openPanel()).toHaveTextContent('开始时带入 2 条 · 新写入 2 条') // e 已不在全部记忆里
     await act(async () => { await gateway.execute('s1', { cmd: 'forget', memoryId: 'c', layer: { kind: 'workspace', workspacePath: '/w/app' } }) })
