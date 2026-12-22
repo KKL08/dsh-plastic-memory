@@ -138,9 +138,6 @@ describe('RollingNumber', () => {
 })
 
 describe('useHeightTransition', () => {
-  // 断言失败也要还原：matchMedia 的替身不能漏到后面的用例
-  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
-
   function Box({ contentKey, tick }: { contentKey: string; tick: number }) {
     const ref = useRef<HTMLDivElement>(null)
     useHeightTransition(ref, contentKey)
@@ -159,7 +156,6 @@ describe('useHeightTransition', () => {
     rerender(<Box contentKey="running" tick={2} />)
     expect(calls).toHaveLength(1)
     expect(calls[0]!.keyframes.map(k => k.height)).toEqual(['40px', '18px'])
-    vi.restoreAllMocks()
   })
 
   it('减少动态效果时：内容换了也不做高度过渡', () => {

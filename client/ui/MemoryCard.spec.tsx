@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryCard } from './MemoryCard.tsx'
 import { PanelShell } from './PanelShell.tsx'
@@ -83,7 +83,6 @@ describe('MemoryCard', () => {
   })
 
   describe('长记忆折叠（collapsible）', () => {
-    afterEach(() => { vi.restoreAllMocks() })
     it('超出行数时限行，给「展开」；展开后整段显示、按钮换成「收起」，再点收回', () => {
       mockMemoryTextOverflow()
       const { container } = renderInShell(<MemoryCard memory={memory()} now={NOW} collapsible />)

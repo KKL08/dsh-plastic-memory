@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { screen, within } from '@testing-library/react'
 import { ConflictRuling, VerticalConflictRuling } from './ConflictRuling.tsx'
 import { memory, mockMemoryTextOverflow, NOW, renderInShell } from '../test-utils.tsx'
@@ -33,7 +33,6 @@ describe('ConflictRuling', () => {
   })
 
   describe('很长的记忆', () => {
-    afterEach(() => { vi.restoreAllMocks() })
 
     it('宽版（记忆页处理视图）：A、B 各自在栏内滚动，原文区可以聚焦，读屏名称写明是哪一条的原文', () => {
       mockMemoryTextOverflow()
