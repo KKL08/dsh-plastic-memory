@@ -196,6 +196,25 @@ cat > "$CUSTOM_PATCH" <<EOF
 EOF
 code7=0
 boot_phase custom "$RESULTS7" "$CUSTOM_PATCH" || code7=$?
+# 网页端用独立的临时目录。登录链接只供进程内换取凭据，标准输出不进日志。
+RESULTS8="$TMP/results-panel.json"
+PANEL_PATCH="$TMP/panel.cordis.patch.yml"
+cat > "$PANEL_PATCH" <<EOF
+- insert:
+    - id: plastic-memory-host-contract
+      name: file://$REPO/scripts/host-contract/verify-plugin.ts
+      inject: [tools]
+EOF
+HOST_ENV=(env -u DEEPSEEK_API_KEY -u TEST_LLM_API_KEY "${HOST_ISOLATION_ENV[@]}" DSH_HOME="$TMP/panel")
+host_run panel-add "${HOST_ENV[@]}" "$DSH" plugin --profile web add "$TGZ"
+STEP=panel
+code8=0
+"${HOST_ENV[@]}" HOST_CONTRACT_OUT="$RESULTS8" HOST_CONTRACT_PHASE=panel \
+  "$DSH" --profile web --patch "$PANEL_PATCH" --no-open --host 127.0.0.1 --port 0 >/dev/null 2>"$LOGS/panel.log" || code8=$?
+if [ ! -f "$RESULTS8" ]; then
+  echo "$HOST_TAG: web host exited ($code8) without results" >&2
+  exit 1
+fi
 # Each results file comes from one boot; a failed case is reported against the
 # boot that ran it, with that boot's log tail, not against the last boot started.
 # H17 在第三趟计入通过或失败，不再算作第一趟无 key 时的跳过；H18 同趟计数。
@@ -212,7 +231,7 @@ const fails = r.filter(o => !o.ok).length, skips = r.filter(o => o.skipped).leng
 console.log(`host-contract: ${r.length - fails - skips} passed, ${skips} skipped, ${fails} failed`);
 fs.writeFileSync(out, [...new Set(r.filter(o => !o.ok).map(o => o.step))].map(s => `${s}\n`).join(""));
 process.exit(fails ? 1 : 0);
-' "$FAILED_STEPS" "boot=$RESULTS" "restart=$RESULTS2" "bad-key=$RESULTS3" "search-floor=$RESULTS4" "search-no-pruner=$RESULTS5" "on-demand=$RESULTS6" "custom=$RESULTS7"
+' "$FAILED_STEPS" "boot=$RESULTS" "restart=$RESULTS2" "bad-key=$RESULTS3" "search-floor=$RESULTS4" "search-no-pruner=$RESULTS5" "on-demand=$RESULTS6" "custom=$RESULTS7" "panel=$RESULTS8"
 summary=$?
 set -e
 if [ "$summary" -ne 0 ]; then
@@ -226,11 +245,14 @@ if [ "$summary" -ne 0 ]; then
 fi
 # The verify plugin exits the host with 0 only when every case passed; a host that
 # wrote the results and then died on shutdown must not be reported as PASS.
-if [ "$code" -ne 0 ] || [ "$code2" -ne 0 ] || [ "$code3" -ne 0 ] || [ "$code4" -ne 0 ] || [ "$code5" -ne 0 ] || [ "$code6" -ne 0 ] || [ "$code7" -ne 0 ]; then
+if [ "$code" -ne 0 ] || [ "$code2" -ne 0 ] || [ "$code3" -ne 0 ] || [ "$code4" -ne 0 ] || [ "$code5" -ne 0 ] || [ "$code6" -ne 0 ] || [ "$code7" -ne 0 ] || [ "$code8" -ne 0 ]; then
   STEP=host-exit
-  echo "$HOST_TAG: host exited (first=$code restart=$code2 bad-key=$code3 search-floor=$code4 search-no-pruner=$code5 on-demand=$code6 custom=$code7) after writing results; log tails:" >&2
-  tail -n 20 "$LOGS/boot.log" "$LOGS/restart.log" >&2
-  [ ! -f "$LOGS/bad-key.log" ] || tail -n 20 "$LOGS/bad-key.log" >&2
+  echo "$HOST_TAG: host exited (first=$code restart=$code2 bad-key=$code3 search-floor=$code4 search-no-pruner=$code5 on-demand=$code6 custom=$code7 panel=$code8) after writing results; log tails:" >&2
+  for exited in boot:$code restart:$code2 bad-key:$code3 search-floor:$code4 search-no-pruner:$code5 on-demand:$code6 custom:$code7 panel:$code8; do
+    [ "${exited#*:}" -ne 0 ] || continue
+    echo "----- ${exited%:*}.log (tail) -----" >&2
+    tail -n 20 "$LOGS/${exited%:*}.log" >&2
+  done
   exit 1
 fi
 host_assert_isolated

@@ -38,6 +38,9 @@ export interface HttpRequestRecord {
   aborted?: boolean
 }
 
+type ToolResult = { type: 'tool_result'; tool_use_id: string; content: unknown; is_error?: boolean }
+type InputBlock = ToolResult | { type: 'text'; text: string }
+
 /** 只允许返回预设响应的 fetch；未匹配请求也留证，再直接抛错。 */
 export interface HttpFixture {
   config: HttpFixtureConfig
@@ -47,8 +50,8 @@ export interface HttpFixture {
   expectedSources: readonly [string, string] | undefined
   /** suggestion 模式下每个对话请求缺了哪几段出处（如「记忆 A 的出处」）；空数组表示两段都带着。 */
   sourceChecks: string[][]
-  /** 压缩前后各次请求的用户消息正文，供验证插件核对下一轮实际发出的快照。 */
-  compactionInputs: string[]
+  /** 压缩前后各次请求的用户消息正文和工具结果，按请求核对快照和派发后的输出。 */
+  compactionInputs: Array<{ text: string; results: ToolResult[] }>
   fetch: typeof fetch
 }
 
@@ -92,7 +95,7 @@ export function createHttpFixture(config: HttpFixtureConfig): HttpFixture {
       fixture.requests.push(record)
       if (status === null) throw new Error(`未匹配的 HTTP 请求：${method} ${url}`)
       if (isMessages && typeof mode === 'object') {
-        const text = userTextOf(body)
+        const text = userText(userBlocks(body))
         if (mode.kind === 'instructions') {
           if (!text.includes(mode.text)) throw new Error('会话请求缺少完整指令正文')
           record.status = 200
@@ -117,10 +120,11 @@ export function createHttpFixture(config: HttpFixtureConfig): HttpFixture {
         record.status = 200
         return replyStream(JSON.stringify({ findings: [fixedFinding(mode.ids[0])] }), config.model)
       }
-      if (isMessages && mode === 'success') return semanticResponse(body, config.model)
+      if (isMessages && mode === 'success') return semanticResponse(body, model!)
       if (isMessages && mode === 'suggestion') return suggestionResponse(body, config.model, fixture)
       if (isMessages && (mode === 'compaction' || mode === 'overflow' || mode === 'pressure')) {
-        fixture.compactionInputs.push(userTextOf(body))
+        const blocks = userBlocks(body)
+        fixture.compactionInputs.push({ text: userText(blocks), results: blocks.filter(b => b.type === 'tool_result') })
         fixture.mode = 'compaction'
         if (mode === 'overflow') {
           return Response.json({ error: { type: 'invalid_request_error', message: 'context_length_exceeded' } }, { status })
@@ -135,14 +139,18 @@ export function createHttpFixture(config: HttpFixtureConfig): HttpFixture {
   return fixture
 }
 
-function userTextOf(body: string): string {
-  const request = JSON.parse(body) as { messages: Array<{ role: string; content: Array<{ type: string; text?: string }> }> }
-  return request.messages.filter(m => m.role === 'user').flatMap(m => m.content.filter(c => c.type === 'text').map(c => c.text ?? '')).join('\n')
+function userBlocks(body: string): InputBlock[] {
+  const { messages } = JSON.parse(body) as { messages: Array<{ role: string; content: InputBlock[] }> }
+  return messages.filter(m => m.role === 'user').flatMap(m => m.content)
+}
+
+function userText(blocks: InputBlock[]): string {
+  return blocks.filter(b => b.type === 'text').map(b => b.text).join('\n')
 }
 
 /** 返回完整文本流；发现引用请求里的真实记忆，确保解析器和持久化都能接受。 */
 function semanticResponse(body: string, model: string): Response {
-  const id = /^- id=(\S+) type=/m.exec(userTextOf(body))?.[1]
+  const id = /^- id=(\S+) type=/m.exec(userText(userBlocks(body)))?.[1]
   if (id === undefined) throw new Error('成功响应需要语义扫描请求中的记忆 ID')
   return replyStream(JSON.stringify({ findings: [fixedFinding(id)] }), model)
 }
@@ -169,7 +177,7 @@ export function fixedAssignments(ids: string[]) {
 function suggestionResponse(body: string, model: string, fixture: HttpFixture): Response {
   const expected = fixture.expectedSources
   if (expected === undefined) throw new Error('suggestion 模式需要先设好预期的出处')
-  const sections = userTextOf(body).split(/\n\n(?=## )/)
+  const sections = userText(userBlocks(body)).split(/\n\n(?=## )/)
   const missing = (['A', 'B'] as const).map(label => `记忆 ${label} 的出处`)
     .filter((heading, i) => !sections.some(s => s.startsWith(`## ${heading}\n`) && s.includes(JSON.stringify(expected[i]))))
   fixture.sourceChecks.push(missing)

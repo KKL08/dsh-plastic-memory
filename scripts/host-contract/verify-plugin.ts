@@ -23,9 +23,10 @@
  * 前五趟都在全加载配置（governance.toolLoading: eager）下跑；第六趟（HOST_CONTRACT_PHASE=on-demand）改回缺省的按需加载，
  * 在真 agent 上查入口工具：调了之后这个 agent 取得到并调得通 memory_health，再调不报错，另一个会话里取不到。
  * 第六趟末尾经宿主改设置、停用再启用插件。第七趟关闭治理，启用自定义类型和记忆目录。
+ * 第八趟起网页端，经真实 HTTP 查面板通道：登录后的读写命令、没登录和会话不存在时的拒绝。
  * run.sh 始终用合成凭据起第三趟（HOST_CONTRACT_PHASE=bad-key），仅替换 HTTP 响应：
  * 验证无会话的默认模型自动体检落盘、带出处的处理建议（H20b：先核对请求里两段出处，再回固定建议）、认证错误脱敏、普通 550 记失败，
- * 以及 550 带认证类型时仍归 AUTH。
+ * 550 带认证类型时仍归 AUTH，选了别的体检模型时按所选模型发请求，以及工具结果经宿主派发后原样进入下一次请求。
  * H10、H11、H35、H14 的固定回复版也在这一趟（H10b、H11b、H35b、H14b，无 key）：取消传到模型请求且不留结果、完整体检的发现落盘、
  * 整理索引后整批撤销回到原样、实际请求带着完整的指令正文。
  * 在真会话里执行 /compact，下一轮请求在用户原话前带上完整快照（H39，无 key）。
@@ -42,8 +43,9 @@ import { randomUUID } from 'node:crypto'
 import { snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import { createAssistantMessage, createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
-import { libraryViewSchema, memoryCommandResultSchema } from '../../src/gui/contract.ts'
+import { checkupViewSchema, sessionViewFile, libraryViewSchema, memoryCommandResultSchema } from '../../src/gui/contract.ts'
 import { scopeCacheKey } from '../../src/scope.ts'
+import { renderHealthResult } from '../../src/tools/health.ts'
 import type { SingleHealthResult } from '../../src/tools/health.ts'
 import type { SingleScanResult } from '../../src/tools/scan.ts'
 import { executeSearch } from '../../src/tools/search.ts'
@@ -132,6 +134,9 @@ type SearchHitShape = { id: string; path?: unknown }
 /** memory_search 每条命中都带 path：字符串、绝对路径、文件真实存在；没有命中算不通过。 */
 const hitPathsAbsolute = (hits: SearchHitShape[] | undefined) =>
   (hits ?? []).length > 0 && (hits ?? []).every(h => typeof h.path === 'string' && isAbsolute(h.path) && existsSync(h.path))
+
+/** 官方目录里与夹具默认项不同的模型，供面板写入和体检路由检查使用。 */
+const CHECKUP_MODEL = 'deepseek-v4-pro'
 
 /** 等 H14 真会话那一轮跑完的上限。 */
 const H14_TURN_WAIT_MS = 120_000
@@ -469,6 +474,64 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       }
     }
 
+    if (process.env.HOST_CONTRACT_PHASE === 'panel') {
+      await attempt('H45-PANEL', async () => {
+        // 下界由连接服务签发登录链接，新版由网页服务收集入口。只在内存里换取本次登录的 Cookie。
+        const server = ctx.get('webServer') as { getOrigin(): string }
+        const origin = server.getOrigin()
+        const connection = ctx.get('connection') as { authenticatedUrl?(url: string): string }
+        const entries: { url: string }[] = []
+        const web = ctx as unknown as { emit(server: unknown, event: string, origin: string, entries: { url: string }[]): void }
+        web.emit(server, 'webserver/entry-url', origin, entries)
+        const login = await fetch(connection.authenticatedUrl?.(origin) ?? entries[0].url, { redirect: 'manual' })
+        const cookie = login.headers.get('set-cookie')!.split(';')[0]
+        const post = (method: string, payload: unknown, auth: boolean) => fetch(origin + '/plastic-memory/' + method, {
+          method: 'POST', headers: { origin, 'content-type': 'application/json', ...(auth ? { cookie } : {}) },
+          body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method, payload }),
+        })
+        const rpc = async (method: string, payload: unknown) => {
+          const response = await post(method, payload, true)
+          if (!response.ok) throw new Error(`${method} HTTP ${response.status}`)
+          const { result } = await response.json() as { result: { ok: boolean; value?: { ok?: boolean; result?: { kind: string; text: string } }; error?: { code: string } } }
+          return result
+        }
+        const ws = mkWs('panel')
+        const agents = ctx.get('agents') as Agents | undefined
+        if (!agents) throw new Error('宿主缺 agents 服务')
+        const handle = await agents.create({ sessionId: randomUUID(), meta: { cwd: ws } })
+        try {
+          const sessionId = handle.agent.id
+          const ping = await rpc('ping', {})
+          const anonymous = await post('ping', {}, false)
+          const missing = await rpc('run', { sessionId: randomUUID(), input: 'info' })
+          const run = async (input: string) => {
+            const result = await rpc('run', { sessionId, input })
+            const command = result.value?.result
+            if (!result.ok || command?.kind !== 'success') throw new Error(`面板命令失败：${input}`)
+            return memoryCommandResultSchema.parse(JSON.parse(command.text))
+          }
+          const info = await run('info')
+          if (!info.ok || info.cmd !== 'info' || !info.info?.views.checkups) return { ok: false, detail: '缺少视图路径' }
+          const ownSession = info.info.views.session === join(info.info.viewDir, sessionViewFile(sessionId))
+          const selection = { provider: 'deepseek-official', model: CHECKUP_MODEL }
+          const write = await run('set-model-selection ' + JSON.stringify({ key: 'checkup', selection }))
+          const saved = checkupViewSchema.parse(JSON.parse(readFileSync(info.info.views.checkups, 'utf8'))).selections?.checkup
+          const row = await sidecar.modelSelections.get('checkup')
+          const persisted = isDeepStrictEqual(saved, selection) && isDeepStrictEqual(row, { id: 'checkup', ...selection })
+          const { events } = await (ctx.get('sessionQuery') as SessionQueryShape).readSession(sessionId)
+          const commands = events.filter(e => e.type === 'command/run' || e.type === 'command/done')
+          return {
+            ok: ping.ok && ping.value?.ok === true && anonymous.status === 401 && missing.ok === false && missing.error?.code === 'session/not-found'
+              && ownSession && write.ok && write.cmd === 'set-model-selection' && persisted === true && commands.length === 0,
+            detail: `ping=${ping.value?.ok} anonymous=${anonymous.status} missing=${missing.error?.code} ownSession=${ownSession} persisted=${persisted} commands=${commands.length}`,
+          }
+        } finally {
+          await handle.dispose()
+        }
+      })
+      finish()
+      return
+    }
     if (process.env.HOST_CONTRACT_PHASE === 'bad-key') {
       if (httpFixture === undefined || globalThis.fetch !== httpFixture.fetch) throw new Error('HTTP 拦截器没有预加载')
       /**
@@ -518,12 +581,12 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         return raw
       }
       // 每个调用阶段都必须真的发出对话请求；前一阶段的请求不能替后一阶段作证。
-      const requestsSince = (start: number, status: number | null) => {
+      const requestsSince = (start: number, status: number | null, model = expected.model) => {
         const records = fixture.requests.slice(start)
         return records.some(r => r.url === expected.messagesUrl && r.method === 'POST' && r.status === status)
           && records.every(r => r.matched && r.provider === expected.provider && r.credential === expected.credential && r.authorization === null
             && (r.url === expected.modelsUrl ? r.method === 'GET' && r.model === null && r.status === 401
-              : r.url === expected.messagesUrl && r.method === 'POST' && r.model === expected.model && r.status === status))
+              : r.url === expected.messagesUrl && r.method === 'POST' && r.model === model && r.status === status))
       }
       const disableAutoCheckup = async (workspacePath: string) => {
         const r = await runMemoryCommand(workspacePath, `/memory set-auto-checkup ${JSON.stringify({ scope: { kind: 'workspace', workspacePath }, frequency: 'manual' })}`)
@@ -579,6 +642,41 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
           // 停掉已到期的范围，再切错误响应，免得后续调度串进下一组。
           await disableAutoCheckup(ws)
           llm.stream = stream
+          fixture.mode = 'auth'
+        }
+      })
+      const selected = { provider: expected.provider, model: CHECKUP_MODEL }
+      const selectedRequests = new Set<typeof fixture.requests[number]>()
+      await attempt('H46-CHECKUP-MODEL-SELECTION', async () => {
+        fixture.mode = 'success'
+        const selectModel = async (ws: string, selection: typeof selected | null) => {
+          const command = await runMemoryCommand(ws, '/memory set-model-selection ' + JSON.stringify({ key: 'checkup', selection }))
+          if (typeof command === 'string' || command.kind !== 'success') throw new Error(`设置体检模型失败：${JSON.stringify(command)}`)
+        }
+        // 两次各用一个没查过的项目，避免命中上次的体检缓存。
+        const check = async (selection: typeof selected | null) => {
+          const label = selection ? 'selected' : 'cleared'
+          const ws = mkWs(label)
+          await seedMemories(ws, label)
+          await selectModel(ws, selection)
+          const start = fixture.requests.length
+          try {
+            const error = await enableAutoCheckup(ws)
+            if (error) throw new Error(error)
+            const result = await waitAutoCheckup(ws)
+            if (selection) for (const request of fixture.requests.slice(start)) selectedRequests.add(request)
+            return result?.lastResult?.by === 'auto' && requestsSince(start, 200, selection?.model ?? expected.model)
+          } finally {
+            await disableAutoCheckup(ws)
+          }
+        }
+        try {
+          const chosen = await check(selected)
+          const cleared = await check(null)
+          return { ok: chosen && cleared, detail: `selected=${chosen} cleared=${cleared}` }
+        } finally {
+          // 中途出错时也清掉选择，后面的检查才按默认模型核对。
+          await selectModel(mkWs('selected'), null)
           fixture.mode = 'auth'
         }
       })
@@ -816,7 +914,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
               return { ok: false, detail: `旧快照未被替换：${compact?.result.text}` }
             }
             await turn(next)
-            const input = fixture.compactionInputs.find(text => text.includes(next))
+            const input = fixture.compactionInputs.find(input => input.text.includes(next))?.text
             const isBeforeUser = input?.slice(0, input.indexOf(next)).includes(original)
             const isIntact = snapshotBody() === original
             return { ok: isIntact && isBeforeUser === true, detail: `快照一致=${isIntact} 完整快照在用户原话前=${isBeforeUser}` }
@@ -825,11 +923,23 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
           fixture.mode = scenario
           const start = fixture.requests.length
           await turn(next)
-          const attempts = fixture.compactionInputs.filter(text => text.includes(next))
-          const resumed = attempts[1]
+          const attempts = fixture.compactionInputs.filter(input => input.text.includes(next))
+          const resumed = attempts[1]?.text
           const isResent = hasCheckpoint() && snapshotBody() === original
             && resumed !== undefined && resumed.indexOf(original) > resumed.indexOf(next)
           if (scenario === 'pressure') {
+            // 按同一项目的只读结果独立渲染，工具注册时漏接渲染器也能检出。
+            await attempt('H47-HEALTH-TOOL-RESULT', async () => {
+              const health = await call('memory_health', {}, mkExec(ws)) as SingleHealthResult
+              const text = renderHealthResult(health)
+              const results = attempts[1]?.results ?? []
+              const result = results[0]
+              const exact = isDeepStrictEqual(result?.content, [{ type: 'text', text }])
+              return {
+                ok: results.length === 1 && result.tool_use_id === 'call_health' && result.is_error === false && exact,
+                detail: `results=${results.length} call=${result?.tool_use_id} error=${result?.is_error} exact=${exact}`,
+              }
+            })
             const query = ctx.get('sessionQuery') as SessionQueryShape
             const { events } = await query.readSession(agent.id)
             // 空 decision 直接追加，发生在 step/start 前；随 decision 前插的消息要到 step/start 后才落入会话。
@@ -861,7 +971,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const unmatched = records.filter(r => !r.matched)
         const credentialsMatch = records.every(r => r.credential === expected.credential && r.authorization === null)
         const routeMatches = records.every(r => r.provider === expected.provider)
-          && messages.every(r => r.model === expected.model) && models.every(r => r.model === null && r.status === 401)
+          && messages.every(r => r.model === (selectedRequests.has(r) ? selected.model : expected.model)) && models.every(r => r.model === null && r.status === 401)
         // 只记录合成凭据；保留日志时可逐条复核实际 HTTP 输入。
         writeFileSync(join(home, 'http-requests.json'), JSON.stringify(records, null, 2))
         return {
