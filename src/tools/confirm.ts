@@ -23,7 +23,7 @@ import { copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, ty
 import { scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { executeForget, purgeDreamPacks, type DeletedCopy, type DreamPackPurgeDeps } from './forget.ts'
 import { memberScanFingerprints } from '../governance/checkup-plan.ts'
-import { hasCriticalSecret, hasSecret, logLine, maskSecretSurface } from '../secrets.ts'
+import { errorLogLine, hasCriticalSecret, hasSecret, logLine, maskSecretSurface } from '../secrets.ts'
 import { copyKey } from '../governance/changeset.ts'
 import { versionPlan } from '../governance/changeset-plans.ts'
 import { standardDreamsProposal } from '../governance/dreams-proposal.ts'
@@ -527,7 +527,7 @@ export async function updateRuling(
     })
     if (written === undefined && action === 'keep') log.warn(message)
   } catch (err) {
-    log.warn(`${message}：${logLine(err instanceof Error ? err.message : String(err))}`)
+    log.warn(`${message}：${errorLogLine(err)}`)
   }
 }
 
@@ -804,7 +804,7 @@ async function putExceptionRow(id: string, members: ReadonlyMap<string, MemoryRe
     const row = exceptionRowOf(source)
     if (!deps.exceptions.putException(row)) log.warn(`[plastic-memory] 例外表这次没有写进条目 ${logLine(id)} 的一行，下次体检同步再补`)
   } catch (err) {
-    log.warn(`[plastic-memory] 裁成例外之后写例外表失败（条目 ${logLine(id)}），下次体检同步再补：${logLine(err instanceof Error ? err.message : String(err))}`)
+    log.warn(`[plastic-memory] 裁成例外之后写例外表失败（条目 ${logLine(id)}），下次体检同步再补：${errorLogLine(err)}`)
   }
 }
 

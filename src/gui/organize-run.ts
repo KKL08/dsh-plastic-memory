@@ -7,7 +7,8 @@ import { buildOrganizePrompt, organizeBatches, organizeDirectory, organizeGroups
 import { INDEX_RECEIPT_STEP, indexReceiptStep, ledgerSteps } from '../governance/op-steps.ts'
 import { genId } from '../governance/schema.ts'
 import { JSON_RETRY_HINT } from '../json-reply.ts'
-import { maskDiagnostic } from '../secrets.ts'
+import { logLine, maskDiagnostic } from '../secrets.ts'
+import { isCompleteRead } from '../storage/table.ts'
 import { ledgerLabel, type Scope } from '../scope.ts'
 import type { IndexFiles } from '../topic-index.ts'
 import type { BusyReason } from '../contract-codes.ts'
@@ -62,14 +63,15 @@ export async function runOrganize(input: { scope: Scope; llm: SemanticLlm; signa
     if (await deps.dreamSnapshots?.isRestoring(scope) === true) return { kind: 'busy', scope, reason: 'restore-unfinished' }
     if (!deps.store.hasStep(INDEX_RECEIPT_STEP)) deps.store.registerSteps(ledgerSteps(deps.decisions, deps.log))
     await deps.store.maintain(scope)
-    const load = async (): Promise<{ files: IndexFiles; members: Map<string, OrganizeMember> } | undefined> => {
+    const load = async (): Promise<{ files: IndexFiles; members: Map<string, OrganizeMember>; isComplete: boolean } | undefined> => {
       const files = await deps.store.readIndex(scope)
       if (files === undefined) return undefined
       const read = await deps.store.readRaw(scope)
       const members = new Map(read.records.filter(l => l.record.status === 'active').map(({ record: r }) => [r.id, { id: r.id, name: r.name, summary: r.summary, updatedAt: r.updatedAt }]))
-      return { files, members }
+      return { files, members, isComplete: isCompleteRead(read) }
     }
     const first = await load()
+    if (first?.isComplete === false) deps.log.warn(`[plastic-memory] 整理主题索引时有记忆读不出，这次不参与整理，范围：${logLine(ledgerLabel(scope))}`)
     if (first === undefined || first.members.size === 0) return { kind: 'empty' }
 
     const entryId = genId('pd')

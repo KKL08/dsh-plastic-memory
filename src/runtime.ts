@@ -2,7 +2,7 @@ import { realpath } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { MemoryLogger, MemoryStore } from './store.ts'
 import type { MemoryRecord } from './record-schema.ts'
-import { logLine, maskDiagnostic } from './secrets.ts'
+import { errorLogLine, maskDiagnostic } from './secrets.ts'
 import { resolveLiveFirst, type DirectoryNote } from './storage/table.ts'
 import { classifyListedUnread } from './storage/listed-unread.ts'
 import { memoryRelativePath } from './storage/paths.ts'
@@ -458,7 +458,7 @@ export class SnapshotCache {
     try {
       return this.deps.exceptionNotesOf(workspacePath, records, now)
     } catch (err) {
-      this.log.warn('[plastic-memory] 读例外表失败，这次注入不带「本项目另有规定」的标注:', logLine(err instanceof Error ? err.message : String(err)))
+      this.log.warn('[plastic-memory] 读例外表失败，这次注入不带「本项目另有规定」的标注:', errorLogLine(err))
       return undefined
     }
   }

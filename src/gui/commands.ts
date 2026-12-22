@@ -8,7 +8,7 @@ import type { TypeRegistry } from '../type-registry.ts'
 import type { AgentsMdWriter } from '../storage/agents-md.ts'
 import { isPendingDelegated, type MemoryRecord } from '../record-schema.ts'
 import { RecordNotFoundError } from '../errors.ts'
-import { detectSecrets, hasCriticalSecret, hasSecret, logLine, maskSecrets } from '../secrets.ts'
+import { detectSecrets, errorLogLine, hasCriticalSecret, hasSecret, logLine, maskSecrets } from '../secrets.ts'
 import {
   candidateFingerprint, conflictFingerprint, entryCopies, type RaiseOutcome, type RaisePrepared, isBaselineCurrent, isBasisCurrent, isSideCurrent, suggestionBasis, verifyRuleEdit, type CopyRef, type MisplacedIgnore, type PendingDecisionsStore,
   proposalDigest, type RuleEditGrant, type RuleEditIo, type RuleEditSource,
@@ -316,7 +316,7 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
     if (command.cmd !== 'raise-conflict') throw error
     // 同建卡前的其余失败：「这两条互相矛盾」的每个出口都重写视图
     const message = error instanceof Error ? error.message : String(error)
-    ;(deps.log ?? console).warn(`[plastic-memory] 「这两条互相矛盾」没能建卡：${logLine(message)}`)
+    ;(deps.log ?? console).warn(`[plastic-memory] 「这两条互相矛盾」没能建卡：${errorLogLine(error)}`)
     await requestViewsSafely(deps)
     return fail(command.cmd, 'failed', message)
   }
@@ -427,7 +427,7 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
       result = await dispatch(deps, command, gov, exec, now, grants, afterSection)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      ;(deps.log ?? console).warn(`[plastic-memory] 「这两条互相矛盾」没能建卡：${logLine(message)}`)
+      ;(deps.log ?? console).warn(`[plastic-memory] 「这两条互相矛盾」没能建卡：${errorLogLine(error)}`)
       result = fail(command.cmd, 'failed', message)
     }
   } else if (command.cmd === 'restore-dreams-run' || command.cmd === 'resume-dreams-restore' || command.cmd === 'undo-dreams-restore') {
@@ -967,7 +967,7 @@ async function dispatch(
       if (live.some(r => r === undefined) || !isBasisCurrent(entry, entry.suggestion.basis, live)) return none
       return { raise: 'created', suggestion: entry.suggestion.action === 'keep-both' ? 'not-conflict' : 'ready' }
     } catch (error) {
-      ;(deps.log ?? console).warn(`[plastic-memory] 手动指出的矛盾 ${id} 建好后没读出现状：${logLine(error instanceof Error ? error.message : String(error))}`)
+      ;(deps.log ?? console).warn(`[plastic-memory] 手动指出的矛盾 ${id} 建好后没读出现状：${errorLogLine(error)}`)
       return none
     }
   }
@@ -2103,7 +2103,7 @@ async function dispatch(
         try {
           await suggestFor(id)
         } catch (error) {
-          log.warn(`[plastic-memory] 手动指出的矛盾 ${id} 没能补上建议：${logLine(error instanceof Error ? error.message : String(error))}`)
+          log.warn(`[plastic-memory] 手动指出的矛盾 ${id} 没能补上建议：${errorLogLine(error)}`)
         }
       }
       return { ok: true, cmd, decisionId: id, ...(await raiseTerminal(id)) }

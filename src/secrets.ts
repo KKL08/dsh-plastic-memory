@@ -260,6 +260,11 @@ export function logLine(text: string): string {
   return maskDiagnostic(text).replace(/[\r\n]+/g, ' ')
 }
 
+/** 接住的异常写进日志用的一行：有调用栈取调用栈（开头就是原话），没有取原话，再按 logLine 遮密钥、折成一行。给界面看的仍用原话。 */
+export function errorLogLine(err: unknown): string {
+  return logLine(err instanceof Error ? err.stack ?? err.message : String(err))
+}
+
 /**
  * 四个面的命中区间，坐标在与 hasSecret 同口径的拼接文本上。先按单个字段找命中；再在拼接文本上找没有整段落在某个字段自身命中里的
  * 区间（跨字段拼接才命中、或从字段自身命中延伸进下一个字段的，如 BEGIN 行在 name、正文在 summary 的私钥）。

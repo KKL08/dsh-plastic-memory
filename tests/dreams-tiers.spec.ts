@@ -307,6 +307,7 @@ const tierDeps = (): ResolveFindingsDeps => ({
   tier: () => tier,
   focusTypes: () => focus,
   now: () => clock,
+  log: quiet,
 })
 const tidyStep = () => tidyMemoriesStep({ store, maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' })
 /** 跑一次只有这一步（前后可再接别的步）的运行，返回原样结果。 */

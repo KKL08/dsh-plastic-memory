@@ -826,7 +826,7 @@ export async function apply(ctx: Context, config: Config) {
           drill: { store, decisions, host, noReview, maxDrillDowns: () => config.brewingDreams.maxDrillDowns.get(), now: () => Date.now() },
           resolve: {
             store, decisions, dreams, host, noReview, memoryRoot, homeDir: homedir(),
-            tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get(), now: () => Date.now(),
+            tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get(), now: () => Date.now(), log: ctx.logger,
           },
           thin: { store, snapshots, historyRetention, now: () => Date.now(), log: ctx.logger },
           review: reviewDeps,
