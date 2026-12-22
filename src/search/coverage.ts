@@ -30,6 +30,9 @@ export const FUNCTION_WORDS = [
   '的', '了', '吗', '呢', '吧', '啊', '呀', '么', '在', '是',
 ] as const
 
+// 首字只用来排除不可能匹配的位置，最长匹配仍由词表顺序决定。
+const FUNCTION_WORD_INITIALS: ReadonlySet<string> = new Set(FUNCTION_WORDS.map(w => [...w][0]!))
+
 /** 英文虚词（冠词、介词、助动词、疑问词），同中文虚词：不算查询内容，也不计入覆盖度。按小写比较。 */
 const ENGLISH_FUNCTION_WORDS: ReadonlySet<string> = new Set([
   'a', 'an', 'the',
@@ -71,7 +74,9 @@ export function contentSegments(run: string): string[] {
   const out: string[] = []
   let current = ''
   for (let i = 0; i < chars.length;) {
-    const fw = FUNCTION_WORDS.find(w => chars.slice(i, i + [...w].length).join('') === w)
+    const fw = FUNCTION_WORD_INITIALS.has(chars[i]!)
+      ? FUNCTION_WORDS.find(w => chars.slice(i, i + [...w].length).join('') === w)
+      : undefined
     if (fw !== undefined) {
       if (current !== '') out.push(current)
       current = ''

@@ -1,3 +1,5 @@
+import { performance } from 'node:perf_hooks'
+import { clearTimeout, setTimeout } from 'node:timers'
 import fc from 'fast-check'
 import { phasedScheduler, type TaskScheduler } from './interleave.ts'
 
@@ -27,12 +29,31 @@ export function sequenceScheduler(turns: readonly number[]): TaskScheduler {
   return phasedScheduler(turns.map(op => ({ op, until: () => true })))
 }
 
-/** 失败时在全新世界重放子序列，输出种子、最短输入、固定调度与原始错误。 */
+// 用它的用例时限都是 30 秒。首跑也计时，给用例准备、收尾和报错留 4 秒。
+const REPORT_AFTER_MS = 26_000
+
+/** 按长度从短到长重放，首次复现即为最短。到时仍未复现就报告原输入和原始错误。 */
 export async function checkSequence<T>(seed: number, input: readonly T[], turns: readonly number[], run: (xs: readonly T[], scheduler: TaskScheduler) => Promise<void>): Promise<void> {
+  const deadline = performance.now() + REPORT_AFTER_MS
   try { await run(input, sequenceScheduler(turns)) } catch (cause) {
-    const minimal = await shortestFailure(input, async xs => {
+    const report = (label: string, xs: readonly T[]) =>
+      new Error(`种子：${seed}\n${label}：${JSON.stringify(xs)}\n调度：${JSON.stringify(turns)}`, { cause })
+    const incomplete = report('缩减没做完，原序列', input)
+    const replay = async (xs: T[]) => {
       try { await run(xs, sequenceScheduler(turns)); return false } catch { return true }
+    }
+    // 单次重放通常要一到两秒，余量不足就不开下一次。单次异常慢时也要及时报错。
+    const minimal = await shortestFailure(input, async xs => {
+      const remainingMs = deadline - performance.now()
+      if (remainingMs <= 2_000) throw incomplete
+      let timer: NodeJS.Timeout
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(incomplete), remainingMs)
+      })
+      try {
+        return await Promise.race([replay(xs), timeout])
+      } finally { clearTimeout(timer!) }
     })
-    throw new Error(`种子：${seed}\n最短失败子序列：${JSON.stringify(minimal)}\n调度：${JSON.stringify(turns)}`, { cause })
+    throw report('最短失败子序列', minimal)
   }
 }

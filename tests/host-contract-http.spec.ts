@@ -190,17 +190,21 @@ describe('HTTP 夹具命令行写前自检', () => {
 })
 
 describe('宿主契约自动体检用例的成功响应和诊断', () => {
-  it('成功流包含可解析的真实记忆发现、用量和结束事件', async () => {
+  it.each([
+    { route: '默认', model: 'deepseek-flash' },
+    { route: '另选', model: 'deepseek-v4-pro' },
+  ])('使用 $route 模型时，体检成功流返回请求的模型、可解析的记忆发现、用量和结束事件', async ({ model }) => {
     const config = createHttpFixtureConfig()
     const fixture = createHttpFixture(config)
     fixture.mode = 'success'
     const response = await fixture.fetch(config.messagesUrl, {
-      method: 'POST', body: JSON.stringify({ model: config.model, messages: [{ role: 'user', content: [{ type: 'text', text: '## 记忆列表（共 1 条）\n- id=mem_fixture type=knowledge scope=workspace\n  name: 流程约定' }] }] }),
+      method: 'POST', body: JSON.stringify({ model, messages: [{ role: 'user', content: [{ type: 'text', text: '## 记忆列表（共 1 条）\n- id=mem_fixture type=knowledge scope=workspace\n  name: 流程约定' }] }] }),
     })
     expect(response.status).toBe(200)
     expect(response.headers.get('content-type')).toBe('text/event-stream')
     const events = (await response.text()).split('\n\n').filter(Boolean).map(event => JSON.parse(event.split('\ndata: ')[1]!))
     expect(events.map(event => event.type)).toEqual(['message_start', 'content_block_start', 'content_block_delta', 'content_block_stop', 'message_delta', 'message_stop'])
+    expect(events[0].message.model).toBe(model)
     const findings = parseSemanticFindings(events[2].delta.text, new Set(['mem_fixture']))
     expect(findings?.length).toBe(1)
     expect(findings?.[0]?.type).toBe('unclear')
