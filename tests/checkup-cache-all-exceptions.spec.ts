@@ -1,34 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { DatabaseSync } from 'node:sqlite'
+import { describe, expect, it } from 'vitest'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { CheckupCache, readAllExceptionRows, type RuleExceptionRow } from '../src/storage/checkup-cache.ts'
-import { CHECKUP_CACHE_FILE } from '../src/storage/paths.ts'
-import type { SqliteModule } from '../src/storage/root-lock.ts'
+import { readFile, rm, writeFile } from 'node:fs/promises'
+import { readAllExceptionRows, type RuleExceptionRow } from '../src/storage/checkup-cache.ts'
+import { useCheckupCache } from './helpers/checkup-cache.ts'
 
 // 体检收尾按全局记忆聚合项目时读整张例外表：读不全就整表不用，不给部分结果
 
-let dir: string
-const opened: Array<{ close(): void }> = []
-beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'pm-all-exceptions-')) })
-afterEach(async () => {
-  for (const db of opened.splice(0)) db.close()
-  await rm(dir, { recursive: true, force: true })
-})
-
-const path = () => join(dir, CHECKUP_CACHE_FILE)
-function open(loadSqlite?: () => SqliteModule | undefined) {
-  const cache = new CheckupCache({ path: path(), log: { info() {}, warn() {}, error() {} }, ...(loadSqlite !== undefined ? { loadSqlite } : {}) })
-  opened.push(cache)
-  return cache
-}
-function raw(): DatabaseSync {
-  const db = new DatabaseSync(path())
-  opened.push(db)
-  return db
-}
+const { path, open, raw } = useCheckupCache()
 
 const W = '/projects/w'
 const V = '/projects/v'
@@ -40,7 +18,7 @@ const insertRaw = (workspace: unknown, memoryId: string, counterpart: string, fp
 
 describe('读整张例外表', () => {
   it('读出所有项目的全部行；空表读成空数组', () => {
-    const cache = open()
+    const { cache } = open()
     cache.replaceExceptions(W, [])
     expect(readAllExceptionRows(path())).toEqual([])
     cache.replaceExceptions(W, [ruleRow(), memoryRow()])
@@ -49,7 +27,7 @@ describe('读整张例外表', () => {
   })
 
   it('经体检结果库实例读：和直接读的结果一样', () => {
-    const cache = open()
+    const { cache } = open()
     cache.replaceExceptions(W, [ruleRow(), memoryRow()])
     expect(sorted(cache.readAllExceptions())).toEqual(sorted(readAllExceptionRows(path())))
     expect(cache.readAllExceptions()).toHaveLength(2)
@@ -60,7 +38,7 @@ describe('读整张例外表', () => {
     ['项目为空', () => insertRaw('', 'bad', 'rule:["a","b"]', 'fp', null)],
     ['项目不是绝对路径', () => insertRaw('projects/w', 'bad', 'rule:["a","b"]', 'fp', null)],
   ])('有一行%s：整表不用', (_name, corrupt) => {
-    const cache = open()
+    const { cache } = open()
     cache.replaceExceptions(W, [ruleRow()])
     corrupt()
     expect(readAllExceptionRows(path())).toBeUndefined()
@@ -70,13 +48,13 @@ describe('读整张例外表', () => {
     expect(readAllExceptionRows(path())).toBeUndefined()
     expect(existsSync(path())).toBe(false)
 
-    const v1 = new DatabaseSync(path())
+    const v1 = raw()
     v1.exec('PRAGMA user_version = 1; CREATE TABLE rule_exceptions(workspace TEXT, memory_id TEXT, counterpart TEXT, memory_fp TEXT, counterpart_fp TEXT)')
     v1.close()
     expect(readAllExceptionRows(path())).toBeUndefined()
     await rm(path())
 
-    const noTable = new DatabaseSync(path())
+    const noTable = raw()
     noTable.exec('PRAGMA user_version = 2')
     noTable.close()
     const before = await readFile(path())
@@ -107,7 +85,7 @@ describe('读整张例外表', () => {
   })
 
   it('只读：业务表内容不变，体检结果库实例的连接照常读写', () => {
-    const cache = open()
+    const { cache } = open()
     cache.replaceExceptions(W, [ruleRow()])
     cache.write('round', { key: 'k', checkedAt: 1, members: [], result: {} })
     const dump = () => ({

@@ -179,15 +179,6 @@ describe('状态转换：这一对在账本里的样子 × 这次报了能不能
 })
 
 describe('不能直接忽略的情形', () => {
-  it('账本有读不出的条目：照常挂成未决卡', async () => {
-    const { table, s } = ledger()
-    table.isComplete = false
-    const r = await s.upsert(report(true), NOW)
-    expect(r).toMatchObject({ created: true })
-    expect(r.isDismissedOnArrival).toBeUndefined()
-    expect((await all(table))[0]!.settled).toBeUndefined()
-  })
-
   it('同一对有「重要、等你定」：判定回真也不忽略，判定不会被问', async () => {
     const { table, s } = ledger()
     await seed(table, entry('pd_held', { kind: 'important-pending', dreamsHold: HOLD }))

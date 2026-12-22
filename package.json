@@ -111,6 +111,7 @@
     "build": "rm -rf lib && tsc -p tsconfig.build.json && node scripts/build-client.ts",
     "host:smoke": "bash scripts/host-smoke.sh",
     "test": "vitest run",
+    "test:suggest": "node scripts/suggest-tests.ts",
     "test:mutants": "node scripts/mutation-check.ts",
     "test:coverage": "vitest run --coverage",
     "typecheck": "tsc --noEmit && tsc --noEmit -p client",

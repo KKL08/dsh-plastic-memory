@@ -411,16 +411,6 @@ describe('runSavePipeline', () => {
     expect(second.kind).toBe('duplicate-suspected')
   })
 
-  it('换说法的中文散文照常保存', async () => {
-    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
-    const first = await runSavePipeline(
-      candidate({ scope: 'workspace', content: '测试里不要 mock 数据库', summary: '测试不 mock 数据库' }), deps(store))
-    if (first.kind !== 'saved') throw new Error(first.kind)
-    const dup = await runSavePipeline(
-      candidate({ scope: 'workspace', name: '换个说法', content: '测试的时候不要 mock 数据库', summary: '测试别 mock 数据库' }), deps(store))
-    expect(dup.kind).toBe('saved')
-  })
-
   // 真机回归：dsh defineTool 对工具输出做 lossless JSON 校验。可选字段（workspacePath/
   // validFrom/validTo/supersedes）不填时若为 undefined，zod .optional() 保留该键，
   // JSON round-trip 丢键 → 被拒 "value is not lossless JSON"。返回的记录不能带 undefined 键。

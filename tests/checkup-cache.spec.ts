@@ -1,43 +1,31 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { CheckupCache, type CheckupCacheRow } from '../src/storage/checkup-cache.ts'
+import type { CheckupCacheRow } from '../src/storage/checkup-cache.ts'
 import { DerivedIndex } from '../src/storage/derived-index.ts'
-import { CHECKUP_CACHE_FILE, DERIVED_INDEX_FILE } from '../src/storage/paths.ts'
+import { DERIVED_INDEX_FILE } from '../src/storage/paths.ts'
+import { useCheckupCache } from './helpers/checkup-cache.ts'
 
 // 体检结果库：真 node:sqlite、临时目录。「另一个进程」用同一路径上的第二个实例模拟。
 
-let dir: string
-const opened: Array<{ close(): void }> = []
-beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'pm-checkup-cache-')) })
-afterEach(async () => {
-  for (const db of opened.splice(0)) db.close()
-  await rm(dir, { recursive: true, force: true })
-})
+const { dir, path: cachePath, open, raw: openRaw } = useCheckupCache()
 
-const cachePath = () => join(dir, CHECKUP_CACHE_FILE)
-function open() {
-  const warnings: string[] = []
-  const log = { info: () => {}, warn: (m: string) => { warnings.push(m) }, error: (m: string) => { warnings.push(m) } }
-  const cache = new CheckupCache({ path: cachePath(), log })
-  opened.push(cache)
-  return { cache, warnings }
-}
 const row = (key: string, checkedAt = 100, extra: Partial<CheckupCacheRow> = {}): CheckupCacheRow =>
   ({ key, checkedAt, members: [['["global","mem_a"]', 'fp-a']], result: [], ...extra })
 
 describe('体检结果库', () => {
   it('派生索引库的版本号和表没变：体检结果库是另一个文件，派生索引库里没有它的表', async () => {
-    const index = new DerivedIndex({ path: join(dir, DERIVED_INDEX_FILE), log: { info() {}, warn() {}, error() {} } })
-    opened.push(index)
-    index.replaceLevel('/root/global', { mtimeMs: 1, ino: 1, scannedAt: 1, listing: 'x' }, [['a.md', 'mem_a', 'sig']], undefined)
-    const { cache } = open()
-    expect(cache.write('global', row('k1'))).toBe(true)
-    index.close()
-    const raw = new DatabaseSync(join(dir, DERIVED_INDEX_FILE))
+    const index = new DerivedIndex({ path: join(dir(), DERIVED_INDEX_FILE), log: { info() {}, warn() {}, error() {} } })
+    try {
+      index.replaceLevel('/root/global', { mtimeMs: 1, ino: 1, scannedAt: 1, listing: 'x' }, [['a.md', 'mem_a', 'sig']], undefined)
+      const { cache } = open()
+      expect(cache.write('global', row('k1'))).toBe(true)
+    } finally {
+      index.close()
+    }
+    const raw = new DatabaseSync(join(dir(), DERIVED_INDEX_FILE))
     try {
       expect((raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(3)
       const tables = (raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>).map(t => t.name)
@@ -84,7 +72,7 @@ describe('体检结果库', () => {
     cache.write('global', row('newer', 501))
     cache.write('global', row('newer-stale', 600))
     cache.markRecheck(['global'], 550)
-    const raw = new DatabaseSync(cachePath())
+    const raw = openRaw()
     raw.prepare('INSERT INTO checks(round, key, checked_at, members_json, result_json) VALUES (?, ?, ?, ?, ?)').run('global', 'time-null', null, '[]', '[]')
     raw.prepare('INSERT INTO checks(round, key, checked_at, members_json, result_json) VALUES (?, ?, ?, ?, ?)').run('global', 'time-real', 900.5, '[]', '[]')
     raw.prepare('INSERT INTO checks(round, key, checked_at, members_json, result_json) VALUES (?, ?, ?, ?, ?)').run('global', 'time-text', 'x', '[]', '[]')
@@ -115,7 +103,7 @@ describe('体检结果库', () => {
       ['time-text', '[]', 'x', '[]'],
       ['result-bad', '[]', 1, '{坏'],
     ] as const) {
-      const raw = new DatabaseSync(cachePath())
+      const raw = openRaw()
       raw.prepare('INSERT INTO checks(round, key, checked_at, members_json, result_json) VALUES (?, ?, ?, ?, ?)').run('global', key, checkedAt, members, result)
       raw.close()
     }
@@ -123,9 +111,9 @@ describe('体检结果库', () => {
   })
 
   it('结构版本和本插件的不一样：只删这个库自己的文件，换新库', async () => {
-    const other = join(dir, 'unrelated.txt')
+    const other = join(dir(), 'unrelated.txt')
     await writeFile(other, '别的文件')
-    const raw = new DatabaseSync(cachePath())
+    const raw = openRaw()
     raw.exec('PRAGMA user_version = 99; CREATE TABLE checks(x)')
     raw.close()
     const { cache } = open()
@@ -136,15 +124,14 @@ describe('体检结果库', () => {
 
   it('库文件损坏：删掉重建，这一次按库里什么都没有处理', async () => {
     await writeFile(cachePath(), 'not a sqlite database at all, just text padding '.repeat(200))
-    const { cache, warnings } = open()
+    const { cache, warnings, errors } = open()
     expect(cache.readRound('global')).toEqual({ rows: [], recheckBefore: 0 })
     expect(cache.write('global', row('k1'))).toBe(true)
-    expect(warnings).toEqual([])
+    expect([...warnings, ...errors]).toEqual([])
   })
 
   it('node:sqlite 不可用：每次都按库里什么都没有处理，写返回 false，记一条日志', () => {
-    const warnings: string[] = []
-    const cache = new CheckupCache({ path: cachePath(), log: { info() {}, warn: (m: string) => { warnings.push(m) }, error() {} }, loadSqlite: () => undefined })
+    const { cache, warnings } = open(() => undefined)
     expect(cache.readRound('global')).toBeUndefined()
     expect(cache.write('global', row('k1'))).toBe(false)
     expect(cache.rounds()).toBeUndefined()
