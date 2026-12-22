@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import {
-  checkupViewSchema, GUI_VIEW_VERSION,
-  type AutoCheckupFrequency, type CheckupView, type HealthView, type LibraryView, type PendingView, type Scope, RETENTION_MS,
+  checkupViewSchema,
+  type AutoCheckupFrequency, type CheckupView, type HealthView, type LibraryView, type PendingView, type Scope,
 } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
@@ -11,6 +11,7 @@ import { MemoryPage } from '../MemoryPage.tsx'
 import { scopeMenuCss } from './ScopeMenu.tsx'
 import { createNavStore, openMemoryPage, type NavStore } from '../nav.ts'
 import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { checkupScope, checkupView, healthLayer, healthView, libraryView, pendingView } from '../test-views.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 
 // 开了记忆梦境的范围：治理策略、概览卡、「全部」的菜单、健康分明细。
@@ -28,23 +29,23 @@ type Health = HealthView['layers'][number]
 function world(names: readonly string[]) {
   const scopes = [GLOBAL, ...names.map(ws)]
   const items = scopes.map(s => memory({ id: `m-${keyOf(s)}`, name: `m-${keyOf(s)}`, ...(s.kind === 'global' ? { scope: 'global' as const, workspacePath: undefined } : { workspacePath: s.workspacePath }) }))
-  const library: LibraryView = { version: GUI_VIEW_VERSION, memoryRoot: '/h/memories', directoryIssues: [], layers: scopes.map((s, i) => ({ layer: s, items: [items[i]!] })) }
-  const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', typeLabels: {}, items: [] }
-  const healthOf = (s: Scope, extra: Partial<Health> = {}): Health => ({
-    layer: s, totalMemories: 1, score: 90, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt: NOW - DAY, ignored: [],
-    deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } }, ...extra,
+  const library: LibraryView = libraryView({ memoryRoot: '/h/memories', layers: scopes.map((s, i) => ({ layer: s, items: [items[i]!] })) })
+  const pending: PendingView = pendingView()
+  const healthOf = (s: Scope, extra: Partial<Health> = {}): Health => healthLayer({
+    layer: s, totalMemories: 1, score: 90, lastCheckupAt: NOW - DAY,
+    ...extra,
   })
-  const health: HealthView = { version: GUI_VIEW_VERSION, governanceEnabled: true, layers: scopes.map(s => healthOf(s)) }
+  const health: HealthView = healthView({ layers: scopes.map(s => healthOf(s)) })
   return { scopes, library, pending, health }
 }
 
 /** 体检视图：每个范围默认普通职责、跟随「全部」；entries 按范围键覆盖字段。 */
 function checkups(scopes: readonly Scope[], { all = 7, entries = {} }: { all?: AutoCheckupFrequency; entries?: Record<string, Partial<Entry>> } = {}): CheckupView {
-  const entry = (s: Scope): Entry => ({
-    checkupDuty: 'full', scope: s, isCheckable: true, frequency: all, isOwn: false, lastCheckupAt: NOW - DAY, nextCheckupAt: NOW + 6 * DAY, isDue: false,
-    isInProgress: false, failure: null, modelUnavailable: null, lastResult: null, ...entries[keyOf(s)],
+  const entry = (s: Scope): Entry => checkupScope({
+    checkupDuty: 'full', scope: s, frequency: all, lastCheckupAt: NOW - DAY, nextCheckupAt: NOW + 6 * DAY,
+    ...entries[keyOf(s)],
   })
-  return { version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: all, allResult: null, model: null, scopes: scopes.map(entry) }
+  return checkupView({ defaultFrequency: all, scopes: scopes.map(entry) })
 }
 
 const DREAMS: Partial<Entry> = { checkupDuty: 'dreams', dreamsCoverage: 'ok', dreamsCheckedAt: NOW - 2 * DAY }
@@ -72,10 +73,6 @@ const rowsOf = (group: HTMLElement) => [...group.querySelectorAll('.pm-auto-own-
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(NOW)
-})
-afterEach(() => {
-  vi.useRealTimers()
-  vi.restoreAllMocks()
 })
 
 describe('治理策略：开了记忆梦境的范围', () => {

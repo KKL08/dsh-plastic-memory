@@ -1,28 +1,20 @@
 // 记忆页这一层的体检与整理状态：直接驱动 useCheckupRuns，断言本窗口算不算在整理、在体检。
 import { describe, expect, it } from 'vitest'
 import { act } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type CheckupView, type MemoryCommandResult, type Scope } from '../../src/gui/contract.ts'
+import type { CheckupView, MemoryCommandResult, Scope } from '../../src/gui/contract.ts'
 import type { BorrowedSession } from '../gateway.ts'
 import { createFakeGateway, type FakeGateway } from '../gateway.fake.ts'
 import { useGateway } from '../gateway.ts'
 import { ALL_SCOPE } from '../nav.ts'
-import { renderInShell } from '../test-utils.tsx'
+import { deferred, renderInShell } from '../test-utils.tsx'
+import { checkupScope, checkupView } from '../test-views.ts'
 import { useCheckupRuns, type CheckupRuns } from './runs.ts'
 
 const APP: Scope = { kind: 'workspace', workspacePath: '/w/app' }
 const session: BorrowedSession = { kind: 'ready', sessionId: 's1', cwd: '/w/app' }
 
 /** 体检视图：app 一个范围，不在进行中。 */
-const checkups: CheckupView = {
-  version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 'manual', allResult: null, model: null,
-  scopes: [{ scope: APP, isCheckable: true, frequency: 'manual', isOwn: false, lastCheckupAt: null, nextCheckupAt: null, isDue: false, isInProgress: false, failure: null, modelUnavailable: null, lastResult: null }],
-}
-
-function deferred() {
-  let resolve!: (r: MemoryCommandResult) => void
-  const promise = new Promise<MemoryCommandResult>((r) => { resolve = r })
-  return { promise, resolve }
-}
+const checkups: CheckupView = checkupView({ scopes: [checkupScope({ scope: APP })] })
 
 /** 挂一个只用 useCheckupRuns 的组件（会话和体检视图从网关取），返回每次渲染后的最新状态。 */
 function mountRuns(respond: (cmd: string) => MemoryCommandResult | Promise<MemoryCommandResult>, opts: { hasView?: boolean } = {}) {
