@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type AdviceType, type HealthView, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type PendingItem } from '../../src/gui/contract.ts'
+import type { AdviceType, HealthView, MemoryCard, MemoryCommand, MemoryCommandResult, PendingItem } from '../../src/gui/contract.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import { ALL_SCOPE, createNavStore, type PageScope } from '../nav.ts'
-import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { memory, NOW, renderInShell, stubPrototype } from '../test-utils.tsx'
+import { healthLayer, healthView } from '../test-views.ts'
 import { DecisionBlock } from './DecisionBlock.tsx'
 import { PendingTab } from './PendingTab.tsx'
-import { SESSION, config, horizontal, secret, tidy, view, setup, directLabels, openOther, pickDirect, rowLabels } from './test-pending.tsx'
+import { SESSION, config, horizontal, secret, tidy, view, setup, directLabels, openOther, pickDirect, rowLabels, cardOfTitle } from './test-pending.tsx'
 
 
 // —— 建议关注：卡片不着色、动作按问题类型；删除走 forget，含密钥改走彻底删除确认 ——
@@ -30,7 +31,6 @@ describe('待处理：建议关注', () => {
   const pair: PendingItem = { kind: 'advice', level: 'advice', type: 'redundancy', memories: duplicates }
   const layer = { kind: 'workspace', workspacePath: '/w/app' } as const
   const groupOf = () => screen.getByRole('region', { name: /^建议关注/ })
-  const cardOf = (title: string) => screen.getByRole('heading', { level: 3, name: title }).closest('article')!
   /** 原位确认里的「删除」。 */
   const confirmIn = (scope: HTMLElement, question = '删除这条？') => within(within(scope).getByRole('group', { name: question })).getByRole('button', { name: '删除' })
   /** 「其他处理」没展开就先展开，再点「直接处理」里的一项。 */
@@ -75,7 +75,7 @@ describe('待处理：建议关注', () => {
       expect(pick).toBeChecked()
       expect(pick.closest('.pm-pending-head')?.querySelector('.pm-marker')).toBeNull()
     }
-    expect(rowLabels(cardOf('内容过长'))).toEqual(['其他处理', '按建议处理'])
+    expect(rowLabels(cardOfTitle('内容过长'))).toEqual(['其他处理', '按建议处理'])
     const bar = screen.getByRole('group', { name: '很久没确认的批量操作' })
     expect(bar).toHaveTextContent('已选 2 条')
     expect(within(bar).getAllByRole('button').map(b => b.textContent)).toEqual(['取消', '确认仍然有效'])
@@ -144,7 +144,7 @@ describe('待处理：建议关注', () => {
   })
 
   it('批量确认整条命令没做成时，汇总写明都没确认成、可以再试', async () => {
-    setup([stale, second], { respond: c => ({ ok: false, cmd: c.cmd, code: 'write-failed', message: '写入失败' }) as MemoryCommandResult })
+    setup([stale, second], { respond: c => ({ ok: false, cmd: c.cmd, code: 'write-failed', message: '写入失败' }) })
     startBatch()
     await submitBatch()
     expect(screen.getByText('2 条都没确认成，可以再试一次。')).toBeInTheDocument()
@@ -236,30 +236,30 @@ describe('待处理：建议关注', () => {
   ] as const)('%s：卡底「其他处理」「按建议处理」，其余动作按问题类型收在「直接处理」里；能忽略的在标题行右上角放叉「不再提醒」', (title, item, isDismissible, direct) => {
     setup([item])
     const id = item.kind === 'advice' ? item.memories[0]!.id : ''
-    expect(cardOf(title).querySelector(`[data-memory-id="${id}"]`)).not.toBeNull()
-    expect(within(cardOf(title)).getByRole('button', { name: `打开文件「记忆 ${id}」` })).toHaveClass('pm-open-file')
-    expect(rowLabels(cardOf(title))).toEqual(['其他处理', '按建议处理'])
-    const dismiss = cardOf(title).querySelector('.pm-pending-head .pm-dismiss')
+    expect(cardOfTitle(title).querySelector(`[data-memory-id="${id}"]`)).not.toBeNull()
+    expect(within(cardOfTitle(title)).getByRole('button', { name: `打开文件「记忆 ${id}」` })).toHaveClass('pm-open-file')
+    expect(rowLabels(cardOfTitle(title))).toEqual(['其他处理', '按建议处理'])
+    const dismiss = cardOfTitle(title).querySelector('.pm-pending-head .pm-dismiss')
     expect(dismiss === null ? null : dismiss.getAttribute('aria-label')).toBe(isDismissible ? '不再提醒' : null)
-    const [other, primary] = cardOf(title).querySelectorAll('.pm-unified-actions > button')
+    const [other, primary] = cardOfTitle(title).querySelectorAll('.pm-unified-actions > button')
     expect(primary).toHaveClass('pm-btn--primary')
     expect(other).not.toHaveClass('pm-btn--primary')
     for (const b of [primary!, other!]) expect(b.classList.contains('pm-btn--quiet')).toBe(false)
-    openOther(cardOf(title))
+    openOther(cardOfTitle(title))
     expect(directLabels()).toEqual([...direct])
   })
 
   it('指向的旧记忆已不在：动作行照旧只有「打开文件」（幽灵），右上角放叉「不再提醒」', () => {
     setup([orphan])
-    const row = cardOf('指向的旧记忆已不在').querySelector('.pm-pending-actions')!
+    const row = cardOfTitle('指向的旧记忆已不在').querySelector('.pm-pending-actions')!
     expect([...row.querySelectorAll('button')].map(b => b.textContent)).toEqual(['打开文件'])
     expect(row.querySelector('button')).toHaveClass('pm-btn--ghost')
-    expect(cardOf('指向的旧记忆已不在').querySelector('.pm-pending-head .pm-dismiss')?.getAttribute('aria-label')).toBe('不再提醒')
+    expect(cardOfTitle('指向的旧记忆已不在').querySelector('.pm-pending-head .pm-dismiss')?.getAttribute('aria-label')).toBe('不再提醒')
   })
 
   it('叉「不再提醒」发 ignore-advice（类型 + 每条记忆的层和卡片版本），原位换成结果卡；撤销发 unignore-advice，撤销后回到原卡片', async () => {
     const { gateway, commands } = setup([bloat])
-    fireEvent.click(within(cardOf('内容过长')).getByRole('button', { name: '不再提醒' }))
+    fireEvent.click(within(cardOfTitle('内容过长')).getByRole('button', { name: '不再提醒' }))
     await screen.findByText('不再扣分；内容改了会重新提醒。')
     expect(screen.getByText('不再扣分；内容改了会重新提醒。').closest('article')).toHaveTextContent('不再提醒')
     // 视图重写后这一项不在了，结果卡照旧留在原位
@@ -271,13 +271,13 @@ describe('待处理：建议关注', () => {
       { cmd: 'unignore-advice', type: 'bloat', memoryIds: ['b1'] },
     ])
     act(() => { gateway.setView('pending', view(bloat)) })
-    expect(within(cardOf('内容过长')).getByRole('button', { name: '不再提醒' })).toBeInTheDocument()
+    expect(within(cardOfTitle('内容过长')).getByRole('button', { name: '不再提醒' })).toBeInTheDocument()
     expect(screen.queryByText('不再扣分；内容改了会重新提醒。')).toBeNull()
   })
 
   it('内容重复的一对：A、B 两栏只有信息行末尾的「打开文件」图标，删除 A / 删除 B 在「其他处理」的「直接处理」里', () => {
     setup([pair])
-    const card = cardOf('内容重复')
+    const card = cardOfTitle('内容重复')
     expect(['记忆 A', '记忆 B'].map(side => within(within(card).getByRole('region', { name: side })).getAllByRole('button').map(b => b.getAttribute('aria-label')))).toEqual([
       ['打开文件「pg-real」'], ['打开文件「pg-mock」'],
     ])
@@ -287,7 +287,7 @@ describe('待处理：建议关注', () => {
 
   it('内容重复的一组：标题行右上角一个叉「不再提醒」，带上整组的记忆 id', async () => {
     const { commands } = setup([pair])
-    const ignore = within(cardOf('内容重复')).getByRole('button', { name: '不再提醒' })
+    const ignore = within(cardOfTitle('内容重复')).getByRole('button', { name: '不再提醒' })
     expect(ignore).toHaveClass('pm-dismiss')
     expect(ignore.closest('.pm-pending-head')).not.toBeNull()
     fireEvent.click(ignore)
@@ -318,7 +318,7 @@ describe('待处理：建议关注', () => {
 
   it('内容重复的两条在同一张卡上左右并排（A / B），各自「打开文件」；「其他处理」里删除 B 发 forget（带层）', async () => {
     const { gateway, commands } = setup([pair])
-    const card = cardOf('内容重复')
+    const card = cardOfTitle('内容重复')
     expect([...card.querySelectorAll('.pm-plan-sec')].map(sec => sec.textContent)).toEqual(['建议：把两条合成一条，各自独有的信息都留下。'])
     expect(card.querySelector('.pm-unified-actions > .pm-unified-consequence')).toHaveTextContent('会先出稿给你看对照，确认后才改；被并入的那条进最近删除。')
     const left = within(card).getByRole('region', { name: '记忆 A' })
@@ -340,7 +340,7 @@ describe('待处理：建议关注', () => {
 
   it('三条以上互相重复：每条一栏，栏名是记忆名，栏里只有「打开文件」；「其他处理」里按名称删', async () => {
     const { commands } = setup([{ kind: 'advice', level: 'advice', type: 'redundancy', memories: [...duplicates, memory({ id: 'r3', name: '第三条', scope: 'global', workspacePath: undefined })] }])
-    const card = cardOf('内容重复')
+    const card = cardOfTitle('内容重复')
     expect(screen.getByText('这几条内容有重叠。说的是同一件事，留一条就够；其实是不同的事，点右上角不再提醒。')).toBeInTheDocument()
     expect(within(card).getAllByRole('button').map(b => b.getAttribute('aria-label') ?? b.textContent)).toEqual(['不再提醒', '打开文件「pg-real」', '打开文件「pg-mock」', '打开文件「第三条」', '其他处理'])
     // 不能合并（跨了作用域）：卡底只有「其他处理」，没有「合并」
@@ -358,8 +358,8 @@ describe('待处理：建议关注', () => {
         ? { ok: false, cmd: command.cmd, code: 'has-secret' }
         : { ok: true, cmd: command.cmd, memoryIds: ['r1'] },
     })
-    pickDirect('删除 A', cardOf('内容重复'))
-    await act(async () => { fireEvent.click(within(within(cardOf('内容重复')).getByRole('group', { name: 'A 进最近删除。' })).getByRole('button', { name: '删除' })) })
+    pickDirect('删除 A', cardOfTitle('内容重复'))
+    await act(async () => { fireEvent.click(within(within(cardOfTitle('内容重复')).getByRole('group', { name: 'A 进最近删除。' })).getByRole('button', { name: '删除' })) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '彻底删除' })) })
     await screen.findByText('已彻底删除')
     expect(commands()).toEqual([{ cmd: 'forget', memoryId: 'r1', layer }, { cmd: 'hard-delete', memoryId: 'r1', layer }])
@@ -391,7 +391,7 @@ describe('待处理：建议关注', () => {
     const { commands } = setup([expired])
     fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
     expect(commands()).toEqual([])
-    fireEvent.click(confirmIn(cardOf('已过有效期')))
+    fireEvent.click(confirmIn(cardOfTitle('已过有效期')))
     await screen.findByText('已删除')
     expect(commands()).toEqual([{ cmd: 'forget', memoryId: 'e1', layer }])
     expect(screen.getByText('「记忆 e1」可在「最近删除」恢复。')).toBeInTheDocument()
@@ -399,15 +399,15 @@ describe('待处理：建议关注', () => {
 
   it('删除后结果行可撤销：撤销发 restore（带层），卡片回来、按钮照旧', async () => {
     const { gateway, commands } = setup([expired, pair])
-    fireEvent.click(within(cardOf('已过有效期')).getByRole('button', { name: '按建议处理' }))
-    fireEvent.click(confirmIn(cardOf('已过有效期')))
+    fireEvent.click(within(cardOfTitle('已过有效期')).getByRole('button', { name: '按建议处理' }))
+    fireEvent.click(confirmIn(cardOfTitle('已过有效期')))
     await screen.findByText('已删除')
     act(() => { gateway.setView('pending', view(pair)) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '撤销' })) })
-    expect(within(cardOf('已过有效期')).getByRole('button', { name: '按建议处理' })).toBeInTheDocument()
+    expect(within(cardOfTitle('已过有效期')).getByRole('button', { name: '按建议处理' })).toBeInTheDocument()
     // 成对的那张删 B：撤销恢复的是 B 那条
-    pickDirect('删除 B', cardOf('内容重复'))
-    fireEvent.click(within(within(cardOf('内容重复')).getByRole('group', { name: 'B 进最近删除。' })).getByRole('button', { name: '删除' }))
+    pickDirect('删除 B', cardOfTitle('内容重复'))
+    fireEvent.click(within(within(cardOfTitle('内容重复')).getByRole('group', { name: 'B 进最近删除。' })).getByRole('button', { name: '删除' }))
     await screen.findByText('已删除')
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '撤销' })) })
     expect(commands()).toEqual([
@@ -424,9 +424,9 @@ describe('待处理：建议关注', () => {
         ? { ok: false, cmd: command.cmd, code: 'has-secret', detail: '记忆 s1 含密钥，删除后不可恢复，未做任何改动' }
         : { ok: true, cmd: command.cmd, memoryIds: ['s1'] },
     })
-    pickDirect('删除这条', cardOf('很久没确认'))
-    await act(async () => { fireEvent.click(confirmIn(cardOf('很久没确认'), '这条进最近删除。')) })
-    const card = cardOf('很久没确认')
+    pickDirect('删除这条', cardOfTitle('很久没确认'))
+    await act(async () => { fireEvent.click(confirmIn(cardOfTitle('很久没确认'), '这条进最近删除。')) })
+    const card = cardOfTitle('很久没确认')
     expect(within(card).getByText('这条记忆里有密钥')).toBeInTheDocument()
     expect(within(card).getByText('彻底删除后不进最近删除、不能恢复，以前快照里的副本也会抹掉。')).toBeInTheDocument()
     // 面板还开着：等彻底删除的确认时，直接处理那一排不可用
@@ -454,7 +454,7 @@ describe('待处理：建议关注', () => {
     ['一对重复的「删除 B」', '内容重复', (scope: HTMLElement) => { pickInPanel('删除 B', scope) }, 'B 进最近删除。', '删除 B'],
   ] as const)('建议卡的%s：第一下不发命令，原位换成「删除？ 删除 · 取消」；「取消」、Esc 都收起，什么都不发', (_label, title, open, question, entry) => {
     const { commands } = setup([expired, pair])
-    const scope = cardOf(title)
+    const scope = cardOfTitle(title)
     open(scope)
     const confirm = within(within(scope).getByRole('group', { name: question }))
     expect(confirm.getAllByRole('button').map(b => b.textContent)).toEqual(['删除', '取消'])
@@ -470,13 +470,13 @@ describe('待处理：建议关注', () => {
 
   it('建议卡的删除确认：焦点移到别的控件、在确认区外按下指针都收起，什么都不发', () => {
     const { commands } = setup([expired, bloat])
-    const card = cardOf('已过有效期')
+    const card = cardOfTitle('已过有效期')
     fireEvent.click(within(card).getByRole('button', { name: '按建议处理' }))
-    const other = within(cardOf('内容过长')).getByRole('button', { name: '打开文件「记忆 b1」' })
+    const other = within(cardOfTitle('内容过长')).getByRole('button', { name: '打开文件「记忆 b1」' })
     fireEvent.blur(within(card).getByRole('button', { name: '取消' }), { relatedTarget: other })
     expect(within(card).queryByRole('group', { name: '删除这条？' })).toBeNull()
     fireEvent.click(within(card).getByRole('button', { name: '按建议处理' }))
-    fireEvent.pointerDown(cardOf('内容过长'))
+    fireEvent.pointerDown(cardOfTitle('内容过长'))
     expect(within(card).queryByRole('group', { name: '删除这条？' })).toBeNull()
     expect(commands()).toEqual([])
   })
@@ -485,7 +485,7 @@ describe('待处理：建议关注', () => {
     const { gateway } = setup([bloat], { openOk: false })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '打开文件「记忆 b1」' })) })
     expect(gateway.opened).toEqual([{ path: '/m/app/b1.md' }])
-    expect(within(cardOf('内容过长')).getByRole('alert')).toHaveTextContent('没能打开文件。')
+    expect(within(cardOfTitle('内容过长')).getByRole('alert')).toHaveTextContent('没能打开文件。')
   })
 
   it('组内先显示 5 条，其余收进「展开其余 N 条」；点开后全部显示、按钮收起', () => {
@@ -510,27 +510,18 @@ describe('待处理：建议关注', () => {
   })
 
   it('直达的记忆在折叠里：这一组自动展开，那张卡高亮', () => {
-    Element.prototype.scrollIntoView = vi.fn()
-    try {
-      const many = Array.from({ length: 7 }, (_, i) => advice('bloat', `b${i}`))
-      setup(many, {}, createNavStore({ view: 'todo', memoryId: 'b6' }))
-      expect(within(groupOf()).getAllByRole('article')).toHaveLength(7)
-      expect(document.querySelector('[data-memory-id="b6"]')!.closest('.pm-pending-row')).toHaveClass('pm-flash')
-    } finally {
-      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
-    }
+    stubPrototype(Element.prototype, 'scrollIntoView', { value: vi.fn() })
+    const many = Array.from({ length: 7 }, (_, i) => advice('bloat', `b${i}`))
+    setup(many, {}, createNavStore({ view: 'todo', memoryId: 'b6' }))
+    expect(within(groupOf()).getAllByRole('article')).toHaveLength(7)
+    expect(document.querySelector('[data-memory-id="b6"]')!.closest('.pm-pending-row')).toHaveClass('pm-flash')
   })
 })
 
 describe('建议关注：不再提醒的条目', () => {
-  const healthScope = (scope: HealthView['layers'][number]['layer'], ignored: HealthView['layers'][number]['ignored']): HealthView['layers'][number] => ({
-    layer: scope, totalMemories: 3, score: 90, tier: 'green', gate: { secret: false }, issues: [], lastCheckupAt: NOW, ignored,
-    deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } },
-  })
+  const healthScope = (scope: HealthView['layers'][number]['layer'], ignored: HealthView['layers'][number]['ignored']): HealthView['layers'][number] => healthLayer({ layer: scope, totalMemories: 3, score: 90, lastCheckupAt: NOW, ignored })
   const app = { kind: 'workspace', workspacePath: '/w/app' } as const
-  const health: HealthView = {
-    version: GUI_VIEW_VERSION,
-    governanceEnabled: true,
+  const health: HealthView = healthView({
     layers: [
       healthScope({ kind: 'global' }, [{ type: 'unclear', memories: [{ id: 'g1', name: '模糊那条', summary: '' }] }]),
       healthScope(app, [
@@ -538,7 +529,7 @@ describe('建议关注：不再提醒的条目', () => {
         { type: 'redundancy', memories: [{ id: 'i2', name: '甲', summary: '' }, { id: 'i3', name: '乙', summary: '' }] },
       ]),
     ],
-  }
+  })
   function render(items: PendingItem[], scope: PageScope) {
     const gateway = createFakeGateway({ session: SESSION, config, views: { pending: view(...items), health } })
     renderInShell(<PendingTab nav={createNavStore()} session={SESSION} scope={scope} workspacePath={scope.kind === 'workspace' ? scope.workspacePath : undefined} now={NOW} />, gateway)

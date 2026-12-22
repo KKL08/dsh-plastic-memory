@@ -216,7 +216,7 @@ describe('垂直冲突卡：建议改指令文件里的一句', () => {
   })
 
   it('应用没拿到结果：不写「没有修改」，写刷新后看状态', async () => {
-    setup([card({ suggestion: editRule })], { respond: flow(c => ({ ok: false, cmd: c.cmd, code: 'failed', detail: 'connection closed' }) as MemoryCommandResult) })
+    setup([card({ suggestion: editRule })], { respond: flow(c => ({ ok: false, cmd: c.cmd, code: 'failed', detail: 'connection closed' })) })
     await adopt()
     await confirm()
     const alert = await screen.findByRole('alert')
@@ -231,7 +231,7 @@ describe('垂直冲突卡：建议改指令文件里的一句', () => {
       ruleEdit: { beforeLine: BEFORE, replacement: '用 pnpm 安装依赖', afterLine: AFTER, headings: ['包管理'], fileName: 'CLAUDE.md' },
     }
     const drafted = (rest: (command: MemoryCommand) => MemoryCommandResult) => (command: MemoryCommand): MemoryCommandResult => (command.cmd === 'draft-proposal'
-      ? { ok: true, cmd: 'draft-proposal', proposal, model: 'deepseek-v4-flash' } as MemoryCommandResult
+      ? { ok: true, cmd: 'draft-proposal', proposal, model: 'deepseek-v4-flash' }
       : rest(command))
     const generate = async () => {
       fireEvent.click(screen.getByRole('button', { name: '其他处理' }))

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { act, fireEvent, screen, within } from '@testing-library/react'
-import { type PendingItem, type Suggestion } from '../../src/gui/contract.ts'
+import { type PendingItem } from '../../src/gui/contract.ts'
 import { memory, NOW } from '../test-utils.tsx'
-import { expectReasonOnly, horizontal, rowLabels, setup, vertical } from './test-pending.tsx'
+import { expectReasonOnly, horizontal, rowLabels, setup, vertical, cardOfTitle, keepA, MODEL } from './test-pending.tsx'
 
 // 和记忆梦境有关的两句说明（横向冲突卡），以及成员这次没读到时的文案（带「成员定位不了」标记的卡）。
 
@@ -11,8 +11,6 @@ type Item<K extends PendingItem['kind']> = Extract<PendingItem, { kind: K }>
 
 const A = memory({ id: 'a', name: 'commit-english', content: '提交信息用英文写。', digest: 'sha1:a', updatedAt: 111 })
 const B = memory({ id: 'b', name: 'commit-chinese', content: '提交信息用中文写。', digest: 'sha1:b', updatedAt: 222 })
-const keepA: Suggestion = { id: 'sg_1', action: 'keep-a', reason: 'A 是你明确说过的。', isSourced: false, ops: [{ kind: 'keep', memoryId: 'a' }, { kind: 'forget', memoryId: 'b' }] }
-const MODEL = { model: 'deepseek-v4-flash' }
 const REVIEWED = '记忆梦境核实过这一对，拿不准，交给你定。'
 const PENDING = '记忆梦境下次运行时会核实并处理这一对。你也可以现在直接处理。'
 const UNREAD = '这条记忆这次没读到，重新体检后再处理。'
@@ -146,13 +144,12 @@ describe('成员这次没读到', () => {
     const exception: Item<'exception'> = { kind: 'exception', level: 'advice', decisionId: 'd-e', firstSeenAt: 2, summary: '老脚本目录另用 npm', memories: [OLD, null], isMemberUnlocated: true }
     const premise: Item<'premise-changed'> = { kind: 'premise-changed', level: 'your-call', decisionId: 'd-p', firstSeenAt: 4, summary: '「暂停归档」依据的「归档容量」改过了', decision: OLD, premise: null, isMemberUnlocated: true }
     setup([missed, exception, premise])
-    const cardOf = (title: string) => screen.getByRole('heading', { level: 3, name: title }).closest('article') as HTMLElement
     for (const title of ['漏记了一次变化', '一条是另一条的例外', '决定的依据改过了']) {
-      expect(within(cardOf(title)).getByText(UNREAD)).toBeInTheDocument()
-      expect(within(cardOf(title)).queryByText(GONE)).toBeNull()
+      expect(within(cardOfTitle(title)).getByText(UNREAD)).toBeInTheDocument()
+      expect(within(cardOfTitle(title)).queryByText(GONE)).toBeNull()
     }
-    expect(rowLabels(cardOf('漏记了一次变化'))).toEqual([])
-    expect(within(cardOf('漏记了一次变化')).getByRole('button', { name: '不再提醒' })).not.toHaveAttribute('aria-disabled')
+    expect(rowLabels(cardOfTitle('漏记了一次变化'))).toEqual([])
+    expect(within(cardOfTitle('漏记了一次变化')).getByRole('button', { name: '不再提醒' })).not.toHaveAttribute('aria-disabled')
   })
 
   it('没有标记、成员确实为空的照旧写找不到了', () => {

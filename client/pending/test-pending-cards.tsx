@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type CheckupView, type MemoryCommandResult, type PendingItem } from '../../src/gui/contract.ts'
+import type { CheckupView, PendingItem } from '../../src/gui/contract.ts'
 import { en } from '../locales.ts'
 import { memory, NOW } from '../test-utils.tsx'
+import { checkupScope, checkupView } from '../test-views.ts'
 import { themeCss } from '../ui/theme.ts'
 import { conflictRulingCss } from '../ui/ConflictRuling.tsx'
 import { pendingCss } from './PendingTab.tsx'
-import { config, horizontal, vertical, promote, secret, overflow, unreadable, tidy, setup, openOther, directLabels, ruleConflict, view, scannedHealth } from './test-pending.tsx'
+import { config, horizontal, vertical, promote, secret, overflow, unreadable, tidy, setup, openOther, directLabels, ruleConflict, view, scannedHealth, rowOfTitle, cardOfTitle } from './test-pending.tsx'
 
 type Item<K extends PendingItem['kind']> = Extract<PendingItem, { kind: K }>
 
@@ -40,12 +41,10 @@ const globalDefault: Item<'global-default'> = {
 const orphan: Item<'advice'> = { kind: 'advice', level: 'advice', type: 'orphan', memories: [memory({ id: 'o1', name: '记忆 o1', filePath: '/m/app/o1.md', digest: 'sha1:o1' })] }
 const stale: Item<'advice'> = { kind: 'advice', level: 'advice', type: 'stale', memories: [memory({ id: 's1', name: '记忆 s1', filePath: '/m/app/s1.md', digest: 'sha1:s1', lastConfirmedAt: NOW - 400 * 86_400_000 })] }
 
-/** 标题是 title 的那张卡所在的行（卡片外框）。 */
-const rowOf = (title: string) => screen.getByRole('heading', { level: 3, name: title }).closest('.pm-pending-row') as HTMLElement
 /** 卡片标题行上的档位图标。 */
 const markerOf = (title: string) => screen.getByRole('heading', { level: 3, name: title }).parentElement!.querySelector('.pm-marker')?.getAttribute('data-pm-marker')
 /** 卡片右上角的叉（读屏名就是展开后的字）。 */
-const crossOf = (title: string) => rowOf(title).querySelector('.pm-dismiss')?.getAttribute('aria-label') ?? null
+const crossOf = (title: string) => rowOfTitle(title).querySelector('.pm-dismiss')?.getAttribute('aria-label') ?? null
 
 describe('待处理：每件事一张独立的卡', () => {
   it('卡片外框（底、圆角、边缘）加在行上，卡与卡之间隔 8px，行间没有分隔线', () => {
@@ -56,7 +55,7 @@ describe('待处理：每件事一张独立的卡', () => {
     expect(pendingCss).not.toMatch(/\.pm-pending-row \+ \.pm-pending-row/)
     expect(pendingCss).toMatch(/\.pm-pending-group \{[^}]*gap: 8px/)
     setup([horizontal, vertical])
-    expect(rowOf(horizontal.summary)).not.toBe(rowOf(vertical.summary))
+    expect(rowOfTitle(horizontal.summary)).not.toBe(rowOfTitle(vertical.summary))
   })
 
   it('卡里两条记忆的对照不套描边框：栏头、原文和信息行直接排在卡上', () => {
@@ -104,7 +103,7 @@ describe('待处理：档位图标按级别统一给', () => {
 describe('待处理：处理完的结果行', () => {
   it('第一行是档位图标、粗体结果、同一行接说明、右侧撤销；第二行是原卡标题；读屏名仍是卡标题', async () => {
     setup([horizontal])
-    await act(async () => { fireEvent.click(within(rowOf(horizontal.summary)).getByRole('button', { name: '暂不处理' })) })
+    await act(async () => { fireEvent.click(within(rowOfTitle(horizontal.summary)).getByRole('button', { name: '暂不处理' })) })
     const result = screen.getByRole('article', { name: horizontal.summary })
     const line = result.querySelector('.pm-result-row') as HTMLElement
     expect(line.querySelector('[data-pm-marker="pending"]')).not.toBeNull()
@@ -156,28 +155,28 @@ describe('待处理：右上角的叉', () => {
     [globalDefault, '2 个项目另有规定', '不再提醒', '这条全局记忆改了，或又有别的项目另有规定时会再问。'],
     [tidy, '内容过长', '不再提醒', '不再扣分；内容改了会重新提醒。'],
   ] as const)('点叉之后结果行的标题和叉同名，说明写之后什么情况会再出现（%#）', async (item, title, crossName, body) => {
-    setup([item], { respond: command => (command.cmd === 'resolve' && item === globalDefault ? { ok: true, cmd: 'resolve', decisionId: 'd-g', keepId: 'keep_1' } : { ok: true, cmd: command.cmd }) as MemoryCommandResult })
+    setup([item], { respond: command => (command.cmd === 'resolve' && item === globalDefault ? { ok: true, cmd: 'resolve', decisionId: 'd-g', keepId: 'keep_1' } : { ok: true, cmd: command.cmd }) })
     expect(crossOf(title)).toBe(crossName)
-    await act(async () => { fireEvent.click(within(rowOf(title)).getByRole('button', { name: crossName })) })
-    const main = await waitFor(() => rowOf(title).querySelector<HTMLElement>('.pm-result-main')!)
+    await act(async () => { fireEvent.click(within(rowOfTitle(title)).getByRole('button', { name: crossName })) })
+    const main = await waitFor(() => rowOfTitle(title).querySelector<HTMLElement>('.pm-result-main')!)
     expect(main.querySelector('.pm-result-title')).toHaveTextContent(new RegExp(`^${crossName}$`))
     expect(main).toHaveTextContent(`${crossName}${body}`)
   })
 
   it('横向冲突的「暂不处理」发 resolve dismiss，结果行写这几条不变时不再提醒、能撤销', async () => {
     const { commands } = setup([horizontal])
-    await act(async () => { fireEvent.click(within(rowOf(horizontal.summary)).getByRole('button', { name: '暂不处理' })) })
+    await act(async () => { fireEvent.click(within(rowOfTitle(horizontal.summary)).getByRole('button', { name: '暂不处理' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-h', verdict: 'dismiss' }])
-    const result = rowOf(horizontal.summary)
+    const result = rowOfTitle(horizontal.summary)
     expect(result).toHaveTextContent('暂不处理这几条都不变时不再提醒。')
     expect(within(result).getByRole('button', { name: '撤销' })).toBeInTheDocument()
   })
 
   it('垂直冲突的「暂不处理」发 resolve dismiss，结果行写这条记忆和指令文件不变时不再提醒', async () => {
     const { commands } = setup([vertical])
-    await act(async () => { fireEvent.click(within(rowOf(vertical.summary)).getByRole('button', { name: '暂不处理' })) })
+    await act(async () => { fireEvent.click(within(rowOfTitle(vertical.summary)).getByRole('button', { name: '暂不处理' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-v', verdict: 'dismiss' }])
-    expect(rowOf(vertical.summary)).toHaveTextContent('暂不处理这条记忆和指令文件都不变时不再提醒。')
+    expect(rowOfTitle(vertical.summary)).toHaveTextContent('暂不处理这条记忆和指令文件都不变时不再提醒。')
   })
 
   it('「重要、等你定」的「暂不处理」点了直接发 resolve dismiss，不先确认；卡面上没有「忽略这条发现」', async () => {
@@ -196,27 +195,27 @@ describe('待处理：右上角的叉', () => {
 
   it('跨项目重复的「暂不处理」发 resolve dismiss；「直接处理」里没有「留在各自项目」', async () => {
     const { commands } = setup([cross])
-    openOther(rowOf('几个项目各记了同一件事'))
+    openOther(rowOfTitle('几个项目各记了同一件事'))
     expect(directLabels()).toEqual(['提升 app 里的这条'])
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    await act(async () => { fireEvent.click(within(rowOf('几个项目各记了同一件事')).getByRole('button', { name: '暂不处理' })) })
+    await act(async () => { fireEvent.click(within(rowOfTitle('几个项目各记了同一件事')).getByRole('button', { name: '暂不处理' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-x', verdict: 'dismiss' }])
     expect(await screen.findByText('这几条都不变时不再提醒。')).toBeInTheDocument()
   })
 
   it('提升候选的「暂不处理」发 keep-local；「直接处理」里没有「留在本项目」', async () => {
     const { commands } = setup([promote], { respond: (command) => ({ ok: true, cmd: command.cmd }) })
-    openOther(rowOf('这条适合所有项目'))
+    openOther(rowOfTitle('这条适合所有项目'))
     expect(screen.queryByRole('button', { name: '留在本项目' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    await act(async () => { fireEvent.click(within(rowOf('这条适合所有项目')).getByRole('button', { name: '暂不处理' })) })
+    await act(async () => { fireEvent.click(within(rowOfTitle('这条适合所有项目')).getByRole('button', { name: '暂不处理' })) })
     expect(commands()).toEqual([{ cmd: 'keep-local', decisionId: 'd-p' }])
     expect(await screen.findByText('这条记忆不变时不再提醒。')).toBeInTheDocument()
   })
 
   it('「几个项目另有规定」的「不再提醒」发保留这条全局记忆的命令；卡面上没有「保留」，主按钮是「去改这条记忆」', async () => {
     const { commands } = setup([globalDefault], { respond: (command) => (command.cmd === 'resolve' ? { ok: true, cmd: 'resolve', decisionId: 'd-g', keepId: 'keep_1' } : { ok: true, cmd: command.cmd }) })
-    const row = rowOf('2 个项目另有规定')
+    const row = rowOfTitle('2 个项目另有规定')
     expect(within(row).queryByRole('button', { name: '保留' })).toBeNull()
     expect(within(row).getByRole('button', { name: '去改这条记忆' })).toBeInTheDocument()
     await act(async () => { fireEvent.click(within(row).getByRole('button', { name: '不再提醒' })) })
@@ -228,23 +227,23 @@ describe('待处理：右上角的叉', () => {
     ruleConflict('保留 A')
     await act(async () => {})
     expect(first.commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-h', verdict: 'keep-left' }])
-    expect(within(rowOf(horizontal.summary)).getByRole('button', { name: '暂不处理' })).toHaveAttribute('aria-disabled', 'true')
+    expect(within(rowOfTitle(horizontal.summary)).getByRole('button', { name: '暂不处理' })).toHaveAttribute('aria-disabled', 'true')
     first.unmount()
     setup([horizontal], { respond: () => new Promise<never>(() => {}) })
-    await act(async () => { fireEvent.click(within(rowOf(horizontal.summary)).getByRole('button', { name: '暂不处理' })) })
-    expect(within(rowOf(horizontal.summary)).getByRole('button', { name: '其他处理' })).toHaveAttribute('aria-disabled', 'true')
+    await act(async () => { fireEvent.click(within(rowOfTitle(horizontal.summary)).getByRole('button', { name: '暂不处理' })) })
+    expect(within(rowOfTitle(horizontal.summary)).getByRole('button', { name: '其他处理' })).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('叉在命令进行中不可点（半透明、带原因）', async () => {
     setup([horizontal], { respond: () => new Promise<never>(() => {}) })
-    const cross = within(rowOf(horizontal.summary)).getByRole('button', { name: '暂不处理' })
+    const cross = within(rowOfTitle(horizontal.summary)).getByRole('button', { name: '暂不处理' })
     await act(async () => { fireEvent.click(cross) })
-    expect(within(rowOf(horizontal.summary)).getByRole('button', { name: '暂不处理' })).toHaveAttribute('aria-disabled', 'true')
+    expect(within(rowOfTitle(horizontal.summary)).getByRole('button', { name: '暂不处理' })).toHaveAttribute('aria-disabled', 'true')
   })
 })
 
 describe('待处理：告知类卡片的正文改成建议块', () => {
-  const planOf = (title: string) => [...rowOf(title).querySelectorAll('.pm-suggestion .pm-plan-sec')].map(sec => sec.textContent)
+  const planOf = (title: string) => [...rowOfTitle(title).querySelectorAll('.pm-suggestion .pm-plan-sec')].map(sec => sec.textContent)
 
   it('例外提示：建议是两条都对怎么用，理由是体检写的那一句', () => {
     setup([exception])
@@ -266,11 +265,11 @@ describe('待处理：读不出的文件', () => {
   const APP = { kind: 'workspace', workspacePath: '/w/app' } as const
   const globalBroken: Item<'unreadable-file'> = { ...(unreadable as Item<'unreadable-file'>), layer: { kind: 'global' }, filePath: '/m/global/broken.md', relativePath: 'global/broken.md' }
   /** 体检视图：每个范围普通职责，duties 按范围键覆盖。 */
-  const checkupsOf = (duties: Record<string, 'full' | 'dreams'>): CheckupView => ({
-    version: GUI_VIEW_VERSION, governanceEnabled: true, defaultFrequency: 7, allResult: null, model: null,
-    scopes: [{ kind: 'global' } as const, APP].map(scope => ({
-      checkupDuty: duties[scope.kind === 'global' ? 'global' : scope.workspacePath] ?? 'full', scope, isCheckable: true, frequency: 7, isOwn: false,
-      lastCheckupAt: NOW, nextCheckupAt: NOW, isDue: false, isInProgress: false, failure: null, modelUnavailable: null, lastResult: null,
+  const checkupsOf = (duties: Record<string, 'full' | 'dreams'>): CheckupView => checkupView({
+    defaultFrequency: 7,
+    scopes: [{ kind: 'global' } as const, APP].map(scope => checkupScope({
+      checkupDuty: duties[scope.kind === 'global' ? 'global' : scope.workspacePath] ?? 'full', scope, frequency: 7,
+      lastCheckupAt: NOW, nextCheckupAt: NOW,
     })),
   })
   const withDuties = (items: PendingItem[], duties: Record<string, 'full' | 'dreams'>) =>
@@ -280,7 +279,7 @@ describe('待处理：读不出的文件', () => {
 
   it('「暂不处理」发 hold-unreadable，带卡所在的层、文件和卡上的报错原文；结果行写报错不变就不再提醒、没有撤销', async () => {
     const { commands } = setup([unreadable])
-    await act(async () => { fireEvent.click(within(rowOf('有个文件读不出来')).getByRole('button', { name: '暂不处理' })) })
+    await act(async () => { fireEvent.click(within(rowOfTitle('有个文件读不出来')).getByRole('button', { name: '暂不处理' })) })
     const card = unreadable as Item<'unreadable-file'>
     expect(commands()).toEqual([{ cmd: 'hold-unreadable', layer: APP, filePath: card.filePath, error: card.error }])
     const result = screen.getByRole('article', { name: '有个文件读不出来' })
@@ -298,10 +297,10 @@ describe('待处理：读不出的文件', () => {
 
   it('没开记忆梦境的范围、体检视图还没到时，卡上不提梦境', () => {
     withDuties([unreadable], { global: 'dreams' })
-    expect(noteOf(rowOf('有个文件读不出来'))).toBe(BODY)
+    expect(noteOf(rowOfTitle('有个文件读不出来'))).toBe(BODY)
     cleanup()
     setup([unreadable])
-    expect(noteOf(rowOf('有个文件读不出来'))).toBe(BODY)
+    expect(noteOf(rowOfTitle('有个文件读不出来'))).toBe(BODY)
   })
 })
 
@@ -309,7 +308,7 @@ describe('待处理：密钥卡', () => {
   it('密钥卡的「打开文件」打开那个文件', async () => {
     const { gateway } = setup([secret])
     expect(screen.queryByRole('button', { name: '打开文件改写' })).toBeNull()
-    await act(async () => { fireEvent.click(within(rowOf('这条记忆里有密钥')).getByRole('button', { name: '打开文件' })) })
+    await act(async () => { fireEvent.click(within(rowOfTitle('这条记忆里有密钥')).getByRole('button', { name: '打开文件' })) })
     expect(gateway.opened).toEqual([{ path: '/m/app/deploy.md' }])
   })
 })
@@ -397,7 +396,7 @@ describe('待处理：密钥误报', () => {
 
   it('卡上照旧不能就地改：没有修改入口', () => {
     setup([secretOf('s1', { workspacePath: '/w/app' })])
-    const card = screen.getByRole('heading', { level: 3, name: '这条记忆里有密钥' }).closest('article')!
+    const card = cardOfTitle('这条记忆里有密钥')
     expect(within(card).queryByRole('button', { name: /修改|自己改/ })).toBeNull()
   })
 })
