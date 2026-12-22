@@ -1,36 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync, rmSync } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { CheckupCache, readExceptionRows, type RuleExceptionRow } from '../src/storage/checkup-cache.ts'
-import { CHECKUP_CACHE_FILE } from '../src/storage/paths.ts'
-import type { SqliteModule } from '../src/storage/root-lock.ts'
-import { removeTree } from './helpers/remove-tree.ts'
+import { readExceptionRows, type RuleExceptionRow } from '../src/storage/checkup-cache.ts'
+import { useCheckupCache } from './helpers/checkup-cache.ts'
 
 // 例外表：体检结果库里的派生表。真 node:sqlite、临时目录
 
-let dir: string
-const opened: Array<{ close(): void }> = []
-beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'pm-rule-exceptions-')) })
-afterEach(async () => {
-  for (const db of opened.splice(0)) db.close()
-  removeTree(dir)
-})
-
-const path = () => join(dir, CHECKUP_CACHE_FILE)
-function open(loadSqlite?: () => SqliteModule | undefined) {
-  const warnings: string[] = []
-  const cache = new CheckupCache({ path: path(), log: { info() {}, warn: (m: string) => { warnings.push(m) }, error: (m: string) => { warnings.push(m) } }, ...(loadSqlite !== undefined ? { loadSqlite } : {}) })
-  opened.push(cache)
-  return { cache, warnings }
-}
-function raw(): DatabaseSync {
-  const db = new DatabaseSync(path())
-  opened.push(db)
-  return db
-}
+const { dir, path, open, raw } = useCheckupCache()
 
 const W = '/projects/w'
 const V = '/projects/v'
@@ -86,26 +64,26 @@ describe('例外表的存取', () => {
         return new Proxy(stmt, { get: (t, k) => k === 'run' ? (...args: never[]) => { if (++inserts === 3) throw new Error('磁盘满'); return t.run(...args) } : Reflect.get(t, k) })
       }
     }
-    const { cache, warnings } = open(() => ({ DatabaseSync: Failing as typeof DatabaseSync }))
+    const { cache, warnings, errors } = open(() => ({ DatabaseSync: Failing as typeof DatabaseSync }))
     expect(cache.replaceExceptions(W, [ruleRow()])).toBe(true)
     expect(cache.replaceExceptions(W, [ruleRow('mem_a'), ruleRow('mem_b')])).toBe(false)
     expect(readExceptionRows(path(), W)).toEqual([ruleRow()])
-    expect(warnings).toHaveLength(1)
+    expect([...warnings, ...errors]).toHaveLength(1)
   })
 
   it('版本 1 的库被打开后重建成版本 2；版本 2 被上一版重建之后再被这一版打开，表是空的', () => {
-    const old = new DatabaseSync(path())
+    const old = raw()
     old.exec('PRAGMA user_version = 1; CREATE TABLE checks(round TEXT NOT NULL, key TEXT NOT NULL, checked_at INTEGER, members_json TEXT, result_json TEXT, PRIMARY KEY (round, key)); CREATE TABLE meta(round TEXT PRIMARY KEY, recheck_before INTEGER NOT NULL)')
     old.close()
     const first = open()
     expect(first.cache.replaceExceptions(W, [ruleRow()])).toBe(true)
-    const check = new DatabaseSync(path())
+    const check = raw()
     expect((check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(2)
     check.close()
     first.cache.close()
     // 上一版打开：版本对不上，删库重建成第 1 版
     for (const suffix of ['', '-wal', '-shm']) rmSync(path() + suffix, { force: true })
-    const rebuilt = new DatabaseSync(path())
+    const rebuilt = raw()
     rebuilt.exec('PRAGMA user_version = 1; CREATE TABLE checks(round TEXT NOT NULL, key TEXT NOT NULL, checked_at INTEGER, members_json TEXT, result_json TEXT, PRIMARY KEY (round, key)); CREATE TABLE meta(round TEXT PRIMARY KEY, recheck_before INTEGER NOT NULL)')
     rebuilt.close()
     expect(readExceptionRows(path(), W)).toEqual([])
@@ -153,14 +131,14 @@ describe('冻结用的只读读表', () => {
     expect(readExceptionRows(path(), W)).toEqual([])
     expect(existsSync(path())).toBe(false)
 
-    const v1 = new DatabaseSync(path())
+    const v1 = raw()
     v1.exec('PRAGMA user_version = 1; CREATE TABLE rule_exceptions(workspace TEXT, memory_id TEXT, counterpart TEXT, memory_fp TEXT, counterpart_fp TEXT)')
     v1.prepare('INSERT INTO rule_exceptions VALUES (?, ?, ?, ?, ?)').run(W, 'mem_g', 'rule:["AGENTS.md","r1"]', 'fp', null)
     v1.close()
     expect(readExceptionRows(path(), W)).toEqual([])
     await rm(path())
 
-    const noTable = new DatabaseSync(path())
+    const noTable = raw()
     noTable.exec('PRAGMA user_version = 2')
     noTable.close()
     const before = await readFile(path())
@@ -179,7 +157,7 @@ describe('冻结用的只读读表', () => {
   it('读表失败不动普通连接：普通连接之后照常读写', async () => {
     const { cache } = open()
     expect(cache.replaceExceptions(W, [ruleRow()])).toBe(true)
-    expect(readExceptionRows(join(dir, 'missing.sqlite'), W)).toEqual([])
+    expect(readExceptionRows(join(dir(), 'missing.sqlite'), W)).toEqual([])
     expect(cache.putException(memoryRow())).toBe(true)
     expect(cache.exceptionWorkspaces()).toEqual([W])
   })
