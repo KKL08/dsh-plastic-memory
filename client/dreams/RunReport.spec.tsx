@@ -1,11 +1,12 @@
 // 运行记录：每次运行的状态、采纳稿的单撤、还原到这次运行之前、上次还原没做完、上次撤回没做完、回看补记按会话的结果。
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { DREAMS_RESTORE_NOTE_MAX, GUI_VIEW_VERSION, RETENTION_MS, type DreamsRunReport, type MemoryCommand, type MemoryCommandResult, type PendingItem, type PendingView, type Scope } from '../../src/gui/contract.ts'
+import { DREAMS_RESTORE_NOTE_MAX, RETENTION_MS, type DreamsRunReport, type MemoryCommand, type MemoryCommandResult, type PendingItem, type PendingView, type Scope } from '../../src/gui/contract.ts'
 import { formatCalendarDay, formatDayTime, createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { changedMemoryCount } from './RunReport.tsx'
 import { APP, BLOG, GLOBAL, NOW, checkups, draftItem, drillOf, overview, proposal, renderDreams, reportResult, reviewOf, run, scopeDreams, type Proposal } from './test-fixtures.tsx'
+import { pendingView } from '../test-views.ts'
 
 const block = () => screen.getByRole('region', { name: '运行记录' })
 const runs = () => within(block()).getAllByRole('listitem').filter(li => li.classList.contains('pm-dreams-run-item'))
@@ -1460,10 +1461,7 @@ describe('按记忆列的改动清单', () => {
       kind: 'dreams-draft', level: 'advice', ref: { decisionId, itemId, source }, draftKind: source === 'review' ? 'create' : 'refine',
       runAt: NOW, scopes: [APP], content: '稿', excerpts: [],
     })
-    const pending: PendingView = {
-      version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', typeLabels: {},
-      items: [draft('pd_other', 'i9', 'review'), draft('pd_run1', 'i1', 'review'), draft('pd_run1', 'pd_run1:drill:1', 'drill')],
-    }
+    const pending: PendingView = pendingView({ items: [draft('pd_other', 'i9', 'review'), draft('pd_run1', 'i1', 'review'), draft('pd_run1', 'pd_run1:drill:1', 'drill')] })
     const { nav } = renderDreams({
       report: reportResult([run({ names: { ...names, m1: 'a 包管理' }, review: reviewOf([draftItem()]), drill: drillOf({ proposals: [proposal()] }) })]),
       init: { views: { pending } },

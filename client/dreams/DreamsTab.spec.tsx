@@ -1,11 +1,12 @@
 // 记忆页的「记忆梦境」页：概览卡 → 需要你决策的事 → 运行记录 → 梦境设置；没开时只有一张说明卡；只在打开时取报告。
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { GUI_VIEW_VERSION, RETENTION_MS, type CheckupView, type MemoryCommand, type MemoryCommandResult, type PendingItem, type PendingView, type Scope } from '../../src/gui/contract.ts'
+import type { CheckupView, MemoryCommand, MemoryCommandResult, PendingItem, PendingView, Scope } from '../../src/gui/contract.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
 import { createNavStore, openMemoryPage, type PageScope } from '../nav.ts'
 import { memory, renderInShell, stubPrototype } from '../test-utils.tsx'
+import { pendingView } from '../test-views.ts'
 import { APP, BLOG, GLOBAL, NOW, checkups, draftItem, overview, reportResult, reviewOf, run, scopeDreams } from './test-fixtures.tsx'
 
 type Draft = Extract<PendingItem, { kind: 'dreams-draft' }>
@@ -17,7 +18,7 @@ const draft = (itemId: string, scopes: Scope[] = [APP]): Draft => ({
 })
 /** 体检来的一条（不该出现在梦境页）。 */
 const checkupAdvice: PendingItem = { kind: 'advice', level: 'advice', type: 'stale', memories: [memory({ id: 'a1', name: 'a1' })] }
-const pendingOf = (items: PendingItem[]): PendingView => ({ version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', typeLabels: {}, items })
+const pendingOf = (items: PendingItem[]): PendingView => pendingView({ items })
 
 /** 一次做完了的运行：改了两条记忆，交来两份稿。 */
 const finished = run({
@@ -69,7 +70,6 @@ beforeEach(() => {
 afterEach(() => {
   // 任何情形的概览卡都不说有几件要决策，这件事由下面那一块说
   expect(document.querySelector('.pm-summary')?.textContent ?? '').not.toMatch(/需要你决策|没有要你决定的事/)
-  vi.useRealTimers()
 })
 
 describe('取报告', () => {

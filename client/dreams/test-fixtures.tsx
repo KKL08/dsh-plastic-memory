@@ -1,11 +1,12 @@
 // 记忆梦境视图组件测试的夹具：体检视图、运行报告、稿，以及接上真报告取数的渲染入口。
-import { GUI_VIEW_VERSION, RETENTION_MS, type CheckupView, type DreamsOverview, type DreamsRunReport, type MemoryCommand, type MemoryCommandResult, type Scope, type ScopeDreams } from '../../src/gui/contract.ts'
+import { RETENTION_MS, type CheckupView, type DreamsOverview, type DreamsRunReport, type MemoryCommand, type MemoryCommandResult, type Scope, type ScopeDreams } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { createNavStore, type NavStore, type PageScope } from '../nav.ts'
 import { render } from '@testing-library/react'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { NOW } from '../test-utils.tsx'
+import { checkupScope, checkupView } from '../test-views.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { useRunNowState } from './DreamsControls.tsx'
 import { DreamsTab } from './DreamsTab.tsx'
@@ -21,9 +22,9 @@ export const overview = (o: Partial<DreamsOverview> = {}): DreamsOverview => ({
   isComplete: true, defaultEnabled: true, defaultSessionReview: false, weekTokens: 48_000, weekCap: 2_000_000, ...o,
 })
 
-const scopeRow = (scope: Scope, dreams: ScopeDreams | undefined): CheckupView['scopes'][number] => ({
-  scope, isCheckable: true, frequency: 'manual', isOwn: false, lastCheckupAt: null, nextCheckupAt: null, isDue: false,
-  isInProgress: false, failure: null, modelUnavailable: null, lastResult: null, ...(dreams !== undefined ? { dreams } : {}),
+const scopeRow = (scope: Scope, dreams: ScopeDreams | undefined): CheckupView['scopes'][number] => checkupScope({
+  scope,
+  ...(dreams !== undefined ? { dreams } : {}),
 })
 
 /** 一个范围的梦境：缺省开着、跟随、没跑过；项目带补记（跟随、关）。 */
@@ -44,10 +45,10 @@ export function checkups({ dreams = overview(), scopes = {}, governanceEnabled =
     const own = scopes[key]
     return scopeRow(scope, dreams === null || !dreams.isComplete ? undefined : own === null ? undefined : own ?? scopeDreams(scope))
   }
-  return {
-    version: GUI_VIEW_VERSION, governanceEnabled, defaultFrequency: 'manual', allResult: null, model: null,
+  return checkupView({
+    governanceEnabled,
     ...(dreams !== null ? { dreams } : {}), scopes: [row(GLOBAL), row(APP), row(BLOG)],
-  }
+  })
 }
 
 export const run = (o: Partial<DreamsRunReport> = {}): DreamsRunReport => ({
