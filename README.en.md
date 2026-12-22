@@ -10,7 +10,7 @@
 
 [简体中文](README.md) · **English**
 
-![Version](https://img.shields.io/badge/version-0.2.1--beta.4-blue)
+![Version](https://img.shields.io/badge/version-0.2.1-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-DeepSeek%20Harness%20%E2%89%A5v0.2.2--rc.1-4D6BFF)
 
@@ -110,16 +110,10 @@ Requires DeepSeek Harness v0.2.2-rc.1 or later, and supports v0.3.0-rc.4. The pl
 
 **Command line**: replace `web` with the profile you want to install into, then restart.
 
-Stable (currently 0.2.0):
+Stable (currently 0.2.1):
 
 ```bash
 dsh plugin --profile web add dsh-plastic-memory
-```
-
-Beta (currently 0.2.1-beta.4):
-
-```bash
-dsh plugin --profile web add dsh-plastic-memory@beta
 ```
 
 Installation details and upgrade notes

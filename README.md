@@ -10,7 +10,7 @@
 
 **简体中文** · [English](README.en.md)
 
-![Version](https://img.shields.io/badge/version-0.2.1--beta.4-blue)
+![Version](https://img.shields.io/badge/version-0.2.1-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-DeepSeek%20Harness%20%E2%89%A5v0.2.2--rc.1-4D6BFF)
 
@@ -99,16 +99,10 @@
 
 **命令行**：把 `web` 换成你要装进的 Profile 名，装完重启。
 
-正式版（当前 0.2.0）：
+正式版（当前 0.2.1）：
 
 ```bash
 dsh plugin --profile web add dsh-plastic-memory
-```
-
-测试版（当前 0.2.1-beta.4）：
-
-```bash
-dsh plugin --profile web add dsh-plastic-memory@beta
 ```
 
 安装细节和升级说明
