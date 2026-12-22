@@ -1,11 +1,12 @@
 // 「最近删除」tab：对假网关断言每行的清除时刻、裁决来源、恢复与彻底删除命令、空状态。
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, type DeletedView, type LibraryView, type MemoryCommandResult, type PendingView, RETENTION_MS } from '../../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, type DeletedView, type LibraryView, type MemoryCommandResult, type PendingView } from '../../src/gui/contract.ts'
 import type { BorrowedSession } from '../gateway.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import { createNavStore } from '../nav.ts'
-import { memory, mockMemoryTextOverflow, NOW, renderInShell } from '../test-utils.tsx'
+import { memory, mockMemoryTextOverflow, NOW, renderInShell, stubPrototype } from '../test-utils.tsx'
+import { libraryView, pendingView } from '../test-views.ts'
 import { DeletedTab } from './DeletedTab.tsx'
 import { FLASH_MS } from '../library/shared.tsx'
 import { createTranslator } from '../i18n.tsx'
@@ -28,11 +29,8 @@ const otherProject = { memory: memory({ id: 'd5', content: '博客用 Astro', wo
 
 const deleted: DeletedView = { version: GUI_VIEW_VERSION, items: [ruledB, ruledBaseline, otherProject, plain, ruledA] }
 /** 裁决的胜方 m9 还在全部记忆里。 */
-const library: LibraryView = {
-  version: GUI_VIEW_VERSION, memoryRoot: '/m', directoryIssues: [],
-  layers: [{ layer: app, items: [memory({ id: 'm9', name: 'postgres-in-tests', content: '测试用真实 Postgres' })] }],
-}
-const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], typeLabels: { preference: '行为偏好' } }
+const library: LibraryView = libraryView({ layers: [{ layer: app, items: [memory({ id: 'm9', name: 'postgres-in-tests', content: '测试用真实 Postgres' })] }] })
+const pending: PendingView = pendingView({ typeLabels: { preference: '行为偏好' } })
 
 function rowOf(text: string): HTMLElement {
   return screen.getByText(text).closest('li')!
@@ -84,14 +82,10 @@ describe('最近删除剩余天数', () => {
 describe('最近删除', () => {
   it('很长的记忆折叠、可「展开」；搜索时整段显示', () => {
     mockMemoryTextOverflow()
-    try {
-      renderInShell(<DeletedTab nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { deleted } }))
-      expect(screen.getAllByRole('button', { name: '展开' })).toHaveLength(4)
-      fireEvent.change(screen.getByRole('searchbox', { name: '搜索已删除的记忆' }), { target: { value: 'pnpm' } })
-      expect(screen.queryByRole('button', { name: '展开' })).toBeNull()
-    } finally {
-      vi.restoreAllMocks()
-    }
+    renderInShell(<DeletedTab nav={createNavStore()} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { deleted } }))
+    expect(screen.getAllByRole('button', { name: '展开' })).toHaveLength(4)
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索已删除的记忆' }), { target: { value: 'pnpm' } })
+    expect(screen.queryByRole('button', { name: '展开' })).toBeNull()
   })
 
   it('只列范围里的；搜索框下一行写保留规则；每行写何时删，行尾依次是「还能恢复 N 天 · 彻底删除… · 恢复」', () => {
@@ -160,18 +154,13 @@ describe('最近删除', () => {
 
   it('直达的那一条在收起的段里：段展开、那一行高亮；高亮播完段照样展开着', () => {
     vi.useFakeTimers()
-    Element.prototype.scrollIntoView = vi.fn()
-    try {
-      const fold = new Map([[`deleted|${app.workspacePath}|week`, { isOpen: false }]])
-      renderInShell(<DeletedTab nav={createNavStore({ view: 'deleted', scope: app, memoryId: 'd1' })} scope={app} session={session} fold={fold} now={NOW} />, createFakeGateway({ views: { deleted } }))
-      expect(rowOf('用 pnpm 不用 npm')).toHaveClass('pm-flash')
-      act(() => { vi.advanceTimersByTime(FLASH_MS) })
-      expect(rowOf('用 pnpm 不用 npm')).not.toHaveClass('pm-flash')
-      expect(screen.getByRole('button', { name: /^近 7 天\d/ })).toHaveAttribute('aria-expanded', 'true')
-    } finally {
-      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
-      vi.useRealTimers()
-    }
+    stubPrototype(Element.prototype, 'scrollIntoView', { value: vi.fn() })
+    const fold = new Map([[`deleted|${app.workspacePath}|week`, { isOpen: false }]])
+    renderInShell(<DeletedTab nav={createNavStore({ view: 'deleted', scope: app, memoryId: 'd1' })} scope={app} session={session} fold={fold} now={NOW} />, createFakeGateway({ views: { deleted } }))
+    expect(rowOf('用 pnpm 不用 npm')).toHaveClass('pm-flash')
+    act(() => { vi.advanceTimersByTime(FLASH_MS) })
+    expect(rowOf('用 pnpm 不用 npm')).not.toHaveClass('pm-flash')
+    expect(screen.getByRole('button', { name: /^近 7 天\d/ })).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('裁决删掉的标来源，写出胜方的名字（全部记忆或最近删除里找；次文字色的元信息行，不用 chip），元信息下一行提示恢复后冲突会回到待处理', () => {
@@ -495,8 +484,7 @@ describe('最近删除', () => {
 
   describe('带 memoryId 打开', () => {
     const scrollIntoView = vi.fn()
-    beforeEach(() => { scrollIntoView.mockClear(); Element.prototype.scrollIntoView = scrollIntoView })
-    afterEach(() => { delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView })
+    beforeEach(() => { stubPrototype(Element.prototype, 'scrollIntoView', { value: scrollIntoView }) })
 
     it('目标行滚入视野并高亮一次', () => {
       renderInShell(<DeletedTab nav={createNavStore({ view: 'deleted', memoryId: 'd1' })} scope={app} session={session} now={NOW} />, createFakeGateway({ views: { deleted } }))
