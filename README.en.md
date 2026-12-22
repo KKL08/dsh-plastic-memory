@@ -22,22 +22,22 @@ A long-term memory plugin for [DeepSeek Harness](https://github.com/deepseek-ai/
 
 ## New in 0.2.1
 
-- **Brewing Dreams** (experimental feature): tidies memories on its own in the background while idle. You can turn it on for all memories, for global memories only, or for a single project.
-- **Organized by topic**: when the model saves a memory, it files it under a topic on its own; Brewing Dreams later reorganizes the topics, and you can also trigger this by hand on the Memory page. In a new chat, memories that are not loaded in full are listed by topic in an index.
-- **Links, premises and version history**: memories can link to each other. A decision also records which memories it is based on and what they said at the time; if a premise changes later, a checkup reminds you to revisit the decision. When the situation a memory describes changes, the model updates that memory and keeps the earlier state as a past version, noting when it stopped applying and why. A memory's Details on the Memory page show its link graph and every past version.
 - **Search past conversations**: memory files hold distilled information, while excerpts from past conversations keep fuller context, and in most cases the two work best together. In this release the memory search tool can also find excerpts from past conversations. By default it searches both, and you can turn on just one: memories only suits general, long-lived, reusable information and uses less context; past conversations only suits complex, fast-changing situations where the agent needs to search and reason on its own.
 - **Semantic search** (optional, off by default): beyond keywords, vector search finds memories and past conversations that mean something similar and ranks them together with keyword matches. Connect a cloud or locally deployed (Ollama) embedding model through an OpenAI-compatible endpoint.
-- **Lighter, finer checkups**: memories that were already checked and have not changed keep their last result, so a new checkup only looks at new and changed memories. Comparisons with `AGENTS.md` and `CLAUDE.md` go rule by rule, and memory conflicts are now split into contradictions, exceptions and missed changes.
+- **Brewing Dreams** (experimental): tidies memories on its own in the background while idle. You can turn it on for all memories, for global memories only, or for a single project. It is an experimental feature that you turn on yourself, and it will change substantially as we improve it.
+- **Organized by topic**: when the model saves a memory, it files it under a topic on its own; Brewing Dreams later reorganizes the topics, and you can also trigger this by hand on the Memory page. In a new chat, memories that are not loaded in full are listed by topic in an index.
+- **Links, premises and version history**: memories can link to each other. A decision also records which memories it is based on and what they said at the time; if a premise changes later, a checkup reminds you to revisit the decision. When the situation a memory describes changes, the model updates that memory and keeps the earlier state as a past version, noting when it stopped applying and why. A memory's Details on the Memory page show its link graph and every past version.
+- **Lighter, finer checkups**: memories that were already checked and have not changed keep their last result, so a new checkup only looks at new and changed memories. Memory conflicts are now split into contradictions, exceptions and missed changes.
 - **More flexible settings**: the settings page now has four tabs: What to remember, How to use, How to manage and Other settings. New options fall into four groups:
   - **Model choice**: checkups and Brewing Dreams can each use their own model and reasoning effort.
   - **Search strategy**: search memory files only, past conversations only, or both.
   - **Brewing Dreams policy**: before changing an important memory, it asks for your approval first by default, or you can have it make the change directly, and you can restore the run if you don't like the result; you can also choose which memory types count as important. It can run on all memories, global memories only, or a single project.
-  - **Version history**: every version is kept by default, or turn on automatic cleanup to keep only the last few days of versions (14 by default); versions a decision is based on are always kept.
+  - **Version history**: past versions are kept indefinitely by default. You can also turn on automatic cleanup to keep only the last 14 days of versions; versions a decision is based on are always kept.
 
 <table align="center">
   <tr>
-    <td align="center" width="50%"><img src="assets/screenshots/dreams.png" alt="The Brewing Dreams view on the Memory page" width="100%"><br>Brewing Dreams: keeps your memories organized</td>
     <td align="center" width="50%"><img src="assets/screenshots/settings-search.png" alt="Search strategy in settings" width="100%"><br>Search: memories only, past conversations only, or both</td>
+    <td align="center" width="50%"><img src="assets/screenshots/dreams.png" alt="The Brewing Dreams view on the Memory page" width="100%"><br>Brewing Dreams: keeps your memories organized</td>
   </tr>
 </table>
 
