@@ -85,7 +85,7 @@
   </tr>
   <tr>
     <td align="center" width="50%"><img src="assets/screenshots/chat-card-quiet.png" alt="收起成一行的记忆卡片" width="100%"><br>卡片默认收起，不打断对话心流，需要时可展开</td>
-    <td align="center" width="50%"><img src="assets/screenshots/settings-type-dialog.png" alt="自己加的记忆类型" width="100%"><br>可自定义记忆类型、场景组合</td>
+    <td align="center" width="50%"><img src="assets/screenshots/settings-type-dialog.png" alt="自己加的记忆类型" width="100%"><br>可自定义记忆类型</td>
   </tr>
 </table>
 
@@ -132,9 +132,10 @@ dsh plugin --profile web add dsh-plastic-memory@beta
 
 | 文档                                                                                     | 内容                                 |
 | -------------------------------------------------------------------------------------- | ---------------------------------- |
-| [常用界面指南](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/interface.md)       | 记忆页、右侧栏、对话里的卡片、设置页，每处能做什么          |
 | [插件基本架构](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/how-it-works.md) | 插件的架构：记忆的写入、注入、检索和整理各自怎么运作，以及模型可以调用的工具           |
+| [常用界面指南](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/interface.md)       | 记忆页、右侧栏、对话里的卡片、设置页，每处能做什么          |
 | [记忆类型与场景](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/memory-types.md) | 五类基础记忆、场景、带入方式、自定义类型、子 agent 的记忆规则 |
+| [检索记忆和对话原文](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/search.md) | 检索怎么进行、结果怎么排序、哪些内容搜不到，以及语义检索的作用 |
 | [记忆文件设置](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/files.md)        | 记忆存在哪，文件里各字段管什么（有效期、锁定、关联、带入方式），手改和备份要注意什么 |
 | [插件配置](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/configuration.md)   | `cordis.patch.yml` 里插件的每个配置项，以及哪些设置在界面上调 |
 
