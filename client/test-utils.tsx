@@ -54,6 +54,14 @@ export function memory(overrides: Partial<MemoryCard> = {}): MemoryCard {
   }
 }
 
+/** 用例自己放行的结果：什么时候成、什么时候败由用例定。 */
+export function deferred<T = MemoryCommandResult>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: Error) => void
+  const promise = new Promise<T>((onResolve, onReject) => { resolve = onResolve; reject = onReject })
+  return { promise, resolve, reject }
+}
+
 export type FakeHost = HostContext & SidebarHost
 
 /**

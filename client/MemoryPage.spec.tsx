@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { GUI_VIEW_VERSION, sameScope, type DeletedView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type PendingItem, type PendingView, type Scope, RETENTION_MS } from '../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, sameScope, type DeletedView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type PendingItem, type PendingView, type Scope } from '../src/gui/contract.ts'
 import { createFakeGateway } from './gateway.fake.ts'
 import { createTranslator } from './i18n.tsx'
 import { en } from './locales.ts'
@@ -8,6 +8,7 @@ import { MemoryPage } from './MemoryPage.tsx'
 import { createNavStore, openMemoryPage, PANEL_ID } from './nav.ts'
 import { slotCss } from './styles.ts'
 import { memory, NOW, renderInShell } from './test-utils.tsx'
+import { healthLayer, healthView, libraryView, pendingView } from './test-views.ts'
 import { PanelShell } from './ui/PanelShell.tsx'
 import { BLOG, checkups, draftItem, reportResult, reviewOf, run, scopeDreams } from './dreams/test-fixtures.tsx'
 
@@ -29,28 +30,23 @@ const items: PendingView['items'] = [
   { kind: 'advice', level: 'advice', type: 'stale', memories: [a1] },
   { kind: 'advice', level: 'advice', type: 'expired', memories: [g1] },
 ]
-const pending: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'red', typeLabels: {}, items }
-const library: LibraryView = {
-  version: GUI_VIEW_VERSION, memoryRoot: '/h/memories', directoryIssues: [],
+const pending: PendingView = pendingView({ dot: 'red', items })
+const library: LibraryView = libraryView({
+  memoryRoot: '/h/memories',
   layers: [
     { layer: GLOBAL, items: [g1] },
     { layer: APP, items: [a1, a2] },
     { layer: ZETA, items: [z1] },
   ],
-}
+})
 const deleted: DeletedView = { version: GUI_VIEW_VERSION, items: [{ memory: b1, deletedAt: NOW - 1000, purgeAt: NOW + 5 * 86_400_000 }] }
 
 function healthScope(scope: Scope, score: number | null, tier: 'green' | 'amber' | 'red', totalMemories = 1): HealthView['layers'][number] {
-  return {
-    layer: scope, totalMemories, score, tier, gate: { secret: score === null }, issues: [],
-    lastCheckupAt: NOW - 86_400_000, ignored: [],
-    deductions: { rule: { points: 0, types: [] }, content: { points: 0, types: [] }, freshness: { points: 0, types: [] } },
-  }
+  return healthLayer({
+    layer: scope, totalMemories, score, tier, gate: { secret: score === null }, lastCheckupAt: NOW - 86_400_000,
+  })
 }
-const health: HealthView = {
-  version: GUI_VIEW_VERSION, governanceEnabled: true,
-  layers: [healthScope(GLOBAL, 85, 'green'), healthScope(APP, 60, 'amber', 2), healthScope(ZETA, null, 'red')],
-}
+const health: HealthView = healthView({ layers: [healthScope(GLOBAL, 85, 'green'), healthScope(APP, 60, 'amber', 2), healthScope(ZETA, null, 'red')] })
 
 const views = { pending, library, deleted, health }
 

@@ -1,12 +1,13 @@
 // 页面网关等任务结果：通道回 pending 之后用 await-job 接着取，最后把原命令的结果当作这次的结果交出去。
 // 宿主是假的（连接通道、借会话执行命令、文件读取），网关是真的；要等重试间隔的用例用假计时器推进。
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { GUI_VIEW_VERSION, MEMORY_RPC_PING, memoryCommandResultSchema, type MemoryCommand, type MemoryCommandResult, type PendingView, RETENTION_MS } from '../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, MEMORY_RPC_PING, memoryCommandResultSchema, type MemoryCommand, type MemoryCommandResult, type PendingView } from '../src/gui/contract.ts'
 import * as deletionsModule from './deletions.ts'
 import { createHostGateway, fileAddress, MEMORY_ROOT_KEY, OWN_CHANNEL_ONLY, type MemoryGateway } from './gateway.ts'
 import type { CommandExecution, RemoteResult, ResourceSnapshot, SessionListState, WorkspaceFileStat } from './host.ts'
 import { fakeHostContext } from './test-utils.tsx'
+import { pendingView } from './test-views.ts'
 
 // 删除状态的记录按调用数断言：同一条记两次，状态上看不出来。对真实模块挂 spy，照常走真实实现
 let records = 0
@@ -24,7 +25,7 @@ type Call = (channel: string, endpoint: string, payload: unknown) => Promise<Rem
 const SESSIONS: SessionListState = { ids: ['s1'], byId: { s1: { id: 's1', displayTitle: 's1', running: false, cwd: '/w/app', updatedAt: 0, retainedBy: { mainView: 1 } } }, phase: 'ready' }
 const layer = { kind: 'workspace', workspacePath: '/w/app' } as const
 const pendingPath = '/h/memories/.state/gui/pending.json'
-const pendingView: PendingView = { version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'amber', items: [], typeLabels: {} }
+const amberView: PendingView = pendingView({ dot: 'amber' })
 const CLAIM = 'await-job {"jobId":"job_1"}'
 
 /** 一次通道回应：命令处理器的结果。 */
@@ -45,7 +46,7 @@ const isHeld = (f: object): f is Held => (f as Partial<Held>).isHeld === true
 function setup(first: Step | ((input: string) => Step), steps: Step[] | ((input: string) => Step) = [], options: { hasChannel?: boolean; viaCommand?: () => Promise<RemoteResult<CommandExecution | undefined>> } = {}) {
   const claims: string[] = []
   const inputs: string[] = []
-  const files: Record<string, string> = { [pendingPath]: JSON.stringify(pendingView) }
+  const files: Record<string, string> = { [pendingPath]: JSON.stringify(amberView) }
   const resolve = async (step: Step) => {
     if (step instanceof Error) throw step
     return typeof step === 'function' ? await step() : step
@@ -93,7 +94,7 @@ function held() {
 /** 挂上待处理视图，等第一次读完。 */
 async function mountPending(gateway: MemoryGateway) {
   const mounted = renderHook(() => gateway.useView(gateway.useSession(undefined), 'pending'))
-  await waitFor(() => { expect(mounted.result.current).toEqual({ status: 'ready', data: pendingView }) })
+  await waitFor(() => { expect(mounted.result.current).toEqual({ status: 'ready', data: amberView }) })
   return mounted
 }
 
@@ -115,7 +116,6 @@ const base = { updatedAt: 1, digest: 'sha1:x' }
 const RAISE: MemoryCommand = { cmd: 'raise-conflict', memories: [{ memoryId: 'm1', base, layer }, { memoryId: 'm2', base, layer }] }
 
 beforeEach(() => { records = 0 })
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('通道回 pending 之后接着等', () => {
   it('pending → 两轮 await-job 还在做 → 结果：只交一次原结果，删除状态记在原命令上，挂着的视图只多读一次', async () => {
@@ -188,7 +188,7 @@ describe('通道回 pending 之后接着等', () => {
     const jobOf = (input: string) => (JSON.parse(input.slice('await-job '.length)) as { jobId: string }).jobId
     const s = setup(input => pending(input.split(' ')[0]!, `job_${input.split(' ')[0]}`), input => envelope(results[jobOf(input)]!))
     const view = renderHook(() => s.gateway.useView(s.gateway.useSession(undefined), 'pending'))
-    await waitFor(() => { expect(view.result.current).toEqual({ status: 'ready', data: pendingView }) })
+    await waitFor(() => { expect(view.result.current).toEqual({ status: 'ready', data: amberView }) })
     expect(localStorage.getItem(MEMORY_ROOT_KEY)).toBe('/h/memories')
     expect(s.inputs.filter(i => i === 'refresh-views')).toHaveLength(1)
     const model = renderHook(() => s.gateway.useModel(s.gateway.useSession(undefined)))
@@ -381,7 +381,7 @@ describe('首个请求在传输中断开', () => {
   it('refresh-views 断了：挂着的视图重读一次已有的文件，仍不认识就显示过时，不重发', async () => {
     localStorage.setItem(MEMORY_ROOT_KEY, '/h/memories')
     const s = setup(input => (input === 'refresh-views' ? new TypeError('Failed to fetch') : new Error('不该发')))
-    s.files[pendingPath] = JSON.stringify({ ...pendingView, version: GUI_VIEW_VERSION - 1 })
+    s.files[pendingPath] = JSON.stringify({ ...amberView, version: GUI_VIEW_VERSION - 1 })
     const view = renderHook(() => s.gateway.useView(s.gateway.useSession(undefined), 'pending'))
     await waitFor(() => { expect(view.result.current).toEqual({ status: 'outdated' }) })
     await waitFor(() => { expect(s.viewReads()).toBe(2) })
@@ -432,7 +432,7 @@ describe('首个请求在传输中断开', () => {
     const s = build()
     const mounted = await mountPending(s.gateway)
     const before = s.viewReads()
-    const rewritten: PendingView = { ...pendingView, dot: 'none' }
+    const rewritten: PendingView = { ...amberView, dot: 'none' }
     s.files[pendingPath] = JSON.stringify(rewritten)
     await act(async () => { await s.gateway.execute('s1', forget) })
     await waitFor(() => { expect(mounted.result.current).toEqual({ status: 'ready', data: rewritten }) })
