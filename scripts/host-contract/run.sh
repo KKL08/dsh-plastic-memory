@@ -155,10 +155,10 @@ boot_phase() {
   fi
   return "$exit_code"
 }
-set +e
-boot_phase search-floor "$RESULTS4" "$FLOOR_PATCH"; code4=$?
-boot_phase search-no-pruner "$RESULTS5" "$NO_PRUNER_PATCH"; code5=$?
-set -e
+code4=0
+boot_phase search-floor "$RESULTS4" "$FLOOR_PATCH" || code4=$?
+code5=0
+boot_phase search-no-pruner "$RESULTS5" "$NO_PRUNER_PATCH" || code5=$?
 # Sixth boot, same home: the earlier boots load every governance tool up front
 # (toolLoading: eager); this one goes back to the default on-demand loading and
 # checks the loader tool against real agents.
