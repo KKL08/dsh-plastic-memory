@@ -22,7 +22,7 @@ afterEach(async () => { await rm(dir, { recursive: true, force: true }) })
 async function run(args: string[] = [], unpublished: string[] = []) {
   const bin = join(dir, 'bin')
   await mkdir(bin)
-  const floor = (JSON.parse(await readFile(REPO_PACKAGE, 'utf8')) as PackageJson).peerDependencies['@deepseek-ai/dsh-tools']!.replace(/^>=/, '')
+  const floor = (JSON.parse(await readFile(REPO_PACKAGE, 'utf8')) as PackageJson).peerDependencies['@deepseek-ai/dsh-tools']!.match(/>=\s*(\S+)/)![1]!
   const unpublishedCase = unpublished.length === 0 ? '' : `${unpublished.join('|')}) printf '%s' '["0.0.1"]' ;; `
   // 假 npm：记下参数；问版本列表时按包回，否则回宿主的依赖表
   await writeFile(join(bin, 'npm'), [
@@ -62,9 +62,10 @@ describe.skipIf(process.platform === 'win32')('use-host.cjs 改写宿主开发�
     expect(pkg.peerDependencies).toEqual(before.peerDependencies)
   }, PROCESS_TIMEOUT_MS)
 
-  it('不给版本时取 peer 下界（dsh-tools 的 >= 去掉）', async () => {
+  it('不给版本时取 peer 下界（dsh-tools 范围里 >= 后面的版本，不带上限）', async () => {
     const before = JSON.parse(await readFile(REPO_PACKAGE, 'utf8')) as PackageJson
-    const floor = before.peerDependencies['@deepseek-ai/dsh-tools']!.replace(/^>=/, '')
+    const floor = before.peerDependencies['@deepseek-ai/dsh-tools']!.match(/>=\s*(\S+)/)![1]!
+    expect(floor).toMatch(/^\d+\.\d+\.\d+(-[\w.]+)?$/)
     const { pkg, npmArgs } = await run()
     expect(npmArgs.split('\n')[0]).toBe(`view @deepseek-ai/dsh@${floor} dependencies --json`)
     expect(pkg.devDependencies['@deepseek-ai/dsh-tools']).toBe(floor)

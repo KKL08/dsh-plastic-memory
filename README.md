@@ -12,7 +12,7 @@
 
 ![Version](https://img.shields.io/badge/version-0.2.1-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
-![Platform](https://img.shields.io/badge/platform-DeepSeek%20Harness%20%E2%89%A5v0.2.2--rc.1-4D6BFF)
+![Platform](https://img.shields.io/badge/platform-DeepSeek%20Harness%20v0.2.2--rc.1%20%E2%80%93%20v0.3.0--rc.5-4D6BFF)
 
 [安装](#安装) · [上手](#上手) · [使用指南](#使用指南)
 
@@ -91,7 +91,7 @@
 
 ## 安装
 
-需要 DeepSeek Harness v0.2.2-rc.1 及以上版本，已支持 v0.3.0-rc.4。插件以 npm 包 `dsh-plastic-memory` 的形式发布，建议通过下方命令安装，方便快捷。桌面版和 web 版都支持，目前桌面版的体验最佳。
+需要 DeepSeek Harness v0.2.2-rc.1 及以上版本，已支持 v0.3.0-rc.5。暂不支持 0.4.0 alpha 版本。插件以 npm 包 `dsh-plastic-memory` 的形式发布，建议通过下方命令安装，方便快捷。桌面版和 web 版都支持，目前桌面版的体验最佳。
 
 **桌面版（推荐）**：打开侧边栏的「插件」页，点「添加插件」，填入包名 `dsh-plastic-memory`，确认后安装。
 
