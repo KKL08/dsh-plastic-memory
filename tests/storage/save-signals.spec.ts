@@ -91,6 +91,7 @@ describe('保存信号', () => {
     const removal = refineRemoval(before, '保留这一句话。')!
     expect(removal.removed).toBe(120)
     expect(refineShrankText(removal, 'snapshot-1')).toContain('快照 snapshot-1')
+    expect(refineShrankText(removal, 'snapshot-1')).toContain('用 memory_snapshot 恢复这份快照（工具列表里没有它时先调 memory_load_tools）')
     expect(refineShrankText(removal, undefined)).not.toContain('memory_snapshot')
     expect(refineRemoval('短短一句话。保留这一句。', '保留这一句。')).toBeUndefined()
     expect(refineRemoval(before, before)).toBeUndefined()

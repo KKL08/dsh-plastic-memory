@@ -145,7 +145,7 @@ describe('保留天数接到工具结果', () => {
     await seed(memoryRoot, 'mem_a', [])
     const { tool } = await boot(memoryRoot, {})
     const result = await tool('memory_forget', { ids: ['mem_a'], reason: '用户要求删除' })
-    expect(result.message).toContain('14 天内可用 memory_snapshot 恢复')
+    expect(result.message).toContain('14 天内可用 memory_snapshot 恢复（工具列表里没有它时先调 memory_load_tools）。')
   })
 })
 

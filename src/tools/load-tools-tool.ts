@@ -2,7 +2,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { toToolOutput } from './output.ts'
 
-/** 入口工具的名字：调一次，把按需加载的三个治理工具注册进调用方的会话。 */
+/** 入口工具的名字：调一次，把按需加载的四个工具注册进调用方的会话。 */
 export const LOAD_TOOLS_NAME = 'memory_load_tools'
 
 type Agent = NonNullable<ToolRunContext['agent']>
@@ -50,8 +50,12 @@ export class AgentToolLoads {
 export function createLoadToolsTool(loads: AgentToolLoads): ToolDefinition {
   return defineTool({
     name: LOAD_TOOLS_NAME,
-    description: '加载三个记忆治理工具，这次返回后可用：memory_scan 体检记忆（矛盾、重复、过期、疑似密钥、和指令文件冲突等），memory_health 看健康分、待处理发现和处理建议，memory_promote 把项目记忆提升到全局或写进 AGENTS.md。'
-      + '工具列表里没有它们、又要体检、看健康分、处理待处理发现或提升记忆时调用。',
+    description: `加载四个默认不在工具列表里的记忆工具。要做下面的事、工具列表里又没有对应的工具时，先调用它，不用带参数：
+- memory_snapshot：恢复误删或改坏的记忆，大清理前手动备份，查看备份和现在的差别。
+- memory_scan：体检记忆，找出矛盾、重复、过期、疑似密钥、和指令文件冲突等问题。
+- memory_health：查看健康分、待处理发现和处理建议。
+- memory_promote：把项目记忆提升到全局，或写进 AGENTS.md。
+这次返回后，这四个工具就能调用；同一个会话加载一次就够。`,
     parameters: {},
     output: {
       schema: { type: 'json' },
@@ -63,8 +67,8 @@ export function createLoadToolsTool(loads: AgentToolLoads): ToolDefinition {
       const result: LoadToolsResult = {
         kind,
         message: kind === 'loaded'
-          ? '已加载 memory_scan、memory_health、memory_promote，下一步起可以调用。'
-          : '本会话已加载过 memory_scan、memory_health、memory_promote，可以直接调用。',
+          ? '已加载 memory_snapshot、memory_scan、memory_health、memory_promote，下一步起可以调用。'
+          : '本会话已加载过 memory_snapshot、memory_scan、memory_health、memory_promote，可以直接调用。',
       }
       return toToolOutput(result)
     },

@@ -71,7 +71,7 @@ describe('侧表与旧 KV 导入接线', () => {
     await kv('recall_stats').put('mem_a', { id: 'mem_a', recallCount: 3, lastRecalledAt: 1 })
     await kv('scan_cache').put('cache_all', { id: 'cache_all', scannedAt: 1, scope: 'all', findings: [] })
     const { ctx, defs } = withTools(base)
-    await apply(ctx as never, new Config({ memoryRoot } as never))
+    await apply(ctx as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
 
     const out = await defs.get('memory_snapshot')!.execute({ action: 'list' }, fakeExec()) as { snapshots: Array<{ id: string }> }
     expect(out.snapshots.map(s => s.id)).toEqual(['snap_old'])
@@ -97,22 +97,22 @@ describe('侧表与旧 KV 导入接线', () => {
     base.tables.set('snapshots', new HostKvTable())
     await base.tables.get('snapshots')!.put('snap_old', snap('snap_old'))
     const { ctx, defs } = withTools(base)
-    await apply(ctx as never, new Config({ memoryRoot } as never))
+    await apply(ctx as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
     const out = await defs.get('memory_snapshot')!.execute({ action: 'list' }, fakeExec()) as { snapshots: unknown[] }
     expect(out.snapshots).toEqual([])
     expect(base.domain.opens).toBe(0)
   })
 
-  it('storageDomain 缺席：照常挂载默认的工具，侧表照常可用；不写标记、本进程只探测一次（服务可能只是暂时没挂上，下次启动再探）', async () => {
+  it('storageDomain 缺席：照常挂载工具，侧表照常可用；不写标记、本进程只探测一次（服务可能只是暂时没挂上，下次启动再探）', async () => {
     const memoryRoot = await makeTmpRoot()
     const base = mockCtx()
     let probes = 0
     const get = base.get
     const { ctx, defs } = withTools({ ...base, get: (name: string) => { if (name === 'storageDomain') probes++; return get(name) } })
-    await apply(ctx as never, new Config({ memoryRoot } as never))
+    await apply(ctx as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
     expect([...defs.keys()].sort()).toEqual([
-      'memory_confirm', 'memory_forget', 'memory_load_tools',
-      'memory_save', 'memory_search', 'memory_snapshot', 'memory_source',
+      'memory_confirm', 'memory_forget', 'memory_health', 'memory_promote', 'memory_save',
+      'memory_scan', 'memory_search', 'memory_snapshot', 'memory_source',
     ])
     await defs.get('memory_snapshot')!.execute({ action: 'create' }, fakeExec())
     await defs.get('memory_snapshot')!.execute({ action: 'list' }, fakeExec())
@@ -125,7 +125,7 @@ describe('侧表与旧 KV 导入接线', () => {
     const memoryRoot = await makeTmpRoot()
     const base = mockCtx({ storageDomain: true })
     const { ctx, defs } = withTools(base)
-    await apply(ctx as never, new Config({ memoryRoot } as never))
+    await apply(ctx as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
     await defs.get('memory_snapshot')!.execute({ action: 'list' }, fakeExec())
     expect(await readMarker(memoryRoot)).toMatchObject({ source: 'none', counts: { snapshots: 0, pending: 0 } })
     expect(base.domain).toEqual({ opens: 1, closes: 1 })

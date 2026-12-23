@@ -206,7 +206,7 @@ export async function executeForget(
   const hardNote = hardDeleted.length > 0
     ? `其中 ${hardDeleted.length} 条含密钥（${hardDeleted.join('、')}），已物理删除，不进最近删除、不可恢复，快照里的副本已脱敏；请轮换泄漏的凭证。`
     : ''
-  const restoreNote = hardDeleted.length < forgotten.length ? `已自动快照（${snapshot.id}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复。` : ''
+  const restoreNote = hardDeleted.length < forgotten.length ? `已自动快照（${snapshot.id}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复（工具列表里没有它时先调 memory_load_tools）。` : ''
   return {
     ok: true, forgotten, hardDeleted, hardDeletedCopies, skipped, missing, unlocated, rejected, otherWorkspaces, snapshotId: snapshot.id, clearedDecisions, ...softOnlyFields(),
     message: `已遗忘 ${forgotten.length} 条记忆${missingNote}。${hardNote}${restoreNote}${skippedNote}${secretNote()}${wsNote}`,

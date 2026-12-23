@@ -19,13 +19,13 @@ vi.mock('node:fs', async importOriginal => (await import('../helpers/fs-trace.ts
 registerPluginCleanup()
 
 describe('apply', () => {
-  it('治理默认开启、按需加载：注册六个常驻工具和入口，体检、健康分、提升三个不在', async () => {
+  it('治理默认开启、按需加载：注册五个工具和入口，快照、体检、健康分、提升四个不在', async () => {
     const ctx = mockCtx()
     const memoryRoot = await makeTmpRoot()
     await apply(ctx as never, new Config({ memoryRoot } as never))
     expect(ctx.registered.sort()).toEqual([
       'memory_confirm', 'memory_forget', 'memory_load_tools',
-      'memory_save', 'memory_search', 'memory_snapshot', 'memory_source',
+      'memory_save', 'memory_search', 'memory_source',
     ])
   })
 
@@ -48,8 +48,8 @@ describe('apply', () => {
     // 显式传 false 才关闭治理工具。forget 仍持有快照能力这一点不由本测试断言——
     // 是 mockCtx 的 tools.register 只记 name 把 deps 丢了（defineTool 的 stub 本身是原样返回的）——
     // 该保证靠读 src/index.ts 里 forget 注册位于治理开关之上确认。
-    // memory_snapshot 同样放在治理开关之外：治理关闭时 forget 仍会拍快照，
-    // 没有恢复入口的话 14 天保留窗口的快照就是死存储。
+    // 治理关着时没有 memory_load_tools，而 forget 仍会拍快照：memory_snapshot 直接注册，
+    // 否则 14 天保留窗口的快照就是死存储。
     const ctx = mockCtx()
     const memoryRoot = await makeTmpRoot()
     const config = new Config({ memoryRoot, governance: { enabled: false, onWrite: false } } as never)
@@ -95,7 +95,7 @@ describe('apply', () => {
     await apply(ctx as never, new Config({ memoryRoot } as never))
     expect(ctx.registered.sort()).toEqual([
       'memory_confirm', 'memory_forget', 'memory_load_tools',
-      'memory_save', 'memory_search', 'memory_snapshot', 'memory_source',
+      'memory_save', 'memory_search', 'memory_source',
     ])
   })
 
@@ -164,7 +164,7 @@ describe('apply', () => {
     await apply(ctx as never, new Config({ memoryRoot } as never))
     expect([...defs.keys()].sort()).toEqual([
       'memory_confirm', 'memory_forget', 'memory_load_tools',
-      'memory_save', 'memory_search', 'memory_snapshot', 'memory_source',
+      'memory_save', 'memory_search', 'memory_source',
     ])
     // 加载期零 I/O：apply 不建索引、不建 .state/，目录里只有测试放的两个文件
     expect((await readdir(join(memoryRoot, 'global'))).sort()).toEqual(['broken.md', 'good.md'])

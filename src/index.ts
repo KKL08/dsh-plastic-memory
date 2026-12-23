@@ -129,8 +129,9 @@ export interface Config {
      */
     relatedRecheck: Volatile<boolean>
     /**
-     * memory_scan、memory_health、memory_promote 什么时候注册：on-demand（缺省）对话开头不注册，模型调 memory_load_tools 后进它那个会话；
+     * memory_snapshot、memory_scan、memory_health、memory_promote 什么时候注册：on-demand（缺省）对话开头不注册，模型调 memory_load_tools 后进它那个会话；
      * eager 一开始就注册在插件作用域。设置页不露，配置文件可改；改了当场重注册，已经加载进各会话的一并撤掉。
+     * 治理关着时不看这一项：memory_snapshot 一开始就注册，另外三个不注册。
      */
     toolLoading: Volatile<'on-demand' | 'eager'>
   }
@@ -596,9 +597,6 @@ export async function apply(ctx: Context, config: Config) {
   }))
   let disposeSearch = registerSearch()
   registerWrite(createForgetTool({ store, snapshots, decisions, dreamSnapshots, log: ctx.logger, host }))
-  // 快照的写入与恢复必须成对——治理关闭时 forget 仍会拍快照，若没有恢复入口，
-  // 保留期内的快照就是死存储。故 memory_snapshot 放在治理开关之外，与 forget 一起常驻。
-  registerWrite(createSnapshotTool({ store, snapshots, host }))
   // memory_source：证据下钻（日常 + 治理都用，常驻）。sessionQuery 是 base bundle 默认服务，
   // 但按 llm 同款惯例 per-call 探测 + try/catch——某些 profile 缺席时工具内优雅降级，不挂载失败。
   // 生成处理建议时回查出处也用它（经 /memory 命令注入），没有会话的进程里同样能读。
@@ -617,9 +615,11 @@ export async function apply(ctx: Context, config: Config) {
   }
   ctx.tools.register(createSourceTool({ store, host, noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd),
     dialogueStore: dialogueCatchup.readStore, isDialogueEnabled, dialogueToolResults: () => config.search.dialogueToolResults.get() }))
-  // 体检、健康分、提升三个工具：全加载时注册在插件作用域，按需时经 memory_load_tools 注册进调用方 agent 的作用域，两条路共用这份定义。
+  const snapshotTool = () => wrapWrite(createSnapshotTool({ store, snapshots, host }))
+  // 快照、体检、健康分、提升四个工具：全加载时注册在插件作用域，按需时经 memory_load_tools 注册进调用方 agent 的作用域，两条路共用这份定义。
   // 灵敏度与提升目标不必重注册：工具执行时经 getter 现读配置。
-  const loadableGovernanceTools = (): ToolDefinition[] => [
+  const loadableTools = (): ToolDefinition[] => [
+    snapshotTool(),
     // 垂直冲突对照每条记忆所在项目的指令文件，和触发调用的会话无关。
     // 扫描会写语义缓存、登记待决冲突，归写工具；health 纯读，不套门
     wrapWrite(createScanTool({
@@ -641,23 +641,27 @@ export async function apply(ctx: Context, config: Config) {
     })),
   ]
   // 按 agent 记下经入口加载的注册：agent 销毁时宿主撤掉它作用域里的注册，这里只移出表；插件卸载时逐个撤掉还在的
-  const agentLoads = new AgentToolLoads(loadableGovernanceTools)
+  const agentLoads = new AgentToolLoads(loadableTools)
   ctx.on('agent/disposed', ({ agent }) => { agentLoads.forget(agent) })
   ctx.effect(() => () => agentLoads.unloadAll(), 'plastic-memory: agent-scoped governance tools')
   // 治理工具随体检开关和加载方式注册 / 注销（两者热更新时再同步一次）：先撤掉各会话里加载的，再按新状态注册。
-  // 关：都不注册；开、按需：confirm 和入口；开、全加载：confirm 和三个工具
+  // 关：只有快照工具——forget 照样删记忆、拍快照，又没有入口可调，不直接注册就没法恢复；
+  // 开、按需：confirm 和入口；开、全加载：confirm 和四个工具
   let governanceTools: Array<() => void> = []
   const syncGovernanceTools = () => {
     for (const dispose of governanceTools.splice(0)) dispose()
     agentLoads.unloadAll()
-    if (!config.governance.enabled.get()) return
+    if (!config.governance.enabled.get()) {
+      governanceTools = [ctx.tools.register(snapshotTool())]
+      return
+    }
     governanceTools = [
       registerWrite(createConfirmTool({
         store, decisions, snapshots, dreamSnapshots, relatedRecheck, log: ctx.logger, host, instructions, exceptions: checkupCache,
         tokenizer: { userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger },
       })),
       ...config.governance.toolLoading.get() === 'eager'
-        ? loadableGovernanceTools().map(tool => ctx.tools.register(tool))
+        ? loadableTools().map(tool => ctx.tools.register(tool))
         : [ctx.tools.register(createLoadToolsTool(agentLoads))],
     ]
   }

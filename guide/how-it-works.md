@@ -29,7 +29,7 @@
 | `memory_save`     | 沉淀或更新记忆。更新时可以只改正文里的几处（`edits`，精确匹配原文），也可以整条重写；更新正文时模型要用 `change` 说明这次改动的性质，不说明就不保存，取值见表后。新建时和已有记忆几乎一样才拦，给出已有那条和三条路：补证、更新，或确认是另一件事后带 `force: true` 重发；其余照常保存，并列出相近的几条。明确的密钥一律拒存；疑似密钥先问你，你确认不是密钥后带 `allowSecret: true` 重发。模型新建全局记忆时先落在当前项目、标为提升候选，由你确认提升。`topic` 把这条归进某个主题（没有就新建，`topicAbout` 写新主题的说明）；`related` 挂相关记忆，`premises` 记下决定依据的记忆，依据以后改了会提醒复查；`factTime` 记这件事发生或成立的时间 |
 | `memory_search`   | 检索记忆和对话原文，默认两者都查。可以按关键词、主题、类型和作用域查，也可以翻看一条记忆的历史版本。怎么排序、返回多少内容、有哪些参数，见[检索记忆和对话原文](search.md) |
 | `memory_forget`   | 记忆批量移除：文件搬进 `.archive/`，删除前自动快照，保留期内可恢复（默认 14 天，见 `retention.days`）。含密钥的记忆例外：立即物理删除、所有快照里的副本一并脱敏，不可恢复 |
-| `memory_snapshot` | 快照管理：手动打标、差异比对（Diff）、历史版本回滚与误删恢复                    |
+| `memory_snapshot` | 快照管理：手动打标、差异比对（Diff）、历史版本回滚与误删恢复。默认不在对话开头加载，见下文 |
 | `memory_source`   | **因果溯源**：回溯记忆提炼时的原始会话轨迹切片，校验记忆产生的原始意图与上下文背景，防范幻觉；也能按检索结果里的消息引用（`messageRef`）看整条原话，见[检索记忆和对话原文](search.md#核对出处)。一条记忆有多处出处时用 `anchor` 选第几处，还能接着翻页或按关键词找；默认只读对话文字，要看工具调用和结果传 `include: "all"`；`hop` 追到父会话或子会话     |
 
 
@@ -47,9 +47,9 @@
 
 `memory_save` 的 `change` 有五种取值：`corroborate`（只是又被提到）、`refine`（补充细节）、`correct`（改正错误）、`state-change`（情况变了）、`replace`（现在的结论明确，旧内容当时成不成立说不清）。`state-change` 和 `replace` 会把变化前的整条内容留成历史版本，`replace` 留下的那版标为未核实；`state-change` 的新正文只是在旧正文后面接着写时，旧内容还在正文里，不另存。`state-change` 还可以用 `previous` 从旧正文里逐字摘一句「之前是什么」，和日期、原因一起记进这条记忆的变化记录；摘录在旧正文里找不到时照常保存，只是不记这一句。更新时 `validTo` 传空字符串可以清除有效期。
 
-`memory_scan`、`memory_health`、`memory_promote` 默认不在对话开头加载：模型要用时先调 `memory_load_tools`，它返回之后这个对话里就能用这三个工具，新开或恢复的对话要再调一次；想一开始就全部加载，把 [`governance.toolLoading`](configuration.md) 设为 `eager`。
+`memory_snapshot`、`memory_scan`、`memory_health`、`memory_promote` 默认不在对话开头加载：模型要用时先调 `memory_load_tools`，它返回之后这个对话里就能用这四个工具，新开或恢复的对话要再调一次；想一开始就全部加载，把 [`governance.toolLoading`](configuration.md) 设为 `eager`。`governance.enabled` 设为 `false` 时没有 `memory_load_tools`，`memory_snapshot` 一开始就能用，删掉的记忆照样能恢复。
 
-`memory_forget`、`memory_snapshot`、`memory_confirm`、`memory_promote` 默认只动全局和当前项目的记忆，用户明确要做全局整理时带 `allowCrossWorkspace: true`；`memory_health`、`memory_scan` 用 `scope` 扩大范围。子 agent 会话里，`memory_search` 照常可用，`memory_health` 也能用（按需加载时子 agent 同样先调 `memory_load_tools`），`memory_source` 只能回查出处在本会话的记忆，`memory_save` 按[子 agent 记忆规则](memory-types.md#子-agent-记忆规则)的规则写入（体检关闭时也拒绝），其余写工具（含 `memory_scan`、`memory_confirm`）一律拒绝；记忆照常注入。
+`memory_forget`、`memory_snapshot`、`memory_confirm`、`memory_promote` 默认只动全局和当前项目的记忆，用户明确要做全局整理时带 `allowCrossWorkspace: true`；`memory_health`、`memory_scan` 用 `scope` 扩大范围。子 agent 会话里，`memory_search` 照常可用，`memory_health` 也能用（按需加载时子 agent 同样先调 `memory_load_tools`），`memory_source` 只能回查出处在本会话的记忆，`memory_save` 按[子 agent 记忆规则](memory-types.md#子-agent-记忆规则)的规则写入（体检关闭时也拒绝），其余写工具（含 `memory_snapshot`、`memory_scan`、`memory_confirm`）一律拒绝；记忆照常注入。
 
 ## 带入对话
 

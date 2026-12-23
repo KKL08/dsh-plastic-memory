@@ -21,7 +21,7 @@
  * 无 key 也能比）；有 key 时再在真会话里跑一轮，
  * 模型收到的指令文件正文和宿主函数返回的逐字相同。
  * 前五趟都在全加载配置（governance.toolLoading: eager）下跑；第六趟（HOST_CONTRACT_PHASE=on-demand）改回缺省的按需加载，
- * 在真 agent 上查入口工具：调了之后这个 agent 取得到并调得通 memory_health，再调不报错，另一个会话里取不到。
+ * 在真 agent 上查入口工具：调了之后这个 agent 取得到四个工具、调得通 memory_health 和 memory_snapshot，再调不报错，另一个会话里取不到。
  * 第六趟末尾经宿主改设置、停用再启用插件。第七趟关闭治理，启用自定义类型和记忆目录。
  * 第八趟起网页端，经真实 HTTP 查面板通道：登录后的读写命令、没登录和会话不存在时的拒绝。
  * run.sh 始终用合成凭据起第三趟（HOST_CONTRACT_PHASE=bad-key），仅替换 HTTP 响应：
@@ -1004,7 +1004,9 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       finish()
       return
     }
-    const baseTools = ['memory_forget', 'memory_save', 'memory_search', 'memory_snapshot', 'memory_source']
+    // 不随治理开关和加载方式变的四个；治理关着时另有直接可用的快照工具
+    const baseTools = ['memory_forget', 'memory_save', 'memory_search', 'memory_source']
+    const governanceOff = [...baseTools, 'memory_snapshot'].sort()
     const memoryNames = () => schemasOf(tools).map(s => s.name).filter(n => n.startsWith('memory_')).sort()
     const save = async (ws: string, type: string, content: string) =>
       await call('memory_save', { ...MEMORY_BASE, action: 'create', type, name: content.slice(0, 6), summary: content, content }, mkExec(ws)) as { kind: string; record: { id: string } }
@@ -1027,7 +1029,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const inCustom = /^type: regulation$/m.test(text) && text.includes(content)
         const defaultFiles = existsSync(memoriesRoot) ? readdirSync(memoriesRoot, { recursive: true, withFileTypes: true }).filter(f => f.isFile()).length : 0
         return {
-          ok: isDeepStrictEqual(names, baseTools) && inCustom && refreshed === 'success' && defaultFiles === 0,
+          ok: isDeepStrictEqual(names, governanceOff) && inCustom && refreshed === 'success' && defaultFiles === 0,
           detail: `tools=${names.join(',')} save=${saved.kind} inCustom=${inCustom} refresh=${refreshed} defaultFiles=${defaultFiles}`,
         }
       })
@@ -1035,10 +1037,10 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       return
     }
     if (process.env.HOST_CONTRACT_PHASE === 'on-demand') {
-      const LOADED = ['memory_health', 'memory_promote', 'memory_scan']
+      const LOADED = ['memory_health', 'memory_promote', 'memory_scan', 'memory_snapshot']
       await attempt('H1-TOOLS-REGISTERED-ON-DEMAND', async () => {
         const names = schemasOf(tools).map(s => s.name).filter(n => n.startsWith('memory_')).sort()
-        const expected = ['memory_confirm', 'memory_forget', 'memory_load_tools', 'memory_save', 'memory_search', 'memory_snapshot', 'memory_source']
+        const expected = ['memory_confirm', 'memory_forget', 'memory_load_tools', 'memory_save', 'memory_search', 'memory_source']
         return { ok: JSON.stringify(names) === JSON.stringify(expected), detail: `memory_* ${names.length}: ${names.join(',')}` }
       })
       const ws = mkWs('on-demand')
@@ -1048,11 +1050,12 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const out = await call('memory_load_tools', {}, exec) as LoadOut
         const after = LOADED.filter(n => tools.get(n, exec.agent) !== undefined)
         const health = await tools.get('memory_health', exec.agent)?.execute({}, exec) as { kind?: string; score?: unknown } | undefined
+        const snapshot = await tools.get('memory_snapshot', exec.agent)?.execute({ action: 'list' }, exec) as { kind?: string } | undefined
         const inGlobal = LOADED.filter(n => tools.get(n) !== undefined)
         return {
           ok: before.length === 0 && out.kind === 'loaded' && (out.message ?? '').includes('下一步') && after.length === LOADED.length
-            && health?.kind === 'single' && typeof health.score === 'number' && inGlobal.length === 0,
-          detail: `before=${before.join(',') || '（无）'} kind=${out.kind} after=${after.join(',')} health=${health === undefined ? '（取不到）' : `${health.kind} score=${String(health.score)}`} global=${inGlobal.join(',') || '（无）'}`,
+            && health?.kind === 'single' && typeof health.score === 'number' && snapshot?.kind === 'listed' && inGlobal.length === 0,
+          detail: `before=${before.join(',') || '（无）'} kind=${out.kind} after=${after.join(',')} health=${health === undefined ? '（取不到）' : `${health.kind} score=${String(health.score)}`} snapshot=${snapshot?.kind ?? '（取不到）'} global=${inGlobal.join(',') || '（无）'}`,
         }
       }))
       await attempt('LOAD-TOOLS-TWICE', async () => withAgent(ws, 'twice', async exec => {
@@ -1069,27 +1072,27 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         })
       }))
 
-      // 同一 fiber 也能重启。常驻的快照工具只在插件启动时注册，用它区分热更新和整次重装。
+      // 同一 fiber 也能重启。memory_forget 只在插件启动时注册，用它区分热更新和整次重装。
       const loader = ctx.get('loader') as Loader
       const entry = [...loader.entries()].find(e => e.options.id === 'plastic-memory')!
       let fiber: unknown
-      let snapshot: unknown
+      let forget: unknown
       const onDemand = [...baseTools, 'memory_confirm', 'memory_load_tools'].sort()
       const eager = [...baseTools, 'memory_confirm', ...LOADED].sort()
       const update = async (enabled: boolean, toolLoading: string, template = 'coding') => {
         fiber = entry.fiber
-        snapshot = tools.get('memory_snapshot')
+        forget = tools.get('memory_forget')
         await entry.update({ config: { ...entry.options.config, template, governance: { enabled, toolLoading } } })
         await loader.await()
       }
       const checkUpdate = (expected: string[]) => {
         const names = memoryNames()
-        const sameInstance = entry.fiber === fiber && snapshot !== undefined && tools.get('memory_snapshot') === snapshot
+        const sameInstance = entry.fiber === fiber && forget !== undefined && tools.get('memory_forget') === forget
         return { ok: sameInstance && isDeepStrictEqual(names, expected), detail: `sameInstance=${sameInstance} tools=${names.join(',')}` }
       }
       await attempt('H42-GOVERNANCE-OFF', async () => {
         await update(false, 'on-demand')
-        const state = checkUpdate(baseTools)
+        const state = checkUpdate(governanceOff)
         const saved = await save(ws, 'knowledge', '周报每周五交给项目负责人')
         return { ok: state.ok && saved.kind === 'saved', detail: `${state.detail} save=${saved.kind}` }
       })

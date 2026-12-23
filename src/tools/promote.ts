@@ -181,7 +181,7 @@ export async function executePromote(
     for (const { id } of promoted) await dropLinksToLeft(deps.store, id, left, droppedLinks)
   }
 
-  const snapNote = snapshot ? ` 已自动快照（${snapshot.id}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复。` : ''
+  const snapNote = snapshot ? ` 已自动快照（${snapshot.id}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复（工具列表里没有它时先调 memory_load_tools）。` : ''
   const message = promoted.length === 0
     ? ((secretIds.length > 0 || taken.length > 0) && skipped.length === secretIds.length ? '没有记忆被提升。' : '没有记忆被提升（目标已删除、不存在，或写入失败，见 skipped）。')
     : args.target === 'global'

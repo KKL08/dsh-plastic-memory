@@ -10,7 +10,6 @@ import { createSaveTool } from '../../../src/tools/save-tool.ts'
 import { createSearchTool } from '../../../src/tools/search-tool.ts'
 import { createConfirmTool } from '../../../src/tools/confirm-tool.ts'
 import { createForgetTool } from '../../../src/tools/forget-tool.ts'
-import { createSnapshotTool } from '../../../src/tools/snapshot-tool.ts'
 import { createSourceTool } from '../../../src/tools/source-tool.ts'
 import { AgentToolLoads, createLoadToolsTool } from '../../../src/tools/load-tools-tool.ts'
 import { createPromoteTool } from '../../../src/tools/promote-tool.ts'
@@ -28,10 +27,10 @@ import { guideBlock, lineContaining, lineStartingWith, saveGuideOf } from '../..
 /** save「总说明 + 参数说明」的上限（码点）：三个出厂场景都要守住。实量通用 3,798、编码 4,037、办公 4,118。 */
 const SAVE_TEXT_BUDGET = 4200
 /**
- * 默认加载的工具（六个常驻工具加入口）合计的上限（码点）：编码、办公场景多一个类型，说明更长，上限放宽一档。
- * 依据是按已有读数加减估出的合计（通用约 13,560、编码约 14,690），留 2%–3% 余量。
+ * 默认加载的工具（五个工具加入口）合计的上限（码点）：编码、办公场景多一个类型，说明更长，上限放宽一档。
+ * 实量通用 11,667、编码 11,937、办公 12,013，留约 3% 余量。
  */
-const DEFAULT_LOAD_BUDGET: Record<string, number> = { [GENERAL_SCENE]: 14_000, coding: 15_000, office: 15_000 }
+const DEFAULT_LOAD_BUDGET: Record<string, number> = { [GENERAL_SCENE]: 12_000, coding: 12_400, office: 12_400 }
 /** 通用场景加全部出厂场景。 */
 const SCENES = [GENERAL_SCENE, ...Object.keys(PRESET_SCENES)]
 
@@ -82,23 +81,23 @@ const toolChars = (tool: { name: string; description: string; parameters: unknow
   [...JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.parameters })].length
 
 /**
- * 治理开着、按需加载时对话开头带给模型的七个工具（save 带子 agent 段、原话开着，量的是上界）。只用到工具定义，执行依赖不会被调用。
- * forget、snapshot、confirm 和注册时一样套上子 agent 只读门（说明末尾多一句）；save 治理开着时放行子 agent，门不改它的说明。
+ * 治理开着、按需加载时对话开头带给模型的六个工具（save 带子 agent 段、原话开着，量的是上界）。只用到工具定义，执行依赖不会被调用。
+ * forget、confirm 和注册时一样套上子 agent 只读门（说明末尾多一句）；save 治理开着时放行子 agent，门不改它的说明。
  */
 function defaultLoadedTools(registry: TypeRegistry) {
   const gated = (tool: ReturnType<typeof createForgetTool>) => gateSubagentWrites(tool, {} as never)
   return [
     saveTool(registry, { allowSubagent: true, allowMessageRef: true }), searchTool(registry),
-    gated(createForgetTool({} as never)), gated(createSnapshotTool({} as never)), createSourceTool({} as never),
+    gated(createForgetTool({} as never)), createSourceTool({} as never),
     gated(createConfirmTool({} as never)), createLoadToolsTool(new AgentToolLoads(() => [])),
   ]
 }
 
 describe('长度预算', () => {
-  it.each(SCENES)('%s 场景：默认加载的七个工具合计不超过上限', (scene) => {
+  it.each(SCENES)('%s 场景：默认加载的六个工具合计不超过上限', (scene) => {
     const tools = defaultLoadedTools(registryOf(scene))
     expect(tools.map(t => t.name).sort()).toEqual([
-      'memory_confirm', 'memory_forget', 'memory_load_tools', 'memory_save', 'memory_search', 'memory_snapshot', 'memory_source',
+      'memory_confirm', 'memory_forget', 'memory_load_tools', 'memory_save', 'memory_search', 'memory_source',
     ])
     const total = tools.reduce((n, t) => n + toolChars(t), 0)
     expect(total).toBeLessThanOrEqual(DEFAULT_LOAD_BUDGET[scene]!)
@@ -428,19 +427,27 @@ describe('memory_confirm 说明的关键事实', () => {
 describe('memory_load_tools 说明的关键事实', () => {
   const entry = createLoadToolsTool(new AgentToolLoads(() => []))
 
-  it('写明三个工具在这次调用返回后才可用，不让模型以为同一次回复里就能接着调', () => {
-    expect(entry.description).toContain('这次返回后可用')
+  it('写明四个工具在这次调用返回后才可用，不让模型以为同一次回复里就能接着调', () => {
+    expect(entry.description).toContain('这次返回后，这四个工具就能调用')
     expect(entry.description).not.toContain('下一步')
   })
 
-  it('写明 memory_health 能看待处理发现，处理待处理发现也是调用入口的时机', () => {
-    expect(lineContaining(entry.description.replaceAll('，', '\n'), 'memory_health')).toContain('待处理发现')
-    expect(lineContaining(entry.description.replaceAll('。', '\n'), '时调用')).toContain('处理待处理发现')
+  it('四个工具各占一行，写明做什么事时用它', () => {
+    const uses: Record<string, string[]> = {
+      memory_snapshot: ['恢复误删或改坏的记忆', '手动备份', '和现在的差别'],
+      memory_scan: ['体检记忆', '矛盾', '重复', '过期', '疑似密钥', '和指令文件冲突'],
+      memory_health: ['健康分', '待处理发现', '处理建议'],
+      memory_promote: ['提升到全局', '写进 AGENTS.md'],
+    }
+    for (const [tool, words] of Object.entries(uses)) {
+      const line = lineStartingWith(entry.description, `- ${tool}：`)
+      for (const word of words) expect(line, `${tool} ${word}`).toContain(word)
+    }
   })
 
-  it('说明以调用时机收尾，重复调用的情形交给回执说明', () => {
-    expect(entry.description).not.toContain('重复调用')
-    expect(entry.description).toMatch(/时调用。$/)
+  it('开头写明调用时机：要做这些事而列表里没有对应工具时先调它、不用带参数；同一个会话加载一次就够', () => {
+    expect(entry.description.split('\n')[0]).toMatch(/工具列表里又没有对应的工具时，先调用它，不用带参数：$/)
+    expect(entry.description).toMatch(/同一个会话加载一次就够。$/)
   })
 })
 

@@ -1261,7 +1261,7 @@ export async function runSavePipeline(
         ? [{ code: 'cross-bucket-supersede' as const, text: '不允许跨作用域替代：supersedes 目标和本次写入的记忆不在同一作用域，已跳过不置 superseded。global 记忆的矛盾由 memory_scan 登记、memory_confirm 裁决，跨层提升合并走 memory_promote（工具列表里没有 memory_scan、memory_promote 时先调 memory_load_tools）' }]
         : []),
       ...(updateSnapshotId
-        ? [{ code: 'auto-snapshot' as const, text: `已自动快照（${updateSnapshotId}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复` }]
+        ? [{ code: 'auto-snapshot' as const, text: `已自动快照（${updateSnapshotId}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复（工具列表里没有它时先调 memory_load_tools）` }]
         : []),
       ...(suspected.length > 0
         ? [{ code: 'secret-suspected' as const, text: `疑似密钥（${suspected.map(h => h.name).join('、')}），建议改写后再存——记忆将来可能随同步离开本机` }]
