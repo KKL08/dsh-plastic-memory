@@ -171,8 +171,13 @@ export function claimTurn(claims: Map<string, number>, key: string, owner: numbe
   return { kind: 'new' }
 }
 
-/** 一条记忆可以带的轮，按给的先后（最新的锚在前）；cost 是这一轮要给的原话正文的字数。 */
-export interface MemoryQuotePlan { turns: ReadonlyArray<{ key: string; cost: number }> }
+/**
+ * 一条记忆可以带的轮，按给的先后（最新的锚在前）。cost 是这一轮要给的原话正文的字数；
+ * written 是写进结果的字数：正文加每条消息的标注，正文从略的消息也有标注。
+ */
+export interface MemoryQuotePlan { turns: ReadonlyArray<{ key: string; cost: number; written: number }> }
+/** 装填的两个上限（字）：原话正文合计、连同标注写进结果的合计。只限正文时，正文从略的轮不占字数，锚横跨几十轮就会全附上，光标注就把别的记忆挤掉。 */
+export interface MemoryQuoteBudget { bodyChars: number; writtenChars: number }
 /** 装填结果：附原话（turn 是 plan 里的下标），或指回已经附了这一轮的记忆（owner 是记忆的下标）。 */
 export type QuoteItem = { kind: 'quote'; turn: number } | { kind: 'same-source'; owner: number }
 
@@ -181,20 +186,22 @@ export type QuoteItem = { kind: 'quote'; turn: number } | { kind: 'same-source';
  * 再按排名给带上了的记忆加其余各轮（新到旧），放不下的跳过。别的记忆已经附过的轮不再附、不占预算。
  * 一条原话都没带上的记忆，才写「出处同」指向排在它前面、附了那一轮的记忆。
  */
-export function fillMemoryQuotes(plans: readonly MemoryQuotePlan[], budgetChars: number): QuoteItem[][] {
+export function fillMemoryQuotes(plans: readonly MemoryQuotePlan[], budget: MemoryQuoteBudget): QuoteItem[][] {
   const items: QuoteItem[][] = plans.map(() => [])
   const claims = new Map<string, number>()
-  let used = 0
+  let body = 0
+  let writtenTotal = 0
   const offer = (i: number, turn: number, mustFit: boolean): boolean => {
-    const { key, cost } = plans[i]!.turns[turn]!
+    const { key, cost, written } = plans[i]!.turns[turn]!
     const owner = claims.get(key)
     if (owner !== undefined) {
       if (owner < i && !items[i]!.some(x => x.kind === 'same-source' && x.owner === owner)) items[i]!.push({ kind: 'same-source', owner })
       return true
     }
-    if (used + cost > budgetChars) return !mustFit
+    if (body + cost > budget.bodyChars || writtenTotal + written > budget.writtenChars) return !mustFit
     claimTurn(claims, key, i)
-    used += cost
+    body += cost
+    writtenTotal += written
     items[i]!.push({ kind: 'quote', turn })
     return true
   }

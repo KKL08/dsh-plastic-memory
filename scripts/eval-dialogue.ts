@@ -64,7 +64,7 @@ type EvalQuery = Pick<DialogueEvalQuery, 'id' | 'query' | 'question' | 'answers'
 /** 一条答案的四项读数；isGivenPruned 只在带裁剪阈值复跑后才有。 */
 type AnswerShape = { ref: string; isCandidate: boolean; rank: number; position: AnswerPosition; isGiven: boolean; isGivenPruned?: boolean }
 
-/** 评测用的已知裁剪阈值：取宿主缺省阈值 8192 的整数量级，检索按它算出的输出上限是 7600 字（不带阈值时是 8000 字）。 */
+/** 评测用的已知裁剪阈值：取宿主缺省阈值 8192 的整数量级。按它留余量后是 7600 字，仍高过配置的默认上限，所以带不带阈值输出上限都是 7500 字。 */
 const EVAL_PRUNER_THRESHOLD_CHARS = 8000
 /** 名次的单位：按融合后的消息名次统计。 */
 const RANK_UNIT = 'message'

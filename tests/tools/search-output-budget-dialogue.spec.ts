@@ -6,6 +6,7 @@ import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
 import { executeSearch, renderSearchResult, IN_SNAPSHOT_NOTE, type SearchArgs, type SearchContext, type SearchHit, type SearchToolDeps } from '../../src/tools/search.ts'
+import { mergeLimitOf } from '../../src/tools/memory-quotes.ts'
 import { estimateTokens } from '../../src/snapshot.ts'
 import { FullTextLedger } from '../../src/search/full-text-ledger.ts'
 import { SnapshotCache } from '../../src/runtime.ts'
@@ -97,6 +98,7 @@ type Shape = 'full' | 'excerpt' | 'note' | 'head'
 const shapeOf = (h: SearchHit): Shape => h.isHeadOnly ? 'head' : h.content === IN_SNAPSHOT_NOTE ? 'note' : h.isExcerpt ? 'excerpt' : 'full'
 /** 一个命中的形态加上有没有附原话。 */
 const formsOf = (hits: readonly SearchHit[]) => hits.map(h => `${shapeOf(h)}${h.quote === undefined ? '' : '+quote'}`)
+const times = (n: number, shape: Shape): Shape[] => new Array<Shape>(n).fill(shape)
 const dialogueRounds = (text: string | undefined) => (text?.match(/^(?:\[[^\]]+\] )?用户：/gm) ?? []).length
 
 describe('记忆和原话一起检索', () => {
@@ -213,6 +215,68 @@ describe('出处那一轮很长时，附在记忆下面的原话有自己的字�
     expect(marksOf(own).size).toBeGreaterThan(0)
     expect(marksOf(own).size).toBeLessThan(given.size)
     expect(points([...own.matchAll(/(?:用户|助手)：([\s\S]*?)〔引用/g)].map(m => m[1]!).join(''))).toBeLessThanOrEqual(2000)
+  })
+})
+
+describe('出处锚横跨很多轮时，附的出处原话连同标注也有上限', () => {
+  const WIDE = '0198c2f4-7d31-7a52-9c1e-5b8f0a6d2e48'
+  const mark = (i: number) => `第${String(i).padStart(3, '0')}轮`
+  const marksOf = (text: string | undefined) => new Set(text?.match(/第\d{3}轮/g) ?? [])
+  /** 一条记忆的出处锚横跨 count 轮，每轮用户 userChars 字、助手 assistantChars 字；另有四条各约 200 字的记忆。 */
+  const wide = async (count: number, userChars: number, assistantChars: number) => {
+    const glyph = (i: number, n: number) => String.fromCodePoint(0x5200 + i).repeat(n)
+    const events = Array.from({ length: count }, (_, i) => i).flatMap(i => [
+      turn(10 + i * 10), user(11 + i * 10, `写锁${mark(i)}${glyph(i, userChars)}`), assistant(12 + i * 10, `写锁${mark(i)}${glyph(i + 100, assistantChars)}`),
+    ])
+    const memories = [
+      anchored(WIDE, [10, 12 + (count - 1) * 10], { id: 'mem_src', name: '写锁出处', content: '写锁要在提交前拿', lastConfirmedAt: 100 }),
+      ...[1, 2, 3, 4].map(i => record({ id: `mem_o${i}`, scope: 'workspace', workspacePath: '/proj', name: `写锁${i}`, content: `写锁 ${'正'.repeat(200)}`, lastConfirmedAt: 50 - i })),
+    ]
+    const { search } = await setup(memories, [WIDE], { threshold: 8192, ledger: true, logs: { [WIDE]: logOf(WIDE, events) } })
+    return async (args: Partial<SearchArgs> = {}) => {
+      const { result, text } = await search({ query: '写锁', ...args })
+      const quote = result.hits.find(h => h.id === 'mem_src')!.quote
+      const body = quote?.split('<past-dialogue>\n')[1]?.split('\n</past-dialogue>')[0]?.replace(`\n${ANCHOR_TURN_MISMATCH_NOTE}`, '') ?? ''
+      return { shapes: result.hits.map(shapeOf), text, body }
+    }
+  }
+
+  it('60 个短轮：连搜三次，记忆都不降级，附的原话连标注不超过 4,000 字，输出不塌', async () => {
+    const search = await wide(60, 14, 54)
+    const first = await search()
+    expect(first.shapes).toEqual(times(5, 'full'))
+    for (const round of [first, await search(), await search()]) {
+      expect(round.shapes.filter(s => s === 'excerpt' || s === 'head')).toEqual([])
+      expect(points(round.body)).toBeGreaterThan(0)
+      expect(points(round.body)).toBeLessThanOrEqual(4000)
+      expect(points(round.text)).toBeGreaterThanOrEqual(3000)
+      expect(points(round.text)).toBeLessThanOrEqual(7500)
+    }
+  })
+
+  it('给过全文的出处正文不再占字数：第二次附上第一次没放下的轮', async () => {
+    const search = await wide(6, 380, 380)
+    const given = marksOf((await search({ source: 'memory' })).body)
+    expect(given.size).toBeGreaterThan(0)
+    expect(given.size).toBeLessThan(6)
+    const second = marksOf((await search({ source: 'memory' })).body)
+    expect([...second].filter(m => !given.has(m)).length).toBeGreaterThan(0)
+  })
+})
+
+describe('出处原话放完后，留给并入段的字数', () => {
+  const message = (seq: number, segment: number, chars: number, isGivenBefore = false) =>
+    ({ seq, segment, speaker: 'user' as const, at: at(seq), text: '字'.repeat(chars), segmentCount: 2, isSameAsMemory: false, isGivenBefore })
+  const leftWith = (messages: Array<ReturnType<typeof message>>) =>
+    mergeLimitOf([{ memoryId: 'm', turns: [{ key: 'k', view: { sessionId: 's', isInProject: true, messages } }], sameSource: [] }], 7500).chars
+
+  it('每条消息的标注扣 150，同一条的几段只扣一次，正文照扣', () => {
+    expect(leftWith([])).toBe(4000)
+    expect(leftWith([message(1, 0, 400), message(1, 1, 300), message(2, 0, 100)])).toBe(4000 - 2 * 150 - 800)
+  })
+
+  it('本会话给过的段正文从略：只扣标注，不扣正文', () => {
+    expect(leftWith([message(1, 0, 400, true), message(2, 0, 100)])).toBe(4000 - 2 * 150 - 100)
   })
 })
 

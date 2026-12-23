@@ -15,7 +15,7 @@ import type { SearchTier } from '../search/ranking.ts'
 import type { MemoryCandidate, MemoryTermHitCount } from '../search/memory-candidates.ts'
 import { memoryLane, mergeLimitOf, quoteMemories, withDialogueSegments, type MemoryQuoteDeps, type MemoryQuotes } from './memory-quotes.ts'
 import { segmentKey } from '../search/dialogue-rank.ts'
-import { memoryLabelOf, memoryQuoteCharsOf } from '../search/memory-quotes.ts'
+import { memoryLabelOf } from '../search/memory-quotes.ts'
 import type { FullTextLedger, SegmentGiven } from '../search/full-text-ledger.ts'
 import { matchWindows } from '../search/window.ts'
 import { judgeTopHit, matchedTerms } from '../search/coverage.ts'
@@ -693,7 +693,7 @@ function shownOf(top: readonly MemoryCandidate[], hits: readonly SearchHit[]): A
 function quoteDepsOf(dialogue: DialogueSearchDeps, run: SearchRun): MemoryQuoteDeps {
   const sessionTable = async () => (await (dialogue.sessions?.() ?? listSessionTable(dialogue))).table
   return { store: dialogue.store, tokenizer: dialogue.tokenizer, sessionTable, isOutOfScope: (id: string) => dialogue.catchup.isOutOfScope(id),
-    wasGiven: run.wasGiven!, ...(run.outputChars === undefined ? {} : { budgetChars: memoryQuoteCharsOf(run.outputChars) }) }
+    wasGiven: run.wasGiven!, ...(run.outputChars === undefined ? {} : { outputChars: run.outputChars }) }
 }
 
 /**
