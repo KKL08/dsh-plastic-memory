@@ -1,7 +1,7 @@
 /**
  * 设置页「怎么用 › 检索」里的语义检索：一行开关，下面一个灰底块，第一行是折叠行「接口和模型」：关着时置灰、点不开，开着时收着写模型和进度，点开往下展开：
  * 接口地址（行尾「检测本机 Ollama」）、模型、API key、向量维度、测试连接、向量化进度。
- * 开关、地址、模型、维度进草稿，随保存行一起存；开启和开着时换地址，保存确认框里带一段外发提醒（SemanticNotice），只改维度时写要重算多少（DimensionsNotice）。
+ * 开关、地址、模型、维度进草稿，随保存行一起存；开启和开着时换地址，保存确认框里带一段外发提醒（SemanticNotice），没换地址、改了维度时写要重算多少（DimensionsNotice）。
  * key 立即生效：经宿主凭据库写、删、读状态，值不回传、不经 `/memory` 命令。
  * 换地址时先清掉凭据文件里的 key，确认框会提醒用户同名环境变量仍会生效。
  * 检测本机 Ollama、测试连接只在点击时发；进度在打开设置页（已开着时）、保存之后、点刷新时各取一次。
@@ -23,10 +23,10 @@ export type SemanticLoad = { status: 'idle' } | { status: 'loading' } | { status
 
 /**
  * 语义检索的进度和规模（semantic-state，只读）。打开设置页时已开着才取一次；保存后、点刷新、确认框要估算时由调用方再取。
- * 换了会话从头来；别的会话发出的查询晚回来不算数。
+ * 换了会话从头来；isEnabled 是 undefined 表示配置还没读到，读到时已开着就补取一次；别的会话发出的查询晚回来不算数。
  * vector 是正在用的向量文件：重新读、这次读不到的时候沿用上次读到的，已存的那几项变过（换了文件）就没有，等下一次读到。
  */
-export function useSemanticState(sessionId: string | undefined, isEnabled: boolean, readSaved: () => SettingsFields) {
+export function useSemanticState(sessionId: string | undefined, isEnabled: boolean | undefined, readSaved: () => SettingsFields) {
   const gateway = useGateway()
   const [state, setState] = useState<SemanticLoad>({ status: 'idle' })
   const current = useRef<string | undefined>(sessionId)
@@ -48,9 +48,9 @@ export function useSemanticState(sessionId: string | undefined, isEnabled: boole
     current.current = sessionId
     setState({ status: 'idle' })
     setKnown(undefined)
-    if (sessionId !== undefined && isEnabled) void load()
+    if (sessionId !== undefined && isEnabled === true) void load()
     return () => { current.current = undefined }
-  }, [gateway, sessionId])
+  }, [gateway, sessionId, isEnabled === undefined])
   return { state, vector: known?.vector, load }
 }
 

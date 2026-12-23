@@ -8,6 +8,7 @@ import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
 import { deferred, NOW, renderInShell } from '../test-utils.tsx'
 import { PanelShell } from '../ui/PanelShell.tsx'
+import type { ConfigFormSnapshot } from './config.ts'
 import { createFakeConfigForm, DEFAULT_SECTION } from './config-form.fake.ts'
 import { SettingsPage } from './SettingsPage.tsx'
 import { clickDialogSave, confirmLines, save, saveDialog } from './test-settings.tsx'
@@ -1190,6 +1191,29 @@ describe('向量维度', () => {
     change(value)
     change(back)
     expect(input(DIMENSIONS)).toHaveValue('')
+  })
+
+  it('打开设置页时配置还没读到：读到后自动取一次进度，老用户照样看到 512', async () => {
+    const value = structuredClone(DEFAULT_SECTION) as Record<string, unknown>
+    value.search = { ...(value.search as Record<string, unknown>), semantic: ON }
+    const ready = createFakeConfigForm({ value })
+    let isReady = false
+    const listeners = new Set<() => void>()
+    const loading: ConfigFormSnapshot = { ...ready.getSnapshot(), status: 'loading', value: undefined }
+    const form = {
+      ...ready,
+      getSnapshot: () => isReady ? ready.getSnapshot() : loading,
+      subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
+    }
+    const gateway = createFakeGateway({ respond: progressReplies({ vector: LEGACY }) })
+    renderInShell(<SettingsPage form={form} onOpenMemoryPage={() => {}} now={NOW} />, gateway)
+    const asked = () => sent(gateway).filter(command => command.cmd === 'semantic-state').length
+    expect(asked()).toBe(0)
+    await act(async () => { isReady = true; for (const fn of listeners) fn() })
+    fireEvent.click(within(screen.getByRole('tablist', { name: '设置分页' })).getByRole('tab', { name: /^怎么用/ }))
+    expand()
+    expect(input(DIMENSIONS)).toHaveValue('512')
+    expect(asked()).toBe(1)
   })
 
   it('没有打开的会话：框是空的', () => {

@@ -86,7 +86,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
     : undefined
   // 草稿要按正在用的向量文件判断维度改没改，所以先读状态，已存的值直接从表单取
   const readSaved = () => { const { value, user } = form.getSnapshot(); return fieldsOf(value, user) }
-  const semantic = useSemanticState(sessionId, readSaved().semanticEnabled, readSaved)
+  const semantic = useSemanticState(sessionId, form.getSnapshot().status === 'loading' ? undefined : readSaved().semanticEnabled, readSaved)
   const draft = useSettingsDraft(form, migrate, counts, semantic.vector)
   const { snapshot, fields: f, saved, edit } = draft
   const [tab, setTab] = useState<Tab>('what')
