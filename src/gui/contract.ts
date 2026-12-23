@@ -2191,7 +2191,7 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   }),
   /** 设置页「检测本机 Ollama」：向 127.0.0.1:11434 要一次已装模型的列表，结果在 ollama。只在用户点的时候发。 */
   z.object({ cmd: z.literal('semantic-ollama') }),
-  /** 设置页的语义检索状态和开启前的规模估算，结果在 semanticState。只读：开关关着时不建向量库、不发请求。 */
+  /** 设置页的语义检索状态和开启前的规模估算，结果在 semanticState。开关关着时不建向量库、不发请求；开着时清掉后台的重试间隔和停止状态。 */
   z.object({
     cmd: z.literal('semantic-state'),
     /** 确认框估算按草稿里的收录范围。读取日常进度时省略，沿用已保存的设置。 */

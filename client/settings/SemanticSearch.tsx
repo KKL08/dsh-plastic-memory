@@ -22,7 +22,7 @@ import { Switch, TextField } from './controls.tsx'
 export type SemanticLoad = { status: 'idle' } | { status: 'loading' } | { status: 'failed' } | { status: 'ready'; data: SemanticState }
 
 /**
- * 语义检索的进度和规模（semantic-state，只读）。打开设置页时已开着才取一次；保存后、点刷新、确认框要估算时由调用方再取。
+ * 语义检索的进度和规模（semantic-state）。打开设置页时已开着才取一次；保存后、点刷新、确认框要估算时由调用方再取。
  * 换了会话从头来；isEnabled 是 undefined 表示配置还没读到，读到时已开着就补取一次；别的会话发出的查询晚回来不算数。
  * vector 是正在用的向量文件：重新读、这次读不到的时候沿用上次读到的，已存的那几项变过（换了文件）就没有，等下一次读到。
  */
@@ -65,8 +65,8 @@ function failureText(t: Translate, failure: SemanticFailure): string {
   return t(`settings.semantic.failure.${failure.kind}`, { code: failure.code ?? '' })
 }
 
-/** 请求失败后会不会自动重试：key、模型不对的要用户先改好，其余后台自己会再试。 */
-const retryText = (t: Translate, { kind }: SemanticFailure) => t(kind === 'auth' || kind === 'model' ? 'settings.semantic.retryAfterFix' : 'settings.semantic.retryAuto')
+/** 请求失败后会不会自动重试：key、模型不对时后台停下，等用户改好，其余后台自己会再试。 */
+const retryText = (t: Translate, { kind }: SemanticFailure) => t(kind === 'auth' || kind === 'model' ? 'settings.semantic.retryStopped' : 'settings.semantic.retryAuto')
 
 /** 折叠行收着时的红字：上次失败是什么情况、会不会自动重试。 */
 function foldedFailure(t: Translate, failure: SemanticFailure): string {

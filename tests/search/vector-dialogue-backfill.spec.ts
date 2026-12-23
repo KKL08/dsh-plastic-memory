@@ -11,6 +11,7 @@ import { VectorLayer } from '../../src/vector/lifecycle.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
+import { record } from '../helpers/record.ts'
 import { sqliteProbe } from '../helpers/sqlite-probe.ts'
 import { equalEmbeddings, useVectorClock } from '../helpers/vector.ts'
 
@@ -236,6 +237,19 @@ it('对账时撤掉已标不回看的旧引用，即使没有待发段也生效'
   await backfill.advance()
   await noReview.mark('a', Date.now())
   await backfill.advance()
+  expect(await hits(a)).toEqual([])
+})
+
+it('接口拒绝 key、还有记忆没算上时，标了不回看的会话照常撤掉引用', async () => {
+  const a = append('a', [['可见']])
+  await backfill.advance()
+  const memories = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
+  await memories.create(record({ id: 'mem_waiting' }))
+  backfill = new VectorBackfill(memories, vectors, { store, noReview, isEnabled: () => enabled })
+  fetcher.mockImplementation(async () => new Response(null, { status: 401 }))
+  await noReview.mark('a', Date.now())
+  await backfill.advance()
+  fetcher.mockImplementation(equalEmbeddings)
   expect(await hits(a)).toEqual([])
 })
 

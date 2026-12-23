@@ -498,13 +498,28 @@ describe('状态和规模', () => {
     const { settings } = setup()
     fetcher.mockResolvedValueOnce(Response.json({ data: [{ index: 0, embedding: [1, 0] }] }))
     await vectors.embed([{ kind: 'segment', text: '定下维度' }])
-    fetcher.mockResolvedValue(new Response('', { status: 401 }))
+    fetcher.mockResolvedValue(new Response('', { status: 503 }))
     await vectors.search('甲', {}, 5)
     expect((await settings.state())!.isPaused).toBe(false)
     await vectors.search('乙', {}, 5)
     const state = (await settings.state())!
     expect(state.isPaused).toBe(true)
-    expect(state.failure).toMatchObject({ kind: 'auth', code: 401 })
+    expect(state.failure).toMatchObject({ kind: 'http', code: 503 })
+  })
+
+  it('key 不对时后台停了，读一次进度就让它再试，不报暂停', async () => {
+    vectors.configure({ enabled: true, baseUrl: 'https://embed.test/v1', model: 'emb' })
+    const { settings } = setup()
+    fetcher.mockResolvedValueOnce(Response.json({ data: [{ index: 0, embedding: [1, 0] }] }))
+    await vectors.embed([{ kind: 'segment', text: '定下维度' }])
+    fetcher.mockImplementation(async () => new Response('', { status: 401 }))
+    for (const text of ['甲', '乙']) await vectors.search(text, {}, 5)
+    fetcher.mockClear()
+    await vectors.embed([{ kind: 'segment', text: '新的' }])
+    expect(fetcher).not.toHaveBeenCalled()
+    expect(await settings.state()).toMatchObject({ isPaused: false, failure: { kind: 'auth', code: 401 } })
+    await vectors.embed([{ kind: 'segment', text: '新的' }])
+    expect(fetcher).toHaveBeenCalledOnce()
   })
 
   it('开着但还没嵌过：已嵌、跳过都是 0，没有失败，不发请求', async () => {

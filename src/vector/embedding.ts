@@ -11,6 +11,9 @@ export const QUERY_TIMEOUT_MS = 1_200
 // 连续失败才暂停，避免一次网络抖动挡住后续请求。
 const FAILURE_LIMIT = 2
 const PAUSE_MS = 60_000
+// 后台每五秒推进一次。第一次失败后下一拍就试，之后间隔逐次翻倍，封顶五分钟。
+const RETRY_MS = 5_000
+const RETRY_MAX_MS = 5 * 60_000
 // 本机批量计算可能比单条查询慢得多。
 const BACKGROUND_TIMEOUT_MS = 30_000
 // 给接口的上下文留余量，短句再按条数封顶。
@@ -107,6 +110,9 @@ function isRejected(err: unknown): err is EmbeddingUnavailable & { status: numbe
   return err instanceof EmbeddingUnavailable && err.status !== undefined && INPUT_REJECTIONS.includes(err.status)
 }
 
+/** key 或模型不对，重试多少次都一样，要用户先改好。 */
+const needsUser = ({ kind }: SemanticFailure) => kind === 'auth' || kind === 'model'
+
 function decode(data: unknown, count: number): Float32Array[] {
   const invalid = new EmbeddingUnavailable('接口返回的向量无效', { kind: 'invalid-response' })
   if (!Array.isArray(data) || data.length !== count) throw invalid
@@ -130,6 +136,10 @@ export class EmbeddingClient {
   private pausedUntil = 0
   private probing = false
   private sending = false
+  private retryFailures = 0
+  private retryAt = 0
+  // 要用户先改好的失败，记下那次用的 key。key 没换、没读过进度、检索也没成功过，后台就不再发。
+  private stopped?: { key: string | undefined }
   // 带维度被拒时的状态码。有它就不带维度发：重发可能被本拍预算挡下，要到下一拍才补。
   // 不带维度的那次成功了，才算接口不接受这个维度；那次也被拒说明问题在这批输入，清掉它，拆出来的批仍先带维度。
   private rejectedCode?: number
@@ -146,6 +156,24 @@ export class EmbeddingClient {
   /** 暂停期间既不发请求，也不启动后台对账。 */
   get isPaused() {
     return this.probing || Date.now() < this.pausedUntil
+  }
+
+  /** 用户看进度时让后台马上再试。停在 key 或模型上时，改好就能用，检索的暂停也一起解除。 */
+  resume() {
+    if (this.stopped) this.failures = this.pausedUntil = 0
+    this.recover()
+  }
+
+  private recover() {
+    this.stopped = undefined
+    this.retryFailures = this.retryAt = 0
+  }
+
+  private backOff(err: unknown) {
+    if (err instanceof EmbeddingPaused || err instanceof EmbeddingUnavailable && needsUser(err.failure)) return
+    const delay = Math.min(RETRY_MS * 2 ** this.retryFailures++, RETRY_MAX_MS)
+    // 请求本身要花时间，留半拍余量，免得错过该试的那一拍
+    this.retryAt = Date.now() + delay - RETRY_MS / 2
   }
 
   /** 连接测试只发固定文本，不碰用户数据。带维度被拒、退回后成功时，另交回被拒的状态码。 */
@@ -166,6 +194,7 @@ export class EmbeddingClient {
   }
 
   private async *batches(texts: EmbeddingInput[], mode: EmbeddingMode | undefined, signal?: AbortSignal, canSend?: BatchCheck) {
+    if (Date.now() < this.retryAt) throw new EmbeddingPaused('还没到重试时间')
     for (let offset = 0; offset < texts.length;) {
       const limit = this.remainingSizes.pop() ?? BATCH_SIZE
       const input: string[] = []
@@ -183,7 +212,8 @@ export class EmbeddingClient {
         const part = pending.pop()!
         let batch
         try {
-          batch = await this.measure(part, mode, signal, canSend && (() => canSend(offset, part.length)))
+          batch = await this.measure(part, mode, signal, async key =>
+            !(this.stopped && this.stopped.key === key) && (!canSend || await canSend(offset, part.length)))
         } catch (err) {
           const timeout = err instanceof DOMException && err.name === 'TimeoutError'
           if (signal?.aborted) throw err
@@ -197,12 +227,14 @@ export class EmbeddingClient {
           if (!rejected) {
             // 单条超时也要保留这次分批，下一拍从这一条续发。
             if (canSend) this.remainingSizes.push(...pending.map(batch => batch.length), part.length)
+            this.backOff(err)
             throw err
           }
           yield { offset, skipped: err.status }
           offset++
           continue
         }
+        this.recover()
         mode = batch.mode
         yield { offset, ...batch }
         offset += part.length
@@ -211,7 +243,7 @@ export class EmbeddingClient {
     this.remainingSizes.length = 0
   }
 
-  private async measure(input: string[], mode: EmbeddingMode | undefined, signal?: AbortSignal, canSend?: () => Promise<boolean>) {
+  private async measure(input: string[], mode: EmbeddingMode | undefined, signal?: AbortSignal, canSend?: (key: string | undefined) => Promise<boolean>) {
     if (mode) return this.request(input, mode.sendDimensions ? mode.dimensions : undefined, BACKGROUND_TIMEOUT_MS, signal, canSend)
     if (this.source.dimensions && this.rejectedCode === undefined) {
       try {
@@ -239,8 +271,11 @@ export class EmbeddingClient {
       const { vectors } = await this.request([embeddingInput(text).text], dimensions, Math.max(0, deadline - Date.now()), signal)
       // 暂停期间，先前在途的查询不再改变暂停窗口，只有到点的试探能重置它。
       if (probe || !this.pausedUntil) this.failures = this.pausedUntil = 0
+      this.recover()
       return vectors[0]
     } catch (err) {
+      // 检索的时限比后台短得多，超时不说明后台也会失败
+      if (!signal?.aborted && !(err instanceof DOMException)) this.backOff(err)
       if (!signal?.aborted && (probe || !this.pausedUntil) && ++this.failures >= FAILURE_LIMIT) this.pausedUntil = Date.now() + PAUSE_MS
       throw err
     } finally {
@@ -248,7 +283,7 @@ export class EmbeddingClient {
     }
   }
 
-  private async request(input: string[], requested: number | 'probe' | undefined, timeoutMs: number, caller?: AbortSignal, canSend?: () => Promise<boolean>) {
+  private async request(input: string[], requested: number | 'probe' | undefined, timeoutMs: number, caller?: AbortSignal, canSend?: (key: string | undefined) => Promise<boolean>) {
     const dimensions = requested === 'probe' ? this.source.dimensions : requested
     const timeout = AbortSignal.timeout(timeoutMs)
     const signal = caller ? AbortSignal.any([timeout, caller]) : timeout
@@ -259,7 +294,7 @@ export class EmbeddingClient {
     })
     const key = await Promise.race([cancelled, this.resolveKey().catch(() => { throw new EmbeddingUnavailable('凭据读取失败', { kind: 'credential' }) })])
     // 每笔请求单独复核，包括协商退回和拆批后的请求。等凭据期间记忆可能已经被删。
-    if (canSend && (signal.aborted || !await canSend() || this.isPaused)) throw new EmbeddingPaused('本轮回填暂停')
+    if (canSend && (signal.aborted || !await canSend(key) || this.isPaused)) throw new EmbeddingPaused('本轮回填暂停')
     signal.throwIfAborted()
     // 让请求本身解析请求头，凭据格式错误也走下面的脱敏错误路径。
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
@@ -285,6 +320,10 @@ export class EmbeddingClient {
       signal.throwIfAborted()
       const reason = missing ? '嵌入模型不存在' : '嵌入请求失败'
       const kind = missing || status === 404 ? 'model' : status === 401 || status === 403 ? 'auth' : 'http'
+      if (needsUser({ kind })) {
+        this.recover()
+        this.stopped = { key }
+      }
       throw new EmbeddingUnavailable(`${reason}（${status}）`, { kind, code: status })
     }
     const body = await response.json().catch(invalidResponse) as { data?: unknown } | null

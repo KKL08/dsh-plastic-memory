@@ -131,6 +131,11 @@ export class VectorLayer {
     return this.run(undefined, (current, signal) => work(current.store, signal))
   }
 
+  /** 让后台下一拍就再试，不等间隔。 */
+  resume() {
+    this.current?.client.resume()
+  }
+
   /**
    * 设置页的进度：给定副本里有当前向量的条数、这一代已有向量的原话段数、跳过数、上次失败、是否暂停，
    * 以及文件里记着的维度（还没算过第一批时没有）。

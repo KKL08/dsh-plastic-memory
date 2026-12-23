@@ -56,7 +56,8 @@ export class VectorBackfill {
         for (const [key, pending] of this.queue) {
           if (signal.aborted || Date.now() >= deadline) return
           const completed = await this.sendScope(key, pending, signal, deadline)
-          if (!completed) return
+          // 记忆没发成也往下走：原话那边还要撤掉不该留的会话
+          if (!completed) break
           this.queue.delete(key)
         }
         if (!this.dialogue.isEnabled() || signal.aborted || Date.now() >= deadline) return

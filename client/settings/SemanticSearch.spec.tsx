@@ -254,11 +254,11 @@ describe('折叠行「接口和模型」', () => {
 
   it('有上次失败：说明只写模型名，下面一行红字写原因；点开后红字收起，块里的进度写原因和时间', async () => {
     setup({ semantic: ON, respond: stateReply({ ...progress, failure: { kind: 'auth', code: 401, at: failedAt } }) })
-    expect(await within(more()).findByText('上次请求失败：接口拒绝了 key（401）。改好后会自动重试。')).toHaveClass('pm-input-invalid')
-    expect(more()).toHaveAccessibleDescription('emb 上次请求失败：接口拒绝了 key（401）。改好后会自动重试。')
+    expect(await within(more()).findByText('上次请求失败：接口拒绝了 key（401）。后台已停止重试，改好后保存或点「刷新」，几秒后会再试。')).toHaveClass('pm-input-invalid')
+    expect(more()).toHaveAccessibleDescription('emb 上次请求失败：接口拒绝了 key（401）。后台已停止重试，改好后保存或点「刷新」，几秒后会再试。')
     fireEvent.click(more())
     expect(more()).toHaveAccessibleDescription('emb')
-    expect(within(section()).getByText('上次请求失败（10 月 17 日 09:05）：接口拒绝了 key（401）。改好后会自动重试。')).toBeVisible()
+    expect(within(section()).getByText('上次请求失败（10 月 17 日 09:05）：接口拒绝了 key（401）。后台已停止重试，改好后保存或点「刷新」，几秒后会再试。')).toBeVisible()
   })
 
   it('还没保存为开着时，关掉前读到的进度和失败不写进说明', async () => {
@@ -1326,7 +1326,7 @@ describe('进度一行', () => {
     })
     expand()
     expect(await within(section()).findByText('记忆已算 1,000 / 1,234 条，原话已算 20 / 56,789 段，跳过 3 条。')).toBeInTheDocument()
-    expect(within(section()).getByText('上次请求失败（10 月 17 日 09:05）：接口拒绝了 key（401）。改好后会自动重试。')).toBeInTheDocument()
+    expect(within(section()).getByText('上次请求失败（10 月 17 日 09:05）：接口拒绝了 key（401）。后台已停止重试，改好后保存或点「刷新」，几秒后会再试。')).toBeInTheDocument()
     expect(within(section()).queryByText(/已暂停/)).toBeNull()
   })
 
@@ -1338,8 +1338,8 @@ describe('进度一行', () => {
     },
     {
       name: '接口上没有这个模型', failure: { kind: 'model', code: 404 },
-      folded: '上次请求失败：接口上没有这个模型（404）。改好后会自动重试。',
-      open: '上次请求失败（10 月 17 日 09:05）：接口上没有这个模型（404）。改好后会自动重试。',
+      folded: '上次请求失败：接口上没有这个模型（404）。后台已停止重试，改好后保存或点「刷新」，几秒后会再试。',
+      open: '上次请求失败（10 月 17 日 09:05）：接口上没有这个模型（404）。后台已停止重试，改好后保存或点「刷新」，几秒后会再试。',
     },
     {
       name: '连不上接口', failure: { kind: 'unreachable' },
@@ -1356,7 +1356,7 @@ describe('进度一行', () => {
 
   it.each([
     { failure: { kind: 'unreachable' }, text: '上次请求失败（10 月 17 日 09:05）：连不上这个地址。' },
-    { failure: { kind: 'auth', code: 401 }, text: '上次请求失败（10 月 17 日 09:05）：接口拒绝了 key（401）。' },
+    { failure: { kind: 'http', code: 503 }, text: '上次请求失败（10 月 17 日 09:05）：接口返回错误（503）。' },
   ] as const)('暂停时点开那句不再写会自动重试，由暂停那句说：$text', async ({ failure, text }) => {
     setup({ semantic: ON, respond: stateReply({ failure: { ...failure, at: failedAt }, isPaused: true }) })
     expand()
@@ -1366,7 +1366,7 @@ describe('进度一行', () => {
 
   it.each([
     { failure: { kind: 'scan-timeout' }, isPaused: false, text: 'The last search timed out (Oct 17, 09:05): too many vectors or a slow endpoint, so it used keywords only. Later searches try again. If this happens often, try fewer vector dimensions.' },
-    { failure: { kind: 'auth', code: 401 }, isPaused: false, text: "Last request failed (Oct 17, 09:05): the endpoint rejected the key (401). It retries automatically once that's fixed." },
+    { failure: { kind: 'auth', code: 401 }, isPaused: false, text: "Last request failed (Oct 17, 09:05): the endpoint rejected the key (401). Background retries have stopped. Fix this, then save or select Refresh; it tries again a few seconds later." },
     { failure: { kind: 'unreachable' }, isPaused: true, text: "Last request failed (Oct 17, 09:05): couldn't reach this URL." },
   ] as const)('英文界面：$text', async ({ failure, isPaused, text }) => {
     const form = createFakeConfigForm({ value: { ...DEFAULT_SECTION, search: { ...DEFAULT_SECTION.search, semantic: { ...DEFAULT_SECTION.search.semantic, ...ON } } } })

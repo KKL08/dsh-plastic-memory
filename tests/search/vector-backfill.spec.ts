@@ -266,9 +266,143 @@ it('拆到单条后连续超时，仍从这条续发，不合回大批也不跳�
   for (let i = 0; i < 3; i++) {
     timeoutNextBatch()
     await backfill.advance()
-    time += 5000
+    time += 10_000
   }
   await backfill.advance()
   const [first] = sent()
   expect(sent()).toEqual([first, first.slice(0, 1), first.slice(0, 1), first.slice(0, 1), first.slice(1)])
+})
+
+// 宿主每五秒叫一次后台，返回各次请求离第一次叫的秒数。
+async function sendTimes(seconds: number) {
+  const from = time
+  const at: number[] = []
+  for (; time <= from + seconds * 1000; time += 5000) {
+    const before = fetcher.mock.calls.length
+    await backfill.advance()
+    if (fetcher.mock.calls.length > before) at.push((time - from) / 1000)
+  }
+  return at
+}
+
+it('接口一直不通时间隔逐次翻倍，最长五分钟，写进一批后重新从五秒起', async () => {
+  await write(record({ id: 'mem_first' }))
+  fetcher.mockRejectedValue(new TypeError('fetch failed'))
+  expect(await sendTimes(1000)).toEqual([0, 5, 15, 35, 75, 155, 315, 615, 915])
+
+  fetcher.mockImplementation(async (_, init) => success(JSON.parse(String(init!.body)).input))
+  expect(await sendTimes(600)).toHaveLength(1)
+  await write(record({ id: 'mem_second', name: '新建' }))
+  fetcher.mockRejectedValue(new TypeError('fetch failed'))
+  const [first, second, third] = await sendTimes(600)
+  expect([second - first, third - second]).toEqual([5, 10])
+})
+
+it.each([
+  ['key 不对', () => new Response(null, { status: 401 })],
+  ['没有权限', () => new Response(null, { status: 403 })],
+  ['没有这个地址', () => new Response(null, { status: 404 })],
+  ['没有这个模型', () => Response.json({ error: { code: 'model_not_found' } }, { status: 400 })],
+])('%s：后台只发一次就停，用户看一次进度再试一次', async (_, reply) => {
+  await write(record({ id: 'mem_first' }))
+  fetcher.mockImplementation(async () => reply())
+  expect(await sendTimes(3600)).toEqual([0])
+  vectors.resume()
+  expect(await sendTimes(3600)).toEqual([0])
+})
+
+it('检索碰到 key 不对，后台也停，下一次检索成功后接着算', async () => {
+  const r = record({ id: 'mem_first' })
+  await write(r)
+  await backfill.advance()
+  await write(record({ id: 'mem_second', name: '新建' }))
+  time += 300_000
+  fetcher.mockResolvedValueOnce(new Response(null, { status: 401 }))
+  await vectors.search('检索', { memories: [copy(r)] }, 1)
+  expect(await sendTimes(600)).toEqual([])
+  await vectors.search('检索', { memories: [copy(r)] }, 1)
+  expect(await sendTimes(0)).toEqual([0])
+})
+
+it('检索碰到服务出错，后台的间隔也跟着拉长，检索成功一次就马上再试', async () => {
+  const r = record({ id: 'mem_first' })
+  await write(r)
+  await backfill.advance()
+  await write(record({ id: 'mem_second', name: '新建' }))
+  time += 300_000
+  const search = () => vectors.search('检索', { memories: [copy(r)] }, 1)
+  fetcher.mockRejectedValue(new TypeError('fetch failed'))
+  await search()
+  expect(await sendTimes(60)).toEqual([5, 15, 35])
+
+  fetcher.mockImplementation(async (_, init) => success(JSON.parse(String(init!.body)).input))
+  await search()
+  expect(await sendTimes(0)).toEqual([0])
+})
+
+it('检索超时不影响后台的间隔', async () => {
+  const r = record({ id: 'mem_first' })
+  await write(r)
+  await backfill.advance()
+  await write(record({ id: 'mem_second', name: '新建' }))
+  time += 300_000
+  timeoutNextBatch()
+  await vectors.search('检索', { memories: [copy(r)] }, 1)
+  expect(await sendTimes(0)).toEqual([0])
+})
+
+it('间隔拉长后碰到 key 不对，换了 key 下一拍就接着算', async () => {
+  const r = record({ id: 'mem_first' })
+  await write(r)
+  await backfill.advance()
+  const added = record({ id: 'mem_second', name: '新建' })
+  await write(added)
+  time += 300_000
+  fetcher.mockRejectedValue(new TypeError('fetch failed'))
+  await sendTimes(400)
+  fetcher.mockImplementation(async () => new Response(null, { status: 401 }))
+  await vectors.search('检索', { memories: [copy(r)] }, 1)
+  resolveKey.mockResolvedValue('new')
+  fetcher.mockImplementation(async (_, init) => success(JSON.parse(String(init!.body)).input))
+  expect(await sendTimes(0)).toEqual([0])
+  expect(await missing(added)).toEqual([])
+})
+
+it('停下时检索也在暂停：改好 key 后看一次进度，下一拍就算上', async () => {
+  const r = record({ id: 'mem_first' })
+  await write(r)
+  await backfill.advance()
+  const added = record({ id: 'mem_second', name: '新建' })
+  await write(added)
+  time += 300_000
+  fetcher.mockResolvedValueOnce(new Response(null, { status: 401 })).mockResolvedValueOnce(new Response(null, { status: 401 }))
+  for (let i = 0; i < 2; i++) await vectors.search('检索', { memories: [copy(r)] }, 1)
+  vectors.resume()
+  await backfill.advance()
+  expect(await missing(r, added)).toEqual([])
+})
+
+it('停下后换了 key，没人看进度也在下一拍接着算', async () => {
+  const r = record({ id: 'mem_first' })
+  await write(r)
+  resolveKey.mockResolvedValue('old')
+  fetcher.mockImplementation(async (_, init) => new Headers(init!.headers).get('Authorization') === 'Bearer new'
+    ? success(JSON.parse(String(init!.body)).input) : new Response(null, { status: 401 }))
+  expect(await sendTimes(60)).toEqual([0])
+  resolveKey.mockResolvedValue('new')
+  expect(await sendTimes(0)).toEqual([0])
+  expect(await missing(r)).toEqual([])
+})
+
+it('停止重试期间删掉的记忆，本地向量照常清掉', async () => {
+  const gone = record({ id: 'mem_gone' })
+  await store.put(gone)
+  await backfill.advance()
+  await write(record({ id: 'mem_new', name: '新建' }))
+  fetcher.mockImplementation(async () => new Response(null, { status: 401 }))
+  time += 300_000
+  await sendTimes(0)
+  await store.put({ ...gone, status: 'deleted' })
+  expect(await sendTimes(300)).toEqual([])
+  expect(await missing(gone)).toEqual([copy(gone).copyKey])
 })

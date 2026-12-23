@@ -362,6 +362,7 @@ it('后台写入时请求超时，照旧记请求超时，下一批写进去就�
   expect(failure()?.kind).toBe('timeout')
   vi.mocked(AbortSignal.timeout).mockRestore()
   fetcher.mockImplementation(async () => response([1, 0]))
+  layer.resume()
   await layer.embed([{ kind: 'segment', text: '原话' }])
   expect(failure()).toBeUndefined()
 })
@@ -453,7 +454,10 @@ it.each(['取到查询向量', '写进一批向量'])('请求失败留下记录�
   expect(failure()).toMatchObject({ kind: 'http', code: 503 })
   fetcher.mockResolvedValueOnce(response([1, 0]))
   if (action === '取到查询向量') await layer.search('查询', { memories: copies }, 1)
-  else await layer.embed([{ kind: 'segment', text: '原话' }])
+  else {
+    layer.resume()
+    await layer.embed([{ kind: 'segment', text: '原话' }])
+  }
   expect(failure()).toBeUndefined()
 })
 
