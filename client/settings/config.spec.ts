@@ -7,7 +7,7 @@ import {
   OVERFLOW_MODES, PROMOTE_TARGETS, focusTypesIn, toggleFocusType, toPluginConfig, type CustomType, type SettingsFields,
   DECAY_DAYS_MAX, decayDaysOf, parseDecayDays, parsePeriodText, withDecayDays, isDialogueInUse, stepDialogueBudget, retentionRulesOf,
   STEP_RANGES, editedFields, stepInRange, stepDreamsCap,
-  builtinTypeOf, isBuiltinTypeEdited, withBuiltinType, validateBuiltinTypeDraft, builtinTypeChanges, draftOf, semanticProblem,
+  builtinTypeOf, isBuiltinTypeEdited, withBuiltinType, validateBuiltinTypeDraft, builtinTypeChanges, draftOf, semanticProblem, isDimensionsChanged, shownDimensions,
 } from './config.ts'
 import { DEFAULT_SECTION } from './config-form.fake.ts'
 
@@ -712,5 +712,80 @@ describe('语义检索的写入和校验', () => {
   it('配置里已经开着、地址是空的：没动语义检索那几项时不挡别的保存', () => {
     const saved = fieldsOf({ search: { semantic: { enabled: true, baseUrl: '' } } })
     expect(buildOps(saved, { ...saved, accent: 'blue-whale' })).toEqual([{ op: 'set', path: ['accent'], value: 'blue-whale' }])
+  })
+})
+
+describe('语义检索的向量维度', () => {
+  const PATH = ['search', 'semantic', 'dimensions']
+  const on = (dimensions?: number | null) => fieldsOf({ search: { semantic: { enabled: true, baseUrl: 'https://embed.test/v1', model: 'emb', ...(dimensions === undefined ? {} : { dimensions }) } } })
+  /** 旧版留下的向量文件：带着维度参数算的 512 维。 */
+  const LEGACY = { dimensions: 512, isRequested: true }
+
+  it.each([[undefined, undefined], [null, undefined], [0, ''], [256, '256']])('配置里是 %s：读成 %s，没设过和清空过分得开', (dimensions, text) => {
+    expect(on(dimensions).semanticDimensions).toBe(text)
+  })
+
+  it('没设过：框是空的；填了数写数字，去掉首尾空白', () => {
+    const saved = on()
+    expect(shownDimensions(saved, saved, undefined)).toBe('')
+    expect(buildOps(saved, { ...saved, semanticDimensions: ' 256 ' })).toEqual([{ op: 'set', path: PATH, value: 256 }])
+  })
+
+  it('没设过：填了又删掉不算改动，不写 0', () => {
+    const saved = on()
+    const draft = { ...saved, semanticDimensions: '' }
+    expect(isDimensionsChanged(saved, draft, undefined)).toBe(false)
+    expect(buildOps(saved, draft)).toEqual([])
+  })
+
+  it('存着数：清空写 0，改成别的写数字，改回原数不写', () => {
+    const saved = on(256)
+    expect(buildOps(saved, { ...saved, semanticDimensions: '' })).toEqual([{ op: 'set', path: PATH, value: 0 }])
+    expect(buildOps(saved, { ...saved, semanticDimensions: '1024' })).toEqual([{ op: 'set', path: PATH, value: 1024 }])
+    expect(buildOps(saved, { ...saved, semanticDimensions: '256' })).toEqual([])
+  })
+
+  it('清空过：填了又删掉不写', () => {
+    const saved = on(0)
+    expect(buildOps(saved, { ...saved, semanticDimensions: '' })).toEqual([])
+    expect(buildOps(saved, { ...saved, semanticDimensions: '768' })).toEqual([{ op: 'set', path: PATH, value: 768 }])
+  })
+
+  it('没设过、旧文件带着 512 维算的：显示 512；改回 512 不写，清空写 0，改成别的写数字', () => {
+    const saved = on()
+    expect(shownDimensions(saved, saved, LEGACY)).toBe('512')
+    expect(buildOps(saved, { ...saved, semanticDimensions: '512' }, undefined, LEGACY)).toEqual([])
+    expect(buildOps(saved, { ...saved, semanticDimensions: '' }, undefined, LEGACY)).toEqual([{ op: 'set', path: PATH, value: 0 }])
+    expect(buildOps(saved, { ...saved, semanticDimensions: '256' }, undefined, LEGACY)).toEqual([{ op: 'set', path: PATH, value: 256 }])
+  })
+
+  it('旧文件是模型自己的维度：不显示', () => {
+    const saved = on()
+    expect(shownDimensions(saved, saved, { dimensions: 1536, isRequested: false })).toBe('')
+  })
+
+  it.each([{ semanticBaseUrl: 'https://new.test/v1' }, { semanticModel: 'emb-2' }])('草稿里换了 %o：旧文件的 512 不再显示，框空着就不写维度', (patch) => {
+    const saved = on()
+    const draft = { ...saved, ...patch }
+    expect(shownDimensions(saved, draft, LEGACY)).toBe('')
+    expect(buildOps(saved, { ...draft, semanticDimensions: '' }, undefined, LEGACY)!.map(op => op.path[2])).toEqual([Object.keys(patch)[0] === 'semanticModel' ? 'model' : 'baseUrl'])
+  })
+
+  it('用户设过的数换了模型还在', () => {
+    const saved = on(256)
+    expect(shownDimensions(saved, { ...saved, semanticModel: 'emb-2' }, LEGACY)).toBe('256')
+  })
+
+  it.each(['0', 'abc', '1.5', '-1', '1.5k'])('填 %s 不合要求：开没开都锁住保存', (text) => {
+    for (const saved of [on(), fieldsOf({})]) {
+      const draft = { ...saved, semanticDimensions: text }
+      expect(semanticProblem(draft)).toBe('dimensions')
+      expect(buildOps(saved, draft)).toBeUndefined()
+    }
+  })
+
+  it('配置里已经开着、地址是空的：维度填了又删掉不锁保存', () => {
+    const saved = fieldsOf({ search: { semantic: { enabled: true, baseUrl: '' } } })
+    expect(buildOps(saved, { ...saved, semanticDimensions: '', accent: 'blue-whale' })).toEqual([{ op: 'set', path: ['accent'], value: 'blue-whale' }])
   })
 })

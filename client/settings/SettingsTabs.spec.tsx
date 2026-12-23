@@ -159,12 +159,12 @@ describe('「怎么用」：带入、检索、核对', () => {
     expect(screen.queryByRole('switch', { name: /工具结果/ })).toBeNull()
   })
 
-  it('检索小节的顺序：检索策略、段数、最多返回、语义检索；没有「高级」，没有缩进的子项，卡下没有脚注', () => {
+  it('检索小节的顺序：检索策略、段数、最多返回、语义检索和它的「接口和模型」；没有「高级」，没有缩进的子项，卡下没有脚注', () => {
     setup()
     open('怎么用')
     const search = within(panel()).getByRole('heading', { name: '检索' }).closest('section')!
     const labels = [...search.querySelectorAll('.pm-setting-label')].map(el => el.textContent)
-    expect(labels).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回', '语义检索'])
+    expect(labels).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回', '语义检索', '接口和模型'])
     expect(within(search).queryByRole('button', { name: '高级' })).toBeNull()
     expect(search.querySelector('.pm-setting--sub')).toBeNull()
     expect(search.lastElementChild).toHaveClass('pm-group-card')
@@ -647,7 +647,7 @@ describe('小节和项的顺序', () => {
     open('怎么用')
     expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['带入', '检索', '记忆溯源'])
     expect(labelsOf('带入')).toEqual(['带入上限（token）', '超出上限时'])
-    expect(labelsOf('检索')).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回', '语义检索'])
+    expect(labelsOf('检索')).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回', '语义检索', '接口和模型'])
     expect(labelsOf('记忆溯源')).toEqual(['核对溯源策略', '记忆附带出处原话'])
   })
 

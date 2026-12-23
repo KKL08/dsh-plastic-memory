@@ -1127,7 +1127,7 @@ describe('怎么用 › 检索：每次检索最多返回', () => {
     setup()
     open('怎么用')
     const labels = [...searchPart().querySelectorAll('.pm-setting-label')].map(el => el.textContent)
-    expect(labels).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回', '语义检索'])
+    expect(labels).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回', '语义检索', '接口和模型'])
     expect(budget()).toHaveTextContent('8,000 字')
     expect(budget()).toHaveAccessibleDescription(HINT)
     expect(within(searchPart()).queryByRole('button', { name: '关于每次检索最多返回' })).toBeNull()

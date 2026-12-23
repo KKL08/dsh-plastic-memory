@@ -7,7 +7,7 @@
  * 重试只处理还是旧类型的记忆，重复执行无害。
  */
 import { useCallback, useState, useSyncExternalStore } from 'react'
-import { buildOps, fieldsOf, isFocusTypesChanged, type ConfigForm, type ConfigFormSnapshot, type MemoryCounts, type MigrationAction, type Migrations, type SettingsFields } from './config.ts'
+import { buildOps, fieldsOf, isDimensionsChanged, isFocusTypesChanged, type ConfigForm, type ConfigFormSnapshot, type MemoryCounts, type MigrationAction, type Migrations, type SemanticVector, type SettingsFields } from './config.ts'
 
 export type SaveOutcome = 'idle' | 'failed' | 'conflict'
 
@@ -64,18 +64,22 @@ const IDLE: DraftState = { edits: {}, migrations: {}, revision: undefined, savin
 /**
  * @param migrate 执行类型迁移；没有会话时为 undefined，暂存的迁移保存后全部算失败、留着重试。
  * @param counts 各类型的记忆条数：没存过重要记忆的类型时，按它算要写进配置的缺省（focusTypesIn）。
+ * @param vector 正在用的向量文件：没设过向量维度时，按它判断维度改没改（shownDimensions）。
  */
-export function useSettingsDraft(form: ConfigForm, migrate: MigrateType | undefined, counts: MemoryCounts): SettingsDraft {
+export function useSettingsDraft(form: ConfigForm, migrate: MigrateType | undefined, counts: MemoryCounts, vector: SemanticVector | undefined): SettingsDraft {
   const subscribe = useCallback((fn: () => void) => form.subscribe(fn), [form])
   const snapshot = useSyncExternalStore(subscribe, useCallback(() => form.getSnapshot(), [form]))
   const [state, setState] = useState<DraftState>(IDLE)
   const [migration, setMigration] = useState<MigrationState>({ status: 'idle' })
   const saved = fieldsOf(snapshot.value, snapshot.user)
   const fields: SettingsFields = { ...saved, ...state.edits }
-  const ops = buildOps(saved, fields, counts)
-  // 重要记忆的类型没存过时缺省跟着场景走，单拿这一项放回已存的场景里比会比错，按草稿整体判断
-  const changed = new Set((Object.keys(state.edits) as (keyof SettingsFields)[])
-    .filter(key => key === 'dreamsFocusTypes' ? isFocusTypesChanged(saved, fields, counts) : buildOps(saved, { ...saved, [key]: fields[key] })?.length !== 0))
+  const ops = buildOps(saved, fields, counts, vector)
+  // 重要记忆的类型没存过时缺省跟着场景走，向量维度没设过时跟着地址和模型走，单拿这一项放回已存的值里比会比错，按草稿整体判断
+  const changed = new Set((Object.keys(state.edits) as (keyof SettingsFields)[]).filter((key) => {
+    if (key === 'dreamsFocusTypes') return isFocusTypesChanged(saved, fields, counts)
+    if (key === 'semanticDimensions') return isDimensionsChanged(saved, fields, vector)
+    return buildOps(saved, { ...saved, [key]: fields[key] })?.length !== 0
+  }))
 
   const edit = useCallback((patch: Partial<SettingsFields>, migrations?: Migrations) => {
     setState(prev => ({
