@@ -82,17 +82,19 @@ export function createSemanticSettings(deps: SemanticSettingsDeps) {
 
   return {
     /**
-     * 测试连接：成功交回实际维度，失败交回原因。带了 apiKey（设置页还没保存的 key）就用它；
+     * 测试连接：成功交回实际维度，失败交回原因。dimensions 是设置页框里显示的维度，不带就用模型自己的；
+     * 接口拒绝它、退回后成功时，另交回被拒的状态码。带了 apiKey（设置页还没保存的 key）就用它；
      * 没带时，地址和已保存的不同就不带已存的 key。已保存的地址为空时已存的 key 只能是页面以外设的（环境变量、凭据文件），保存后照样发给这个地址，测试也带。
      */
-    async test(baseUrl: string, model: string, apiKey?: string): Promise<SemanticTest> {
-      const source = vectorSource(baseUrl, model)
+    async test(baseUrl: string, model: string, apiKey?: string, dimensions?: number): Promise<SemanticTest> {
+      const source = vectorSource(baseUrl, model, dimensions)
       if (!source) return { status: 'failed', failure: { kind: 'invalid-url' } }
       const saved = deps.savedBaseUrl().trim()
       const isSameReceiver = saved === '' || saved === baseUrl.trim()
       const client = new EmbeddingClient(source, apiKey !== undefined ? async () => apiKey : isSameReceiver ? deps.resolveKey : async () => undefined)
       try {
-        return { status: 'ok', dimensions: (await client.testConnection()).dimensions }
+        const { mode, rejectedCode } = await client.testConnection()
+        return { status: 'ok', dimensions: mode.dimensions, ...rejectedCode !== undefined ? { rejectedCode } : {} }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'TimeoutError') return { status: 'failed', failure: { kind: 'timeout' } }
         if (err instanceof EmbeddingUnavailable) return { status: 'failed', failure: err.failure }
@@ -132,6 +134,7 @@ export function createSemanticSettings(deps: SemanticSettingsDeps) {
         skipped: progress?.skipped ?? 0,
         ...progress?.failure !== undefined ? { failure: progress.failure } : {},
         isPaused: progress?.isPaused ?? false,
+        ...progress?.mode !== undefined ? { vector: { dimensions: progress.mode.dimensions, isRequested: progress.mode.sendDimensions } } : {},
       }
     },
   }

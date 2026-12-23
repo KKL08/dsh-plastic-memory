@@ -5,7 +5,8 @@ import { vectorSource } from '../src/vector/identity.ts'
 
 const { OPENAI_BASE_URL, EMBEDDING_MODEL, OPENAI_API_KEY } = process.env
 assert(OPENAI_BASE_URL && EMBEDDING_MODEL && OPENAI_API_KEY, '请设置 OPENAI_BASE_URL、EMBEDDING_MODEL、OPENAI_API_KEY')
-const source = vectorSource(OPENAI_BASE_URL, EMBEDDING_MODEL)
+// 带上维度，把协商也走一遍。
+const source = vectorSource(OPENAI_BASE_URL, EMBEDDING_MODEL, 512)
 assert(source, '请检查接口根地址')
 const client = new EmbeddingClient(source, async () => OPENAI_API_KEY)
 const texts = ['发布前检查', '上线前要核对哪些事项', '窗外正在下雨']

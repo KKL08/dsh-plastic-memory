@@ -12,10 +12,10 @@ async function collect<T>(batches: AsyncIterable<T>) {
   return results
 }
 
-function setup() {
+function setup(dimensions?: number) {
   vi.stubGlobal('fetch', fetcher)
   resolve.mockResolvedValue(undefined)
-  return new EmbeddingClient(source, resolve)
+  return new EmbeddingClient({ ...source, dimensions }, resolve)
 }
 
 afterEach(() => {
@@ -71,20 +71,29 @@ it('凭据读取失败时这次用不了，不向接口发匿名请求', async (
   expect(fetcher).not.toHaveBeenCalled()
 })
 
+it.each([['没设过', undefined], ['清空过', 0]])('维度%s时首次请求不带维度参数，按模型自己的维度', async (_, dimensions) => {
+  const client = setup(dimensions)
+  fetcher.mockResolvedValueOnce(response([1, 0]))
+  const [batch] = await collect(client.embed(['甲'].map(embeddingInput), undefined))
+  expect(batch.mode).toEqual(native)
+  expect(bodies()).toEqual([{ model: 'test', input: ['甲'] }])
+})
+
 it.each(['支持', '拒绝', '忽略'])('接口%s指定维度时，后续请求沿用实测结果', async behavior => {
-  const client = setup()
+  const client = setup(512)
   const supported = behavior === '支持'
   const vector = supported ? Array(512).fill(1) : [0, 1]
   if (behavior === '拒绝') fetcher.mockResolvedValueOnce(new Response(null, { status: 400 }))
   fetcher.mockImplementation(async () => response(vector))
-  const mode = await client.testConnection()
+  const { mode, rejectedCode } = await client.testConnection()
   expect(mode).toEqual({ dimensions: vector.length, sendDimensions: supported })
+  expect(rejectedCode).toBe(behavior === '拒绝' ? 400 : undefined)
   await client.query('查询', mode)
   expect(bodies().map(b => b.dimensions)).toEqual(behavior === '拒绝' ? [512, undefined, undefined] : [512, supported ? 512 : undefined])
 })
 
 it('带维度被拒、本拍没来得及重发：下一拍直接不带维度', async () => {
-  const client = setup()
+  const client = setup(512)
   fetcher.mockResolvedValueOnce(new Response(null, { status: 400 })).mockResolvedValue(response([1, 0]))
   let allowed = 1
   const canSend = async () => allowed-- > 0
@@ -94,8 +103,49 @@ it('带维度被拒、本拍没来得及重发：下一拍直接不带维度', a
   expect(bodies().map(b => b.dimensions)).toEqual([512, undefined])
 })
 
+/** 单批最多十条、内容带「坏」就拒收，支持指定维度的接口；不带参数时给两维。 */
+function limitedEndpoint() {
+  fetcher.mockImplementation(async (_, init) => {
+    const { input, dimensions = 2 } = JSON.parse(String(init!.body)) as { input: string[]; dimensions?: number }
+    if (input.length > 10 || input.includes('坏')) return new Response(null, { status: 400 })
+    return response(...input.map(() => Array(dimensions).fill(1)))
+  })
+}
+
+it.each([['都收', '甲'], ['混进一条被拒的内容', '坏']])('单批上限低于一批条数的接口，%s时仍按要求的维度算', async (_, first) => {
+  const client = setup(512)
+  limitedEndpoint()
+  const batches = await collect(client.embed([first, ...Array(63).fill('乙')].map(embeddingInput), undefined))
+  expect(batches.filter(b => b.skipped !== undefined)).toEqual(first === '坏' ? [{ offset: 0, skipped: 400 }] : [])
+  const written = batches.filter(b => b.mode !== undefined)
+  expect(new Set(written.map(b => JSON.stringify(b.mode)))).toEqual(new Set([JSON.stringify({ dimensions: 512, sendDimensions: true })]))
+  expect(written.reduce((n, b) => n + b.vectors!.length, 0)).toBe(first === '坏' ? 63 : 64)
+})
+
+it('单批上限低于一批条数、也不支持指定维度的接口，按模型自己的维度算，定下后不再带', async () => {
+  const client = setup(512)
+  fetcher.mockImplementation(async (_, init) => {
+    const { input, dimensions } = JSON.parse(String(init!.body))
+    return dimensions || input.length > 10 ? new Response(null, { status: 400 }) : response(...input.map(() => [1, 0]))
+  })
+  const batches = await collect(client.embed(Array(20).fill('乙').map(embeddingInput), undefined))
+  expect(batches.map(b => [b.vectors?.length, b.mode])).toEqual(Array(2).fill([10, native]))
+  expect(bodies().map(b => [b.input.length, b.dimensions])).toEqual([[20, 512], [20, undefined], [10, 512], [10, undefined], [10, undefined]])
+})
+
+it('不带维度的重发被本拍预算挡下，下一拍补发又被拒：恢复先带维度再拆批', async () => {
+  const client = setup(512)
+  limitedEndpoint()
+  const texts = Array(20).fill('乙').map(embeddingInput)
+  let allowed = 1
+  await expect(collect(client.embed(texts, undefined, undefined, async () => allowed-- > 0))).rejects.toThrow('本轮回填暂停')
+  const batches = await collect(client.embed(texts, undefined, undefined, async () => true))
+  expect(batches.map(b => [b.vectors?.length, b.mode])).toEqual(Array(2).fill([10, { dimensions: 512, sendDimensions: true }]))
+  expect(bodies().map(b => [b.input.length, b.dimensions])).toEqual([[20, 512], [20, undefined], [10, 512], [10, 512]])
+})
+
 it('首次后台请求直接协商维度，成功的向量留给这批使用', async () => {
-  const client = setup()
+  const client = setup(512)
   fetcher.mockResolvedValueOnce(response([1, 0]))
   const [batch] = await collect(client.embed(['甲'].map(embeddingInput), undefined))
   expect(batch.mode).toEqual(native)
@@ -127,7 +177,7 @@ it.each([400, 413, 422])('接口回 %i 时减半，单条仍被拒才跳过，�
 })
 
 it.each([0, 401, 403, 429, 503])('连不上或服务异常（%i）时不拆不跳，下次仍发整批', async status => {
-  const client = setup()
+  const client = setup(512)
   if (status) fetcher.mockResolvedValueOnce(new Response(null, { status }))
   else fetcher.mockRejectedValueOnce(new TypeError('离线'))
   fetcher.mockResolvedValueOnce(response([1, 0], [0, 1]))

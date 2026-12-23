@@ -13,7 +13,7 @@ import { MemoryStore } from '../../src/store.ts'
 import { NoReviewList } from '../../src/storage/no-review.ts'
 import { VectorBackfill } from '../../src/vector/backfill.ts'
 import { VectorLayer } from '../../src/vector/lifecycle.ts'
-import { vectorPath } from '../../src/vector/identity.ts'
+import { vectorPath, type VectorSource } from '../../src/vector/identity.ts'
 import { env, ok, root } from '../helpers/gui-command-env.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
@@ -75,8 +75,8 @@ const authOf = (call: number) => new Headers(fetcher.mock.calls[call]![1]!.heade
 
 const source = { enabled: true, baseUrl: 'https://embed.test/v1', model: 'emb' }
 
-async function expectRecorded(settings: SemanticSettings, failure: SemanticFailure) {
-  const db = secondConnection(vectorPath(dir, source))
+async function expectRecorded(settings: SemanticSettings, failure: SemanticFailure, from: VectorSource = source) {
+  const db = secondConnection(vectorPath(dir, from))
   try {
     const reason = String(db.prepare('SELECT reason FROM status').get()!.reason)
     expect(reason).not.toContain('接口内部细节')
@@ -86,20 +86,26 @@ async function expectRecorded(settings: SemanticSettings, failure: SemanticFailu
 }
 
 describe('测试连接', () => {
-  it('成功时报接口实际给的维度；只发一句固定的测试文本，请求拒绝跳转', async () => {
-    fetcher.mockResolvedValueOnce(embedded(512))
+  it('没填维度时报模型自己的维度；只发一句固定的测试文本，不带维度参数，请求拒绝跳转', async () => {
+    fetcher.mockResolvedValueOnce(embedded(1536))
     const { settings } = setup()
-    expect(await settings.test('https://embed.test/v1/', 'emb')).toEqual({ status: 'ok', dimensions: 512 })
+    expect(await settings.test('https://embed.test/v1/', 'emb')).toStrictEqual({ status: 'ok', dimensions: 1536 })
     const [url, init] = fetcher.mock.calls[0]!
     expect(url).toBe('https://embed.test/v1/embeddings')
     expect(init).toMatchObject({ method: 'POST', redirect: 'error' })
-    expect(JSON.parse(String(init!.body))).toEqual({ model: 'emb', input: ['测试连接'], dimensions: 512 })
+    expect(JSON.parse(String(init!.body))).toEqual({ model: 'emb', input: ['测试连接'] })
   })
 
-  it('接口不认指定维度时报模型自己的维度', async () => {
-    fetcher.mockResolvedValueOnce(new Response('', { status: 400 })).mockResolvedValueOnce(embedded(3))
+  it.each([
+    ['按填的给', () => fetcher.mockResolvedValueOnce(embedded(256)), { dimensions: 256 }, [256]],
+    ['不接受这个维度时报模型自己的维度和被拒的状态码', () => fetcher.mockResolvedValueOnce(new Response('', { status: 422 })).mockResolvedValueOnce(embedded(3)),
+      { dimensions: 3, rejectedCode: 422 }, [256, undefined]],
+    ['忽略参数时只报实际的维度', () => fetcher.mockResolvedValueOnce(embedded(3)), { dimensions: 3 }, [256]],
+  ] as const)('填了维度，接口%s', async (_, arrange, result, sent) => {
+    arrange()
     const { settings } = setup()
-    expect(await settings.test('https://embed.test/v1', 'emb')).toEqual({ status: 'ok', dimensions: 3 })
+    expect(await settings.test('https://embed.test/v1', 'emb', undefined, 256)).toStrictEqual({ status: 'ok', ...result })
+    expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).dimensions)).toEqual(sent)
   })
 
   it.each([
@@ -136,7 +142,7 @@ describe('测试连接', () => {
     const { settings } = setup()
     fetcher.mockResolvedValueOnce(new Response('model not found', { status: 400 }))
       .mockResolvedValueOnce(Response.json({ error }, { status: code }))
-    expect(await settings.test('https://embed.test/v1', 'emb')).toEqual({ status: 'failed', failure: { kind, code } })
+    expect(await settings.test('https://embed.test/v1', 'emb', undefined, 512)).toEqual({ status: 'failed', failure: { kind, code } })
     expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).dimensions)).toEqual([512, undefined])
   })
 
@@ -150,17 +156,17 @@ describe('测试连接', () => {
     const { settings } = setup()
     const body = new ReadableStream({ start(controller) { controller.error(new Error('首个回包未读完')) } })
     fetcher.mockResolvedValueOnce(new Response(body, { status: 400 })).mockResolvedValueOnce(embedded(2))
-    expect(await settings.test('https://embed.test/v1', 'emb')).toEqual({ status: 'ok', dimensions: 2 })
+    expect(await settings.test('https://embed.test/v1', 'emb', undefined, 512)).toEqual({ status: 'ok', dimensions: 2, rejectedCode: 400 })
   })
 
   it('模型不存在时保留状态码，后台不拆批、不跳过内容，失败记录里没有回包原文', async () => {
     const { settings } = setup()
-    vectors.configure({ enabled: true, baseUrl: 'https://embed.test/v1', model: 'emb' })
+    vectors.configure({ ...source, dimensions: 512 })
     fetcher.mockImplementation(async () => new Response('model not found: 接口内部细节', { status: 400 }))
     await vectors.embed([{ kind: 'segment', text: '甲' }, { kind: 'segment', text: '乙' }])
     expect(await settings.state()).toMatchObject({ failure: { kind: 'model', code: 400 }, skipped: 0 })
     expect(fetcher).toHaveBeenCalledTimes(2)
-    await expectRecorded(settings, { kind: 'model', code: 400 })
+    await expectRecorded(settings, { kind: 'model', code: 400 }, { ...source, dimensions: 512 })
   })
 
   it('三十秒没有回应报超时', async () => {
@@ -330,6 +336,23 @@ describe('估算记忆规模', () => {
 })
 
 describe('状态和规模', () => {
+  it('报出文件实际的维度和请求带没带维度参数；关着、还没算过第一批时没有这一项', async () => {
+    const { settings } = setup()
+    const embed = async (dimensions: number, native: number) => {
+      vectors.configure({ ...source, dimensions })
+      expect(await settings.state()).not.toHaveProperty('vector')
+      fetcher.mockResolvedValueOnce(embedded(native))
+      await vectors.embed([{ kind: 'segment', text: '甲' }])
+      return (await settings.state())!.vector
+    }
+    expect(await settings.state()).not.toHaveProperty('vector')
+    expect(await embed(256, 256)).toEqual({ dimensions: 256, isRequested: true })
+    expect(await embed(512, 3)).toEqual({ dimensions: 3, isRequested: false })
+    expect(await embed(0, 3)).toEqual({ dimensions: 3, isRequested: false })
+    vectors.configure({ ...source, enabled: false })
+    expect(await settings.state()).not.toHaveProperty('vector')
+  })
+
   it('上次失败只存了中文说明时显示原因不明，保留失败时间', async () => {
     const { settings } = setup()
     vectors.configure(source)

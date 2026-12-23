@@ -83,9 +83,10 @@ export class VectorLayer {
   }
 
   configure(config: VectorSource & { enabled: boolean }) {
-    const source = config.enabled && vectorSource(config.baseUrl, config.model)
+    const source = config.enabled && vectorSource(config.baseUrl, config.model, config.dimensions)
     const previous = this.current
-    if (previous && source && previous.source.baseUrl === source.baseUrl && previous.source.model === source.model) return
+    if (previous && source && previous.source.baseUrl === source.baseUrl && previous.source.model === source.model
+      && previous.source.dimensions === source.dimensions) return
     this.current = source ? { source, stop: new AbortController(), store: new VectorStore(this.dir, source), client: new EmbeddingClient(source, this.resolveKey) } : undefined
     previous?.stop.abort()
     // 新来源先就位：删旧文件失败（如状态目录只读）只留下一个孤儿文件，不挡新来源
@@ -131,7 +132,8 @@ export class VectorLayer {
   }
 
   /**
-   * 设置页的进度：给定副本里有当前向量的条数、这一代已有向量的原话段数、跳过数、上次失败和是否暂停。
+   * 设置页的进度：给定副本里有当前向量的条数、这一代已有向量的原话段数、跳过数、上次失败、是否暂停，
+   * 以及文件里记着的维度（还没算过第一批时没有）。
    * 没启用时为 undefined，不碰库文件。库忙或损坏照常抛 VectorStoreUnavailable。
    */
   status(copies: readonly MemoryCopy[], dialogue: VectorScope['dialogue']) {
@@ -143,6 +145,7 @@ export class VectorLayer {
       segments: dialogue === undefined ? 0 : store.embeddedSegments(dialogue.gen, dialogue.sessions),
       skipped: store.skippedCount(),
       failure: store.lastFailure(),
+      mode: store.mode(),
       isPaused: client.isPaused,
     }
   }

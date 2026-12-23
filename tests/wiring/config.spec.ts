@@ -239,6 +239,13 @@ describe('Config schema', () => {
     expect(() => new Config({ search: { dialogueTokenBudget: '1500' } } as never)).toThrow()
   })
 
+  it('向量维度没有默认值，0 和正整数原样读出，不收小数、负数和字符串', () => {
+    const dimensions = (value: unknown) => new Config({ search: { semantic: { dimensions: value } } } as never).search.semantic.dimensions.get()
+    expect(new Config({} as never).search.semantic.dimensions.get()).toBeUndefined()
+    expect([null, 0, 256].map(dimensions)).toEqual([null, 0, 256])
+    for (const bad of [-1, 1.5, '256']) expect(() => dimensions(bad)).toThrow()
+  })
+
   it('附在记忆下面的原话上限、带原话的条数、切段大小不是配置项', () => {
     const keys = Object.keys(new Config({} as never).search).sort()
     expect(keys).toEqual(['dialogueTokenBudget', 'dialogueToolResults', 'memoryQuotes', 'outputCharBudget', 'semantic', 'source', 'userDictionaryPath'])

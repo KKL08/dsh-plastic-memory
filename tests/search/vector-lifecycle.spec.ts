@@ -116,6 +116,48 @@ it('关开关或换来源只删自己的上一个文件，重启和改等价地�
   expect(fetcher).not.toHaveBeenCalled()
 })
 
+it('没设过维度时照用已有的 512 维文件，不重算，查询仍带 512；清空后删掉它，按模型自己的维度重算', async () => {
+  const axis = (n: number, at: number) => Array.from({ length: n }, (_, i) => Number(i === at))
+  // 出厂就带 512 的版本留下的文件：名字只看地址和模型，meta 里记着带参数的 512 维
+  const oldPath = join(dir, 'vectors-3e47caf3.sqlite')
+  seed(db => {
+    db.prepare('UPDATE meta SET dimensions = 512, send_dimensions = 1').run()
+    const add = db.prepare('INSERT INTO memory_vectors VALUES (?, ?, ?)')
+    add.run('甲', '当前', new Float32Array(axis(512, 0)))
+    add.run('乙', '当前', new Float32Array(axis(512, 1)))
+  }, 512)
+  store.close()
+  const bodies = () => fetcher.mock.calls.map(([, init]) => JSON.parse(String(init!.body)))
+  expect(existsSync(oldPath)).toBe(true)
+  expect((await layer.neighbors(copies, 1))?.missing).toEqual(['丙', '丁'])
+  expect(fetcher).not.toHaveBeenCalled()
+  fetcher.mockResolvedValueOnce(response(axis(512, 1)))
+  expect((await layer.search('查询', { memories: copies }, 1))?.memories).toEqual(['乙'])
+  expect(bodies()).toEqual([{ model: 'test', input: ['查询'], dimensions: 512 }])
+
+  layer.configure({ ...source, dimensions: 0 })
+  expect(existsSync(oldPath)).toBe(false)
+  fetcher.mockResolvedValueOnce(response([1, 0, 0]))
+  await layer.embed([{ kind: 'memory', copyKey: '甲', text: '正文' }])
+  expect(bodies()[1]).toEqual({ model: 'test', input: ['正文'] })
+  expect(layer.status([], undefined)?.mode).toEqual({ dimensions: 3, sendDimensions: false })
+})
+
+it('换维度只删自己的上一个文件，维度没变不删', async () => {
+  const pathOf = (dimensions?: number) => vectorPath(dir, { ...source, dimensions })
+  fetcher.mockImplementation(async (_, init) => response(Array(JSON.parse(String(init!.body)).dimensions ?? 2).fill(1)))
+  let previous: number | undefined
+  for (const dimensions of [undefined, 0, 256, 512, undefined]) {
+    layer.configure({ ...source, dimensions })
+    await layer.embed([{ kind: 'segment', text: '原话' }])
+    if (previous !== dimensions) expect(existsSync(pathOf(previous))).toBe(false)
+    layer.configure({ ...source, dimensions })
+    expect(existsSync(pathOf(dimensions))).toBe(true)
+    previous = dimensions
+  }
+  expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).dimensions)).toEqual([undefined, undefined, 256, 512, undefined])
+})
+
 it.each(['关闭', '换模型再换回', ...(canReplaceOpenDatabase ? ['原路径换文件'] : [])])('%s 后迟到的查询不排名，也不重建旧文件', async action => {
   memories()
   store.close()

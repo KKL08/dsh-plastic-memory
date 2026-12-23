@@ -13,8 +13,6 @@ const FAILURE_LIMIT = 2
 const PAUSE_MS = 60_000
 // 本机批量计算可能比单条查询慢得多。
 const BACKGROUND_TIMEOUT_MS = 30_000
-// 先用较低的维度控制落盘和扫描成本，接口不支持时沿用原生维度。
-const REQUESTED_DIMENSIONS = 512
 // 给接口的上下文留余量，短句再按条数封顶。
 const INPUT_TOKENS = 2_000
 const BATCH_TOKENS = 20_000
@@ -132,8 +130,9 @@ export class EmbeddingClient {
   private pausedUntil = 0
   private probing = false
   private sending = false
-  // 协商时带维度被拒过：重发被本拍预算挡下时，下一拍直接不带维度
-  private rejectsDimensions = false
+  // 带维度被拒时的状态码。有它就不带维度发：重发可能被本拍预算挡下，要到下一拍才补。
+  // 不带维度的那次成功了，才算接口不接受这个维度；那次也被拒说明问题在这批输入，清掉它，拆出来的批仍先带维度。
+  private rejectedCode?: number
   // 超时可能跨过本拍的预算。只保留未发完的分批大小，下一拍按新读到的正文续发。
   private readonly remainingSizes: number[] = []
   private readonly source: VectorSource
@@ -149,9 +148,10 @@ export class EmbeddingClient {
     return this.probing || Date.now() < this.pausedUntil
   }
 
-  /** 连接测试只发固定文本，不碰用户数据。 */
+  /** 连接测试只发固定文本，不碰用户数据。带维度被拒、退回后成功时，另交回被拒的状态码。 */
   async testConnection() {
-    return (await this.measure([embeddingInput('测试连接').text], undefined)).mode
+    const { mode } = await this.measure([embeddingInput('测试连接').text], undefined)
+    return { mode, rejectedCode: this.rejectedCode }
   }
 
   /** 用 embeddingInput 准备输入。按顺序交回成功的批次或单条拒收的状态码。offset 是原输入列表里的起点。 */
@@ -212,13 +212,20 @@ export class EmbeddingClient {
   }
 
   private async measure(input: string[], mode: EmbeddingMode | undefined, signal?: AbortSignal, canSend?: () => Promise<boolean>) {
-    const requested = mode === undefined ? this.rejectsDimensions ? undefined : 'probe' : mode.sendDimensions ? mode.dimensions : undefined
+    if (mode) return this.request(input, mode.sendDimensions ? mode.dimensions : undefined, BACKGROUND_TIMEOUT_MS, signal, canSend)
+    if (this.source.dimensions && this.rejectedCode === undefined) {
+      try {
+        return await this.request(input, 'probe', BACKGROUND_TIMEOUT_MS, signal, canSend)
+      } catch (err) {
+        if (!isRejected(err)) throw err
+        this.rejectedCode = err.status
+      }
+    }
     try {
-      return await this.request(input, requested, BACKGROUND_TIMEOUT_MS, signal, canSend)
+      return await this.request(input, undefined, BACKGROUND_TIMEOUT_MS, signal, canSend)
     } catch (err) {
-      if (mode || requested !== 'probe' || !isRejected(err)) throw err
-      this.rejectsDimensions = true
-      return this.request(input, undefined, BACKGROUND_TIMEOUT_MS, signal, canSend)
+      if (isRejected(err)) this.rejectedCode = undefined
+      throw err
     }
   }
 
@@ -242,7 +249,7 @@ export class EmbeddingClient {
   }
 
   private async request(input: string[], requested: number | 'probe' | undefined, timeoutMs: number, caller?: AbortSignal, canSend?: () => Promise<boolean>) {
-    const dimensions = requested === 'probe' ? REQUESTED_DIMENSIONS : requested
+    const dimensions = requested === 'probe' ? this.source.dimensions : requested
     const timeout = AbortSignal.timeout(timeoutMs)
     const signal = caller ? AbortSignal.any([timeout, caller]) : timeout
     signal.throwIfAborted()

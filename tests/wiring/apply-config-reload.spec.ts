@@ -76,6 +76,27 @@ describe('配置热生效（loader/volatile-update）', () => {
     await expect(stat(vectorPath(dir, next))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it('热更新改向量维度就换文件，从没设过变成 0 也换；null 当没设过，不换', async () => {
+    const semantic = { enabled: true, model: 'a', baseUrl: 'http://localhost/v1' }
+    const t = await setup({ search: { semantic } })
+    const dir = localStateDir(t.memoryRoot)
+    const pathOf = (dimensions?: number) => vectorPath(dir, { ...semantic, dimensions })
+    for (const dimensions of [undefined, 0, 256]) {
+      const store = new VectorStore(dir, { ...semantic, dimensions })
+      store.setMode({ dimensions: 2, sendDimensions: false })
+      store.close()
+    }
+    const update = (dimensions: number | null) => t.update({ search: { semantic: { ...semantic, dimensions } } })
+    expect(await update(null)).toEqual([['search', 'semantic', 'dimensions']])
+    expect((await stat(pathOf())).isFile()).toBe(true)
+    await update(0)
+    await expect(stat(pathOf())).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await stat(pathOf(0))).isFile()).toBe(true)
+    await update(256)
+    await expect(stat(pathOf(0))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await stat(pathOf(256))).isFile()).toBe(true)
+  })
+
   it('改上限、超限处理、溯源档位后，同一会话下一次组装就按新值（不等压缩）', async () => {
     const t = await setup()
     await t.putGlobal({ id: 'mem_k', type: 'knowledge', name: '报销截止', content: '报销截止每月 25 日', summary: '报销截止日' })

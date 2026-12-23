@@ -78,7 +78,7 @@ it('只发用户和助手进索引的段，正文不附会话身份或路径，�
   append('private-session', [['问题', '后半段']])
   append('private-session', [['工具输出']], 'tool')
   await backfill.advance()
-  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body ?? 'null'))).toEqual({ model: 'test', dimensions: 512, input: ['问题', '后半段'] })
+  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body ?? 'null'))).toEqual({ model: 'test', input: ['问题', '后半段'] })
   append('private-session', [['答复']], 'assistant')
   await backfill.advance()
   expect(sent()).toEqual([['问题', '后半段'], ['答复']])

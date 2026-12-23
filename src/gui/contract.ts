@@ -1839,12 +1839,14 @@ export const semanticStateSchema = z.object({
   failure: semanticFailureSchema.extend({ at: z.number() }).optional(),
   /** 接口连续出错，后台和查询都暂停着。 */
   isPaused: z.boolean(),
+  /** 现在的向量文件实际是多少维，请求带没带维度参数。没启用、还没算过第一批时没有这一项。 */
+  vector: z.object({ dimensions: z.number().int().positive(), isRequested: z.boolean() }).optional(),
 })
 export type SemanticState = z.infer<typeof semanticStateSchema>
 
-/** 测试连接的结果：连上了交回接口实际给的向量维度，没连上交回原因。 */
+/** 测试连接的结果：连上了交回接口实际给的向量维度，没连上交回原因。rejectedCode 是接口拒绝所填维度时的状态码，没填或没被拒就没有。 */
 export const semanticTestSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('ok'), dimensions: z.number().int().positive() }),
+  z.object({ status: z.literal('ok'), dimensions: z.number().int().positive(), rejectedCode: z.number().int().optional() }),
   z.object({ status: z.literal('failed'), failure: semanticFailureSchema }),
 ])
 export type SemanticTest = z.infer<typeof semanticTestSchema>
@@ -2181,7 +2183,11 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
    * 地址和已保存的不同（已保存的不为空）时不带已存的 key：key 只发给存它时的那个地址。
    */
   // apiKey：设置页框里还没保存的 key，只经插件自己的通道发（见客户端网关），不写盘、不回传
-  z.object({ cmd: z.literal('semantic-test'), baseUrl: z.string(), model: z.string(), apiKey: z.string().min(1).optional() }),
+  z.object({
+    cmd: z.literal('semantic-test'), baseUrl: z.string(), model: z.string(), apiKey: z.string().min(1).optional(),
+    /** 框里显示的向量维度，空着不传。 */
+    dimensions: z.number().int().positive().optional(),
+  }),
   /** 设置页「检测本机 Ollama」：向 127.0.0.1:11434 要一次已装模型的列表，结果在 ollama。只在用户点的时候发。 */
   z.object({ cmd: z.literal('semantic-ollama') }),
   /** 设置页的语义检索状态和开启前的规模估算，结果在 semanticState。只读：开关关着时不建向量库、不发请求。 */
