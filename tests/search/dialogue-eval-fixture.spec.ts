@@ -1,15 +1,18 @@
-import { beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { isSameAsMemory } from '../../src/search/memory-quotes.ts'
 import { intakeOf, type DialogueRow } from '../../src/search/dialogue-intake.ts'
 import { dialogueTerms, hasAllTerms, rankSegments } from '../../src/search/dialogue-rank.ts'
-import { dialogueTokenizer, type DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
+import { DIALOGUE_BM25_WEIGHTS, dialogueTokenizer, type DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { isOwnEvent, messageText, sourceKindOf, turnOf } from '../../src/session-log.ts'
 import { estimateTokens } from '../../src/snapshot.ts'
 import * as fixture from '../fixtures/dialogue-eval.ts'
 import type { EvalSession } from '../fixtures/dialogue-eval.ts'
 import * as shapes from '../fixtures/dialogue-eval-shapes.ts'
 import * as recorded from '../fixtures/dialogue-eval-recorded.ts'
-import { answerPosition, isAnswerGiven, mainSet } from '../../scripts/eval-dialogue.ts'
+import { answerPosition, isAnswerGiven, mainSet, runOne, setup, variant } from '../../scripts/eval-dialogue.ts'
 
 const { DIALOGUE_EVAL_SESSIONS: sessions, DIALOGUE_EVAL_MEMORIES: memories,
   DIALOGUE_EVAL_QUERIES: queries, DIALOGUE_EVAL_CATEGORIES: categories } = fixture
@@ -493,5 +496,23 @@ describe('评测判定答案是否给出', () => {
     expect(answerPosition(answer, { messages: [other], quoted: ['无关', answer], output })).toBe('memory-quote')
     expect(answerPosition(answer, { messages: [other], quoted: [], output })).toBe('memory-body')
     expect(answerPosition(answer, { messages: [other], quoted: [], output: '没有' })).toBe('none')
+  })
+})
+
+describe('评测的对照配置', () => {
+  let root: string
+  let env: Awaited<ReturnType<typeof setup>>
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), 'dialogue-eval-spec-'))
+    env = await setup(root)
+  })
+  afterAll(async () => {
+    env.db.close()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  it('只传生产权重、不指定原话预算时，和产品缺省配置给出同样的结果', async () => {
+    const query = queries.find(q => q.id === 'fullwidth-5')!
+    expect(await runOne(query, 'dialogue', variant(env.deps, DIALOGUE_BM25_WEIGHTS))).toEqual(await runOne(query, 'dialogue', env.deps))
   })
 })
