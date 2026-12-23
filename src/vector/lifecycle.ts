@@ -83,9 +83,10 @@ export class VectorLayer {
   }
 
   configure(config: VectorSource & { enabled: boolean }) {
-    const source = config.enabled && vectorSource(config.baseUrl, config.model)
+    const source = config.enabled && vectorSource(config.baseUrl, config.model, config.dimensions)
     const previous = this.current
-    if (previous && source && previous.source.baseUrl === source.baseUrl && previous.source.model === source.model) return
+    if (previous && source && previous.source.baseUrl === source.baseUrl && previous.source.model === source.model
+      && previous.source.dimensions === source.dimensions) return
     this.current = source ? { source, stop: new AbortController(), store: new VectorStore(this.dir, source), client: new EmbeddingClient(source, this.resolveKey) } : undefined
     previous?.stop.abort()
     // 新来源先就位：删旧文件失败（如状态目录只读）只留下一个孤儿文件，不挡新来源
@@ -130,8 +131,14 @@ export class VectorLayer {
     return this.run(undefined, (current, signal) => work(current.store, signal))
   }
 
+  /** 让后台下一拍就再试，不等间隔。 */
+  resume() {
+    this.current?.client.resume()
+  }
+
   /**
-   * 设置页的进度：给定副本里有当前向量的条数、这一代已有向量的原话段数、跳过数、上次失败和是否暂停。
+   * 设置页的进度：给定副本里有当前向量的条数、这一代已有向量的原话段数、跳过数、上次失败、是否暂停，
+   * 以及文件里记着的维度（还没算过第一批时没有）。
    * 没启用时为 undefined，不碰库文件。库忙或损坏照常抛 VectorStoreUnavailable。
    */
   status(copies: readonly MemoryCopy[], dialogue: VectorScope['dialogue']) {
@@ -143,6 +150,7 @@ export class VectorLayer {
       segments: dialogue === undefined ? 0 : store.embeddedSegments(dialogue.gen, dialogue.sessions),
       skipped: store.skippedCount(),
       failure: store.lastFailure(),
+      mode: store.mode(),
       isPaused: client.isPaused,
     }
   }
@@ -165,6 +173,7 @@ export class VectorLayer {
         } else {
           if (ticket.mode?.dimensions !== batch.mode.dimensions) store.setMode(batch.mode)
           store.write(pending.slice(batch.offset, batch.offset + batch.vectors.length), batch.vectors)
+          store.clearFailure('request')
         }
         Object.assign(ticket, store.begin())
       }
@@ -183,25 +192,43 @@ export class VectorLayer {
     return this.run(caller, async (current, signal, ticket) => {
       const { mode } = ticket
       const valid = () => !signal.aborted && Date.now() < deadline && current.store.isCurrent(ticket)
+      // 到了时限才放弃的留一次记录，取消、换源和换维度造成的不算
+      const recordTimeout = () => {
+        if (!signal.aborted && current.store.isCurrent(ticket)) current.store.recordFailure({ kind: 'scan-timeout' })
+      }
+      const isInTime = () => {
+        if (valid()) return true
+        recordTimeout()
+        return false
+      }
       if (!mode || Date.now() >= deadline) return
-      const query = await current.client.query(text, mode, signal, deadline)
-      if (!valid()) return
+      let query: Float32Array
+      try {
+        query = await current.client.query(text, mode, signal, deadline)
+      } catch (err) {
+        // 取查询向量超时也是这次检索没赶上，和后台写入的请求超时分开记：后台写进一批会清掉后者
+        if (!(err instanceof DOMException && err.name === 'TimeoutError')) throw err
+        recordTimeout()
+        return
+      }
+      if (!isInTime()) return
       if (query.length !== mode.dimensions) {
         current.store.setMode({ dimensions: query.length, sendDimensions: false })
         return
       }
+      current.store.clearFailure('request')
       return (scope, k) => this.run(signal, async () => {
-        if (!valid()) return
+        if (!isInTime()) return
         const shouldYield = workBudget()
         // 查询失败时省掉不带预筛的整范围读取。读取期间也可能发生换源。
         const range = typeof scope === 'function' ? await scope() : scope
-        if (!valid()) return
+        if (!isInTime()) return
         const memories: Scored<string>[] = []
         for (const [key, vec] of current.store.memories(range.memories ?? [])) {
           keep(memories, key, dot(query, vec), k)
           if (shouldYield(query.length)) {
             await setImmediate()
-            if (!valid()) return
+            if (!isInTime()) return
           }
         }
         const messages: Scored<{ sessionId: string; seq: number; segment: number }>[] = []
@@ -226,13 +253,15 @@ export class VectorLayer {
               }
               if (shouldYield(query.length)) {
                 await setImmediate()
-                if (!valid()) return
+                if (!isInTime()) return
               }
             }
             if (seq !== undefined) keep(messages, { sessionId, seq, segment }, best, k)
           }
         }
-        if (!valid()) return
+        if (!isInTime()) return
+        // 紧跟在核对时限之后，中间不让出：否则会清掉同一次检索里另一路刚记的超时
+        current.store.clearFailure('scan')
         return { memories: memories.map(row => row.id), messages: messages.map(row => row.id) }
       })
     })

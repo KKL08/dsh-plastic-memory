@@ -20,7 +20,7 @@ export type { ConfigForm, ConfigFormSnapshot, ConfigPathOp } from '../host.ts'
 
 import {
   ACCENTS, DECAY_DAYS_MAX, GENERAL_SCENE, HISTORY_RETENTION_DEFAULTS, MAX_SCENES, SCENE_MAX_TYPES, SEARCH_SOURCES,
-  parseEmbeddingUrl, resolveHistoryRetention, resolveRetentionMs, retentionDays,
+  parseEmbeddingUrl, resolveHistoryRetention, resolveRetentionMs, retentionDays, type SemanticState,
 } from '../../src/gui/contract.ts'
 
 export { ACCENTS, DECAY_DAYS_MAX, GENERAL_SCENE, MAX_SCENES, SCENE_MAX_TYPES, SEARCH_SOURCES }
@@ -442,6 +442,11 @@ export interface SettingsFields {
   semanticEnabled: boolean
   semanticBaseUrl: string
   semanticModel: string
+  /**
+   * 语义检索的向量维度（search.semantic.dimensions），草稿里是框里的文字。undefined 是用户没设过，空串是清空过（配置里的 0）：
+   * 没设过时已有的向量文件照旧用，清空过会换文件重算，所以两种要分开。框里显示什么取 shownDimensions。
+   */
+  semanticDimensions: string | undefined
   semanticApiKeyRef: string
   /** 自动清理超过保留期的历史版本（history.cleanupOldVersions）。 */
   historyCleanup: boolean
@@ -488,6 +493,7 @@ const PATHS: Record<Exclude<keyof SettingsFields, ListFields>, string[]> = {
   semanticEnabled: ['search', 'semantic', 'enabled'],
   semanticBaseUrl: ['search', 'semantic', 'baseUrl'],
   semanticModel: ['search', 'semantic', 'model'],
+  semanticDimensions: ['search', 'semantic', 'dimensions'],
   semanticApiKeyRef: ['search', 'semantic', 'apiKeyRef'],
   historyCleanup: ['history', 'cleanupOldVersions'],
   accent: ['accent'],
@@ -514,6 +520,7 @@ const DEFAULTS: SettingsFields = {
   semanticEnabled: false,
   semanticBaseUrl: '',
   semanticModel: '',
+  semanticDimensions: undefined,
   semanticApiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY',
   searchSource: 'both', memoryQuotes: true, dialogueBudget: 2400, historyCleanup: HISTORY_RETENTION_DEFAULTS.cleanupOldVersions, accent: 'ella',
   timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: undefined,
@@ -756,6 +763,7 @@ export function fieldsOf(section: unknown, user?: unknown): SettingsFields {
     semanticEnabled: booleanOr(at(section, PATHS.semanticEnabled), DEFAULTS.semanticEnabled),
     semanticBaseUrl: stringOr(at(section, PATHS.semanticBaseUrl), DEFAULTS.semanticBaseUrl),
     semanticModel: stringOr(at(section, PATHS.semanticModel), DEFAULTS.semanticModel),
+    semanticDimensions: dimensionsTextOf(at(section, PATHS.semanticDimensions)),
     semanticApiKeyRef: stringOr(at(section, PATHS.semanticApiKeyRef), DEFAULTS.semanticApiKeyRef),
     historyCleanup: booleanOr(at(section, PATHS.historyCleanup), DEFAULTS.historyCleanup),
     accent: oneOf(ACCENTS, at(section, PATHS.accent), DEFAULTS.accent),
@@ -775,6 +783,12 @@ export function fieldsOf(section: unknown, user?: unknown): SettingsFields {
 /** 配置里的 focusTypes：不是数组时按缺省（undefined），数组里只收字符串（同服务端 schema）。 */
 function focusTypesOf(value: unknown): string[] | undefined {
   return Array.isArray(value) ? value.filter((name): name is string => typeof name === 'string') : undefined
+}
+
+/** 配置里的向量维度 → 框里的文字：没有这一项或 null 是没设过，0 是清空过。 */
+function dimensionsTextOf(value: unknown): string | undefined {
+  if (typeof value !== 'number') return undefined
+  return value === 0 ? '' : String(value)
 }
 
 function stringOr(value: unknown, fallback: string): string {
@@ -859,16 +873,41 @@ function sameOverride(a: BuiltinTypeOverride | undefined, b: BuiltinTypeOverride
   return a !== undefined && Object.keys(a).length === Object.keys(b).length && BUILTIN_OVERRIDE_FIELDS.every(k => a[k] === b[k])
 }
 
-export const SEMANTIC_FIELDS = ['semanticEnabled', 'semanticBaseUrl', 'semanticModel'] as const
+export const SEMANTIC_FIELDS = ['semanticEnabled', 'semanticBaseUrl', 'semanticModel', 'semanticDimensions'] as const
+
+/** 向量文件实际的维度和请求带没带维度参数（semantic-state 的 vector）。 */
+export type SemanticVector = NonNullable<SemanticState['vector']>
+
+/** 向量维度框里的文字 → 要写进配置的数：空着是 0，不是正整数为 undefined。 */
+export function parseDimensions(text: string): number | undefined {
+  return text.trim() === '' ? 0 : parsePositiveInt(text)
+}
 
 /**
- * 语义检索那几项哪一项不能存：地址填了就要合要求（http、https，不带用户名密码、查询串和片段）；开启时地址、模型都不能空着。
+ * 没动过维度时框里显示的内容，也是判断改没改的基准：存过的照存的写；没设过、草稿里地址和模型也没换时，
+ * 正在用的向量文件是带着维度参数算的就写它的维度，免得用户以为用的是模型自己的维度；其余是空的。
+ */
+export function shownDimensions(saved: SettingsFields, draft: SettingsFields, vector: SemanticVector | undefined): string {
+  if (saved.semanticDimensions !== undefined) return saved.semanticDimensions
+  const isSameModel = draft.semanticBaseUrl.trim() === saved.semanticBaseUrl.trim() && draft.semanticModel.trim() === saved.semanticModel.trim()
+  return isSameModel && vector?.isRequested === true ? String(vector.dimensions) : ''
+}
+
+/** 草稿里的维度和框里原来显示的不同。没设过的人填了又删掉不算改：写了 0 会换文件重算。 */
+export function isDimensionsChanged(saved: SettingsFields, draft: SettingsFields, vector: SemanticVector | undefined): boolean {
+  return draft.semanticDimensions !== undefined
+    && parseDimensions(draft.semanticDimensions) !== parseDimensions(shownDimensions(saved, draft, vector))
+}
+
+/**
+ * 语义检索那几项哪一项不能存：地址填了就要合要求（http、https，不带用户名密码、查询串和片段）；开启时地址、模型都不能空着；维度只能是正整数或空着。
  * 改了这几项而有一项不能存时，保存锁住（buildOps 返回 undefined）。
  */
-export function semanticProblem(f: Pick<SettingsFields, 'semanticEnabled' | 'semanticBaseUrl' | 'semanticModel'>): 'baseUrl' | 'model' | undefined {
+export function semanticProblem(f: Pick<SettingsFields, (typeof SEMANTIC_FIELDS)[number]>): 'baseUrl' | 'model' | 'dimensions' | undefined {
   const url = f.semanticBaseUrl.trim()
   if ((url !== '' || f.semanticEnabled) && parseEmbeddingUrl(url) === undefined) return 'baseUrl'
   if (f.semanticEnabled && f.semanticModel.trim() === '') return 'model'
+  if (parseDimensions(f.semanticDimensions ?? '') === undefined) return 'dimensions'
   return undefined
 }
 
@@ -877,14 +916,20 @@ export function semanticProblem(f: Pick<SettingsFields, 'semanticEnabled' | 'sem
  * （宿主 unset 字典里的键时从 schema 默认值起算再删，删掉的出厂场景不会被补回）。
  * 上限草稿不合法时返回 undefined（调用方不提交）。
  * @param counts 各类型的记忆条数，只用来算没存过时重要记忆类型的缺省（focusTypesIn）；不给按还没读到。
+ * @param vector 正在用的向量文件，只用来算没设过维度时框里原来显示什么（shownDimensions）；不给按还没读到。
  */
-export function buildOps(saved: SettingsFields, draft: SettingsFields, counts?: MemoryCounts): ConfigPathOp[] | undefined {
+export function buildOps(saved: SettingsFields, draft: SettingsFields, counts?: MemoryCounts, vector?: SemanticVector): ConfigPathOp[] | undefined {
   const ops: ConfigPathOp[] = []
-  if (SEMANTIC_FIELDS.some(key => draft[key] !== saved[key]) && semanticProblem(draft) !== undefined) return undefined
+  const isNewDimensions = isDimensionsChanged(saved, draft, vector)
+  if (SEMANTIC_FIELDS.some(key => key === 'semanticDimensions' ? isNewDimensions : draft[key] !== saved[key]) && semanticProblem(draft) !== undefined) return undefined
   for (const key of Object.keys(PATHS) as (keyof typeof PATHS)[]) {
     if (draft[key] === saved[key]) continue
     if (key === 'semanticBaseUrl' || key === 'semanticModel') {
       if (draft[key].trim() !== saved[key]) ops.push({ op: 'set', path: PATHS[key], value: draft[key].trim() })
+      continue
+    }
+    if (key === 'semanticDimensions') {
+      if (isNewDimensions) ops.push({ op: 'set', path: PATHS[key], value: parseDimensions(draft.semanticDimensions ?? '') })
       continue
     }
     if (key === 'budget') {

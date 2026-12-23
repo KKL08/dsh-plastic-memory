@@ -71,6 +71,7 @@ describe('自动体检接线', () => {
       await tick.callback()
       expect(warn.mock.calls).toEqual([[expect.stringContaining('后台嵌入')]])
       expect(warn.mock.calls[0][0]).not.toContain('外部异常原文')
+      vi.setSystemTime(Date.now() + tick.delayMs)
       await tick.callback()
       expect(fetcher).toHaveBeenCalledTimes(2)
       expect(warn).toHaveBeenCalledTimes(1)

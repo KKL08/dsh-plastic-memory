@@ -157,6 +157,21 @@ describe('设置页手抄的服务端常量', () => {
     expect(buildOps(saved, { ...saved, budget: '5000' })).toEqual([{ op: 'set', path: ['snapshotTokenBudget'], value: 5000 }])
   })
 
+  it.each([
+    { name: '没设过的填 256', semantic: {}, text: '256', written: 256 },
+    { name: '存着 256 的清空', semantic: { dimensions: 256 }, text: '', written: 0 },
+  ])('向量维度：$name，写进 Config 从 search.semantic.dimensions 读回 $written', ({ semantic, text, written }) => {
+    const section = { search: { semantic } }
+    const saved = fieldsOf(section)
+    const config = new Config(applyOps(section, buildOps(saved, { ...saved, semanticDimensions: text })!) as never)
+    expect(config.search.semantic.dimensions.get()).toBe(written)
+  })
+
+  it('向量维度没设过时 Config 里没有默认值，设置页读成没设过', () => {
+    expect(new Config({} as never).search.semantic.dimensions.get()).toBeUndefined()
+    expect(fieldsOf({}).semanticDimensions).toBeUndefined()
+  })
+
   it('记忆查看的时间线开关：缺省值与 Config 一致，界面读到的也是这个值', () => {
     const config = new Config({} as never)
     expect(fieldsOf({}).timelineView).toBe(config.timelineView.get())

@@ -1,6 +1,6 @@
 /**
  * 设置页「语义检索」的服务端：测试连接、检测本机 Ollama、进度和开启前的规模估算。
- * 三样都只在设置页打开或用户点击时做；测试连接只发一句固定文本，三样都不建向量库、不启动回填。
+ * 三样都只在设置页打开或用户点击时做；测试连接只发一句固定文本，三样都不建向量库、不启动回填，读进度时会让失败后等着的后台再试。
  */
 import { setImmediate } from 'node:timers/promises'
 import { OLLAMA_BASE_URL, type OllamaDetection, type SemanticState, type SemanticTest } from './contract.ts'
@@ -22,7 +22,7 @@ const SUGGESTED_OLLAMA = /(^|\/)(bge-m3|qwen3-embedding)/i
 
 /** 设置页语义检索服务端要用的：向量层、记忆库、对话库和配置里的地址、key。 */
 export interface SemanticSettingsDeps {
-  vectors: Pick<VectorLayer, 'status'>
+  vectors: Pick<VectorLayer, 'status' | 'resume'>
   store: Pick<MemoryStore, 'readRaw'>
   dialogue: {
     store: Pick<DialogueRecordStore, 'state' | 'sessionIds' | 'session' | 'messageSeqsAfter' | 'indexedSegmentsOf'>
@@ -82,17 +82,19 @@ export function createSemanticSettings(deps: SemanticSettingsDeps) {
 
   return {
     /**
-     * 测试连接：成功交回实际维度，失败交回原因。带了 apiKey（设置页还没保存的 key）就用它；
+     * 测试连接：成功交回实际维度，失败交回原因。dimensions 是设置页框里显示的维度，不带就用模型自己的；
+     * 接口拒绝它、退回后成功时，另交回被拒的状态码。带了 apiKey（设置页还没保存的 key）就用它；
      * 没带时，地址和已保存的不同就不带已存的 key。已保存的地址为空时已存的 key 只能是页面以外设的（环境变量、凭据文件），保存后照样发给这个地址，测试也带。
      */
-    async test(baseUrl: string, model: string, apiKey?: string): Promise<SemanticTest> {
-      const source = vectorSource(baseUrl, model)
+    async test(baseUrl: string, model: string, apiKey?: string, dimensions?: number): Promise<SemanticTest> {
+      const source = vectorSource(baseUrl, model, dimensions)
       if (!source) return { status: 'failed', failure: { kind: 'invalid-url' } }
       const saved = deps.savedBaseUrl().trim()
       const isSameReceiver = saved === '' || saved === baseUrl.trim()
       const client = new EmbeddingClient(source, apiKey !== undefined ? async () => apiKey : isSameReceiver ? deps.resolveKey : async () => undefined)
       try {
-        return { status: 'ok', dimensions: (await client.testConnection()).dimensions }
+        const { mode, rejectedCode } = await client.testConnection()
+        return { status: 'ok', dimensions: mode.dimensions, ...rejectedCode !== undefined ? { rejectedCode } : {} }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'TimeoutError') return { status: 'failed', failure: { kind: 'timeout' } }
         if (err instanceof EmbeddingUnavailable) return { status: 'failed', failure: err.failure }
@@ -110,8 +112,9 @@ export function createSemanticSettings(deps: SemanticSettingsDeps) {
       return { found: true, models, suggested: models.filter(name => SUGGESTED_OLLAMA.test(name)) }
     },
 
-    /** 进度按已存配置计算，确认框按草稿决定是否估算原话。已嵌数只算和当前内容对得上的向量。暂时读不全时返回 undefined。 */
+    /** 进度按已存配置计算，确认框按草稿决定是否估算原话。已嵌数只算和当前内容对得上的向量。暂时读不全时返回 undefined。只在用户打开设置页、保存、点刷新、确认框估算时读，顺带让后台马上再试。 */
     async state(includeDialogue = deps.dialogue.isEnabled()): Promise<SemanticState | undefined> {
+      deps.vectors.resume()
       const at = now()
       const copies: MemoryCopy[] = []
       let tokens = 0
@@ -132,6 +135,7 @@ export function createSemanticSettings(deps: SemanticSettingsDeps) {
         skipped: progress?.skipped ?? 0,
         ...progress?.failure !== undefined ? { failure: progress.failure } : {},
         isPaused: progress?.isPaused ?? false,
+        ...progress?.mode !== undefined ? { vector: { dimensions: progress.mode.dimensions, isRequested: progress.mode.sendDimensions } } : {},
       }
     },
   }

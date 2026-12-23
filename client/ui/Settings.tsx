@@ -200,24 +200,43 @@ export function SettingsSwitchItem({ children, hint, ...props }: ItemProps & { c
  * 一节末尾默认收起的几项：折叠行是整行一个按钮，左边名称和一行说明（写出里面有哪几项），右边箭头，展开时转 180°。
  * 里面有项的值和缺省不同时，箭头左边写「已改 N 项」，和说明一起作按钮的描述（N 为 0 时不写）。
  * 收起时折叠区 hidden，里面的项不进读屏树。每次挂载都收起，不跨次记住；切页签不丢（四页同时挂着）。
- * 折叠行不置灰：配置不可写、体检关着时按钮照常能点开，置灰的是里面的各项（由调用方传给各项）。
- * @param edited 折叠区里「已改」的项数（调用方按 editedFields 算，和项名后的「已改」小标签同一份）。
+ * 配置不可写、体检关着时折叠行不置灰，照常能点开，置灰的是里面的各项（由调用方传给各项）；只有里面的项全靠上一项的开关才起作用、开关又关着时才给 disabled。
+ * 要由外面触发展开的（里面有填错的、没填的），调用方给 isOpen 和 onOpenChange 自己管，折叠行只画和通知。
  */
-export function SettingsMore({ label, description, edited, children }: { label: string; description: string; edited: number; children: ReactNode }) {
+export function SettingsMore({ label, description, openDescription = description, problem, edited, isOpen: controlledOpen, onOpenChange, disabled = false, children }: {
+  label: string
+  description: string
+  /** 展开后换成的说明；不给就不换。 */
+  openDescription?: string
+  /** 收起时写在说明下面的红字；展开后收起，里面写着的不重复。 */
+  problem?: string | undefined
+  /** 折叠区里「已改」的项数（调用方按 editedFields 算，和项名后的「已改」小标签同一份）。 */
+  edited: number
+  isOpen?: boolean
+  onOpenChange?: (isOpen: boolean) => void
+  /** 上一项关着、里面的项都不起作用：整行置灰，点不开。 */
+  disabled?: boolean
+  children: ReactNode
+}) {
   const t = useT()
   const id = useId()
-  const [isOpen, setOpen] = useState(false)
+  const [ownOpen, setOwnOpen] = useState(false)
+  const isOpen = controlledOpen ?? ownOpen
   const bodyId = `${id}-body`
   const labelId = `${id}-label`
   const hintId = `${id}-hint`
   const noteId = `${id}-note`
+  const problemId = `${id}-problem`
+  const isProblemShown = problem !== undefined && !isOpen
+  const describedBy = [hintId, isProblemShown && problemId, edited > 0 && noteId].filter(Boolean).join(' ')
   return (
     <>
-      <button type="button" className="pm-setting pm-more" aria-expanded={isOpen} aria-controls={bodyId}
-        aria-labelledby={labelId} aria-describedby={edited > 0 ? `${hintId} ${noteId}` : hintId} onClick={() => { setOpen(!isOpen) }}>
+      <button type="button" className={itemClass('pm-setting pm-more', { disabled })} disabled={disabled} aria-expanded={isOpen} aria-controls={bodyId}
+        aria-labelledby={labelId} aria-describedby={describedBy} onClick={() => { (onOpenChange ?? setOwnOpen)(!isOpen) }}>
         <span className="pm-setting-text">
           <span className="pm-setting-label" id={labelId}>{label}</span>
-          <span className="pm-setting-hint" id={hintId}>{description}</span>
+          <span className="pm-setting-hint" id={hintId}>{isOpen ? openDescription : description}</span>
+          {isProblemShown ? <span className="pm-input-invalid" id={problemId}>{problem}</span> : null}
         </span>
         {edited > 0 ? <span className="pm-more-note" id={noteId}>{t('settings.more.edited', { n: edited })}</span> : null}
         <Icon name="chevronDownMedium" size={14} className="pm-more-chevron" />
@@ -267,7 +286,9 @@ export const settingsCss = `
 .pm-more .pm-setting-text { flex: 1; }
 .pm-more-note { flex: none; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-more-chevron { flex: none; color: var(--pm-text-2); transition: transform 120ms ease; }
-.pm-more:hover .pm-more-chevron { color: var(--pm-text); }
+.pm-more:enabled:hover .pm-more-chevron { color: var(--pm-text); }
+.pm-more:disabled { cursor: default; }
+.pm-more:disabled .pm-more-chevron { color: var(--pm-text-3); }
 .pm-more[aria-expanded='true'] .pm-more-chevron { transform: rotate(180deg); }
 @media (prefers-reduced-motion: reduce) { .pm-more-chevron { transition: none; } }
 /* 折叠区里的项包在折叠区里，.pm-setting + .pm-setting 够不着第一项，单独补上那条细线 */

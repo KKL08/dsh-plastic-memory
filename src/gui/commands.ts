@@ -765,7 +765,7 @@ async function semanticCommand(
 ): Promise<MemoryCommandResult> {
   const { cmd } = command
   if (semantic === undefined) return fail(cmd, 'failed', '语义检索没有接上')
-  if (cmd === 'semantic-test') return { ok: true, cmd, semanticTest: await semantic.test(command.baseUrl, command.model, command.apiKey) }
+  if (cmd === 'semantic-test') return { ok: true, cmd, semanticTest: await semantic.test(command.baseUrl, command.model, command.apiKey, command.dimensions) }
   if (cmd === 'semantic-ollama') return { ok: true, cmd, ollama: await semantic.detectOllama() }
   const semanticState = await semantic.state(command.estimateDialogue)
   if (semanticState === undefined) return fail(cmd, 'failed', '这次没能读全记忆')

@@ -142,6 +142,8 @@ export interface Config {
       baseUrl: Volatile<string>
       model: Volatile<string>
       apiKeyRef: Volatile<string>
+      /** 请求的向量维度。没有或 null 是没设过，沿用已有向量文件的维度，没有文件就用模型自己的；0 是清空过，用模型自己的。 */
+      dimensions: Volatile<number | null | undefined>
     }
     /** jieba 用户词典（每行「词 词频 词性」）的绝对路径，追加在主词典之上；不设只用主词典。改了下一次搜索生效。 */
     userDictionaryPath: Volatile<string | undefined>
@@ -264,6 +266,8 @@ export const Config = z.object({
       baseUrl: z.string().default('').volatile(),
       model: z.string().default('').volatile(),
       apiKeyRef: z.string().role('credential-ref').default('PLASTIC_MEMORY_EMBEDDING_API_KEY').volatile(),
+      // 不设默认值：没设过和清空过要分得开。也不设上限，模型不支持的数由接口拒绝
+      dimensions: z.natural().volatile(),
     }),
     userDictionaryPath: z.string().volatile(),
     source: z.union(SEARCH_SOURCES).default('both').volatile(),
@@ -394,7 +398,7 @@ export async function apply(ctx: Context, config: Config) {
   }
   const vectors = new VectorLayer(localStateDir(memoryRoot), resolveEmbeddingKey)
   const configureVectors = () => vectors.configure({
-    enabled: semantic.enabled.get(), baseUrl: semantic.baseUrl.get(), model: semantic.model.get(),
+    enabled: semantic.enabled.get(), baseUrl: semantic.baseUrl.get(), model: semantic.model.get(), dimensions: semantic.dimensions.get() ?? undefined,
   })
   configureVectors()
   ctx.effect(() => () => { vectors.close() }, 'plastic-memory: vectors')
@@ -885,7 +889,7 @@ export async function apply(ctx: Context, config: Config) {
   }
   const onVolatileUpdate = async (paths: readonly (readonly string[])[]) => {
     const changed = (...keys: string[]) => paths.some(path => keys.includes(path.join('.')))
-    if (changed('search.semantic.enabled', 'search.semantic.baseUrl', 'search.semantic.model')) {
+    if (changed('search.semantic.enabled', 'search.semantic.baseUrl', 'search.semantic.model', 'search.semantic.dimensions')) {
       try {
         configureVectors()
       } catch (err) {

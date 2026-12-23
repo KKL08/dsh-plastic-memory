@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen } from '@testing-library/react'
 import { SegmentedControl, SegmentedTabs } from './Segmented.tsx'
-import { SettingsCard, SettingsForm, SettingsHinted, SettingsItem, SettingsSection, SettingsSwitchItem, settingsCss, type SettingsFormState } from './Settings.tsx'
+import { SettingsCard, SettingsForm, SettingsHinted, SettingsItem, SettingsMore, SettingsSection, SettingsSwitchItem, settingsCss, type SettingsFormState } from './Settings.tsx'
 import { renderInShell } from '../test-utils.tsx'
 
 const state = (patch: Partial<SettingsFormState> = {}): SettingsFormState => ({
@@ -81,6 +81,40 @@ describe('SettingsSection', () => {
     )
     expect(screen.getByRole('switch', { name: '扩查' })).toBeInTheDocument()
     expect(screen.getByText('扩查用的模型').closest('.pm-setting')).toHaveClass('pm-setting--sub')
+  })
+})
+
+describe('SettingsMore', () => {
+  const row = () => screen.getByRole('button', { name: '接口和模型' })
+
+  it('不给可选属性时自己管展开：默认收起，说明不随展开变，没有红字', () => {
+    renderInShell(<SettingsMore label="接口和模型" description="里面有哪几项" edited={0}><span>里面的项</span></SettingsMore>)
+    expect(row()).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(row())
+    expect(row()).toHaveAttribute('aria-expanded', 'true')
+    expect(row()).toHaveAccessibleDescription('里面有哪几项')
+    expect(row().querySelector('.pm-input-invalid')).toBeNull()
+  })
+
+  it('展开由外面管：点了只通知，外面改了才变；展开后换说明、收起红字，读屏描述跟着变', () => {
+    const onOpenChange = vi.fn()
+    const more = (isOpen: boolean) => (
+      <SettingsMore label="接口和模型" description="emb" openDescription="展开后的说明" problem="上次失败：连不上。" edited={0} isOpen={isOpen} onOpenChange={onOpenChange}>
+        <span>里面的项</span>
+      </SettingsMore>
+    )
+    const { rerender } = renderInShell(more(false))
+    expect(row()).toHaveAccessibleDescription('emb 上次失败：连不上。')
+    expect(screen.getByText('上次失败：连不上。')).toHaveClass('pm-input-invalid')
+    fireEvent.click(row())
+    expect(onOpenChange).toHaveBeenLastCalledWith(true)
+    expect(row()).toHaveAttribute('aria-expanded', 'false')
+    rerender(more(true))
+    expect(row()).toHaveAttribute('aria-expanded', 'true')
+    expect(row()).toHaveAccessibleDescription('展开后的说明')
+    expect(screen.queryByText('上次失败：连不上。')).toBeNull()
+    fireEvent.click(row())
+    expect(onOpenChange).toHaveBeenLastCalledWith(false)
   })
 })
 
