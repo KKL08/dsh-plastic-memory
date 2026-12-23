@@ -302,7 +302,8 @@ describe('memory_search 绑定', () => {
 
   it('(b) 零命中结果无损 JSON', async () => {
     const tool = await seededTool()
-    const result = await tool.execute({ query: 'zzz无此词zzz' }, exec)
+    // 只用汉字：id 是小写字母加数字，字母词可能碰巧命中随机 id
+    const result = await tool.execute({ query: '查无此词' }, exec)
     expect((result as { hits: unknown[] }).hits.length).toBe(0)
     expect(jsonOk(result)).toBe(true)
   })
