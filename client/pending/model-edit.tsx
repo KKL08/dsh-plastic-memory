@@ -9,7 +9,9 @@
 import { diffWords, type Change } from 'diff'
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { scopeOfMemory, type MemoryCard, type MemoryCommand, type ModelEditAdviceType } from '../../src/gui/contract.ts'
+import { ErrorLine } from '../command/confirm.tsx'
 import { interpret, LLM_FAILURE_KEYS, refuseBeforeSend } from '../command/protocol.ts'
+import { failureReason, serverReason, type ReasonText } from '../command/reason.ts'
 import { useGateway, type BorrowedSession, type ExecutionResult, type ModelState } from '../gateway.ts'
 import { formatNumber, useT, type Translate } from '../i18n.tsx'
 import { INTENT_BLANK, SINGLE_INTENTS, type Intent } from '../library/intents.ts'
@@ -24,7 +26,7 @@ import { closeOnEscape, useReportEditState, type EditPhase, type EditState } fro
 type DraftCommand = Extract<MemoryCommand, { cmd: 'draft-edit' }>
 
 type Phase =
-  | { kind: 'ask'; error?: string }
+  | { kind: 'ask'; error?: ReasonText }
   | { kind: 'busy' }
   | { kind: 'result'; draft: EditDraft }
 
@@ -36,11 +38,13 @@ const diffOf = (before: string, after: string) => diffWords(before, after, { int
  * 让模型改、整理所选这几条命令失败的文案：模型出错带原话，其余按命令协议（拿不到模型、输出不合格式、stale、not-found 等换本地文案）。
  * 单条修改的生成和整理的计划、出稿、应用共用。
  */
-export function modelFailureOf(command: MemoryCommand, r: Extract<ExecutionResult, { ok: false }>, t: Translate): string {
-  if (r.code === 'llm-failed') return t(LLM_FAILURE_KEYS[r.code], { detail: r.detail ?? '' })
+export function modelFailureOf(command: MemoryCommand, r: Extract<ExecutionResult, { ok: false }>, t: Translate): ReasonText {
   const outcome = interpret(command, r)
-  if (outcome.kind !== 'failed') return t('command.failed', { detail: r.detail ?? r.code })
-  return outcome.isLocalized ? t(outcome.detail, outcome.params) : t('command.failed', { detail: outcome.detail })
+  if (outcome.kind === 'failed' && outcome.isLocalized) return failureReason(outcome, t)
+  const reason = serverReason(r.code, r.detail, t)
+  // 原话换成了通用说法时，那一句已经说了是模型报错
+  if (r.code === 'llm-failed' && reason.title === undefined) return { text: t(LLM_FAILURE_KEYS[r.code], { detail: r.detail ?? '' }) }
+  return { ...reason, text: t('command.failed', { detail: reason.text }) }
 }
 
 /** 拿到模型名写全句；会话没有模型写原因；还在问或没给名字只写后半句。 */
@@ -157,14 +161,14 @@ export function ModelEditPanel({ memories, adviceType, typeTitle, base, keeper, 
     }
     // 命令文本会进借用会话的日志：要求、此前的要求、上一稿里有高危密钥就不发
     const refused = refuseBeforeSend(command)
-    if (refused !== undefined) { setPhase({ kind: 'ask', error: refused.isLocalized ? t(refused.detail) : refused.detail }); return }
+    if (refused !== undefined) { setPhase({ kind: 'ask', error: failureReason(refused, t) }); return }
     const mine = ++seq.current
     keepFocusInPlace()
     setPhase({ kind: 'busy' })
     void gateway.execute(session.sessionId, command).then((r) => {
       if (mine !== seq.current) return
       if (!r.ok) { setPhase({ kind: 'ask', error: modelFailureOf(command, r, t) }); return }
-      if (r.draft === undefined) { setPhase({ kind: 'ask', error: t('pending.model.invalid') }); return }
+      if (r.draft === undefined) { setPhase({ kind: 'ask', error: { text: t('pending.model.invalid') } }); return }
       const { content, summary, name, tags } = r.draft
       setPhase({ kind: 'result', draft: { content, summary, name: name ?? base.name, tags: tags ?? base.tags } })
     })
@@ -217,7 +221,7 @@ export function ModelEditPanel({ memories, adviceType, typeTitle, base, keeper, 
           intents={isSingle ? SINGLE_INTENTS : undefined}
           placeholder={isSingle ? t('library.model.placeholder') : undefined}
         />
-        {phase.error !== undefined ? <p className="pm-pending-error" role="alert">{phase.error}</p> : null}
+        {phase.error !== undefined ? <ErrorLine error={phase.error} /> : null}
         <div className="pm-edit-foot">
           <span className="pm-edit-hint">{foot.hint}</span>
           <div className="pm-edit-actions">
@@ -439,7 +443,7 @@ export function OtherPanel({ id, ask, options, confirm, unavailable, blocked, ha
     /** 借来的会话的模型状态：底栏提示和「交给模型整理」的置灰原因按它。 */
     model: ModelState
     /** 这次没生成成的原因。 */
-    error?: string | undefined
+    error?: ReasonText | undefined
     onSubmit: () => void
   }) | undefined
   onClose: () => void
@@ -498,7 +502,7 @@ export function OtherPanel({ id, ask, options, confirm, unavailable, blocked, ha
               placeholder={t('pending.unified.writeRequest')}
               autoFocus={!hasDirect}
             />
-            {handOff.error !== undefined ? <p className="pm-pending-error" role="alert">{handOff.error}</p> : null}
+            {handOff.error !== undefined ? <ErrorLine error={handOff.error} /> : null}
           </div>
         )
         : null}

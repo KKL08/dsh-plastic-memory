@@ -13,6 +13,7 @@
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { type ConflictDirectVerdict, type MemoryCard, type MemoryCommand, type ProposalAction, type RequestedProposal } from '../../src/gui/contract.ts'
 import { interpret, refuseBeforeSend } from '../command/protocol.ts'
+import { failureReason, type ReasonText } from '../command/reason.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { useT } from '../i18n.tsx'
 import type { Intent } from '../library/intents.ts'
@@ -53,7 +54,7 @@ export function conflictRequestsOf(requests: readonly Intent[], actions: readonl
 
 type Phase =
   /** notice：方案因两条被改过而作废的说明；error：这次没生成成。 */
-  | { kind: 'ask'; error?: string; notice?: string }
+  | { kind: 'ask'; error?: ReasonText; notice?: string }
   | { kind: 'busy' }
   | { kind: 'result'; proposal: RequestedProposal }
   | { kind: 'infeasible'; reason: string }
@@ -151,7 +152,7 @@ export function ProposalRequest({ decisionId, left, right, options, confirm, req
     }
     // 命令文本会进借用会话的日志：要求、此前的要求、上一份方案里有高危密钥就不发
     const refused = refuseBeforeSend(command)
-    if (refused !== undefined) { setPhase({ kind: 'ask', error: refused.isLocalized ? t(refused.detail) : refused.detail }); return }
+    if (refused !== undefined) { setPhase({ kind: 'ask', error: failureReason(refused, t) }); return }
     const mine = ++seq.current
     keepFocusInPlace()
     setPhase({ kind: 'busy' })
@@ -166,7 +167,7 @@ export function ProposalRequest({ decisionId, left, right, options, confirm, req
         return
       }
       if (r.infeasible !== undefined) { setPhase({ kind: 'infeasible', reason: r.infeasible.reason }); return }
-      if (r.proposal === undefined) { setPhase({ kind: 'ask', error: t('pending.model.invalid') }); return }
+      if (r.proposal === undefined) { setPhase({ kind: 'ask', error: { text: t('pending.model.invalid') } }); return }
       setPhase({ kind: 'result', proposal: r.proposal })
     })
   }

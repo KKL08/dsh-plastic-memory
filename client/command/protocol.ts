@@ -7,6 +7,7 @@
  * - 服务端原话只有中文的几种（stale、not-found、secret-critical、target-taken、缺基线、拿不到模型、模型输出不合格式、改指令文件那一句的几种）换本地文案，其余显示原话；
  *   stale、not-found 分单条、整理所选两种口径，撤销的 stale 按 undoBlock 的原因选说法，失败结果里的 memoryIds、undoBlock 照传；
  * - 什么都没执行的几种（会话在别的窗口打开着、会话正忙、通道探活没走完，见网关的 notRun）换本地文案，不显示错误码和原话。
+ * - 显示原话的那些里，常见的几种在英文界面换成一句通用的英文，原话进悬停提示（见 reason.ts）；
  * - 连接断了、结果不明（outcome-unknown，见网关）：换一句中性的本地文案，不说成功也不说失败。
  * 确认类 Outcome 自带要重发的命令，面板不碰命令形状。
  */
@@ -60,6 +61,24 @@ export const NOT_RUN_KEYS = {
   'agent-busy': 'command.notRun.agentBusy',
   'probe-incomplete': 'command.notRun.probeIncomplete',
 } as const satisfies Record<NotRunReason, LocaleKey>
+
+/**
+ * 只有服务端原话、没有本地文案的几种失败：中文文案就是原话（`{detail}`），英文文案是一句通用的说法。
+ */
+const SERVER_REASON_KEYS: Partial<Record<GuiErrorCode, LocaleKey>> = {
+  'busy': 'command.reason.busy',
+  'failed': 'command.reason.failed',
+  'has-secret': 'command.reason.hasSecret',
+  'governance-disabled': 'command.reason.governanceDisabled',
+  'subagent-readonly': 'command.reason.subagentReadonly',
+  'invalid-args': 'command.reason.invalidArgs',
+  'llm-failed': 'command.reason.llmFailed',
+}
+
+/** 这句原话要不要换成文案：原话里有中文、或服务端没给原话的才换；英文的原话（系统、模型接口的报错）更具体，两种界面都照写。 */
+export function serverReasonKey(code: GuiErrorCode | undefined, detail: string | undefined): LocaleKey | undefined {
+  return code !== undefined && (detail === undefined || /\p{Script=Han}/u.test(detail)) ? SERVER_REASON_KEYS[code] : undefined
+}
 
 /** 「这两条互相矛盾」自己的几种失败文案：都说清这次没有生成卡片；其余失败同别的命令。 */
 const RAISE_FAILURE_KEYS = {

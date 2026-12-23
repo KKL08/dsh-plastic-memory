@@ -16,7 +16,8 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { scopeKey, type DetailTopic, type HistoryEntry, type LinkEdge, type MemoryDetail as MemoryDetailData, type Scope, type VersionDetail } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession, type ExecutionResult } from '../gateway.ts'
 import { formatDay, formatDayTime, useT, type Translate } from '../i18n.tsx'
-import { NOT_RUN_KEYS } from '../command/protocol.ts'
+import type { LocaleKey } from '../locales.ts'
+import { readFailure, type ReasonText } from '../command/reason.ts'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import { Icon } from '../ui/Icon.tsx'
@@ -40,13 +41,14 @@ export interface DetailCenter {
   isCurrentTarget?: boolean
 }
 
-type Load<T> = { kind: 'loading' } | { kind: 'ready'; data: T } | { kind: 'failed'; text: string }
+type Load<T> = { kind: 'loading' } | { kind: 'ready'; data: T } | ({ kind: 'failed' } & ReasonText)
 
-/** 读取失败的一句话：这一条不在了、什么都没执行（会话在别处用着等），其余给原话。 */
-function failureText(r: Extract<ExecutionResult, { ok: false }>, t: Translate): string {
-  if (r.notRun !== undefined) return t(NOT_RUN_KEYS[r.notRun])
-  if (r.code === 'not-found') return t('detail.gone')
-  return t('detail.failed', { detail: r.detail ?? r.code })
+/** 读取失败的一句话：这一条不在了（gone 是说它不在的文案）、什么都没执行（会话在别处用着等），其余给服务端说的原因。 */
+export function failureText(r: Extract<ExecutionResult, { ok: false }>, t: Translate, gone: LocaleKey = 'detail.gone'): ReasonText {
+  const reason = readFailure(r, t)
+  if (r.notRun !== undefined) return reason
+  if (r.code === 'not-found') return { text: t(gone) }
+  return { ...reason, text: t('detail.failed', { detail: reason.text }) }
 }
 
 /** 出处会话只露前 8 位，完整 id 在悬停提示里。 */
@@ -81,7 +83,7 @@ export function MemoryDetail({ center, session, now, nav, onBack, onCenter, onTo
     let isCurrent = true
     void gateway.execute(id, { cmd: 'memory-detail', memoryId: center.id, layer: center.scope }).then((r) => {
       if (!isCurrent) return
-      setLoaded({ key: centerKey, load: r.ok && r.detail !== undefined ? { kind: 'ready', data: r.detail } : { kind: 'failed', text: r.ok ? t('detail.failed', { detail: r.cmd }) : failureText(r, t) } })
+      setLoaded({ key: centerKey, load: r.ok && r.detail !== undefined ? { kind: 'ready', data: r.detail } : { kind: 'failed', ...(r.ok ? { text: t('detail.failed', { detail: r.cmd }) } : failureText(r, t)) } })
     })
     return () => { isCurrent = false }
   }, [centerKey, hasSession, revision])
@@ -92,7 +94,7 @@ export function MemoryDetail({ center, session, now, nav, onBack, onCenter, onTo
     return (
       <div className="pm-detail">
         {back}
-        <p className="pm-detail-message" role="status">{load.kind === 'loading' ? t('detail.loading') : load.text}</p>
+        <p className="pm-detail-message" role="status" title={load.kind === 'failed' ? load.title : undefined}>{load.kind === 'loading' ? t('detail.loading') : load.text}</p>
       </div>
     )
   }
@@ -291,7 +293,7 @@ function VersionRow({ center, session, version, anchors, titles, isTarget, now }
     setRead({ kind: 'loading' })
     void gateway.execute(session.sessionId, { cmd: 'read-version', memoryId: center.id, layer: center.scope, versionId: version.versionId }).then((r) => {
       if (seq !== requestSeq.current) return
-      setRead(r.ok && r.version !== undefined ? { kind: 'ready', data: r.version } : { kind: 'failed', text: r.ok ? t('detail.failed', { detail: r.cmd }) : failureText(r, t) })
+      setRead(r.ok && r.version !== undefined ? { kind: 'ready', data: r.version } : { kind: 'failed', ...(r.ok ? { text: t('detail.failed', { detail: r.cmd }) } : failureText(r, t)) })
     })
   }
   useEffect(() => { if (isTarget) toggle() }, [])
@@ -360,7 +362,7 @@ function SourceList({ anchors, titles, now, isSessionShown = false }: { anchors:
 /** 一版的内容区：读取中、读不出、没找到、读到了（名称和正文）。 */
 function versionBody(read: Load<VersionDetail>, t: Translate) {
   if (read.kind === 'loading') return <p className="pm-detail-note" role="status">{t('detail.loading')}</p>
-  if (read.kind === 'failed') return <p className="pm-detail-note" role="alert">{read.text}</p>
+  if (read.kind === 'failed') return <p className="pm-detail-note" role="alert" title={read.title}>{read.text}</p>
   const v = read.data
   if (v.status === 'unreadable') return <p className="pm-detail-note">{t('detail.version.unreadable')}</p>
   if (v.status === 'missing') return <p className="pm-detail-note">{t(v.isComplete ? 'detail.version.missing' : 'detail.version.missingPartial')}</p>

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { CROSS_WORKSPACE_COMMANDS, GUI_ERROR_CODES, OPEN_ITEM_COMMANDS, type GuiErrorCode, type MemoryCommand, type MemoryCommandResult, type RequestedProposal } from '../../src/gui/contract.ts'
-import type { LocaleKey } from '../locales.ts'
+import { createTranslator } from '../i18n.tsx'
+import { en, zh, type LocaleKey } from '../locales.ts'
 import { hasOwnUndoText, interpret, refuseBeforeSend, type Failure, type Outcome, type UndoBlock } from './protocol.ts'
+import { failureReason } from './reason.ts'
 import { SAMPLE_COMMANDS } from './test-commands.ts'
 
 const COMMANDS = Object.values(SAMPLE_COMMANDS) as MemoryCommand[]
@@ -152,6 +154,33 @@ describe('命令往返协议：命令 × 结果码', () => {
   it('服务端没给原话：失败写结果码', () => {
     const forget = SAMPLE_COMMANDS.forget
     expect(interpret(forget, { ok: false, cmd: 'forget', code: 'failed' })).toEqual({ kind: 'failed', code: 'failed', detail: 'failed', isLocalized: false })
+  })
+})
+
+describe('失败原因按界面语言写', () => {
+  const [inZh, inEn] = [createTranslator(zh), createTranslator(en)]
+  const command = SAMPLE_COMMANDS['promote-memory']
+  const failureOf = (code: GuiErrorCode, detail?: string) => interpret(command, { ok: false, cmd: command.cmd, code, ...(detail === undefined ? {} : { detail }) }) as Failure
+  const CODES = ['busy', 'failed', 'has-secret', 'governance-disabled', 'subagent-readonly', 'invalid-args', 'llm-failed'] as const
+
+  it.each(CODES)('%s：中文界面写服务端原话、不带悬停；英文界面写一句英文，原话放悬停', (code) => {
+    const failure = failureOf(code, '这次没能读全记忆')
+    expect(failureReason(failure, inZh)).toEqual({ text: '这次没能读全记忆' })
+    const reason = failureReason(failure, inEn)
+    expect(reason.text).toMatch(/^[A-Z][\x20-\x7e]+\.$/)
+    expect(reason.title).toBe('这次没能读全记忆')
+  })
+
+  it('原话本来就是英文：英文界面照写原话', () => {
+    expect(failureReason(failureOf('failed', 'EACCES: permission denied'), inEn)).toEqual({ text: 'EACCES: permission denied' })
+  })
+
+  it('服务端没给原话：英文界面写那一句英文，没有悬停', () => {
+    expect(failureReason(failureOf('failed'), inEn)).toEqual({ text: 'Something went wrong.' })
+  })
+
+  it('已有本地文案的失败不带悬停', () => {
+    expect(failureReason(failureOf('secret-critical', '服务端原话'), inEn)).toEqual({ text: en['pending.edit.secretCritical'] })
   })
 })
 

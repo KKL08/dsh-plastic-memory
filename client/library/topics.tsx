@@ -13,7 +13,7 @@ import { useGateway, type BorrowedSession, type ExecutionResult } from '../gatew
 import { formatDay, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { CheckupRuns } from '../checkup/runs.ts'
 import type { OrganizeResult } from '../checkup/organize.ts'
-import { NOT_RUN_KEYS } from '../command/protocol.ts'
+import { readFailure, type ReasonText } from '../command/reason.ts'
 import { OutcomeLine } from '../command/confirm.tsx'
 import { Button } from '../ui/Button.tsx'
 import { matchesQuery } from './shared.tsx'
@@ -21,10 +21,10 @@ import { matchesQuery } from './shared.tsx'
 export type ReadyTopics = Extract<TopicGroups, { status: 'ready' }>
 
 /** 主题组读到哪一步：读不出索引（unreadable）和命令没做成（failed）时，列表临时改按类型列出。 */
-export type TopicLoad = { kind: 'loading' } | { kind: 'ready'; data: ReadyTopics } | { kind: 'unreadable' } | { kind: 'failed'; text: string }
+export type TopicLoad = { kind: 'loading' } | { kind: 'ready'; data: ReadyTopics } | { kind: 'unreadable' } | ({ kind: 'failed' } & ReasonText)
 
 function loadOf(r: ExecutionResult, t: Translate): TopicLoad {
-  if (!r.ok) return { kind: 'failed', text: r.notRun !== undefined ? t(NOT_RUN_KEYS[r.notRun]) : r.detail ?? r.code }
+  if (!r.ok) return { kind: 'failed', ...readFailure(r, t) }
   if (r.topics === undefined) return { kind: 'failed', text: r.cmd }
   return r.topics.status === 'ready' ? { kind: 'ready', data: r.topics } : { kind: 'unreadable' }
 }

@@ -1,10 +1,13 @@
 // 整理工作区：步骤条与选中时的快照。
 import { describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import type { EditPlan, MemoryCommand, MemoryCommandResult, MemoryDraft } from '../../src/gui/contract.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import type { BorrowedSession } from '../gateway.ts'
+import { createTranslator } from '../i18n.tsx'
+import { en } from '../locales.ts'
 import { expectFootButtonsGrouped, memory, renderInShell } from '../test-utils.tsx'
+import { PanelShell } from '../ui/PanelShell.tsx'
 import { applicationOf, BatchEdit, batchEditCss, BatchSteps, toBatchItems, toggleWithDependents, type BatchItem, type PlanChoice } from './batch-edit.tsx'
 
 describe('整理工作区', () => {
@@ -279,6 +282,18 @@ describe('整理所选：写要求与看计划', () => {
     expect(current()).toBe('选处理方式')
     expect(ask()).toHaveValue(REQUEST)
     expect(screen.getByRole('alert')).toHaveTextContent(text)
+  })
+
+  it.each([
+    ['has-secret', 'Did not work: A memory in this action contains a secret, so it could not be completed. Remove the secret from the memory file, then try again.'],
+    ['llm-failed', 'Did not work: The model returned an error. Try again later.'],
+  ] as const)('计划没生成（%s）、服务端只有中文原话：英文界面写英文原因，原话在悬停提示里', async (code, text) => {
+    const gateway = createFakeGateway({ respond: () => ({ ok: false, cmd: 'plan-edits', code, detail: '服务端原话' }), model: 'deepseek-v4-flash' })
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><BatchEdit items={ITEMS} session={session} onBack={vi.fn()} onApply={vi.fn()} /></PanelShell>)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: REQUEST } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: en['library.batch.generate'] })) })
+    expect(screen.getByRole('alert')).toHaveTextContent(text)
+    expect(screen.getByRole('alert')).toHaveAttribute('title', '服务端原话')
   })
 
   it('样式只用令牌：「模型的理解」是平台底色，琥珀只出现在提问的圆点上', () => {

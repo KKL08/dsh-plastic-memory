@@ -16,8 +16,9 @@ import type { LocaleKey } from '../locales.ts'
 import {
   scopeOfMemory, type DraftPlanOp, type EditPlan, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type PlanOp, type Scope,
 } from '../../src/gui/contract.ts'
-import { SoftDeleteConfirm } from '../command/confirm.tsx'
+import { ErrorLine, SoftDeleteConfirm } from '../command/confirm.tsx'
 import { refuseBeforeSend } from '../command/protocol.ts'
+import { failureReason, type ReasonText } from '../command/reason.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { useT } from '../i18n.tsx'
 import { baseOf, draftOf, isEditable } from '../pending/card-edit.ts'
@@ -154,12 +155,12 @@ const fillDraft = (draft: { content: string; summary: string; name?: string | un
 
 type Stage =
   /** notice：「交给模型看」停止等待后的说明。 */
-  | { kind: 'request'; error?: string; notice?: string }
+  | { kind: 'request'; error?: ReasonText; notice?: string }
   | { kind: 'planning' }
   | { kind: 'raising' }
   | { kind: 'raised'; result: RaiseResult }
   /** choice：从出稿退回来时用户的勾选和回答。 */
-  | { kind: 'plan'; plan: EditPlan; choice?: PlanChoice; error?: string }
+  | { kind: 'plan'; plan: EditPlan; choice?: PlanChoice; error?: ReasonText }
   | { kind: 'drafting'; choice: PlanChoice }
   | { kind: 'apply'; choice: PlanChoice; drafts: Readonly<Record<string, EditDraft>> }
 
@@ -288,14 +289,14 @@ export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavai
     const command: PlanCommand = { cmd: 'plan-edits', memories: picked.map(item => item.ref), request: text }
     // 命令文本会进借用会话的日志：要求里有高危密钥就不发
     const refused = refuseBeforeSend(command)
-    if (refused !== undefined) { setStage({ kind: 'request', error: refused.isLocalized ? t(refused.detail) : refused.detail }); return }
+    if (refused !== undefined) { setStage({ kind: 'request', error: failureReason(refused, t) }); return }
     const mine = ++seq.current
     setBehindNote(undefined)
     setStage({ kind: 'planning' })
     void gateway.execute(session.sessionId, command).then((r) => {
       if (mine !== seq.current) return
       if (!r.ok) { if (!isBehind(r)) setStage({ kind: 'request', error: modelFailureOf(command, r, t) }); return }
-      if (r.plan === undefined) { setStage({ kind: 'request', error: t('pending.model.invalid') }); return }
+      if (r.plan === undefined) { setStage({ kind: 'request', error: { text: t('pending.model.invalid') } }); return }
       setStage({ kind: 'plan', plan: r.plan })
     })
   }
@@ -317,7 +318,7 @@ export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavai
     const command: RaiseCommand = { cmd: 'raise-conflict', memories: picked.map(item => item.ref) as RaiseCommand['memories'], ...(text !== '' ? { note: text } : {}) }
     // 命令文本会进借用会话的日志：补充说明里有高危密钥就不发
     const refused = refuseBeforeSend(command)
-    if (refused !== undefined) { setStage({ kind: 'request', error: refused.isLocalized ? t(refused.detail) : refused.detail }); return }
+    if (refused !== undefined) { setStage({ kind: 'request', error: failureReason(refused, t) }); return }
     const mine = ++seq.current
     setBehindNote(undefined)
     setStage({ kind: 'raising' })
@@ -344,11 +345,11 @@ export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavai
     const ops = draftOpsOf(choice)
     if (ops.length === 0) { setStage({ kind: 'apply', choice, drafts: {} }); return }
     if (session.kind !== 'ready') return
-    const back = (error: string) => { setStage({ kind: 'plan', plan: choice.plan, choice, error }) }
+    const back = (error: ReasonText) => { setStage({ kind: 'plan', plan: choice.plan, choice, error }) }
     const command: DraftPlanCommand = { cmd: 'draft-plan', memories: picked.map(item => item.ref), request: choice.request, ops }
     // 要求、理由、提问和回答都进命令文本：有高危密钥就不发
     const refused = refuseBeforeSend(command)
-    if (refused !== undefined) { back(refused.isLocalized ? t(refused.detail) : refused.detail); return }
+    if (refused !== undefined) { back(failureReason(refused, t)); return }
     const mine = ++seq.current
     setStage({ kind: 'drafting', choice })
     void gateway.execute(session.sessionId, command).then((r) => {
@@ -359,7 +360,7 @@ export function BatchEdit({ items, latest, session, onBack, onApply, applyUnavai
         const memory = picked.find(item => item.memory.id === memoryId)?.memory
         if (memory !== undefined) drafts[memoryId] = fillDraft(draft, memory)
       }
-      if (ops.some(op => drafts[op.memoryId] === undefined)) { back(t('pending.model.invalid')); return }
+      if (ops.some(op => drafts[op.memoryId] === undefined)) { back({ text: t('pending.model.invalid') }); return }
       setStage({ kind: 'apply', choice, drafts })
     })
   }
@@ -441,7 +442,7 @@ function RequestStep({ session, picked, isRefreshing, onUnpick, request, onReque
   onUnpick: (memoryId: string) => void
   request: string
   onRequest: (value: string) => void
-  error: string | undefined
+  error: ReasonText | undefined
   /** 停止等待之后的说明。 */
   notice?: string | undefined
   onCancel: () => void
@@ -504,7 +505,7 @@ function RequestStep({ session, picked, isRefreshing, onUnpick, request, onReque
         />
         <p className="pm-model-note"><Icon name="info" size={14} /><span>{t(isConflict ? 'library.conflict.note' : 'library.batch.note')}</span></p>
         {notice !== undefined ? <p className="pm-notice" role="status">{notice}</p> : null}
-        {error !== undefined ? <p className="pm-pending-error" role="alert">{error}</p> : null}
+        {error !== undefined ? <ErrorLine error={error} /> : null}
         <div className="pm-edit-foot">
           <span className="pm-edit-hint">{foot.hint}</span>
           {/* 两个按钮一组：窄的时候提示独占一行，按钮一起换到下一行靠右，主按钮不单独落在左边 */}
@@ -543,7 +544,7 @@ function PlanStep({ plan, initial, error, picked, onRevise, onConfirm }: {
   plan: EditPlan
   /** 从出稿退回来时接着上次的勾选和回答。 */
   initial?: PlanChoice | undefined
-  error?: string | undefined
+  error?: ReasonText | undefined
   picked: readonly BatchItem[]
   onRevise: () => void
   onConfirm: (checked: string[], answers: Record<string, string>) => void
@@ -624,7 +625,7 @@ function PlanStep({ plan, initial, error, picked, onRevise, onConfirm }: {
           )
         })}
       </ul>
-      {error !== undefined ? <p className="pm-pending-error" role="alert">{error}</p> : null}
+      {error !== undefined ? <ErrorLine error={error} /> : null}
       <div className="pm-edit-foot pm-plan-foot">
         <span className="pm-edit-hint">{t('library.batch.summary', { changes: chosen.length, keeps: plan.ops.length - chosen.length })}</span>
         <div className="pm-edit-actions">
@@ -776,7 +777,7 @@ function ItemHead({ action, name, children }: { action: string; name: string; ch
 
 type ItemPhase =
   | { kind: 'idle' }
-  | { kind: 'ask'; text: string; error?: string }
+  | { kind: 'ask'; text: string; error?: ReasonText }
   | { kind: 'busy'; text: string }
 
 /**
@@ -834,14 +835,14 @@ function RewriteItem({ session, op, item, draft, request, answer, absorbs, isDro
     }
     // 命令文本会进借用会话的日志：要求、此前的要求、计划、上一稿里有高危密钥就不发
     const refused = refuseBeforeSend(command)
-    if (refused !== undefined) { setPhase({ kind: 'ask', text, error: refused.isLocalized ? t(refused.detail) : refused.detail }); return }
+    if (refused !== undefined) { setPhase({ kind: 'ask', text, error: failureReason(refused, t) }); return }
     const mine = ++seq.current
     setPhase({ kind: 'busy', text })
     void gateway.execute(session.sessionId, command).then((r) => {
       if (mine !== seq.current) return
       if (!r.ok && r.code === 'not-found') { setPhase({ kind: 'idle' }); onBehind(r.memoryIds ?? [memory.id]); return }
       if (!r.ok) { setPhase({ kind: 'ask', text, error: modelFailureOf(command, r, t) }); return }
-      if (r.draft === undefined) { setPhase({ kind: 'ask', text, error: t('pending.model.invalid') }); return }
+      if (r.draft === undefined) { setPhase({ kind: 'ask', text, error: { text: t('pending.model.invalid') } }); return }
       onDraft(fillDraft(r.draft, draft))
       setRounds(prev => [...prev, text.trim()])
       setPhase({ kind: 'idle' })
@@ -872,7 +873,7 @@ function RewriteItem({ session, op, item, draft, request, answer, absorbs, isDro
                 intents={SINGLE_INTENTS}
                 placeholder={t('library.model.placeholder')}
               />
-              {phase.error !== undefined ? <p className="pm-pending-error" role="alert">{phase.error}</p> : null}
+              {phase.error !== undefined ? <ErrorLine error={phase.error} /> : null}
               <div className="pm-edit-foot">
                 <span className="pm-edit-hint">{foot.hint}</span>
                 <div className="pm-edit-actions">

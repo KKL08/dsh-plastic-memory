@@ -6,6 +6,7 @@
 import type { ReactNode } from 'react'
 import { checkupKey, uncheckedCount, type CheckupResult, type CheckupView, type Scope } from '../../src/gui/contract.ts'
 import { NOT_RUN_KEYS } from '../command/protocol.ts'
+import { serverReason } from '../command/reason.ts'
 import { baseName, formatDay, formatDayTime, formatNumber, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { scopeLabel, type NavStore, type NewItemJump, type PageScope } from '../nav.ts'
@@ -222,7 +223,7 @@ function manualFailure(failure: RunFailure | undefined, t: Translate): Summary |
       : failure.code === 'governance-disabled' ? t('settings.governanceOff') : undefined)
   return {
     title: t(reason === undefined ? 'checkup.card.failed' : 'checkup.card.notRun'),
-    lines: [{ key: 'manual-failed', body: reason ?? failure.detail ?? failure.code, title: known === undefined ? failure.detail : undefined }],
+    lines: [{ key: 'manual-failed', body: reason ?? serverReason(failure.code, failure.detail, t).text, title: known === undefined ? failure.detail : undefined }],
   }
 }
 

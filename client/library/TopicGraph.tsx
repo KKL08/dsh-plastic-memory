@@ -12,13 +12,13 @@ import { flushSync } from 'react-dom'
 import { scopeKey, type Scope, type TopicGraph as TopicGraphData } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { formatNumber, useT } from '../i18n.tsx'
-import { NOT_RUN_KEYS } from '../command/protocol.ts'
+import type { ReasonText } from '../command/reason.ts'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
-import { BackBar } from './MemoryDetail.tsx'
+import { BackBar, failureText } from './MemoryDetail.tsx'
 import { activateKeys, fitText, useWidth } from './RelationGraph.tsx'
 
-type Load = { kind: 'loading' } | { kind: 'ready'; data: TopicGraphData } | { kind: 'failed'; text: string }
+type Load = { kind: 'loading' } | { kind: 'ready'; data: TopicGraphData } | ({ kind: 'failed' } & ReasonText)
 
 /** 「还没连上的」先露几条。 */
 export const UNLINKED_PREVIEW = 5
@@ -59,7 +59,7 @@ export function TopicGraph({ layer, fileName, fromId, session, onBack, onOpen }:
       if (!isCurrent) return
       const load: Load = r.ok
         ? (r.topicGraph !== undefined ? { kind: 'ready', data: r.topicGraph } : { kind: 'failed', text: t('detail.failed', { detail: r.cmd }) })
-        : { kind: 'failed', text: r.notRun !== undefined ? t(NOT_RUN_KEYS[r.notRun]) : r.code === 'not-found' ? t('detail.topic.gone') : t('detail.failed', { detail: r.detail ?? r.code }) }
+        : { kind: 'failed', ...failureText(r, t, 'detail.topic.gone') }
       setLoaded({ key, load })
     })
     return () => { isCurrent = false }
@@ -70,7 +70,7 @@ export function TopicGraph({ layer, fileName, fromId, session, onBack, onOpen }:
     return (
       <div className="pm-detail">
         {back}
-        <p className="pm-detail-message" role="status">{load.kind === 'loading' ? t('detail.loading') : load.text}</p>
+        <p className="pm-detail-message" role="status" title={load.kind === 'failed' ? load.title : undefined}>{load.kind === 'loading' ? t('detail.loading') : load.text}</p>
       </div>
     )
   }

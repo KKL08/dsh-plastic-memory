@@ -57,6 +57,18 @@ describe('横向冲突卡的处理建议', () => {
     expect(within(block()).getByText('融合后（写进 B，A 进最近删除）')).toBeInTheDocument()
   })
 
+  it('没生成成、服务端只有中文原话：英文界面写英文原因，原话在悬停提示里', async () => {
+    const gateway = createFakeGateway({
+      views: { pending: view(withState({ noSuggestion: { code: 'not-generated' } })) },
+      respond: () => ({ ok: false, cmd: 'suggest', code: 'governance-disabled', detail: '体检已关闭' }),
+    })
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><PendingTab nav={createNavStore()} session={SESSION} scope={ALL_SCOPE} workspacePath="/w/app" now={NOW} /></PanelShell>)
+    await act(async () => { fireEvent.click(within(block()).getByRole('button', { name: en['pending.suggestion.generate'] })) })
+    const alert = within(block()).getByRole('alert')
+    expect(alert).toHaveTextContent('Did not work: Checkups are turned off in the config file. Set governance.enabled back to true to use this action.')
+    expect(alert).toHaveAttribute('title', '体检已关闭')
+  })
+
   it('含高危密钥：写明哪条有密钥、不会发给模型，没有「给出建议」', () => {
     setup([withState({ right: { ...B, hasSecret: true }, noSuggestion: { code: 'has-secret' } })])
     expect(within(block()).getByText('这次没有建议')).toBeInTheDocument()

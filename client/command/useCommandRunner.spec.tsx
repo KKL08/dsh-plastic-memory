@@ -258,4 +258,13 @@ describe('什么都没执行的失败：按界面语言说原因，不显示错�
     expect(await alertOf(gatewayViaCommand({ code: 'session/not-found', message: 'no such session' }), en))
       .toBe('Did not work: session/not-found: no such session')
   })
+
+  it('服务端只有中文原话：英文界面写英文原因，原话在悬停提示里；中文界面照旧写原话', async () => {
+    const gateway = () => createFakeGateway({ respond: command => ({ ok: false, cmd: command.cmd, code: 'failed', detail: '这次没能读全记忆' }) })
+    expect(await alertOf(gateway(), en)).toBe('Did not work: Something went wrong. Hover for the original message.')
+    expect(screen.getByRole('alert')).toHaveAttribute('title', '这次没能读全记忆')
+    cleanup()
+    expect(await alertOf(gateway(), zh)).toBe('没有成功：这次没能读全记忆')
+    expect(screen.getByRole('alert')).not.toHaveAttribute('title')
+  })
 })
