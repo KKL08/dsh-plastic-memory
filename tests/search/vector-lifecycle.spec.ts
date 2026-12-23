@@ -323,6 +323,29 @@ it('暂停期间保留上一次真实请求的失败原因', async () => {
   } finally { db.close() }
 })
 
+it.each(['取到查询向量', '写进一批向量'])('请求失败留下记录，%s后清掉', async action => {
+  memories()
+  const failure = () => layer.status([], undefined)?.failure
+  fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }))
+  await layer.search('查询', { memories: copies }, 1)
+  expect(failure()).toMatchObject({ kind: 'http', code: 503 })
+  fetcher.mockResolvedValueOnce(response([1, 0]))
+  if (action === '取到查询向量') await layer.search('查询', { memories: copies }, 1)
+  else await layer.embed([{ kind: 'segment', text: '原话' }])
+  expect(failure()).toBeUndefined()
+})
+
+it('没有失败记录时查询不写库，别的连接正在写也照常查', async () => {
+  memories()
+  const writer = secondConnection(path)
+  try {
+    writer.exec('BEGIN IMMEDIATE')
+    fetcher.mockResolvedValueOnce(response([1, 0]))
+    expect((await layer.search('查询', { memories: copies }, 1))?.memories).toEqual(['乙'])
+    writer.exec('ROLLBACK')
+  } finally { writer.close() }
+})
+
 it('更相似的副本排在输入末尾时，检索和双向近邻都只保留前一名', async () => {
   memories()
   seed(db => {

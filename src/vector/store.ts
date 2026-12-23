@@ -211,6 +211,11 @@ export class VectorStore {
     }))
   }
 
+  /** 请求恢复正常后，上次失败不再留着。先看有没有记录，平时查询不占写锁。 */
+  clearFailure() {
+    if (this.lastFailure()) this.run(db => db.exec('DELETE FROM status'))
+  }
+
   skip({ kind, key }: VectorKey, status: number) {
     this.run(db => db.prepare('INSERT OR REPLACE INTO skipped VALUES (?, ?, ?)').run(kind, key, String(status)))
   }

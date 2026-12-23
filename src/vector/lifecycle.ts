@@ -168,6 +168,7 @@ export class VectorLayer {
         } else {
           if (ticket.mode?.dimensions !== batch.mode.dimensions) store.setMode(batch.mode)
           store.write(pending.slice(batch.offset, batch.offset + batch.vectors.length), batch.vectors)
+          store.clearFailure()
         }
         Object.assign(ticket, store.begin())
       }
@@ -193,6 +194,7 @@ export class VectorLayer {
         current.store.setMode({ dimensions: query.length, sendDimensions: false })
         return
       }
+      current.store.clearFailure()
       return (scope, k) => this.run(signal, async () => {
         if (!valid()) return
         const shouldYield = workBudget()
