@@ -185,8 +185,8 @@ it('收尾时还留一段的命中算节选，只有完全省掉的命中计入�
   expect(result.fill!.units.map(segment => `${segment.seq}:${segment.segment}`)).toEqual(['1:0', '1:1', '21:0'])
   const partial = refit.reassemble(1, () => true, new Set(), false)
   expect(partial.windows.flatMap(window => window.messages).find(message => message.seq === 1)).toMatchObject({ givenSegments: 1, segmentCount: 2 })
-  expect(partial.omitted).toBe(omittedNote(1))
-  expect(refit.reassemble(0, () => true, new Set(), false).omitted).toBe(omittedNote(2))
+  expect(partial.omitted).toBe(omittedNote(1, false))
+  expect(refit.reassemble(0, () => true, new Set(), false).omitted).toBe(omittedNote(2, false))
 })
 
 it('消息命中并集供原查询说明使用，缺词时保留部分命中档', async () => {
@@ -295,9 +295,9 @@ it('已附命中随附原话去留计省略，独立回收只删独立段', asyn
   expect(result.fill!.units.filter(segment => segment.isHit).map(s => s.seq).toSorted()).toEqual([21, 21, 41])
   const attachedKeys = new Set(result.merged.map(segmentKey))
   const refit = result.refit!
-  expect(refit.reassemble(1, () => true, attachedKeys, true).omitted).toBe(omittedNote(1))
-  expect(refit.reassemble(0, () => true, attachedKeys, true).omitted).toBe(omittedNote(2))
-  expect(refit.reassemble(0, () => true, new Set(), false).omitted).toBe(omittedNote(3))
+  expect(refit.reassemble(1, () => true, attachedKeys, true).omitted).toBe(omittedNote(1, false))
+  expect(refit.reassemble(0, () => true, attachedKeys, true).omitted).toBe(omittedNote(2, false))
+  expect(refit.reassemble(0, () => true, new Set(), false).omitted).toBe(omittedNote(3, false))
 })
 
 describe('补位消息的装填', () => {
@@ -359,7 +359,7 @@ describe('补位消息的装填', () => {
     const run = (r: Retrieval) => finishDialogue(r, { ...deps, budget: () => 300 }, { semantic })
     const before = await run(withoutFill(retrieval))
     const after = await run(retrieval)
-    expect(before.omitted).toBe(omittedNote(1))
+    expect(before.omitted).toBe(omittedNote(1, false))
     expect(renderDialogueSearch(after)).toBe(renderDialogueSearch(before))
   })
 
@@ -419,7 +419,7 @@ describe('补位消息的装填', () => {
       ...Array.from({ length: 3 }, (_, i) => group(200 + i * 10, 'alpha 只有一项 ' + i)).flat(),
     ]
     const { before, after } = await both(rows, 1500)
-    expect(before.omitted).toBe(omittedNote(2))
+    expect(before.omitted).toBe(omittedNote(2, false))
     expect(after.windows).toEqual(before.windows)
     expect([after.omitted, after.notes]).toEqual([before.omitted, before.notes])
   })
@@ -454,6 +454,6 @@ describe('补位消息的装填', () => {
     const units = after.fill!.units.map(unit => [unit.seq, unit.isHit])
     expect(units).toEqual([[2, true], [1, false], [3, false], [22, true], [21, false], [23, false]])
     expect(refit.reassemble(3, () => true, new Set(), false).omitted).toBeUndefined()
-    expect(refit.reassemble(0, () => true, new Set(), false).omitted).toBe(omittedNote(1))
+    expect(refit.reassemble(0, () => true, new Set(), false).omitted).toBe(omittedNote(1, false))
   })
 })

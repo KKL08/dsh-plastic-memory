@@ -291,11 +291,13 @@ describe('共享配置里的新键', () => {
     expect(() => new Release020Config({ search: { ...written, source: 42, memoryQuotes: 'yes' } })).not.toThrow()
   })
 
-  it('新版读到这两个键写过的值照旧，没写的用新的默认值', () => {
-    const value = new Config({ search: { source: 'memory', memoryQuotes: false } } as never)
+  it('新版读到这几个键写过的值照旧，没写的用新的默认值', () => {
+    const value = new Config({ search: { source: 'memory', memoryQuotes: false, dialogueTokenBudget: 1800 } } as never)
+    expect(value.search.dialogueTokenBudget.get()).toBe(1800)
     expect(value.search.source.get()).toBe('memory'); expect(value.search.memoryQuotes.get()).toBe(false)
     const defaults = new Config({} as never)
     expect(defaults.search.source.get()).toBe('both'); expect(defaults.search.memoryQuotes.get()).toBe(true)
+    expect(defaults.search.dialogueTokenBudget.get()).toBeUndefined()
   })
 })
 

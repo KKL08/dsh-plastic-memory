@@ -215,6 +215,19 @@ if [ ! -f "$RESULTS8" ]; then
   echo "$HOST_TAG: web host exited ($code8) without results" >&2
   exit 1
 fi
+# 第九趟仍用网页端和它的目录：只有网页端的会话按宿主自带预设起，裁剪服务在预设的隔离分组里。
+# 检索输出上限配成 12000，超过预设里的缺省阈值允许的量；裁剪服务不另配。
+RESULTS9="$TMP/results-search-raise.json"
+RAISE_PATCH="$TMP/search-raise.cordis.patch.yml"
+printf -- '- id: plastic-memory\n  config:\n    search:\n      outputCharBudget: 12000\n' > "$RAISE_PATCH"
+STEP=search-raise
+code9=0
+"${HOST_ENV[@]}" HOST_CONTRACT_OUT="$RESULTS9" HOST_CONTRACT_PHASE=search-raise \
+  "$DSH" --profile web --patch "$PANEL_PATCH" --patch "$RAISE_PATCH" --no-open --host 127.0.0.1 --port 0 >/dev/null 2>"$LOGS/search-raise.log" || code9=$?
+if [ ! -f "$RESULTS9" ]; then
+  echo "$HOST_TAG: search-raise host exited ($code9) without results" >&2
+  exit 1
+fi
 # Each results file comes from one boot; a failed case is reported against the
 # boot that ran it, with that boot's log tail, not against the last boot started.
 # H17 在第三趟计入通过或失败，不再算作第一趟无 key 时的跳过；H18 同趟计数。
@@ -231,7 +244,7 @@ const fails = r.filter(o => !o.ok).length, skips = r.filter(o => o.skipped).leng
 console.log(`host-contract: ${r.length - fails - skips} passed, ${skips} skipped, ${fails} failed`);
 fs.writeFileSync(out, [...new Set(r.filter(o => !o.ok).map(o => o.step))].map(s => `${s}\n`).join(""));
 process.exit(fails ? 1 : 0);
-' "$FAILED_STEPS" "boot=$RESULTS" "restart=$RESULTS2" "bad-key=$RESULTS3" "search-floor=$RESULTS4" "search-no-pruner=$RESULTS5" "on-demand=$RESULTS6" "custom=$RESULTS7" "panel=$RESULTS8"
+' "$FAILED_STEPS" "boot=$RESULTS" "restart=$RESULTS2" "bad-key=$RESULTS3" "search-floor=$RESULTS4" "search-no-pruner=$RESULTS5" "on-demand=$RESULTS6" "custom=$RESULTS7" "panel=$RESULTS8" "search-raise=$RESULTS9"
 summary=$?
 set -e
 if [ "$summary" -ne 0 ]; then
@@ -245,10 +258,10 @@ if [ "$summary" -ne 0 ]; then
 fi
 # The verify plugin exits the host with 0 only when every case passed; a host that
 # wrote the results and then died on shutdown must not be reported as PASS.
-if [ "$code" -ne 0 ] || [ "$code2" -ne 0 ] || [ "$code3" -ne 0 ] || [ "$code4" -ne 0 ] || [ "$code5" -ne 0 ] || [ "$code6" -ne 0 ] || [ "$code7" -ne 0 ] || [ "$code8" -ne 0 ]; then
+if [ "$code" -ne 0 ] || [ "$code2" -ne 0 ] || [ "$code3" -ne 0 ] || [ "$code4" -ne 0 ] || [ "$code5" -ne 0 ] || [ "$code6" -ne 0 ] || [ "$code7" -ne 0 ] || [ "$code8" -ne 0 ] || [ "$code9" -ne 0 ]; then
   STEP=host-exit
-  echo "$HOST_TAG: host exited (first=$code restart=$code2 bad-key=$code3 search-floor=$code4 search-no-pruner=$code5 on-demand=$code6 custom=$code7 panel=$code8) after writing results; log tails:" >&2
-  for exited in boot:$code restart:$code2 bad-key:$code3 search-floor:$code4 search-no-pruner:$code5 on-demand:$code6 custom:$code7 panel:$code8; do
+  echo "$HOST_TAG: host exited (first=$code restart=$code2 bad-key=$code3 search-floor=$code4 search-no-pruner=$code5 on-demand=$code6 custom=$code7 panel=$code8 search-raise=$code9) after writing results; log tails:" >&2
+  for exited in boot:$code restart:$code2 bad-key:$code3 search-floor:$code4 search-no-pruner:$code5 on-demand:$code6 custom:$code7 panel:$code8 search-raise:$code9; do
     [ "${exited#*:}" -ne 0 ] || continue
     echo "----- ${exited%:*}.log (tail) -----" >&2
     tail -n 20 "$LOGS/${exited%:*}.log" >&2

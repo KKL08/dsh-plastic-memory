@@ -86,6 +86,8 @@ interface EnvOpts {
   dialogueRecords?: DialogueRecordStore
   /** 设置页语义检索的三条命令用的服务端；按这个环境的记忆库建，缺省当没接。 */
   semantic?: (store: MemoryStore) => NonNullable<MemoryCommandDeps['semantic']>
+  /** 宿主裁剪服务的读取入口和配置的检索输出上限（search-output-state 用）；缺省当没接。 */
+  searchOutput?: Pick<MemoryCommandDeps, 'outputBudget' | 'onRaiseFailed'> & { toolResultPrunerOf: () => unknown }
   /** 沿关联发复查信号的实验开关；给了就照接线层那样接上钩子，缺省不接。 */
   isRelatedRecheckOn?: () => boolean
   /** 宿主给得出标题的会话（会话 id → 标题）；缺省当宿主不给标题。 */
@@ -172,7 +174,7 @@ function env(opts: EnvOpts = {}) {
     ...(opts.log !== undefined ? { log: opts.log } : {}),
     ...(opts.heartbeat !== undefined ? { heartbeat: opts.heartbeat } : {}),
     agentsMd: createAgentsMdWriter(join(root, 'AGENTS.md')),
-    host: { contextOf: async () => { if (opts.contextError !== undefined) throw opts.contextError; return { workspacePath: 'workspacePath' in opts ? opts.workspacePath : SESSION_WS, delegationDepth: opts.delegationDepth ?? 0, session: { id: 'sess-1' } } }, llmOf: () => (opts.llm === undefined ? null : opts.llm), modelCatalog: () => opts.catalog, sessionTitleOf },
+    host: { contextOf: async () => { if (opts.contextError !== undefined) throw opts.contextError; return { workspacePath: 'workspacePath' in opts ? opts.workspacePath : SESSION_WS, delegationDepth: opts.delegationDepth ?? 0, session: { id: 'sess-1' } } }, llmOf: () => (opts.llm === undefined ? null : opts.llm), modelCatalog: () => opts.catalog, sessionTitleOf, ...(opts.searchOutput !== undefined ? { toolResultPrunerOf: opts.searchOutput.toolResultPrunerOf } : {}) },
     instructions,
     resolveCheckupLlm: opts.resolveCheckupLlm ?? (async () => opts.checkupLlm ?? { llm: opts.llm ?? null, isSelected: false, fellBack: false }),
     ...(opts.governanceEnabled !== undefined ? { isGovernanceEnabled: () => opts.governanceEnabled! } : {}),
@@ -181,6 +183,8 @@ function env(opts: EnvOpts = {}) {
     ...(suggestions !== undefined ? { suggestions } : {}),
     ...(opts.dialogueRecords !== undefined ? { dialogueRecords: opts.dialogueRecords } : {}),
     ...(opts.semantic !== undefined ? { semantic: opts.semantic(store) } : {}),
+    ...(opts.searchOutput?.outputBudget !== undefined ? { outputBudget: opts.searchOutput.outputBudget } : {}),
+    ...(opts.searchOutput?.onRaiseFailed !== undefined ? { onRaiseFailed: opts.searchOutput.onRaiseFailed } : {}),
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     ...(opts.isRelatedRecheckOn !== undefined ? { relatedRecheck: relatedRecheckHook({ decisions, isEnabled: opts.isRelatedRecheckOn, log: { info() {}, warn() {}, error() {} } }) } : {}),
     now: () => clock.now,

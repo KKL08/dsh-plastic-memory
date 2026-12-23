@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
-import { outputCharBudgetOf, readPrunerThreshold, searchBudgetOf, SEARCH_BUDGET_FLOOR_CHARS, SEARCH_OUTPUT_DEFAULT_CHARS } from '../../src/tools/search-budget.ts'
+import { outputCharBudgetOf, raisePrunerThreshold, readPrunerThreshold, searchBudgetOf, thresholdRaiseWarner, SEARCH_BUDGET_FLOOR_CHARS, SEARCH_OUTPUT_DEFAULT_CHARS } from '../../src/tools/search-budget.ts'
 import { executeSearch, renderSearchResult, IN_SNAPSHOT_NOTE, type SearchArgs, type SearchContext, type SearchHit, type SearchToolDeps } from '../../src/tools/search.ts'
 import { createSearchTool } from '../../src/tools/search-tool.ts'
 import { SnapshotCache } from '../../src/runtime.ts'
@@ -17,24 +17,24 @@ import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { countSearchHits } from '../../client/chat/tool-summary.ts'
 
-// 检索输出预算：配置的上限（C'，默认 8000）和宿主工具结果裁剪阈值留 5% 余量后取较小，下限 3000；没有裁剪服务或读不出阈值时就是 C'。
+// 检索输出预算：配置的上限（C'，默认 7500）和宿主工具结果裁剪阈值留 5% 余量后取较小，下限 3000；没有裁剪服务时就是 C'，读不出阈值时 C' 再按默认值封顶。
 
 const pruner = (thresholdChars: unknown) => ({ config: { thresholdChars } })
 const budgetOf = (read: () => unknown) => searchBudgetOf(readPrunerThreshold(read), SEARCH_OUTPUT_DEFAULT_CHARS)
 
 describe('配置的检索输出上限按规则规范化', () => {
-  it('默认 8000、下限 3000', () => {
-    expect(SEARCH_OUTPUT_DEFAULT_CHARS).toBe(8000)
+  it('默认 7500、下限 3000', () => {
+    expect(SEARCH_OUTPUT_DEFAULT_CHARS).toBe(7500)
     expect(SEARCH_BUDGET_FLOOR_CHARS).toBe(3000)
   })
 
   it.each([
-    ['不写', 8000, undefined],
-    ['字符串', 8000, '5000'],
-    ['null', 8000, null],
-    ['NaN', 8000, Number.NaN],
-    ['Infinity', 8000, Number.POSITIVE_INFINITY],
-    ['-Infinity', 8000, Number.NEGATIVE_INFINITY],
+    ['不写', 7500, undefined],
+    ['字符串', 7500, '5000'],
+    ['null', 7500, null],
+    ['NaN', 7500, Number.NaN],
+    ['Infinity', 7500, Number.POSITIVE_INFINITY],
+    ['-Infinity', 7500, Number.NEGATIVE_INFINITY],
     ['2999.9：取整后低于下限', 3000, 2999.9],
     ['0', 3000, 0],
     ['-5', 3000, -5],
@@ -54,9 +54,9 @@ describe('预算取配置上限和阈值推出的上限中较小的一个', () =
     ['阈值 4000、配置 8000', 3800, known(4000), 8000],
     ['阈值 3000、配置 8000', 3000, known(3000), 8000],
     ['阈值 20000、配置原值 2000：按下限 3000', 3000, known(20_000), 2000],
-    ['阈值 20000、配置原值 NaN：按 8000', 8000, known(20_000), Number.NaN],
+    ['阈值 20000、配置原值 NaN：按 7500', 7500, known(20_000), Number.NaN],
     ['阈值读不出、配置 5000', 5000, { kind: 'unknown' as const }, 5000],
-    ['阈值读不出、配置 12000：按 8000 封顶', 8000, { kind: 'unknown' as const }, 12_000],
+    ['阈值读不出、配置 12000：按 7500 封顶', 7500, { kind: 'unknown' as const }, 12_000],
     ['没有裁剪服务、配置 12000', 12_000, { kind: 'none' as const }, 12_000],
     ['没有裁剪服务、配置原值 2000', 3000, { kind: 'none' as const }, 2000],
   ])('%s → %s', (_label, expected, threshold, configured) => {
@@ -66,7 +66,8 @@ describe('预算取配置上限和阈值推出的上限中较小的一个', () =
 
 describe('预算跟随宿主裁剪阈值', () => {
   it.each([
-    ['阈值 8192', 7782, 8192],
+    ['阈值 8192：推出的 7782 高于默认上限，按默认', 7500, 8192],
+    ['阈值 7000', 6650, 7000],
     ['阈值 3000：到下限', 3000, 3000],
     ['阈值 6316：0.95 倍正好 6000', 6000, 6316],
     ['阈值 6315：向下取整到 5999', 5999, 6315],
@@ -75,25 +76,94 @@ describe('预算跟随宿主裁剪阈值', () => {
     expect(budgetOf(() => pruner(threshold))).toBe(budget)
   })
 
-  it('没有裁剪服务 → 8000，三态记为「没有」', () => {
+  it('没有裁剪服务 → 7500，三态记为「没有」', () => {
     expect(readPrunerThreshold(() => undefined)).toEqual({ kind: 'none' })
-    expect(budgetOf(() => undefined)).toBe(8000)
+    expect(budgetOf(() => undefined)).toBe(7500)
   })
 
-  it('取服务抛错 → 8000，三态记为「未知」，检索不因此失败', () => {
+  it('取服务抛错 → 7500，三态记为「未知」，检索不因此失败', () => {
     const read = () => { throw new Error('服务重启中') }
     expect(readPrunerThreshold(read)).toEqual({ kind: 'unknown' })
-    expect(budgetOf(read)).toBe(8000)
+    expect(budgetOf(read)).toBe(7500)
   })
 
-  it.each([['0', 0], ['1.5', 1.5], ['字符串', '8192'], ['负数', -1], ['缺 config', undefined]])('阈值是 %s → 「未知」，预算 8000', (_label, value) => {
+  it.each([['0', 0], ['1.5', 1.5], ['字符串', '8192'], ['负数', -1], ['缺 config', undefined]])('阈值是 %s → 「未知」，预算 7500', (_label, value) => {
     const read = () => value === undefined ? {} : pruner(value)
     expect(readPrunerThreshold(read)).toEqual({ kind: 'unknown' })
-    expect(budgetOf(read)).toBe(8000)
+    expect(budgetOf(read)).toBe(7500)
   })
 
   it('已知阈值记下原值', () => {
     expect(readPrunerThreshold(() => pruner(8192))).toEqual({ kind: 'known', chars: 8192 })
+  })
+})
+
+/** 宿主自带的裁剪服务：实例一直是同一个，config 是冻结的，只能整份换掉。 */
+const hostPruner = (thresholdChars: number) => ({ config: Object.freeze({ thresholdChars, headChars: 4096, tailChars: 1024 }) })
+/** 换不了 config 的实例：赋值当场抛错。 */
+const lockedPruner = (thresholdChars: number) => Object.freeze(hostPruner(thresholdChars))
+/** 赋值不报错、读回来还是原值的实例。 */
+const stubbornPruner = (thresholdChars: number) => {
+  const config = hostPruner(thresholdChars).config
+  return { get config() { return config }, set config(_next) { /* 收下但不用 */ } }
+}
+
+describe('配置的上限超过宿主阈值允许的量时，调高宿主阈值', () => {
+  it.each([7500, 5000, Number.NaN])('配置 %s 没有高过默认：阈值再低也不去调', (configured) => {
+    const service = hostPruner(2000)
+    const before = service.config
+    expect(raisePrunerThreshold(() => service, configured)).toEqual({ result: 'unneeded' })
+    expect(service.config).toBe(before)
+  })
+
+  it('配置 7782 时阈值 8192 已经够用：不调', () => {
+    const service = hostPruner(8192)
+    expect(raisePrunerThreshold(() => service, 7782)).toEqual({ result: 'unneeded' })
+    expect(service.config.thresholdChars).toBe(8192)
+  })
+
+  it('宿主阈值已经更高：不往下调', () => {
+    const service = hostPruner(50_000)
+    expect(raisePrunerThreshold(() => service, 12_000)).toEqual({ result: 'unneeded' })
+    expect(service.config.thresholdChars).toBe(50_000)
+  })
+
+  it('没有裁剪服务：不需要调', () => {
+    expect(raisePrunerThreshold(() => undefined, 12_000)).toEqual({ result: 'unneeded' })
+  })
+
+  it('配置 12000、阈值 8192：调到 12632，头尾保留量原样', () => {
+    const service = hostPruner(8192)
+    expect(raisePrunerThreshold(() => service, 12_000)).toEqual({ result: 'ok' })
+    expect(service.config).toEqual({ thresholdChars: 12_632, headChars: 4096, tailChars: 1024 })
+  })
+
+  it('赋值抛错：回失败和原因，不往外抛', () => {
+    const service = lockedPruner(8192)
+    expect(raisePrunerThreshold(() => service, 12_000)).toEqual({ result: 'failed', reason: expect.stringContaining('TypeError') })
+    expect(service.config.thresholdChars).toBe(8192)
+  })
+
+  it('赋值没报错但读回来没变：失败', () => {
+    expect(raisePrunerThreshold(() => stubbornPruner(8192), 12_000)).toMatchObject({ result: 'failed' })
+  })
+
+  it.each([
+    ['取服务抛错', () => { throw new Error('服务重启中') }],
+    ['阈值不合法', () => pruner('8192')],
+  ])('调之前就读不出（%s）：失败', (_label, read) => {
+    expect(raisePrunerThreshold(read, 12_000)).toMatchObject({ result: 'failed' })
+  })
+
+  it('3000–20000 每 500 一格：调完都放得下配置的上限，头尾保留量不动', () => {
+    for (let configured = 3000; configured <= 20_000; configured += 500) {
+      const service = hostPruner(8192)
+      const { result } = raisePrunerThreshold(() => service, configured)
+      expect(result, `配置 ${configured}`).toBe(configured > 7500 ? 'ok' : 'unneeded')
+      if (result === 'ok') expect(Math.floor(0.95 * service.config.thresholdChars), `配置 ${configured}`).toBeGreaterThanOrEqual(configured)
+      expect(service.config).toMatchObject({ headChars: 4096, tailChars: 1024 })
+      expect(searchBudgetOf(readPrunerThreshold(() => service), configured), `配置 ${configured}`).toBe(configured)
+    }
   })
 })
 
@@ -148,20 +218,75 @@ describe('预算按每次检索现读', () => {
     const { search, seed, setting } = setup(8192)
     await seed(times(12, 'full').map(() => 1500))
     const first = await search({ query: '', limit: 12 })
-    expect(first.text).toContain('本次输出上限 7782 字')
+    expect(first.text).toContain('本次输出上限 7500 字')
     setting.value = 4000
     const second = await search({ query: '', limit: 12 })
     expect(second.text).toContain('本次输出上限 3800 字')
     expect(points(second.text)).toBeLessThanOrEqual(3800)
   })
 
-  it('取服务抛错：按 8000 收尾，检索照常返回', async () => {
+  it('取服务抛错：按 7500 收尾，检索照常返回', async () => {
     const { search, seed } = setup('throw')
     await seed(times(12, 'full').map(() => 1500))
     const { text, result } = await search({ query: '', limit: 12 })
     expect(result.noteCode).toBeUndefined()
-    expect(text).toContain('本次输出上限 8000 字')
-    expect(points(text)).toBeLessThanOrEqual(8000)
+    expect(text).toContain('本次输出上限 7500 字')
+    expect(points(text)).toBeLessThanOrEqual(7500)
+  })
+})
+
+describe('检索开头先调宿主阈值', () => {
+  /** 配置 12000 的检索环境；裁剪服务的实例可以中途换掉。 */
+  async function raising(service: unknown) {
+    const { search, seed, deps } = setup()
+    await seed(new Array<number>(12).fill(1500))
+    const state = { service }
+    const warnings: string[] = []
+    const d: SearchToolDeps = {
+      ...deps, host: { ...deps.host, toolResultPrunerOf: () => state.service }, outputBudget: () => 12_000,
+      onRaiseFailed: thresholdRaiseWarner({ warn: (message: string) => { warnings.push(message) } }),
+    }
+    return { state, warnings, run: () => search({ query: '', limit: 12 }, d) }
+  }
+
+  it('配置 12000、阈值 8192：阈值调到 12632，这次检索就按 12000 给', async () => {
+    const service = hostPruner(8192)
+    const { run, warnings } = await raising(service)
+    const { text } = await run()
+    expect(points(text)).toBeGreaterThan(7782)
+    expect(points(text)).toBeLessThanOrEqual(12_000)
+    expect(service.config.thresholdChars).toBe(12_632)
+    expect(warnings).toEqual([])
+  })
+
+  it.each([['赋值抛错', lockedPruner(8192)], ['读回来没变', stubbornPruner(8192)]])('调不动（%s）：检索照常，按宿主阈值允许的 7782 给', async (_label, service) => {
+    const { run } = await raising(service)
+    const { text, result } = await run()
+    expect(result.hits.length).toBeGreaterThan(0)
+    expect(text).toContain('本次输出上限 7782 字')
+    expect(points(text)).toBeLessThanOrEqual(7782)
+    expect(text).not.toContain('阈值')
+  })
+
+  it('两次检索之间宿主换了实例：第二次检索把新实例也调上去', async () => {
+    const { state, run } = await raising(hostPruner(8192))
+    await run()
+    const reloaded = hostPruner(8192)
+    state.service = reloaded
+    const { text } = await run()
+    expect(reloaded.config.thresholdChars).toBe(12_632)
+    expect(points(text)).toBeGreaterThan(7782)
+  })
+
+  it('调不动时同一种原因只记一条日志，换了原因再记一条', async () => {
+    const { state, warnings, run } = await raising(lockedPruner(8192))
+    await run()
+    await run()
+    expect(warnings).toHaveLength(1)
+    state.service = stubbornPruner(8192)
+    await run()
+    await run()
+    expect(warnings).toHaveLength(2)
   })
 })
 
@@ -194,12 +319,12 @@ describe('配置的检索输出上限', () => {
     expect(points(text)).toBeGreaterThan(3000)
   })
 
-  it('阈值读不出、配置 12000：按 8000 收尾，不按配置放长', async () => {
+  it('阈值读不出、配置 12000：按 7500 收尾，不按配置放长', async () => {
     const { search, seed, withOutputBudget } = setup('throw')
     await seed(times(12, 'full').map(() => 1500))
     const { text } = await search({ query: '', limit: 12 }, withOutputBudget(() => 12_000))
-    expect(text).toContain('本次输出上限 8000 字')
-    expect(points(text)).toBeLessThanOrEqual(8000)
+    expect(text).toContain('本次输出上限 7500 字')
+    expect(points(text)).toBeLessThanOrEqual(7500)
   })
 
   it('没有裁剪服务、配置 12000：按 12000 收尾', async () => {
@@ -207,16 +332,16 @@ describe('配置的检索输出上限', () => {
     await seed(times(30, 'full').map(() => 1500))
     const { text } = await search({ query: '', limit: 30 }, withOutputBudget(() => 12_000))
     expect(text).toContain('本次输出上限 12000 字')
-    expect(points(text)).toBeGreaterThan(8000)
+    expect(points(text)).toBeGreaterThan(7500)
     expect(points(text)).toBeLessThanOrEqual(12_000)
   })
 
-  it('阈值 20000、不传配置：按默认 8000 收尾', async () => {
+  it('阈值 20000、不传配置：按默认 7500 收尾', async () => {
     const { search, seed } = setup(20_000)
     await seed(times(12, 'full').map(() => 1500))
     const { text } = await search({ query: '', limit: 12 })
-    expect(text).toContain('本次输出上限 8000 字')
-    expect(points(text)).toBeLessThanOrEqual(8000)
+    expect(text).toContain('本次输出上限 7500 字')
+    expect(points(text)).toBeLessThanOrEqual(7500)
   })
 })
 
@@ -244,20 +369,20 @@ describe('没超预算时输出不变', () => {
       const unlimited = await search(args, plain)
       expect(budgeted.result).toEqual(unlimited.result)
       expect(budgeted.text).toBe(unlimited.text)
-      expect(points(budgeted.text)).toBeLessThanOrEqual(7782)
+      expect(points(budgeted.text)).toBeLessThanOrEqual(7500)
     }
   })
 })
 
 describe('降级顺序', () => {
-  it('12 条各 1500 字、预算 7782：从最后一条往前降到头行，前 5 条最后才动，形态按预先写好的序列', async () => {
+  it('12 条各 1500 字、预算 7500：从最后一条往前降到头行，前 5 条最后才动，形态按预先写好的序列', async () => {
     const { search, seed } = setup(8192)
     await seed(times(12, 'full').map(() => 1500))
     const { result, text } = await search({ query: '', limit: 12 })
     // 旧规则：前 5 条全文、第 6 条起节选；收尾后第 6–12 条先全部只剩头行，第 5 条再降为节选就够了
     expect(shapes(result.hits)).toEqual([...times(4, 'full'), 'excerpt', ...times(7, 'head')])
-    expect(points(text)).toBeLessThanOrEqual(7782)
-    expect(text).toContain('本次输出上限 7782 字：1 条改为节选，7 条只给头行。要某条的全文，query 填它的 id，或读头行末尾的路径。')
+    expect(points(text)).toBeLessThanOrEqual(7500)
+    expect(text).toContain('本次输出上限 7500 字：1 条改为节选，7 条只给头行。要某条的全文，query 填它的 id，或读头行末尾的路径。')
   })
 
   it('预算 3000：第 6 条起全部只剩头行之后，前 5 条也从后往前降，降到第 2 条为节选时放得下', async () => {
@@ -342,7 +467,7 @@ describe('有界返回', () => {
     const { search, store } = setup(8192)
     await store.put(record({ id: 'mem_long', type: 'knowledge', summary: '摘'.repeat(10_000), content: '短正文' }))
     const { result, text } = await search({ query: '' })
-    expect(points(text)).toBeLessThanOrEqual(7782)
+    expect(points(text)).toBeLessThanOrEqual(7500)
     expect(text).toContain('[mem_long] knowledge｜')
     expect(result.hits).toHaveLength(1)
     expect(result.hits[0]!.isHeadOnly).toBe(true)
@@ -376,7 +501,7 @@ describe('有界返回', () => {
 })
 
 describe('按 id 直达的全文例外', () => {
-  it('9000 字的记忆按 id 查、预算 7782：全文照给，说明超出上限、可能被裁；同次其他命中照常降', async () => {
+  it('9000 字的记忆按 id 查、预算 7500：全文照给，说明超出上限、可能被裁；同次其他命中照常降', async () => {
     const { search, store } = setup(8192)
     const big = filler(9000)
     await store.put(record({ id: 'mem_big', name: 'mem_big', content: big, lastConfirmedAt: 3 }))
@@ -384,7 +509,7 @@ describe('按 id 直达的全文例外', () => {
     const { result, text } = await search({ query: 'mem_big' })
     expect(result.hits[0]!.id).toBe('mem_big')
     expect(result.hits[0]!.content).toBe(big)
-    expect(text).toContain('按 id 查的这条全文照给，超出本次输出上限 7782 字')
+    expect(text).toContain('按 id 查的这条全文照给，超出本次输出上限 7500 字')
     expect(text).toContain('可能被裁掉中间部分')
     expect(result.hits.slice(1).every(h => h.isHeadOnly)).toBe(true)
   })
@@ -394,9 +519,9 @@ describe('按 id 直达的全文例外', () => {
     await store.put(record({ id: 'mem_mid', name: 'mem_mid', content: filler(7900) }))
     const { result, text } = await search({ query: 'mem_mid' })
     expect(result.hits[0]!.content).toBe(filler(7900))
-    expect(points(text)).toBeGreaterThan(7782)
+    expect(points(text)).toBeGreaterThan(7500)
     expect(points(text)).toBeLessThanOrEqual(8192)
-    expect(text).toContain('按 id 查的这条全文照给，超出本次输出上限 7782 字。')
+    expect(text).toContain('按 id 查的这条全文照给，超出本次输出上限 7500 字。')
   })
 
   it('正文本身不到宿主阈值、加上头行和说明后超过：说可能被裁', async () => {
@@ -404,7 +529,7 @@ describe('按 id 直达的全文例外', () => {
     await store.put(record({ id: 'mem_edge', name: 'mem_edge', content: filler(8150) }))
     const { text } = await search({ query: 'mem_edge' })
     expect(points(text)).toBeGreaterThan(8192)
-    expect(text).toContain('超出本次输出上限 7782 字，DeepSeek Harness 压缩上下文时可能被裁掉中间部分。')
+    expect(text).toContain('超出本次输出上限 7500 字，DeepSeek Harness 压缩上下文时可能被裁掉中间部分。')
   })
 
   it('正文 8080 码点、阈值 8192：头行和超出上限的说明加上去才超过阈值，也说可能被裁', async () => {
@@ -412,14 +537,14 @@ describe('按 id 直达的全文例外', () => {
     await store.put(record({ id: 'mem_edge2', name: 'mem_edge2', content: filler(8080) }))
     const { text } = await search({ query: 'mem_edge2' })
     expect(points(text)).toBeGreaterThan(8192)
-    expect(text).toContain('超出本次输出上限 7782 字，DeepSeek Harness 压缩上下文时可能被裁掉中间部分。')
+    expect(text).toContain('超出本次输出上限 7500 字，DeepSeek Harness 压缩上下文时可能被裁掉中间部分。')
   })
 
-  it('没有裁剪服务：照给全文，说明超出上限 8000，但不说可能被裁', async () => {
+  it('没有裁剪服务：照给全文，说明超出上限 7500，但不说可能被裁', async () => {
     const { search, store } = setup('none')
     await store.put(record({ id: 'mem_big', name: 'mem_big', content: filler(9000) }))
     const { text } = await search({ query: 'mem_big' })
-    expect(text).toContain('超出本次输出上限 8000 字')
+    expect(text).toContain('超出本次输出上限 7500 字')
     expect(text).not.toContain('可能被裁')
   })
 
@@ -443,7 +568,7 @@ describe('健康检查那一行和检索里「当前上限偏低」那句按同�
     ['配置 3000、阈值 20000（上限是用户自己设的）', 3000, 20_000, 3000, false],
     ['配置 5000、阈值 4000', 5000, 4000, 3800, true],
     ['配置 3000、阈值 3000（上限等于阈值、也等于配置）', 3000, 3000, 3000, false],
-    ['配置 8000、阈值读不出', 8000, 'throw', 8000, false],
+    ['配置 8000、阈值读不出', 8000, 'throw', 7500, false],
     ['配置 8000、没有裁剪服务', 8000, 'none', 8000, false],
   ] as const)('%s', async (_label, configured, threshold, budget, isLow) => {
     const { search, seed, withOutputBudget, store } = setup(threshold)

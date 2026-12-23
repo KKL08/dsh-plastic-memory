@@ -51,7 +51,7 @@ describe('Config schema', () => {
       builtinDecayDays: {},
       builtinTypeOverrides: {},
       governance: { enabled: true, health: { sensitivity: 'normal' }, globalPromoteTarget: 'plugin-global', scan: { tokenCap: 200_000 }, relatedRecheck: false, toolLoading: 'on-demand' },
-      search: { semantic: { enabled: false, baseUrl: '', model: '', apiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY' }, source: 'both', dialogueTokenBudget: 2400, memoryQuotes: true, dialogueToolResults: false, outputCharBudget: 8000 },
+      search: { semantic: { enabled: false, baseUrl: '', model: '', apiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY' }, source: 'both', memoryQuotes: true, dialogueToolResults: false, outputCharBudget: 7500 },
       retention: { days: 14 },
       history: { mergeWindowMinutes: 0, cleanupOldVersions: false, keepAllDays: 14 },
       brewingDreams: { minIntervalDays: 7, minChanges: 30, minNewMessages: 50, idleMinutes: 30, weeklyTokenCap: 2_000_000, maxChangeRatio: 0.3, tier: 'gatekeep', focusTypes: ['preference', 'profile', 'decision'], maxDrillDowns: 5, restoreSnapshots: true },
@@ -215,7 +215,7 @@ describe('Config schema', () => {
     for (const raw of [{}, { search: {} }, parse('search:\n  userDictionaryPath: /opt/dict/domain.txt\n')]) {
       const config = new Config(raw as never)
       expect(config.search.source.get()).toBe('both')
-      expect(config.search.dialogueTokenBudget.get()).toBe(2400)
+      expect(config.search.dialogueTokenBudget.get()).toBeUndefined()
       expect(config.search.memoryQuotes.get()).toBe(true)
       expect(config.search.dialogueToolResults.get()).toBe(false)
     }
@@ -228,9 +228,9 @@ describe('Config schema', () => {
   })
 
   it('检索来源只收三个取值；记忆带原话是布尔值；这几个键 YAML 可配、volatile', () => {
-    const config = new Config(parse('search:\n  source: both\n  dialogueTokenBudget: 2400\n  memoryQuotes: true\n  queryExpansion: false\n  dialogueToolResults: false\n') as never)
+    const config = new Config(parse('search:\n  source: both\n  dialogueTokenBudget: 1800\n  memoryQuotes: true\n  queryExpansion: false\n  dialogueToolResults: false\n') as never)
     expect(config.search.source.get()).toBe('both')
-    expect(config.search.dialogueTokenBudget.get()).toBe(2400)
+    expect(config.search.dialogueTokenBudget.get()).toBe(1800)
     expect(config.search.memoryQuotes.get()).toBe(true)
     expect(config.search.dialogueToolResults.get()).toBe(false)
     expect(new Config({ search: { source: 'dialogue' } } as never).search.source.get()).toBe('dialogue')

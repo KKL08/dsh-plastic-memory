@@ -437,8 +437,6 @@ export interface SettingsFields {
   searchSource: (typeof SEARCH_SOURCES)[number]
   /** 检索结果附带原话（search.memoryQuotes）。 */
   memoryQuotes: boolean
-  /** 每次检索带的其他原话（search.dialogueTokenBudget，token），已按服务端的口径取整。 */
-  dialogueBudget: number
   semanticEnabled: boolean
   semanticBaseUrl: string
   semanticModel: string
@@ -489,7 +487,6 @@ const PATHS: Record<Exclude<keyof SettingsFields, ListFields>, string[]> = {
   promoteTarget: ['governance', 'globalPromoteTarget'],
   searchSource: ['search', 'source'],
   memoryQuotes: ['search', 'memoryQuotes'],
-  dialogueBudget: ['search', 'dialogueTokenBudget'],
   semanticEnabled: ['search', 'semantic', 'enabled'],
   semanticBaseUrl: ['search', 'semantic', 'baseUrl'],
   semanticModel: ['search', 'semantic', 'model'],
@@ -522,10 +519,10 @@ const DEFAULTS: SettingsFields = {
   semanticModel: '',
   semanticDimensions: undefined,
   semanticApiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY',
-  searchSource: 'both', memoryQuotes: true, dialogueBudget: 2400, historyCleanup: HISTORY_RETENTION_DEFAULTS.cleanupOldVersions, accent: 'ella',
+  searchSource: 'both', memoryQuotes: true, historyCleanup: HISTORY_RETENTION_DEFAULTS.cleanupOldVersions, accent: 'ella',
   timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: undefined,
   dreamsWeeklyCap: 2_000_000,
-  searchOutputBudget: 8000, dreamsIntervalDays: 7, dreamsMinChanges: 30, dreamsMinMessages: 50, dreamsIdleMinutes: 30,
+  searchOutputBudget: 7500, dreamsIntervalDays: 7, dreamsMinChanges: 30, dreamsMinMessages: 50, dreamsIdleMinutes: 30,
   scanTokenCap: 200_000,
 }
 
@@ -567,24 +564,6 @@ export function isFocusTypesChanged(saved: SettingsFields, draft: SettingsFields
   return draft.dreamsFocusTypes !== undefined && !sameSet(draft.dreamsFocusTypes, focusTypesBefore(saved, draft, counts))
 }
 
-/** 每次检索带的其他原话：一段的 token 数、缺省上限（src/search/dialogue-format.ts，镜像测试守一致）。 */
-export const DIALOGUE_BUDGET_STEP = 300
-export const DIALOGUE_BUDGET_DEFAULT = DEFAULTS.dialogueBudget
-/** 设置页能调的范围：2–10 段。配置文件里可以写范围外的值，服务端照用，界面照实显示。 */
-export const DIALOGUE_BUDGET_MIN = 2 * DIALOGUE_BUDGET_STEP
-export const DIALOGUE_BUDGET_MAX = 10 * DIALOGUE_BUDGET_STEP
-
-/** 配置里的其他原话上限 → 服务端实际用的值（dialogueBudgetOf 的口径：不是一段的倍数向下取整，最少一段）。 */
-function dialogueBudgetOf(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULTS.dialogueBudget
-  return Math.max(DIALOGUE_BUDGET_STEP, Math.floor(value / DIALOGUE_BUDGET_STEP) * DIALOGUE_BUDGET_STEP)
-}
-
-/** 步进一段（direction 为 1 或 -1），结果停在设置页的范围里：范围外的值点一下就回到最近的一端。 */
-export function stepDialogueBudget(current: number, direction: 1 | -1): number {
-  return Math.min(DIALOGUE_BUDGET_MAX, Math.max(DIALOGUE_BUDGET_MIN, current + direction * DIALOGUE_BUDGET_STEP))
-}
-
 /** 记忆梦境每周用量上限：设置页能调 200 万–1,000 万、每档 50 万（缺省值见 src/governance/dreams-gate.ts，镜像测试守一致）。配置文件里可以写范围外的值（0 是不设上限），服务端照用，界面照实显示。 */
 export const DREAMS_CAP_STEP = 500_000
 export const DREAMS_CAP_MIN = 2_000_000
@@ -619,8 +598,8 @@ export function stepInRange(current: number, direction: 1 | -1, { min, max, step
 /** 检索输出上限的下限（手抄 src/tools/search-budget.ts，镜像测试守一致）：配置里更低的值按它算，也是设置页能调的下端。 */
 export const SEARCH_OUTPUT_FLOOR_CHARS = 3000
 /**
- * 检索输出上限的缺省（手抄 src/tools/search-budget.ts，镜像测试守一致）：配置里不是有限数时按它算，也是设置页能调的上端；
- * 配置文件里写更大的数服务端照用（仍不超过裁剪阈值推出的上限）。
+ * 检索输出上限的缺省（手抄 src/tools/search-budget.ts，镜像测试守一致）：配置里不是有限数时按它算；
+ * 高于它时服务端会按需调高 DeepSeek Harness 的工具结果裁剪阈值，保存确认框为此多一行提醒。
  */
 export const SEARCH_OUTPUT_DEFAULT_CHARS = DEFAULTS.searchOutputBudget
 
@@ -648,10 +627,10 @@ export type StepField = 'searchOutputBudget' | 'dreamsIntervalDays' | 'dreamsMin
 
 /**
  * 六个步进项能调的范围和一步（缺省都在范围里，缺省值见 DEFAULTS，梦境四项同 src/governance/dreams-gate.ts DREAMS_DEFAULTS）。
- * 前五项是用户定的推荐范围。体检上限：缺省 20 万（1,000 条记忆整库过一遍约 19 万），上端 100 万给大库一次多查，下端 10 万给想省用量的人。
+ * 前五项是推荐范围；检索输出上限一步 500，缺省 7,500 才落在整格上。体检上限：缺省 20 万（1,000 条记忆整库过一遍约 19 万），上端 100 万给大库一次多查，下端 10 万给想省用量的人。
  */
 export const STEP_RANGES: Readonly<Record<StepField, StepRange>> = {
-  searchOutputBudget: { min: SEARCH_OUTPUT_FLOOR_CHARS, max: SEARCH_OUTPUT_DEFAULT_CHARS, step: 1000 },
+  searchOutputBudget: { min: SEARCH_OUTPUT_FLOOR_CHARS, max: 20_000, step: 500 },
   dreamsIntervalDays: { min: 1, max: 30, step: 1 },
   dreamsMinChanges: { min: 10, max: 200, step: 10 },
   dreamsMinMessages: { min: 10, max: 500, step: 10 },
@@ -759,7 +738,6 @@ export function fieldsOf(section: unknown, user?: unknown): SettingsFields {
     promoteTarget: oneOf(PROMOTE_TARGETS, at(section, PATHS.promoteTarget), DEFAULTS.promoteTarget),
     searchSource: oneOf(SEARCH_SOURCES, at(section, PATHS.searchSource), DEFAULTS.searchSource),
     memoryQuotes: booleanOr(at(section, PATHS.memoryQuotes), DEFAULTS.memoryQuotes),
-    dialogueBudget: dialogueBudgetOf(at(section, PATHS.dialogueBudget)),
     semanticEnabled: booleanOr(at(section, PATHS.semanticEnabled), DEFAULTS.semanticEnabled),
     semanticBaseUrl: stringOr(at(section, PATHS.semanticBaseUrl), DEFAULTS.semanticBaseUrl),
     semanticModel: stringOr(at(section, PATHS.semanticModel), DEFAULTS.semanticModel),
@@ -814,6 +792,14 @@ const GOVERNANCE_ENABLED = ['governance', 'enabled']
 /** 设置页只读体检开关来置灰依赖体检的项。取不到时按 schema 默认开着。 */
 export function governanceEnabled(section: unknown): boolean {
   return at(section, GOVERNANCE_ENABLED) !== false
+}
+
+/** 原话段数上限 `search.dialogueTokenBudget`：只在配置文件里起作用，不进表单；设置页改检索输出上限时一并清掉（buildOps）。 */
+const PASSAGE_LIMIT = ['search', 'dialogueTokenBudget']
+
+/** 配置里写没写原话段数上限（schema 没有缺省，读得到就是写过）。 */
+export function hasPassageLimit(section: unknown): boolean {
+  return at(section, PASSAGE_LIMIT) !== undefined
 }
 
 /** 配置里写的 memoryRoot（空 = 默认位置）。 */
@@ -917,8 +903,9 @@ export function semanticProblem(f: Pick<SettingsFields, (typeof SEMANTIC_FIELDS)
  * 上限草稿不合法时返回 undefined（调用方不提交）。
  * @param counts 各类型的记忆条数，只用来算没存过时重要记忆类型的缺省（focusTypesIn）；不给按还没读到。
  * @param vector 正在用的向量文件，只用来算没设过维度时框里原来显示什么（shownDimensions）；不给按还没读到。
+ * @param isPassageLimitSet 配置里写着原话段数上限（hasPassageLimit）：改检索输出上限时同一次清掉，免得它继续压着、字数调了没效果。
  */
-export function buildOps(saved: SettingsFields, draft: SettingsFields, counts?: MemoryCounts, vector?: SemanticVector): ConfigPathOp[] | undefined {
+export function buildOps(saved: SettingsFields, draft: SettingsFields, counts?: MemoryCounts, vector?: SemanticVector, isPassageLimitSet = false): ConfigPathOp[] | undefined {
   const ops: ConfigPathOp[] = []
   const isNewDimensions = isDimensionsChanged(saved, draft, vector)
   if (SEMANTIC_FIELDS.some(key => key === 'semanticDimensions' ? isNewDimensions : draft[key] !== saved[key]) && semanticProblem(draft) !== undefined) return undefined
@@ -939,6 +926,7 @@ export function buildOps(saved: SettingsFields, draft: SettingsFields, counts?: 
       continue
     }
     ops.push({ op: 'set', path: PATHS[key], value: draft[key] })
+    if (key === 'searchOutputBudget' && isPassageLimitSet) ops.push({ op: 'unset', path: PASSAGE_LIMIT })
   }
   for (const [name, type] of Object.entries(draft.customTypes)) {
     if (!sameType(saved.customTypes[name], type)) ops.push({ op: 'set', path: ['customTypes', name], value: type })

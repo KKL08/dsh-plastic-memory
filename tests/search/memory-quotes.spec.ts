@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { anchorTimeMatches } from '../../src/session-log.ts'
 import {
-  MEMORY_QUOTE_BUDGET_TOKENS, MEMORY_QUOTE_LIMIT,
+  MEMORY_QUOTE_LIMIT, memoryQuoteCharsOf,
   claimTurn, fillMemoryQuotes, isSameAsMemory, keywordRanker, memoryLabelOf, orderTurnsByRelevance, pickTurnMessages,
   quoteCoverage, quoteTurnKey, renderMemoryQuote, resolveAnchorTurns,
 } from '../../src/search/memory-quotes.ts'
@@ -183,50 +183,59 @@ describe('去重与预算装填', () => {
     expect(quoteTurnKey('s', 10)).not.toBe(quoteTurnKey('s1', 0))
   })
 
-  it('暂定只给排名前 3 条带，合计 1000 token', () => {
+  it('暂定只给排名前 3 条带；合计上限按整次输出上限的 4/15 算，向下取整', () => {
     expect(MEMORY_QUOTE_LIMIT).toBe(3)
-    expect(MEMORY_QUOTE_BUDGET_TOKENS).toBe(1000)
+    expect([7500, 3000, 5000, 7782].map(memoryQuoteCharsOf)).toEqual([2000, 800, 1333, 2075])
   })
 
+  /** 只限正文字数。 */
+  const bodyLimit = (bodyChars: number) => ({ bodyChars, writtenChars: Infinity })
+
   it('超出预算时从排名靠后的记忆开始不带', () => {
-    const plan = (key: string, cost: number) => ({ turns: [{ key, cost }] })
-    expect(fillMemoryQuotes([plan('a', 400), plan('b', 400), plan('c', 400)], 1000)).toEqual([
+    const plan = (key: string, cost: number) => ({ turns: [{ key, cost, written: 0 }] })
+    expect(fillMemoryQuotes([plan('a', 400), plan('b', 400), plan('c', 400)], bodyLimit(1000))).toEqual([
       [{ kind: 'quote', turn: 0 }], [{ kind: 'quote', turn: 0 }], [],
     ])
     // 排第二的放不下：排在它后面的就算更短也不带
-    expect(fillMemoryQuotes([plan('a', 400), plan('b', 700), plan('c', 10)], 1000)).toEqual([[{ kind: 'quote', turn: 0 }], [], []])
+    expect(fillMemoryQuotes([plan('a', 400), plan('b', 700), plan('c', 10)], bodyLimit(1000))).toEqual([[{ kind: 'quote', turn: 0 }], [], []])
+  })
+
+  it('正文从略的轮不占正文字数，仍受连同标注的合计上限管：放不下的跳过', () => {
+    const elided = (key: string, written: number) => ({ key, cost: 0, written })
+    expect(fillMemoryQuotes([{ turns: [elided('a', 300), elided('b', 800), elided('c', 700), elided('d', 1)] }], { bodyChars: 1000, writtenChars: 1000 }))
+      .toEqual([[{ kind: 'quote', turn: 0 }, { kind: 'quote', turn: 2 }]])
   })
 
   it('一条记忆有几个锚：最新的先带，预算有余再按新到旧加，放不下的跳过', () => {
     const items = fillMemoryQuotes([
-      { turns: [{ key: 'new', cost: 300 }, { key: 'mid', cost: 800 }, { key: 'old', cost: 200 }] },
-      { turns: [{ key: 'b', cost: 300 }] },
-    ], 1000)
+      { turns: [{ key: 'new', cost: 300, written: 0 }, { key: 'mid', cost: 800, written: 0 }, { key: 'old', cost: 200, written: 0 }] },
+      { turns: [{ key: 'b', cost: 300, written: 0 }] },
+    ], bodyLimit(1000))
     expect(items).toEqual([[{ kind: 'quote', turn: 0 }, { kind: 'quote', turn: 2 }], [{ kind: 'quote', turn: 0 }]])
   })
 
   it('几条记忆锚着同一轮：原话附在排名最靠前的那条下面，其余指过去、不占预算', () => {
-    const items = fillMemoryQuotes([{ turns: [{ key: 'x', cost: 900 }] }, { turns: [{ key: 'x', cost: 900 }] }, { turns: [{ key: 'y', cost: 100 }] }], 1000)
+    const items = fillMemoryQuotes([{ turns: [{ key: 'x', cost: 900, written: 0 }] }, { turns: [{ key: 'x', cost: 900, written: 0 }] }, { turns: [{ key: 'y', cost: 100, written: 0 }] }], bodyLimit(1000))
     expect(items).toEqual([[{ kind: 'quote', turn: 0 }], [{ kind: 'same-source', owner: 0 }], [{ kind: 'quote', turn: 0 }]])
   })
 
   it('已经带上原话的记忆：其余锚的那一轮被别的记忆附过就跳过，不写出处同', () => {
-    expect(fillMemoryQuotes([{ turns: [{ key: 'A', cost: 100 }, { key: 'B', cost: 100 }] }, { turns: [{ key: 'B', cost: 100 }] }], 1000))
+    expect(fillMemoryQuotes([{ turns: [{ key: 'A', cost: 100, written: 0 }, { key: 'B', cost: 100, written: 0 }] }, { turns: [{ key: 'B', cost: 100, written: 0 }] }], bodyLimit(1000)))
       .toEqual([[{ kind: 'quote', turn: 0 }], [{ kind: 'quote', turn: 0 }]])
-    expect(fillMemoryQuotes([{ turns: [{ key: 'A', cost: 100 }] }, { turns: [{ key: 'A', cost: 100 }, { key: 'B', cost: 100 }] }], 1000))
+    expect(fillMemoryQuotes([{ turns: [{ key: 'A', cost: 100, written: 0 }] }, { turns: [{ key: 'A', cost: 100, written: 0 }, { key: 'B', cost: 100, written: 0 }] }], bodyLimit(1000)))
       .toEqual([[{ kind: 'quote', turn: 0 }], [{ kind: 'quote', turn: 1 }]])
   })
 
   it('一条原话都没带上的记忆才写出处同，只指向排在它前面的记忆', () => {
     expect(fillMemoryQuotes([
-      { turns: [{ key: 'A', cost: 100 }, { key: 'B', cost: 100 }] },
-      { turns: [{ key: 'B', cost: 100 }, { key: 'A', cost: 100 }] },
-    ], 1000)).toEqual([[{ kind: 'quote', turn: 0 }], [{ kind: 'quote', turn: 0 }]])
+      { turns: [{ key: 'A', cost: 100, written: 0 }, { key: 'B', cost: 100, written: 0 }] },
+      { turns: [{ key: 'B', cost: 100, written: 0 }, { key: 'A', cost: 100, written: 0 }] },
+    ], bodyLimit(1000))).toEqual([[{ kind: 'quote', turn: 0 }], [{ kind: 'quote', turn: 0 }]])
     expect(fillMemoryQuotes([
-      { turns: [{ key: 'A', cost: 100 }] },
-      { turns: [{ key: 'B', cost: 100 }] },
-      { turns: [{ key: 'A', cost: 100 }, { key: 'B', cost: 100 }] },
-    ], 1000)).toEqual([[{ kind: 'quote', turn: 0 }], [{ kind: 'quote', turn: 0 }], [{ kind: 'same-source', owner: 0 }, { kind: 'same-source', owner: 1 }]])
+      { turns: [{ key: 'A', cost: 100, written: 0 }] },
+      { turns: [{ key: 'B', cost: 100, written: 0 }] },
+      { turns: [{ key: 'A', cost: 100, written: 0 }, { key: 'B', cost: 100, written: 0 }] },
+    ], bodyLimit(1000))).toEqual([[{ kind: 'quote', turn: 0 }], [{ kind: 'quote', turn: 0 }], [{ kind: 'same-source', owner: 0 }, { kind: 'same-source', owner: 1 }]])
   })
 })
 

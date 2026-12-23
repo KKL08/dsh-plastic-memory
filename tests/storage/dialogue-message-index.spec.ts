@@ -952,7 +952,7 @@ describe('检索', () => {
       const hits = finished.windows.flatMap(w => w.messages).filter(m => m.isHit)
       expect(hits.length).toBeGreaterThan(0)
       for (const hit of hits) expect(hit.matched).toEqual([...new Set(hit.segments.flatMap(s => s.matched))])
-      expect(finished.omitted).toBe(omittedNote(100 - new Set(hits.map(keyOf)).size))
+      expect(finished.omitted).toBe(omittedNote(100 - new Set(hits.map(keyOf)).size, false))
     })
   })
 

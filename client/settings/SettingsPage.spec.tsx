@@ -298,7 +298,7 @@ describe('保存：revision 冻结、冲突、非法值', () => {
     expect(screen.getByRole('button', { name: '新建类型' })).toBeDisabled()
     open('怎么用')
     expect(screen.getByRole('switch', { name: '记忆附带出处原话' })).toBeDisabled()
-    expect(within(screen.getByRole('group', { name: '每次检索最多几段原话' })).getByRole('button', { name: '多一段' })).toBeDisabled()
+    expect(within(screen.getByRole('group', { name: '每次检索最多返回' })).getByRole('button', { name: '多 500 字' })).toBeDisabled()
     open('怎么管')
     expect(tab('提醒的灵敏度', '积极')).toBeDisabled()
   })
@@ -337,7 +337,7 @@ describe('带入上限：常驻一句，默认值和算法收进「i」', () => 
 })
 
 describe('检索策略：常驻写怎么选，两路各是什么收进「i」', () => {
-  const HINT = '默认两路一起查，也可以只开一路；选只查记忆时，下面的原话段数不起作用。'
+  const HINT = '默认两路一起查，也可以只开一路。'
   const INFO = '记忆文件是从对话中提炼出来的信息，记哪些内容在「记什么」模块里设置；原话是你和 Agent 过往对话的原文，补充更全面的上下文信息。'
   const control = () => screen.getByRole('tablist', { name: '检索策略' })
   const item = () => control().closest('.pm-setting') as HTMLElement
@@ -356,7 +356,7 @@ describe('检索策略：常驻写怎么选，两路各是什么收进「i」', 
     render(<PanelShell gateway={createFakeGateway()} t={createTranslator(en)}><SettingsPage form={createFakeConfigForm()} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
     fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: 'How to use' }))
     const strategy = screen.getByRole('tablist', { name: 'Search strategy' })
-    expect(strategy).toHaveAccessibleDescription('Both sources are searched by default, or you can use just one; with Memories only, the passage count below is switched off.')
+    expect(strategy).toHaveAccessibleDescription('Both sources are searched by default, or you can use just one.')
     fireEvent.click(within(strategy.closest('.pm-setting') as HTMLElement).getByRole('button', { name: 'About search strategy' }))
     expect(screen.getByText(/^Memory files hold information distilled from your chats;/)).toBeInTheDocument()
   })
@@ -1118,33 +1118,37 @@ describe('体检小节的「单次体检的 token 上限」', () => {
 describe('怎么用 › 检索：每次检索最多返回', () => {
   const searchPart = () => screen.getByRole('heading', { level: 3, name: '检索' }).closest('section')!
   const budget = () => within(searchPart()).getByRole('group', { name: '每次检索最多返回' })
-  const less = () => within(budget()).getByRole('button', { name: '少 1,000 字' })
-  const more = () => within(budget()).getByRole('button', { name: '多 1,000 字' })
+  const less = () => within(budget()).getByRole('button', { name: '少 500 字' })
+  const more = () => within(budget()).getByRole('button', { name: '多 500 字' })
   const searchValue = (outputCharBudget: unknown) => section({ search: { ...DEFAULT_SECTION.search, outputCharBudget } })
-  const HINT = '单次检索返回给 Agent 的字符数上限。'
+  const hint = () => budget().closest('.pm-setting')!.querySelector('.pm-setting-hint')
+  const CLEAR = '原来的原话段数上限不再使用，一并清除。'
 
-  it('排在段数后面、语义检索前面，一直显示；缺省 8,000 字，加号置灰，减一次 7,000 字；说明只写单位，没有「i」', () => {
+  it('排在检索策略后面、语义检索前面，一直显示；缺省 7,500 字，加一次 8,000 字，再减回 7,500 字；名称下面没有说明行', () => {
     setup()
     open('怎么用')
     const labels = [...searchPart().querySelectorAll('.pm-setting-label')].map(el => el.textContent)
-    expect(labels).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回', '语义检索', '接口和模型'])
+    expect(labels).toEqual(['检索策略', '每次检索最多返回', '语义检索', '接口和模型'])
+    expect(budget()).toHaveTextContent('7,500 字')
+    expect(hint()).toBeNull()
+    expect(budget()).not.toHaveAttribute('aria-describedby')
+    fireEvent.click(more())
     expect(budget()).toHaveTextContent('8,000 字')
-    expect(budget()).toHaveAccessibleDescription(HINT)
-    expect(within(searchPart()).queryByRole('button', { name: '关于每次检索最多返回' })).toBeNull()
-    expect(more()).toBeDisabled()
+    expect(hint()).toBeNull()
     fireEvent.click(less())
-    expect(budget()).toHaveTextContent('7,000 字')
+    expect(budget()).toHaveTextContent('7,500 字')
     expect(within(searchPart()).queryByText(/^已改/)).toBeNull()
   })
 
-  it('配置文件里写 12,000：照实显示、不带「已改」，加号置灰，减一次到 8,000 字', () => {
-    setup({ value: searchValue(12_000) })
+  it('配置文件里写 30,000：照实显示、不带「已改」，加号置灰，减一次到 20,000 字、加号仍置灰', () => {
+    setup({ value: searchValue(30_000) })
     open('怎么用')
     expect(within(searchPart()).queryByText(/^已改/)).toBeNull()
-    expect(budget()).toHaveTextContent('12,000 字')
+    expect(budget()).toHaveTextContent('30,000 字')
     expect(more()).toBeDisabled()
     fireEvent.click(less())
-    expect(budget()).toHaveTextContent('8,000 字')
+    expect(budget()).toHaveTextContent('20,000 字')
+    expect(more()).toBeDisabled()
     expect(within(searchPart()).queryByText(/^已改/)).toBeNull()
   })
 
@@ -1169,18 +1173,55 @@ describe('怎么用 › 检索：每次检索最多返回', () => {
     expect(less()).toBeEnabled()
   })
 
-  it('改了以后「怎么用」页签带圆点；保存确认写「每次检索最多返回：8,000 字 → 7,000 字」、不提重新带入，只写 search.outputCharBudget', async () => {
+  it('改了以后「怎么用」页签带圆点；保存确认写「每次检索最多返回：7,500 字 → 7,000 字」、不提重新带入，只写 search.outputCharBudget', async () => {
     const { form } = setup()
     open('怎么用')
     fireEvent.click(less())
     expect(screen.getByRole('tab', { name: /^怎么用/ }).querySelector('.pm-dirty-dot')).not.toBeNull()
     expect(screen.getByRole('tab', { name: /^怎么管/ }).querySelector('.pm-dirty-dot')).toBeNull()
     fireEvent.click(save())
-    expect(confirmLines()).toEqual(['每次检索最多返回：8,000 字 → 7,000 字'])
+    expect(confirmLines()).toEqual(['每次检索最多返回：7,500 字 → 7,000 字'])
     expect(within(saveDialog()).queryByText(/重新带入记忆/)).toBeNull()
+    expect(within(saveDialog()).queryByText(CLEAR)).toBeNull()
     await clickDialogSave()
     await waitFor(() => { expect(form.calls).toHaveLength(1) })
     expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['search', 'outputCharBudget'], value: 7000 }])
+  })
+
+  it.each([
+    [7500, 12_000, true],
+    [8000, 12_000, false],
+    [12_000, 7500, false],
+    [7000, 7500, false],
+  ])('从 %i 字调到 %i 字：确认框提醒会同时调高裁剪阈值 = %s', (from, to, isShown) => {
+    setup({ value: searchValue(from) })
+    open('怎么用')
+    for (let n = from; n !== to; n += to > from ? 500 : -500) fireEvent.click(to > from ? more() : less())
+    fireEvent.click(save())
+    expect(confirmLines()).toEqual([`每次检索最多返回：${from.toLocaleString('en-US')} 字 → ${to.toLocaleString('en-US')} 字`])
+    expect(within(saveDialog()).queryAllByText('会同时调高 DeepSeek Harness 的工具结果裁剪阈值，其他工具的长结果也会更占上下文。')).toHaveLength(isShown ? 1 : 0)
+  })
+
+  it('配置里留着原话段数上限：改字数时确认框写明一并清除，保存后配置里不再有它', async () => {
+    const { form } = setup({ value: section({ search: { ...DEFAULT_SECTION.search, dialogueTokenBudget: 600 } }) })
+    open('怎么用')
+    fireEvent.click(less())
+    fireEvent.click(save())
+    expect(within(saveDialog()).getByText(CLEAR)).toBeInTheDocument()
+    await clickDialogSave()
+    await waitFor(() => { expect(form.calls).toHaveLength(1) })
+    expect(form.value.search).toEqual({ ...DEFAULT_SECTION.search, outputCharBudget: 7000 })
+  })
+
+  it('配置里留着原话段数上限，只改别的项：确认框不提，旧值原样留着', async () => {
+    const { form } = setup({ value: section({ search: { ...DEFAULT_SECTION.search, dialogueTokenBudget: 600 } }) })
+    open('怎么用')
+    fireEvent.click(tab('检索策略', '只查记忆'))
+    fireEvent.click(save())
+    expect(within(saveDialog()).queryByText(CLEAR)).toBeNull()
+    await clickDialogSave()
+    await waitFor(() => { expect(form.calls).toHaveLength(1) })
+    expect(form.value.search).toMatchObject({ source: 'memory', dialogueTokenBudget: 600 })
   })
 
   it('配置只读时五个步进项都置灰，「更多运行条件」照常能点开', () => {
@@ -1195,6 +1236,24 @@ describe('怎么用 › 检索：每次检索最多返回', () => {
     }
   })
 
+  it('英文界面的确认框：调高裁剪阈值、清除原话段数上限各一行', () => {
+    const form = createFakeConfigForm({ value: section({ search: { ...DEFAULT_SECTION.search, dialogueTokenBudget: 600 } }) })
+    render(<PanelShell gateway={createFakeGateway()} t={createTranslator(en)}><SettingsPage form={form} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
+    fireEvent.click(screen.getByRole('tab', { name: 'How to use' }))
+    const step = (name: string) => { fireEvent.click(screen.getByRole('button', { name })) }
+    const effects = () => [...screen.getByRole('dialog').querySelectorAll('.pm-settings-effects p')].map(el => el.textContent)
+    const RAISE = "This also raises DeepSeek Harness's trim limit for tool results, so long results from other tools take up more context too."
+    const CLEARED = 'The old limit on past-conversation passages is no longer used and will be cleared too.'
+    step('500 characters more')
+    step('Save')
+    expect(effects()).toEqual([RAISE, CLEARED])
+    step('Cancel')
+    step('500 characters fewer')
+    step('500 characters fewer')
+    step('Save')
+    expect(effects()).toEqual([CLEARED])
+  })
+
   it('英文界面：More run conditions、「3 edited」、五项的名称和值都有英文，文案里没有 host', () => {
     const form = createFakeConfigForm({ value: section({ search: { ...DEFAULT_SECTION.search, outputCharBudget: 5000 }, brewingDreams: { ...DEFAULT_SECTION.brewingDreams, minIntervalDays: 1, minChanges: 1, minNewMessages: 1, idleMinutes: 1 } }) })
     render(<PanelShell gateway={createFakeGateway({ views: { library: library(3) } })} t={createTranslator(en)}><SettingsPage form={form} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
@@ -1203,8 +1262,8 @@ describe('怎么用 › 检索：每次检索最多返回', () => {
     expect(within(how).queryByText(/edited/i)).toBeNull()
     const search = within(how).getByRole('group', { name: 'Max length per search' })
     expect(search).toHaveTextContent('5,000 characters')
-    expect(within(search).getByRole('button', { name: '1,000 characters fewer' })).toBeEnabled()
-    expect(within(search).getByRole('button', { name: '1,000 characters more' })).toBeEnabled()
+    expect(within(search).getByRole('button', { name: '500 characters fewer' })).toBeEnabled()
+    expect(within(search).getByRole('button', { name: '500 characters more' })).toBeEnabled()
     fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: /^How to manage/ }))
     const manage = screen.getByRole('tabpanel', { name: /^How to manage/ })
     expect(within(manage).getByText('3 edited')).toBeInTheDocument()

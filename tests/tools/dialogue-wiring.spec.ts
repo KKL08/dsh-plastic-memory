@@ -187,7 +187,7 @@ it('原话没有全中时不调用模型，不上报用量，逐字返回首轮�
 })
 
 it('已附的跨段全词命中按全中处理、不加放宽说明，移除附原话后重算省略数', async () => {
-  const { deps } = await setup([{ seq: 1, text: 'alpha ' + '原'.repeat(4500) }, { seq: 1, segment: 1, text: 'beta' }])
+  const { deps } = await setup([{ seq: 1, text: 'alpha ' + '原'.repeat(1200) }, { seq: 1, segment: 1, text: 'beta' }])
   const { record } = await import('../helpers/record.ts')
   await deps.store.put(record({ id: 'mem_attached', name: 'alpha beta', content: 'alpha beta 记忆', scope: 'workspace', workspacePath: '/proj' }))
   deps.memoryQuotes = () => true
@@ -197,9 +197,11 @@ it('已附的跨段全词命中按全中处理、不加放宽说明，移除附�
   expect(full.dialogueText).not.toContain(DIALOGUE_LOW_COVERAGE_NOTE)
   expect(full.dialogueText).not.toContain('〔引用')
   deps.host.toolResultPrunerOf = () => ({ config: { thresholdChars: 3158 } })
-  await deps.store.put(record({ id: 'mem_attached', name: 'alpha beta', content: 'alpha beta ' + '长'.repeat(10000), scope: 'workspace', workspacePath: '/proj' }))
+  // 附原话在自己的上限内，和记忆全文合起来超出整次上限：收尾时先省附原话
+  await deps.store.put(record({ id: 'mem_attached', name: 'alpha beta', content: 'alpha beta ' + '长'.repeat(1900), scope: 'workspace', workspacePath: '/proj' }))
   const trimmed = await executeSearch({ query: 'alpha beta', source: 'both' }, fakeExec(), deps)
   expect(trimmed.hits[0]!.quote).toBeUndefined()
+  expect(trimmed.budgetNote).toContain('1 条记忆附的出处原话已省略')
   expect(trimmed.dialogueText).toContain('另有 1 条命中没有列出')
 })
 
@@ -237,17 +239,21 @@ it('已附命中和新增命中共同交回融合身份，从略免计费且全�
 })
 
 it('原本全已附的子串命中参与说明，附原话拿掉后只计一次省略', async () => {
-  const { deps } = await setup([{ seq: 1, text: '抄写锁定 ' + 'x'.repeat(3300) }])
+  const { deps } = await setup([{ seq: 1, text: '抄写锁定 ' + 'x'.repeat(700) }])
   const { record } = await import('../helpers/record.ts')
   const { DIALOGUE_SUBSTRING_FALLBACK_NOTE } = await import('../../src/search/dialogue-format.ts')
-  await deps.store.put(record({ id: 'mem_given', name: '写锁', content: '写锁 记忆', scope: 'workspace', workspacePath: '/proj' }))
+  const memory = record({ id: 'mem_given', name: '写锁', content: '写锁 记忆', scope: 'workspace', workspacePath: '/proj' })
+  await deps.store.put(memory)
   deps.memoryQuotes = () => true
   const full = await executeSearch({ query: '写锁', source: 'both' }, fakeExec(), deps)
   expect(full.hits[0]!.quote).toContain('抄写锁定')
   expect(full.dialogueText).toContain(DIALOGUE_SUBSTRING_FALLBACK_NOTE)
   deps.host.toolResultPrunerOf = () => ({ config: { thresholdChars: 3158 } })
+  // 附原话在自己的上限内，和记忆合起来超出整次上限：收尾时先省附原话
+  await deps.store.put({ ...memory, summary: '摘'.repeat(300), content: '写锁 ' + '长'.repeat(1900) })
   const final = await executeSearch({ query: '写锁', source: 'both' }, fakeExec(), deps)
   expect(final.hits[0]!.quote).toBeUndefined()
+  expect(final.budgetNote).toContain('1 条记忆附的出处原话已省略')
   expect(final.dialogueText).toContain('另有 1 条命中没有列出')
   expect(final.dialogueText).not.toContain(DIALOGUE_SUBSTRING_FALLBACK_NOTE)
 })
@@ -363,7 +369,7 @@ it('首轮候选被上下文排除后，剩余第一条按原查询实际命中�
 })
 
 it('已附缺词命中不参与首条说明，拿掉附原话也不计省略', async () => {
-  const { deps } = await setup([{ seq: 1, text: 'alpha 缺词原话 ' + 'x'.repeat(3300) }])
+  const { deps } = await setup([{ seq: 1, text: 'alpha 缺词原话 ' + 'x'.repeat(700) }])
   const { record } = await import('../helpers/record.ts')
   const { DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_OR_FALLBACK_NOTE } = await import('../../src/search/dialogue-format.ts')
   const memory = record({ id: 'mem_partial', name: 'alpha beta', content: 'alpha beta 记忆', scope: 'workspace', workspacePath: '/proj', source: { sessionId: 's', eventRange: [1, 1], sourceMode: 'user-explicit' } })
@@ -374,18 +380,21 @@ it('已附缺词命中不参与首条说明，拿掉附原话也不计省略', a
   expect.soft(full.dialogueText).not.toContain(DIALOGUE_LOW_COVERAGE_NOTE)
   expect.soft(full.dialogueText).not.toContain(DIALOGUE_OR_FALLBACK_NOTE)
   deps.host.toolResultPrunerOf = () => ({ config: { thresholdChars: 3158 } })
-  await deps.store.put({ ...memory, content: 'alpha beta ' + '长'.repeat(10000) })
+  // 附原话在自己的上限内，和记忆合起来超出整次上限：收尾时先省附原话
+  await deps.store.put({ ...memory, summary: '摘'.repeat(300), content: 'alpha beta ' + '长'.repeat(1900) })
   const trimmed = await executeSearch({ query: 'alpha beta', source: 'both' }, fakeExec(), deps)
   expect(trimmed.hits[0]!.quote).toBeUndefined()
+  expect(trimmed.budgetNote).toContain('1 条记忆附的出处原话已省略')
   expect(trimmed.dialogueText).not.toContain('条命中没有列出')
 })
 
 it('同一已附消息的待装段超预算且附原话被拿掉时只计一次省略', async () => {
-  const givenText = 'alpha beta 已附段 ' + 'x'.repeat(3300)
+  const givenText = 'alpha beta 已附段 ' + 'x'.repeat(700)
   const { deps, dialogue, context } = await setup([{ seq: 1, text: givenText }, { seq: 1, segment: 1, text: 'alpha beta ' + '长'.repeat(5000) }])
   dialogue.budget = () => 500
   const { record } = await import('../helpers/record.ts')
-  await deps.store.put(record({ id: 'mem_omitted', name: 'alpha beta', content: 'alpha beta 记忆', scope: 'workspace', workspacePath: '/proj', source: { sessionId: 's', eventRange: [1, 1], sourceMode: 'user-explicit' } }))
+  const memory = record({ id: 'mem_omitted', name: 'alpha beta', content: 'alpha beta 记忆', scope: 'workspace', workspacePath: '/proj', source: { sessionId: 's', eventRange: [1, 1], sourceMode: 'user-explicit' } })
+  await deps.store.put(memory)
   deps.memoryQuotes = () => true
   const retrieval = await retrieveDialogue({ query: 'alpha beta' }, context, dialogue, createContextFilter(context))
   if (retrieval.kind !== 'ready') throw new Error('未就绪')
@@ -396,8 +405,10 @@ it('同一已附消息的待装段超预算且附原话被拿掉时只计一次�
   const full = await executeSearch({ query: 'alpha beta', source: 'both' }, fakeExec(), deps)
   expect(full.hits[0]!.quote).toContain(givenText)
   deps.host.toolResultPrunerOf = () => ({ config: { thresholdChars: 3158 } })
+  await deps.store.put({ ...memory, summary: '摘'.repeat(300), content: 'alpha beta 已附段 ' + '文'.repeat(1900) })
   const final = await executeSearch({ query: 'alpha beta', source: 'both' }, fakeExec(), deps)
   expect(final.hits[0]!.quote).toBeUndefined()
+  expect(final.budgetNote).toContain('1 条记忆附的出处原话已省略')
   expect(final.dialogueText).toContain('另有 1 条命中没有列出')
   expect(final.dialogueText).not.toContain('另有 2 条命中没有列出')
 })

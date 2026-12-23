@@ -61,6 +61,7 @@ function actionOf(command: MemoryCommand): Summary {
     case 'semantic-test': return { key: 'chat.command.semanticTest' }
     case 'semantic-ollama': return { key: 'chat.command.semanticOllama' }
     case 'semantic-state': return { key: 'chat.command.semanticState' }
+    case 'search-output-state': return { key: 'chat.command.searchOutputState' }
     case 'confirm-memories': return { key: 'chat.command.confirmMany', params: { n: command.items.length } }
     case 'confirm': return { key: 'chat.command.confirm' }
     case 'edit-memory': return { key: 'chat.command.edit' }

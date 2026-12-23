@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { DIALOGUE_NOTE_CODES, DIALOGUE_SPEAKERS, SEARCH_SOURCES } from '../../src/contract-codes.ts'
 import { SEARCH_SOURCE_PARAMETER } from '../../src/tools/search-tool.ts'
 import {
-  DIALOGUE_AS_DATA_NOTE, DIALOGUE_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP, DIALOGUE_QUOTE_TAG, DIALOGUE_SECTION_HEADING,
+  DIALOGUE_AS_DATA_NOTE, DIALOGUE_BUDGET_STEP, DIALOGUE_QUOTE_TAG, DIALOGUE_SECTION_HEADING,
   DIALOGUE_STORE_FILE, MEMORY_SECTION_HEADING, SAME_AS_MEMORY_NOTE, TURN_NOT_INDEXED_NOTE,
   coverageNote, dialogueBudgetOf, dialogueNote, excerptByMemoryNote, excerptNote, omittedNote, relatedMemoryNote, renderDialogueLine,
   formatMessageRef, parseMessageRef, renderSearchSections, sameSourceNote, wrapDialogueQuote,
@@ -92,10 +92,12 @@ describe('标注的固定写法', () => {
     expect(coverageNote(AT)).toBe('对话记录库覆盖到 2026-11-24 09:05')
   })
 
-  it('预算装不下时按消息说明完全省略数，并说明原话不翻页', () => {
-    expect(omittedNote(3)).toBe('另有 3 条命中没有列出，原话不翻页。')
-    expect(omittedNote(1)).toBe('另有 1 条命中没有列出，原话不翻页。')
-    expect(omittedNote(0)).toBeUndefined()
+  it('没有列出的命中按消息计数：能接着给时说明用同样的查询再搜，不能时只说原话不翻页', () => {
+    expect(omittedNote(3, true)).toBe('另有 3 条命中没有列出；用同样的查询再搜一次，会接着给后面的。')
+    expect(omittedNote(0, true)).toBeUndefined()
+    expect(omittedNote(3, false)).toBe('另有 3 条命中没有列出，原话不翻页。')
+    expect(omittedNote(1, false)).toBe('另有 1 条命中没有列出，原话不翻页。')
+    expect(omittedNote(0, false)).toBeUndefined()
   })
 
   it('每个说明码都有文案', () => {
@@ -110,21 +112,21 @@ describe('标注的固定写法', () => {
 })
 
 describe('原话 token 上限', () => {
-  it('一步是一段的大小，缺省 2400', () => {
+  it('一步是一段的大小', () => {
     expect(DIALOGUE_BUDGET_STEP).toBe(SEGMENT_MAX_TOKENS)
-    expect(DIALOGUE_BUDGET_DEFAULT).toBe(2400)
-    expect(DIALOGUE_BUDGET_DEFAULT % DIALOGUE_BUDGET_STEP).toBe(0)
   })
 
-  it('配置里手写的值向下取到一步的整数倍，最少一步；不是数字用缺省值', () => {
+  it('配置里手写的值向下取到一步的整数倍，最少一步；没写、不是有限数时不限', () => {
     expect(dialogueBudgetOf(1500)).toBe(1500)
     expect(dialogueBudgetOf(1799)).toBe(1500)
     expect(dialogueBudgetOf(1800)).toBe(1800)
     expect(dialogueBudgetOf(299)).toBe(300)
     expect(dialogueBudgetOf(0)).toBe(300)
     expect(dialogueBudgetOf(-900)).toBe(300)
-    expect(dialogueBudgetOf(Number.NaN)).toBe(2400)
-    expect(dialogueBudgetOf(Number.POSITIVE_INFINITY)).toBe(2400)
+    expect(dialogueBudgetOf(undefined)).toBe(Infinity)
+    expect(dialogueBudgetOf(Number.NaN)).toBe(Infinity)
+    expect(dialogueBudgetOf(Number.POSITIVE_INFINITY)).toBe(Infinity)
+    expect(dialogueBudgetOf(Number.NEGATIVE_INFINITY)).toBe(Infinity)
   })
 })
 

@@ -5,7 +5,7 @@ import {
   forgetMigrations, isPresetEdited, isPresetTypeEdited, keepMigrations, memoryCountOf, nextSceneId, pendingNames, presetSceneTypes, presetTypeChanges,
   removeType, renameMigrations, renameType, restorePresetType, sceneChanges, sceneTypes, typePool, validateSceneDraft, validateTypeDraft,
   OVERFLOW_MODES, PROMOTE_TARGETS, focusTypesIn, toggleFocusType, toPluginConfig, type CustomType, type SettingsFields,
-  DECAY_DAYS_MAX, decayDaysOf, parseDecayDays, parsePeriodText, withDecayDays, isDialogueInUse, stepDialogueBudget, retentionRulesOf,
+  DECAY_DAYS_MAX, decayDaysOf, parseDecayDays, parsePeriodText, withDecayDays, hasPassageLimit, isDialogueInUse, retentionRulesOf,
   STEP_RANGES, editedFields, stepInRange, stepDreamsCap,
   builtinTypeOf, isBuiltinTypeEdited, withBuiltinType, validateBuiltinTypeDraft, builtinTypeChanges, draftOf, semanticProblem, isDimensionsChanged, shownDimensions,
 } from './config.ts'
@@ -447,40 +447,24 @@ describe('类型表单里的说明跟着注入的样子写', () => {
 })
 
 describe('检索和体检的新设置项', () => {
-  it('旧配置文件没有 search 段：按缺省值显示（两者都查、附带原话开、8 段）', () => {
-    expect(fieldsOf(DEFAULT_SECTION)).toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 2400 })
-    expect(fieldsOf({ search: 'bad', governance: null })).toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 2400 })
+  it('旧配置文件没有 search 段：按缺省值显示（两者都查、附带原话开）', () => {
+    expect(fieldsOf(DEFAULT_SECTION)).toMatchObject({ searchSource: 'both', memoryQuotes: true })
+    expect(fieldsOf({ search: 'bad', governance: null })).toMatchObject({ searchSource: 'both', memoryQuotes: true })
   })
 
   it('读配置里写的值；不认识的取值按缺省；旧配置留着的 queryExpansion 不读进草稿', () => {
-    const old = fieldsOf({ search: { source: 'memory', memoryQuotes: false, dialogueTokenBudget: 1800, queryExpansion: false } })
-    expect(old).toMatchObject({ searchSource: 'memory', memoryQuotes: false, dialogueBudget: 1800 })
+    const old = fieldsOf({ search: { source: 'memory', memoryQuotes: false, queryExpansion: false } })
+    expect(old).toMatchObject({ searchSource: 'memory', memoryQuotes: false })
     expect(old).not.toHaveProperty('queryExpansion')
-    expect(fieldsOf({ search: { source: 'web', memoryQuotes: 'yes', dialogueTokenBudget: '900' } }))
-      .toMatchObject({ searchSource: 'both', memoryQuotes: true, dialogueBudget: 2400 })
-  })
-
-  it('其他原话的上限按服务端的口径显示：不是 300 的倍数向下取整，最少一段', () => {
-    expect(fieldsOf({ search: { dialogueTokenBudget: 1650 } }).dialogueBudget).toBe(1500)
-    expect(fieldsOf({ search: { dialogueTokenBudget: 100 } }).dialogueBudget).toBe(300)
-    expect(fieldsOf({ search: { dialogueTokenBudget: 4500 } }).dialogueBudget).toBe(4500)
-  })
-
-  it('步进一次 300，停在 600–3000；配置文件里写了范围外的值，点一下回到范围里', () => {
-    expect(stepDialogueBudget(1500, 1)).toBe(1800)
-    expect(stepDialogueBudget(1500, -1)).toBe(1200)
-    expect(stepDialogueBudget(600, -1)).toBe(600)
-    expect(stepDialogueBudget(3000, 1)).toBe(3000)
-    expect(stepDialogueBudget(4500, -1)).toBe(3000)
-    expect(stepDialogueBudget(300, 1)).toBe(600)
+    expect(fieldsOf({ search: { source: 'web', memoryQuotes: 'yes' } }))
+      .toMatchObject({ searchSource: 'both', memoryQuotes: true })
   })
 
   it('改了写各自的路径，没改的不写', () => {
     const saved = base()
-    expect(buildOps(saved, { ...saved, searchSource: 'memory', memoryQuotes: false, dialogueBudget: 2100 })).toEqual([
+    expect(buildOps(saved, { ...saved, searchSource: 'memory', memoryQuotes: false })).toEqual([
       { op: 'set', path: ['search', 'source'], value: 'memory' },
       { op: 'set', path: ['search', 'memoryQuotes'], value: false },
-      { op: 'set', path: ['search', 'dialogueTokenBudget'], value: 2100 },
     ])
     expect(buildOps(saved, base())).toEqual([])
   })
@@ -576,9 +560,9 @@ describe('检索输出上限、梦境四个门槛：读值同服务端', () => {
   const search = (raw: unknown) => fieldsOf({ search: { outputCharBudget: raw } }).searchOutputBudget
   const dreams = (raw: unknown) => fieldsOf({ brewingDreams: { minIntervalDays: raw, minChanges: raw, minNewMessages: raw, idleMinutes: raw } })
 
-  it('检索输出上限没写、不是有限数时按 8,000；有限数向下取整、低于 3,000 按 3,000，高于 8,000 照用', () => {
-    expect(fieldsOf({}).searchOutputBudget).toBe(8000)
-    for (const raw of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 'abc', '5000']) expect(search(raw)).toBe(8000)
+  it('检索输出上限没写、不是有限数时按 7,500；有限数向下取整、低于 3,000 按 3,000，高于 7,500 照用', () => {
+    expect(fieldsOf({}).searchOutputBudget).toBe(7500)
+    for (const raw of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 'abc', '5000']) expect(search(raw)).toBe(7500)
     expect(search(2999.9)).toBe(3000)
     expect(search(2000)).toBe(3000)
     expect(search(0)).toBe(3000)
@@ -600,9 +584,9 @@ describe('检索输出上限、梦境四个门槛：读值同服务端', () => {
 describe('六个步进项的步进', () => {
   const { searchOutputBudget: search, dreamsIntervalDays: days, dreamsMinChanges: changes, dreamsMinMessages: messages, dreamsIdleMinutes: idle, scanTokenCap: cap } = STEP_RANGES
 
-  it('范围、一步：检索 3,000–8,000 一步 1,000；间隔 1–30 天一步 1；变化 10–200、新消息 10–500 一步 10；空闲 5–120 分钟一步 5；体检上限 10 万–100 万一步 5 万', () => {
+  it('范围、一步：检索 3,000–20,000 一步 500；间隔 1–30 天一步 1；变化 10–200、新消息 10–500 一步 10；空闲 5–120 分钟一步 5；体检上限 10 万–100 万一步 5 万', () => {
     expect(STEP_RANGES).toEqual({
-      searchOutputBudget: { min: 3000, max: 8000, step: 1000 },
+      searchOutputBudget: { min: 3000, max: 20_000, step: 500 },
       dreamsIntervalDays: { min: 1, max: 30, step: 1 },
       dreamsMinChanges: { min: 10, max: 200, step: 10 },
       dreamsMinMessages: { min: 10, max: 500, step: 10 },
@@ -616,7 +600,7 @@ describe('六个步进项的步进', () => {
     expect([stepInRange(30, 1, changes), stepInRange(30, -1, changes), stepInRange(10, -1, changes), stepInRange(200, 1, changes)]).toEqual([40, 20, 10, 200])
     expect([stepInRange(50, 1, messages), stepInRange(500, 1, messages)]).toEqual([60, 500])
     expect([stepInRange(30, 1, idle), stepInRange(30, -1, idle), stepInRange(5, -1, idle), stepInRange(120, 1, idle)]).toEqual([35, 25, 5, 120])
-    expect([stepInRange(8000, -1, search), stepInRange(3000, 1, search), stepInRange(3000, -1, search), stepInRange(8000, 1, search)]).toEqual([7000, 4000, 3000, 8000])
+    expect([stepInRange(7500, -1, search), stepInRange(7000, 1, search), stepInRange(3000, -1, search), stepInRange(20_000, 1, search)]).toEqual([7000, 7500, 3000, 20_000])
     expect([stepInRange(200_000, 1, cap), stepInRange(200_000, -1, cap), stepInRange(100_000, -1, cap), stepInRange(1_000_000, 1, cap)]).toEqual([250_000, 150_000, 100_000, 1_000_000])
   })
 
@@ -625,12 +609,12 @@ describe('六个步进项的步进', () => {
     expect([stepInRange(29.5, 1, days), stepInRange(29.5, -1, days)]).toEqual([30, 29])
     expect([stepInRange(25, 1, changes), stepInRange(25, -1, changes)]).toEqual([30, 20])
     expect([stepInRange(33, 1, idle), stepInRange(33, -1, idle)]).toEqual([35, 30])
-    expect([stepInRange(3500, 1, search), stepInRange(3500, -1, search)]).toEqual([4000, 3000])
+    expect([stepInRange(7782, 1, search), stepInRange(7782, -1, search)]).toEqual([8000, 7500])
   })
 
-  it('范围外的值一次回到最近的一端：45 天加减都是 30，检索 12,000 减是 8,000，0.5 天减是 1 天', () => {
+  it('范围外的值一次回到最近的一端：45 天加减都是 30，检索 30,000 减是 20,000，0.5 天减是 1 天', () => {
     expect([stepInRange(45, 1, days), stepInRange(45, -1, days)]).toEqual([30, 30])
-    expect(stepInRange(12_000, -1, search)).toBe(8000)
+    expect(stepInRange(30_000, -1, search)).toBe(20_000)
     expect(stepInRange(0.5, -1, days)).toBe(1)
     expect(stepInRange(1000, -1, messages)).toBe(500)
   })
@@ -657,13 +641,26 @@ describe('「已改」：实际生效的值和默认值不同才算', () => {
     expect(editedFields(fieldsOf({ brewingDreams: { idleMinutes: 30, minIntervalDays: 0, minChanges: -5, minNewMessages: null } }), ALL)).toEqual([])
   })
 
-  it('检索那项按读出的值比：配置写 2,000（读出 3,000）算，写 8,000.9（读出 8,000）不算', () => {
+  it('检索那项按读出的值比：配置写 2,000（读出 3,000）算，写 7,500.9（读出 7,500）不算', () => {
     expect(editedFields(fieldsOf({ search: { outputCharBudget: 2000 } }), ALL)).toEqual(['searchOutputBudget'])
-    expect(editedFields(fieldsOf({ search: { outputCharBudget: 8000.9 } }), ALL)).toEqual([])
+    expect(editedFields(fieldsOf({ search: { outputCharBudget: 7500.9 } }), ALL)).toEqual([])
   })
 })
 
 describe('检索输出上限、梦境四个门槛的写入', () => {
+  it('配置里写着原话段数上限：改检索输出上限时同一次清掉，只改别的项时不动', () => {
+    const saved = base()
+    expect(hasPassageLimit({ search: { dialogueTokenBudget: 600 } })).toBe(true)
+    expect(hasPassageLimit({ search: { dialogueTokenBudget: 0 } })).toBe(true)
+    expect(hasPassageLimit(DEFAULT_SECTION)).toBe(false)
+    expect(buildOps(saved, { ...saved, searchOutputBudget: 5000 }, undefined, undefined, true)).toEqual([
+      { op: 'set', path: ['search', 'outputCharBudget'], value: 5000 },
+      { op: 'unset', path: ['search', 'dialogueTokenBudget'] },
+    ])
+    expect(buildOps(saved, { ...saved, searchSource: 'memory' }, undefined, undefined, true)).toEqual([{ op: 'set', path: ['search', 'source'], value: 'memory' }])
+    expect(buildOps(saved, saved, undefined, undefined, true)).toEqual([])
+  })
+
   it('改了哪项只写哪项的路径', () => {
     const saved = base()
     expect(buildOps(saved, { ...saved, searchOutputBudget: 5000 })).toEqual([{ op: 'set', path: ['search', 'outputCharBudget'], value: 5000 }])

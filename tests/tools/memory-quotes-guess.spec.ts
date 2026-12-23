@@ -16,7 +16,7 @@ import type { RecallStats } from '../../src/storage/schema.ts'
 import type { MemoryRecord, SourceAnchor } from '../../src/record-schema.ts'
 import type { RawEvent, SessionLog } from '../../src/session-log.ts'
 import {
-  GUESS_CANDIDATE_MIN_COVERAGE, GUESS_LOOKBACK_TURNS, GUESS_MATCH_MIN_COVERAGE, GUESS_MIN_MARGIN, GUESS_UNLOCATED_MAX_TURNS, MEMORY_QUOTE_BUDGET_TOKENS,
+  GUESS_CANDIDATE_MIN_COVERAGE, GUESS_LOOKBACK_TURNS, GUESS_MATCH_MIN_COVERAGE, GUESS_MIN_MARGIN, GUESS_UNLOCATED_MAX_TURNS,
 } from '../../src/search/memory-quotes.ts'
 import {
   ANCHOR_TURN_MISMATCH_NOTE, DIALOGUE_QUOTE_TAG, GUESSED_SOURCE_MARK, MEMORY_QUOTES_UNAVAILABLE, QUOTE_PENDING, QUOTE_UNLOCATED, TURN_NOT_INDEXED_NOTE,
@@ -291,32 +291,36 @@ describe('定位不到轮的锚', () => {
 })
 
 describe('预算和去重', () => {
-  /** 一轮问答各约 290 token：用户消息含记忆正文的 k 个词再补字，助手回答一整段补字。 */
+  // 输出上限 5000 字，附原话最多 1333 字
+  const QUOTE_CHARS = 1333
+  const capped = (deps: SearchToolDeps): SearchToolDeps => ({ ...deps, host: { ...deps.host, toolResultPrunerOf: () => undefined }, outputBudget: () => 5000 })
+  const chars = (text: string) => [...text].length
+  /** 一轮问答各约 480 字：用户消息含记忆正文的 k 个词再补字，助手回答一整段补字。 */
   const heavy = (k: number, mark: string, vocabulary: readonly string[] = WORDS): Exclude<TurnSpec, null> =>
     ({ k, mark, vocabulary, pad: 470 - 3 * k, reply: filler(600, 480) })
 
   it('补上的原话计入附原话那份预算：装得下就给，合计不超过上限', async () => {
     const s = sessionOf('fit', plain(2, { 0: heavy(WORD_COUNT, 'round-0') }))
     const { deps } = await setup({ fit: s }, [memoryOf('mem_fit', anchorAt('fit', 1))])
-    const block = quoteOf((await run(deps)).result, 'mem_fit')
+    const block = quoteOf((await run(capped(deps))).result, 'mem_fit')
     expect(afterMark(block)).toContain('round-0')
     const bodies = [...block.matchAll(/(?:用户|助手)：([\s\S]*?)(?:〔|（节选|\n\[|\n<\/|\n【)/g)].map(m => m[1]!)
-    expect(bodies.reduce((n, t) => n + estimateTokens(t), 0)).toBeLessThanOrEqual(MEMORY_QUOTE_BUDGET_TOKENS)
+    expect(bodies.reduce((n, t) => n + chars(t), 0)).toBeLessThanOrEqual(QUOTE_CHARS)
   })
 
   it('补上的原话装不下预算：不给推测出处，锚所在轮后面写这一轮可能不是出处，合计不超过上限', async () => {
     const tight = sessionOf('tight', plain(2, { 0: heavy(WORD_COUNT, 'round-0') }))
     const big = sessionOf('big', [heavy(WORD_COUNT, 'big-round', OTHER_WORDS)])
-    const turnCost = estimateTokens(said(heavy(WORD_COUNT, 'round-0'))) + estimateTokens(filler(600, 480))
+    const turnCost = chars(said(heavy(WORD_COUNT, 'round-0'))) + chars(filler(600, 480))
     // 每条消息不切段；两轮大的加上一轮小的超出预算
     expect(estimateTokens(said(heavy(WORD_COUNT, 'round-0')))).toBeLessThanOrEqual(SEGMENT_MAX_TOKENS)
     expect(estimateTokens(filler(600, 480))).toBeLessThanOrEqual(SEGMENT_MAX_TOKENS)
-    expect(2 * turnCost).toBeGreaterThan(MEMORY_QUOTE_BUDGET_TOKENS - estimateTokens(said({ k: 0, mark: 'round-1' })) - estimateTokens(filler(50, 4)))
+    expect(2 * turnCost).toBeGreaterThan(QUOTE_CHARS - chars(said({ k: 0, mark: 'round-1' })) - chars(filler(50, 4)))
     const { deps } = await setup({ tight, big }, [
       memoryOf('mem_tight', anchorAt('tight', 1)),
       memoryOf('mem_big', anchorAt('big', 0), { content: OTHER_MEMORY }),
     ])
-    const { result, text } = await run(deps)
+    const { result, text } = await run(capped(deps))
     expect(quoteOf(result, 'mem_big')).toContain('big-round')
     const block = quoteOf(result, 'mem_tight')
     expect(block).toContain('round-1')
@@ -324,7 +328,7 @@ describe('预算和去重', () => {
     expect(linesOf(block)).not.toContain(GUESSED_SOURCE_MARK)
     expect(beforeNote(block)).toContain('round-1')
     const bodies = [...text.matchAll(/(?:用户|助手)：([\s\S]*?)(?:〔|（节选|\n\[|\n<\/|\n【)/g)].map(m => m[1]!)
-    expect(bodies.reduce((n, t) => n + estimateTokens(t), 0)).toBeLessThanOrEqual(MEMORY_QUOTE_BUDGET_TOKENS)
+    expect(bodies.reduce((n, t) => n + chars(t), 0)).toBeLessThanOrEqual(QUOTE_CHARS)
   })
 
   it('检索来源含原话时，推测出处那一轮附在记忆下面，不再出现在其他原话里', async () => {

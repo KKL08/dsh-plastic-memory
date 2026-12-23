@@ -310,9 +310,7 @@ body[data-ds-dark-theme] .pm-input:read-only:not(:disabled) { background: var(--
 .pm-stepper-btn:hover:not(:disabled) { background: var(--pm-bg); box-shadow: var(--dsw-elevation-soft); }
 .pm-stepper-btn:disabled { opacity: .4; cursor: default; }
 .pm-stepper-value { min-width: 148px; padding: 0 10px; text-align: center; font-size: 13px; font-weight: 500; line-height: 28px; color: var(--pm-text); font-variant-numeric: tabular-nums; }
-.pm-stepper-value small { font-size: 12px; font-weight: 400; color: var(--pm-text-2); }
 .pm-stepper--disabled .pm-stepper-value { color: var(--pm-text-3); }
-.pm-stepper--disabled .pm-stepper-value small { color: var(--pm-text-3); }
 @media (prefers-reduced-motion: reduce) { .pm-switch-thumb { transition: none; } }
 
 /* 项名后的「i」：ghost 小按钮 20×20、图标 11px、caption 色（同宿主操作卡片那一行）；上下各收 2px，不把项名那一行撑高 */

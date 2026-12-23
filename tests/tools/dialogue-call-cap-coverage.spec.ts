@@ -6,7 +6,7 @@ import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
 import { executeSearch, renderSearchResult } from '../../src/tools/search.ts'
-import { DialogueCallCap } from '../../src/tools/dialogue-call-cap.ts'
+import { DIALOGUE_CALL_LIMIT, DialogueCallCap } from '../../src/tools/dialogue-call-cap.ts'
 import { DIALOGUE_SESSIONS_UNAVAILABLE, dialogueNote } from '../../src/search/dialogue-format.ts'
 import type { SearchSource } from '../../src/contract-codes.ts'
 import { NoReviewList } from '../../src/storage/no-review.ts'
@@ -72,34 +72,34 @@ const text = async (pending: ReturnType<typeof start>) => renderSearchResult(awa
 const openSession = (cap: DialogueCallCap) => { const session = {}; cap.observe(session, { type: 'turn/start', data: { turn: 1 } }); return session }
 
 describe('连续调用上限的补充验收', () => {
-  it.each([undefined, 'dialogue', 'both'] as const)('配置只查原话、参数为 %s 时第四次用完，参数只查记忆不占名额', async source => {
+  it.each([undefined, 'dialogue', 'both'] as const)('配置只查原话、参数为 %s 时照样计数，参数只查记忆不占名额', async source => {
     const { deps, cap } = await world({ source: 'dialogue' })
     const session = openSession(cap)
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) {
       const memory = await start(deps, session, { source: 'memory' })
       expect(memory.hits.map(hit => hit.id)).toEqual(['mem_a'])
       expect(memory.dialogueText).toBeUndefined()
     }
     // 组合表中缺省和 dialogue 只查原话，both 仍走两路，但三者都占名额。
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) {
       const got = await text(start(deps, session, { source }))
       expect(got).toContain('部署前先跑一遍测试')
       expect(got).not.toContain(LIMIT)
     }
-    const fourth = await start(deps, session, { source })
-    expect(fourth.dialogueText).toBe(LIMIT)
-    expect(fourth.onlyDialogue).toBe(source !== 'both')
-    expect(fourth.hits.map(hit => hit.id)).toEqual(source === 'both' ? ['mem_a'] : [])
+    const over = await start(deps, session, { source })
+    expect(over.dialogueText).toBe(LIMIT)
+    expect(over.onlyDialogue).toBe(source !== 'both')
+    expect(over.hits.map(hit => hit.id)).toEqual(source === 'both' ? ['mem_a'] : [])
   })
 
-  it('配置两者时三次空白查询不占名额，第四次正常查询才用完', async () => {
+  it('配置两者时空白查询不占名额，正常查询才占', async () => {
     const { deps, cap } = await world()
     const session = openSession(cap)
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) {
       const empty = await start(deps, session, { source: 'both', query: ' \t\n ' })
       expect(empty.dialogueText).toBeUndefined()
     }
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) {
       const got = await text(start(deps, session, { source: 'both' }))
       expect(got).toContain('部署前先跑一遍测试')
       expect(got).not.toContain(LIMIT)
@@ -117,14 +117,14 @@ describe('连续调用上限的补充验收', () => {
     expect(memory.noteCode).toBeDefined()
     expect(memory.note).toEqual(expect.any(String))
     expect(memory.moreNote).toEqual(expect.any(String))
-    for (let i = 0; i < 3; i++) await start(deps, session, { ...args, source: 'both' })
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) await start(deps, session, { ...args, source: 'both' })
     const { dialogueText, onlyDialogue, ...memories } = await start(deps, session, { ...args, source: 'both' })
     expect(dialogueText).toBe(LIMIT)
     expect(onlyDialogue).toBe(false)
     expect(memories).toEqual(memory)
   })
 
-  it('类型配置热更新重注册检索工具后沿用计数，第四次只回用完说明', async () => {
+  it('类型配置热更新重注册检索工具后沿用计数，用完只回说明', async () => {
     type ToolDef = { name: string; execute(args: unknown, exec: unknown): Promise<unknown> }
     const defs = new Map<string, ToolDef>()
     const listeners = new Map<string, (...args: unknown[]) => unknown>()
@@ -152,7 +152,7 @@ describe('连续调用上限的补充验收', () => {
       const before = defs.get('memory_search')!
       const run = async (tool: ToolDef) => tool.execute({ query: '部署', source: 'dialogue' }, exec) as Promise<Awaited<ReturnType<typeof executeSearch>>>
       // 宿主不提供会话查询服务，原话路径返回会话信息不可用；这类调用照契约也占名额。
-      for (let i = 0; i < 2; i++) expect(renderSearchResult(await run(before))).toContain(DIALOGUE_SESSIONS_UNAVAILABLE)
+      for (let i = 0; i < DIALOGUE_CALL_LIMIT - 1; i++) expect(renderSearchResult(await run(before))).toContain(DIALOGUE_SESSIONS_UNAVAILABLE)
       const write = Symbol.for('cosmokit.volatile.write')
       const next = new Config({ template: 'office' })
       ;(config.template as unknown as { [write](value: unknown): void })[write](next.template.get())

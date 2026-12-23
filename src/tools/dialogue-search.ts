@@ -8,7 +8,7 @@ import { MESSAGE_INDEX_RULE } from '../search/segments.ts'
 import { isSameAsMemory, quoteTurnKey } from '../search/memory-quotes.ts'
 import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING, givenBeforeNote } from '../search/dialogue-format.ts'
 import { buildWindows, trimWindows, DIALOGUE_MAX_WINDOWS } from '../search/dialogue-windows.ts'
-import type { DialogueWindow, DialogueWindowMessage, DialogueWindowFill } from '../search/dialogue-windows.ts'
+import type { DialogueWindow, DialogueWindowMessage, DialogueWindowFill, MergeLimit } from '../search/dialogue-windows.ts'
 import { groupQueryTerms, judgeTopHit } from '../search/coverage.ts'
 import { estimateTokens } from '../snapshot.ts'
 import type { SearchContext } from './search.ts'
@@ -29,7 +29,8 @@ export interface DialogueSearchDeps {
   workspaceOf(cwd: string | undefined): Promise<string | undefined>
   tokenizer(): Promise<DialogueTokenizer>
   hasBackgroundTimer?(): boolean
-  budget?(): number
+  /** 其他原话的 token 上限（配置里的原值）；没写时不单独限。 */
+  budget?(): number | undefined
   includeTools?(): boolean
   /** 异步读取回来后复核开关，避免已关闭的原话仍被返回。 */
   isEnabled?(): boolean
@@ -347,6 +348,8 @@ export interface DialogueFusionInput {
   given?: ReadonlySet<string>
   /** 已附在记忆下面的轮：这些轮里装进来的段并到记忆下面，不在原话段里出现，也不再带前后轮。 */
   attached?: ReadonlySet<string>
+  /** 并到记忆下面的段还能用多少字；没传时不限。 */
+  mergeLimit?: MergeLimit
   /**
    * 一轮对应的记忆：名称（已遮盖、折成一行）和正文。原话段里写对应记忆用名称；和正文相同的段从略、不占预算。已附在记忆下面的轮对应附它的那条。
    * 记忆这次只给了节选时正文是 undefined，不判从略。
@@ -354,6 +357,8 @@ export interface DialogueFusionInput {
   related?: ReadonlyMap<string, RelatedMemory>
   /** 这一段原话本会话里给过全文（内容没变）：不再给正文。没传时都算没给过。 */
   wasGiven?: SegmentGiven
+  /** 这次给出的段会登记，同样的查询再搜会接着给后面的。没传时按不能。 */
+  canContinue?: boolean
 }
 
 /**
@@ -372,11 +377,15 @@ export interface DialogueRefit {
   fill: DialogueWindowFill
   /**
    * shownQuotes：最终还显示着的附原话段（含从略的），「第一条」和没列出的条数按它算。
-   * hasQuoteInFull：其中有没有给了正文的段（本会话已给过、从略的不算）；判这次一条原话都没给出时按它。
+   * hasQuoteInFull：其中有没有给了正文的段（本会话已给过、从略的不算）；判这次一条原话都没给出、能不能接着搜时按它。
    * 交回的 givenBefore 是已给过说明行：分窗定下的，加上附原话最终没显示、全部命中段都给过的并入消息，按名次排。
    */
   reassemble(keep: number, isShownInFull: (memory: { content: string }) => boolean, shownQuotes: ReadonlySet<string>, hasQuoteInFull: boolean): {
     windows: DialogueSearchResult['windows']; notes: string[]; omitted?: string; givenBefore?: string; fullSegments: FullDialogueSegment[]
+    /** 这次给出了原话正文、给过的段再搜会跳过：同样的查询再搜能接着给。 */
+    canContinue: boolean
+    /** 独立原话里因字数省掉的段有命中段。只省掉前后相邻的段时，再搜拿不回它们。 */
+    hasCutHit: boolean
   }
 }
 /** 原话一路的输出，附带要并入记忆的段和收尾入口。 */
@@ -456,9 +465,10 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
   const alreadyGiven = new Set([...messages.flatMap(message => message.segments), ...[...neighbors.values()].flatMap(n => [n.before, n.after])]
     .flatMap(segment => segment !== undefined && wasGiven(segment) ? [segmentKey(segment)] : []))
   const isFill = (message: FusedDialogueMessage) => fillKeys.has(messageKey(message))
-  const fill = buildWindows({ messages: messages.filter(message => !isFill(message)), fillMessages: messages.filter(isFill), neighbors, budgetTokens: dialogueBudgetOf(deps.budget?.() ?? NaN),
+  const fill = buildWindows({ messages: messages.filter(message => !isFill(message)), fillMessages: messages.filter(isFill), neighbors, budgetTokens: dialogueBudgetOf(deps.budget?.()),
     attachedTurns: input.attached ?? new Set(), given: input.given ?? new Set(), alreadyGiven,
-    costOf: segment => isSameAsRelated(segment, related) ? 0 : estimateTokens(segment.text), maxWindows: DIALOGUE_MAX_WINDOWS })
+    costOf: segment => isSameAsRelated(segment, related) ? 0 : estimateTokens(segment.text), maxWindows: DIALOGUE_MAX_WINDOWS,
+    ...(input.mergeLimit === undefined ? {} : { mergeLimit: input.mergeLimit }) })
   const titles = new Map(await Promise.all([...new Set(fill.windows.map(window => window.sessionId))].map(async id => [id, await deps.host.sessionTitleOf(id)] as const)))
   if (deps.isEnabled?.() === false) return { kind: 'off', notes: [], windows: [], merged: [] }
   const reassemble: DialogueRefit['reassemble'] = (keep, isShownInFull, shownQuotes, hasQuoteInFull) => {
@@ -512,12 +522,15 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     // 附原话最终没显示的并入消息，全部命中段本会话都给过全文的：改列进已给过说明，不算没有列出
     const droppedGiven = new Set(messages.filter(message => droppedMerged.has(JSON.stringify([message.sessionId, message.seq])) &&
       message.segments.every(segment => alreadyGiven.has(segmentKey(segment)))).map(message => JSON.stringify([message.sessionId, message.seq])))
-    const omitted = omittedNote(trimmed.omitted + [...droppedMerged].filter(key => !trimmed.omittedMerged.has(key) && !droppedGiven.has(key)).length)
+    // 这次一段都没给出时没有新登记的段，再搜接不上
+    const canContinue = input.canContinue === true && (windows.length > 0 || hasQuoteInFull)
+    const omitted = omittedNote(trimmed.omitted + [...droppedMerged].filter(key => !trimmed.omittedMerged.has(key) && !droppedGiven.has(key)).length, canContinue)
     const givenKeys = new Set([...trimmed.givenBefore.map(row => JSON.stringify([row.sessionId, row.seq])), ...droppedGiven])
     const givenRefs = messages.filter(message => givenKeys.has(JSON.stringify([message.sessionId, message.seq]))).map(formatMessageRef)
     const givenBefore = givenRefs.length > 0 ? givenBeforeNote(givenRefs) : undefined
     const fullSegments = trimmed.units.filter(unit => unit.isFull && !isSameAsRelated(unit, finalRelated)).map(unit => ({ key: segmentKey(unit), text: unit.text }))
-    return { windows, notes, omitted, givenBefore, fullSegments }
+    const hasCutHit = fill.units.slice(keep, fill.units.length - fill.fillUnits).some(unit => unit.isHit)
+    return { windows, notes, omitted, givenBefore, fullSegments, canContinue, hasCutHit }
   }
   // 草稿：收尾时按最终的附原话重组，那时才分得出附原话里哪些段从略
   const drafted = new Set([...input.given ?? [], ...fill.merged.map(segmentKey)])

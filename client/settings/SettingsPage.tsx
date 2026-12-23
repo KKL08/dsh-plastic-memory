@@ -11,7 +11,7 @@
  * 项的顺序：先放不设就用不了的（模型、入口），再放常调的，实验性的单项放最后。
  */
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import type { MemoryCommand, ModelChoices, ModelSelection, ModelSelectionKey } from '../../src/gui/contract.ts'
+import type { MemoryCommand, ModelChoices, ModelSelection, ModelSelectionKey, SearchOutputState } from '../../src/gui/contract.ts'
 import { isOutcomeUnknown } from '../command/protocol.ts'
 import { useGateway } from '../gateway.ts'
 import { formatNumber, useT, type Translate } from '../i18n.tsx'
@@ -24,10 +24,10 @@ import { Chip } from '../ui/Chip.tsx'
 import { SegmentedControl, SegmentedTabs, type SegmentedTab } from '../ui/Segmented.tsx'
 import { SettingsCard, SettingsForm, SettingsHinted, SettingsItem, SettingsMore, SettingsSection, SettingsSideItem, SettingsSwitchItem, useSettingsHintId } from '../ui/Settings.tsx'
 import {
-  ACCENTS, DIALOGUE_BUDGET_MAX, DIALOGUE_BUDGET_MIN, DIALOGUE_BUDGET_STEP, DREAMS_CAP_MAX, DREAMS_CAP_MIN, EVIDENCE_LEVELS, OVERFLOW_MODES,
-  PROMOTE_TARGETS, SEARCH_SOURCES, SEMANTIC_FIELDS, SENSITIVITIES, SENSITIVITY_NUMBERS, STEP_RANGES, configuredRoot, customTypeChanges, presetTypeChanges, builtinTypeChanges, droppedTypes, editedFields, fieldsOf,
-  focusTypesBefore, focusTypesIn, toggleFocusType, governanceEnabled, isDialogueInUse, parseDimensions, parsePositiveInt, retentionRulesOf, sceneChanges, sceneTypes,
-  stepDialogueBudget, stepDreamsCap, stepInRange, shownDimensions,
+  ACCENTS, DREAMS_CAP_MAX, DREAMS_CAP_MIN, EVIDENCE_LEVELS, OVERFLOW_MODES,
+  PROMOTE_TARGETS, SEARCH_OUTPUT_DEFAULT_CHARS, SEARCH_SOURCES, SEMANTIC_FIELDS, SENSITIVITIES, SENSITIVITY_NUMBERS, STEP_RANGES, configuredRoot, customTypeChanges, presetTypeChanges, builtinTypeChanges, droppedTypes, editedFields, fieldsOf,
+  focusTypesBefore, focusTypesIn, toggleFocusType, governanceEnabled, hasPassageLimit, isDialogueInUse, parseDimensions, parsePositiveInt, retentionRulesOf, sceneChanges, sceneTypes,
+  stepDreamsCap, stepInRange, shownDimensions,
   DREAMS_TIERS, type ConfigForm, type ListFields, type MemoryCounts, type Migrations, type SettingsFields, type StepField,
 } from './config.ts'
 import { Dialog, InfoPopover, Stepper, Switch, TextField, aboutInfo } from './controls.tsx'
@@ -48,7 +48,7 @@ type Tab = (typeof TABS)[number]
 const TAB_FIELDS: Record<Tab, ReadonlyArray<keyof SettingsFields>> = {
   what: ['template', 'scenes', 'removedPresets', 'customTypes', 'builtinDecayDays', 'builtinTypeOverrides'],
   how: [
-    'budget', 'overflow', 'searchSource', 'dialogueBudget', 'searchOutputBudget', 'evidence', 'memoryQuotes',
+    'budget', 'overflow', 'searchSource', 'searchOutputBudget', 'evidence', 'memoryQuotes',
     'semanticEnabled', 'semanticBaseUrl', 'semanticModel', 'semanticDimensions',
   ],
   manage: [
@@ -94,6 +94,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
   const isRecordsInUse = isDialogueInUse(saved)
   const records = useDialogueRecords(sessionId, isRecordsInUse)
   const credential = gateway.useCredential(draft.saved.semanticApiKeyRef)
+  const outputCap = useSearchOutputState(sessionId, snapshot.status === 'loading' ? undefined : saved.searchOutputBudget)
   // 草稿可能同时开关原话收录，取消确认后进度仍要显示已保存的范围。
   const estimate = useSemanticState(sessionId, false, readSaved)
   const [isKeyNotCleared, setKeyNotCleared] = useState(false)
@@ -149,8 +150,6 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
   const isSemanticUrlMissing = f.semanticEnabled && f.semanticBaseUrl.trim() === ''
     && SEMANTIC_FIELDS.some(key => draft.changed.has(key))
   const offHint = t('settings.governanceOff')
-  // 只查记忆时原话的段数只置灰、保留自己的说明，原因写在检索策略的说明末尾
-  const isMemoryOnly = f.searchSource === 'memory'
   const budgetInvalid = f.budget !== saved.budget && parsePositiveInt(f.budget) === undefined
   const sensitivity = SENSITIVITY_NUMBERS[f.sensitivity]
   const rules = retentionRulesOf(snapshot.value)
@@ -169,7 +168,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
   const isUnsettingKey = isClearingKey || keyDraft.isClearing
   // 来自环境变量的 key 在这里清不掉，换地址后照样发给新地址
   const isEnvKeyFollowing = isChangingReceiver && key !== undefined && isKeyFromEnv(key)
-  /** 确认框里改动列表下面的影响：不再新增哪几类、已开着的对话重新带入记忆。 */
+  /** 确认框里改动列表下面的影响：不再新增哪几类、已开着的对话重新带入记忆、调高裁剪阈值等。 */
   const effects = [
     ...(dropped.length > 0 ? [t('settings.scene.dropHint', { types: typeNames(t, dropped.map(n => typeLabel(t, n, { customTypes: saved.customTypes }))) })] : []),
     ...(USAGE_FIELDS.some(key => draft.changed.has(key)) ? [t('settings.usage.reloadNote')] : []),
@@ -187,6 +186,8 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
     ...(saved.semanticEnabled && f.semanticEnabled && !isSemanticNotice && !isDimensionsNotice && f.semanticModel.trim() !== saved.semanticModel.trim()
       ? [t('settings.semantic.effectModel')]
       : []),
+    ...(f.searchOutputBudget > SEARCH_OUTPUT_DEFAULT_CHARS && saved.searchOutputBudget <= SEARCH_OUTPUT_DEFAULT_CHARS ? [t('settings.searchOutput.effectRaise')] : []),
+    ...(draft.changed.has('searchOutputBudget') && hasPassageLimit(snapshot.value) ? [t('settings.searchOutput.effectClearPassages')] : []),
   ]
   // 改动里维度的旧值写现在实际用的；换了模型又填回同一个数时，写成「512 → 512」看不出改了什么，改写换模型后框里的内容
   const usedDimensions = shownDimensions(saved, saved, semantic.vector)
@@ -296,25 +297,17 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
               onChange={(searchSource) => { edit({ searchSource }) }}
             />
           </SettingsSideItem>
-          <SettingsSideItem
-            label={t('settings.dialogueBudget.label')}
-            labelId={`${id}-dialogue-budget`}
-            hint={t('settings.dialogueBudget.hint')}
-            disabled={isMemoryOnly}
-          >
-            <Stepper
-              labelledBy={`${id}-dialogue-budget`}
-              value={<>{passagesText(t, f.dialogueBudget)}<small>{t('settings.dialogueBudget.tokens', { tokens: formatNumber(f.dialogueBudget) })}</small></>}
-              lessLabel={t('settings.dialogueBudget.less')}
-              moreLabel={t('settings.dialogueBudget.more')}
-              canLess={f.dialogueBudget > DIALOGUE_BUDGET_MIN}
-              canMore={f.dialogueBudget < DIALOGUE_BUDGET_MAX}
-              disabled={locked || isMemoryOnly}
-              onStep={(direction) => { edit({ dialogueBudget: stepDialogueBudget(f.dialogueBudget, direction) }) }}
-            />
-          </SettingsSideItem>
-          {/* 只查记忆时也起作用（记忆检索同样受它限制），不跟着原话的段数置灰 */}
-          <StepItem id={id} field="searchOutputBudget" fields={f} locked={locked} edit={edit} />
+          <StepItem
+            id={id}
+            field="searchOutputBudget"
+            fields={f}
+            locked={locked}
+            edit={edit}
+            // 草稿改了还没保存时，新值还没试过，不显示
+            status={outputCap?.result === 'failed' && f.searchOutputBudget === saved.searchOutputBudget
+              ? <p className="pm-input-invalid" role="status">{t('settings.searchOutput.raiseFailed', { n: formatNumber(outputCap.effectiveChars) })}</p>
+              : undefined}
+          />
           <SemanticItems
             id={id}
             fields={f}
@@ -562,10 +555,11 @@ const onOff = (t: Translate, isOn: boolean) => t(isOn ? 'settings.on' : 'setting
 const DREAMS_MORE = ['dreamsMinChanges', 'dreamsMinMessages', 'dreamsIdleMinutes'] as const
 
 /** 六个步进项各自的文案：标签、值（valueOne 是 n 为 1 时的单数，检索上限读出来不会小于 3,000、体检上限按 token 计，都没有）、两个按钮的读屏名、说明、项名后「i」里的各段。 */
-const STEP_TEXT: Record<StepField, { label: LocaleKey; value: LocaleKey; valueOne?: LocaleKey; less: LocaleKey; more: LocaleKey; hint: LocaleKey; info?: readonly LocaleKey[] }> = {
+const STEP_TEXT: Record<StepField, { label: LocaleKey; value: LocaleKey; valueOne?: LocaleKey; less: LocaleKey; more: LocaleKey; hint?: LocaleKey; info?: readonly LocaleKey[] }> = {
   searchOutputBudget: {
     label: 'settings.searchOutput.label', value: 'settings.searchOutput.value',
-    less: 'settings.searchOutput.less', more: 'settings.searchOutput.more', hint: 'settings.searchOutput.hint',
+    less: 'settings.searchOutput.less', more: 'settings.searchOutput.more',
+    info: ['settings.searchOutput.info.raise', 'settings.searchOutput.info.others', 'settings.searchOutput.info.restart'],
   },
   dreamsIntervalDays: {
     label: 'settings.dreamsInterval.label', value: 'settings.dreamsInterval.value', valueOne: 'settings.dreamsInterval.value.one',
@@ -603,14 +597,16 @@ function stepValueText(t: Translate, field: StepField, n: number): string {
 /**
  * 六个步进项之一：值、范围、一步取 STEP_RANGES，读出的值照实显示（范围外的也是），点一下落到范围里相邻的整格。
  * isEdited 时项名后带「已改」小标签（只用于「更多运行条件」里的项）。offHint 是用不上的原因：给了就整项置灰、说明换成它、不出「i」。
+ * status 是说明下面的状态行。
  */
-function StepItem({ id, field, fields, isEdited = false, locked, offHint, edit }: {
+function StepItem({ id, field, fields, isEdited = false, locked, offHint, status, edit }: {
   id: string
   field: StepField
   fields: SettingsFields
   isEdited?: boolean
   locked: boolean
   offHint?: string | undefined
+  status?: ReactNode
   edit: (patch: Partial<SettingsFields>) => void
 }) {
   const t = useT()
@@ -622,7 +618,8 @@ function StepItem({ id, field, fields, isEdited = false, locked, offHint, edit }
     <SettingsSideItem
       label={t(text.label)}
       labelId={labelId}
-      hint={offHint ?? t(text.hint)}
+      hint={offHint ?? (text.hint === undefined ? undefined : t(text.hint))}
+      status={status}
       info={offHint === undefined && text.info !== undefined ? aboutInfo(t, text.label, text.info) : undefined}
       disabled={offHint !== undefined}
       badge={isEdited ? <span className="pm-scene-tag">{t('settings.more.editedTag')}</span> : undefined}
@@ -668,10 +665,23 @@ function historyHintText(t: Translate, days: number | undefined): string {
   return t(days === 1 ? 'settings.history.hint.one' : 'settings.history.hint', { days })
 }
 
-/** 其他原话的段数：「5 段」/「5 passages」。 */
-function passagesText(t: Translate, budget: number): string {
-  const n = budget / DIALOGUE_BUDGET_STEP
-  return t(n === 1 ? 'settings.dialogueBudget.passages.one' : 'settings.dialogueBudget.passages', { n })
+/**
+ * 检索输出上限的生效情况（search-output-state）：打开设置页、换会话、保存的字数变了（在这里保存或别处改的）时各查一次。
+ * 只交回查的正是现在这个会话、这个保存值的结果；配置还在读、没有会话、命令失败、还没回来时为 undefined。
+ * @param savedChars 已保存的字数；配置还在读时为 undefined，先不查。
+ */
+function useSearchOutputState(sessionId: string | undefined, savedChars: number | undefined): SearchOutputState | undefined {
+  const gateway = useGateway()
+  const [checked, setChecked] = useState<{ sessionId: string; savedChars: number; state: SearchOutputState | undefined } | undefined>(undefined)
+  useEffect(() => {
+    if (sessionId === undefined || savedChars === undefined) return
+    let isCurrent = true
+    void gateway.execute(sessionId, { cmd: 'search-output-state' }).then((result) => {
+      if (isCurrent) setChecked({ sessionId, savedChars, state: result.ok ? result.searchOutput : undefined })
+    })
+    return () => { isCurrent = false }
+  }, [gateway, sessionId, savedChars])
+  return checked?.sessionId === sessionId && checked?.savedChars === savedChars ? checked?.state : undefined
 }
 
 /**
@@ -713,7 +723,6 @@ const FIELD_LABELS: Record<VisibleField, LocaleKey> = {
   budget: 'settings.budget.label',
   overflow: 'settings.overflow.label',
   searchSource: 'settings.source.label',
-  dialogueBudget: 'settings.dialogueBudget.label',
   searchOutputBudget: 'settings.searchOutput.label',
   evidence: 'settings.evidence.label',
   memoryQuotes: 'settings.quotes.label',
@@ -747,7 +756,6 @@ function valueText(t: Translate, key: Exclude<VisibleField, ListFields>, fields:
     case 'promoteTarget': return t(`settings.target.${fields.promoteTarget}`)
     case 'searchSource': return t(`settings.source.${fields.searchSource}`)
     case 'memoryQuotes': return onOff(t, fields.memoryQuotes)
-    case 'dialogueBudget': return passagesText(t, fields.dialogueBudget) + t('settings.dialogueBudget.tokens', { tokens: formatNumber(fields.dialogueBudget) })
     case 'historyCleanup': return onOff(t, fields.historyCleanup)
     case 'accent': return t(`settings.accent.${fields.accent}`)
     case 'timelineView': return onOff(t, fields.timelineView)

@@ -3,20 +3,20 @@ import { anchorsOf, type MemoryRecord, type SourceAnchor } from '../record-schem
 import type { DialogueRecordStore } from '../storage/dialogue-records.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
 import type { DialogueSpeaker } from '../contract-codes.ts'
-import { segmentKey } from '../search/dialogue-rank.ts'
+import { messageKey, segmentKey } from '../search/dialogue-rank.ts'
 import type { DialogueSegment, FusionLane } from '../search/dialogue-rank.ts'
 import {
-  MEMORY_QUOTE_BUDGET_TOKENS, MEMORY_QUOTE_LIMIT, fillMemoryQuotes, isLocatableRange, isSameAsMemory, judgeGuess, keywordRanker, lookbackTurns, memoryLabelOf, orderTurnsByRelevance,
+  MEMORY_QUOTE_LIMIT, QUOTE_ANNOTATION_CHARS, attachedQuoteCharsOf, fillMemoryQuotes, isLocatableRange, isSameAsMemory, judgeGuess, keywordRanker, lookbackTurns, memoryLabelOf, memoryQuoteCharsOf, orderTurnsByRelevance,
   pickTurnMessages, quoteCoverage, quoteTurnKey, renderMemoryQuote, resolveAnchorTurns, unlocatedTurns, type GuessTurn, type QuoteTurnView, type SegmentRanker,
 } from '../search/memory-quotes.ts'
 import {
   QUOTE_NOT_COLLECTED, QUOTE_NO_REVIEW, QUOTE_PENDING, QUOTE_SESSIONS_UNAVAILABLE, QUOTE_SESSION_GONE, QUOTE_UNLOCATED, TURN_NOT_INDEXED_NOTE,
-  memoryQuoteStatus,
+  memoryQuoteStatus, writtenBodyChars,
 } from '../search/dialogue-format.ts'
-import { estimateTokens } from '../snapshot.ts'
 import type { SearchContext } from './search.ts'
 import { checkAnchor, quoteReadPolicy, sessionReadPolicy, type SessionTable } from './session-access.ts'
 import { DIALOGUE_CONTEXT_UNAVAILABLE, type DialogueContextFilter } from './dialogue-search.ts'
+import type { MergeLimit } from '../search/dialogue-windows.ts'
 import type { SegmentGiven } from '../search/full-text-ledger.ts'
 
 /**
@@ -32,8 +32,10 @@ export interface MemoryQuoteDeps {
   tokenizer(): Promise<DialogueTokenizer>
   /** 上次对账时这个会话在会话清单里、但不在收录范围。 */
   isOutOfScope(sessionId: string): boolean
-  /** 这一段原话本会话里给过全文（内容没变）：附原话照附这一轮，这一段从略、不计费。没传时都算没给过。 */
+  /** 这一段原话本会话里给过全文（内容没变）：附原话照附这一轮，这一段正文从略，只算标注的字数。没传时都算没给过。 */
   wasGiven?: SegmentGiven
+  /** 这次检索的输出上限，附的出处原话按它的比例限字数；没传时不限。 */
+  outputChars?: number
 }
 
 /** 附在一条记忆下面的内容，渲染前还能并进原话检索命中的段。turns 里每轮带去重用的键（会话 + 这一轮的开始序号）。 */
@@ -90,6 +92,22 @@ export function quoteSegments(block: MemoryQuoteBlock): Array<{ key: string; tex
   })))
 }
 
+/**
+ * 出处原话先放，剩下多少字给并进来的命中段。outputChars 是这次检索的输出上限。
+ * 和记忆正文相同的段也按写出来算：要不要从略收尾时才定。
+ */
+export function mergeLimitOf(blocks: ReadonlyArray<MemoryQuoteBlock | undefined>, outputChars: number): MergeLimit {
+  let chars = attachedQuoteCharsOf(outputChars)
+  const annotated = new Set<string>()
+  for (const { view } of blocks.flatMap(block => block?.turns ?? [])) for (const message of view.messages) {
+    const key = messageKey({ sessionId: view.sessionId, seq: message.seq })
+    if (!annotated.has(key)) chars -= QUOTE_ANNOTATION_CHARS
+    annotated.add(key)
+    if (message.isGivenBefore !== true) chars -= writtenBodyChars(message.text)
+  }
+  return { chars, annotated }
+}
+
 /** 融合里记忆这一路的名字。 */
 export const MEMORY_LANE = 'memory'
 
@@ -140,12 +158,15 @@ function relevantTurns(
   return { rankers, turns: orderTurnsByRelevance(turnSeqs.map(turnSeq => ({ turnSeq, segments: segmentsUntilNextTurn(turnSeq, turnSeq) })), rankers) }
 }
 
+/** 可以附的一轮：装填用的两个字数（见 MemoryQuotePlan）和渲染用的内容。 */
+interface PlannedTurn { key: string; cost: number; written: number; view: QuoteTurnView }
+
 /** 装填后按轮键核对：推测出处没给出时，在这组锚装填后仍留下的首轮补说明。 */
 interface AnchorMismatch { anchorKeys: string[]; guessedKey?: string }
 
 /** 一个锚取到的结果：几轮原话，或一句说明；skip 是不该给这条记忆附任何东西（不属于当前项目的记忆）。 */
 type AnchorOutcome =
-  | { kind: 'turns'; turns: Array<{ key: string; cost: number; view: QuoteTurnView }>; mismatch?: AnchorMismatch }
+  | { kind: 'turns'; turns: PlannedTurn[]; mismatch?: AnchorMismatch }
   | { kind: 'status'; note: string }
   | { kind: 'skip' }
 
@@ -175,11 +196,11 @@ export async function quoteMemories(
   if (readGen !== undefined && (state.status === 'none' || state.read.gen !== readGen)) return { quotes: [], note: memoryQuoteStatus(QUOTE_PENDING) }
   const read = state.status === 'none' ? undefined : { gen: state.read.gen, isRebuilding: state.status === 'rebuilding' }
   const reader: Reader = { table, read, tokenizer, contextFilter }
-  const plans: Array<Array<{ key: string; cost: number; view: QuoteTurnView }>> = []
+  const plans: Array<PlannedTurn[]> = []
   const statuses: Array<string | undefined> = []
   const mismatches: AnchorMismatch[][] = []
   for (const [i, { record, isExcerpt }] of top.entries()) {
-    const turns: Array<{ key: string; cost: number; view: QuoteTurnView }> = []
+    const turns: PlannedTurn[] = []
     const checks: AnchorMismatch[] = []
     let status: string | undefined
     for (const anchor of anchors[i]!) {
@@ -198,7 +219,9 @@ export async function quoteMemories(
     plans.push(turns)
     statuses.push(status)
   }
-  const items = fillMemoryQuotes(plans.map(turns => ({ turns })), MEMORY_QUOTE_BUDGET_TOKENS)
+  const items = fillMemoryQuotes(plans.map(turns => ({ turns })), deps.outputChars === undefined
+    ? { bodyChars: Infinity, writtenChars: Infinity }
+    : { bodyChars: memoryQuoteCharsOf(deps.outputChars), writtenChars: attachedQuoteCharsOf(deps.outputChars) })
   return {
     ...(contextFilter.excludeMessages === undefined && sessionReadPolicy(table, context.session.id, context).ok ? { note: DIALOGUE_CONTEXT_UNAVAILABLE } : {}),
     quotes: items.map((list, i) => {
@@ -264,8 +287,10 @@ function quoteAnchor(record: MemoryRecord, isExcerpt: boolean, anchor: SourceAnc
       isGivenBefore: deps.wasGiven?.({ sessionId, seq: m.seq, segment: m.segment, text: m.text }) === true,
     }))
     if (messages.length === 0) return []
-    const cost = messages.reduce((n, m) => n + (m.isSameAsMemory || m.isGivenBefore ? 0 : estimateTokens(m.text)), 0)
-    return [{ key: quoteTurnKey(sessionId, turn.turnSeq), cost, view: { sessionId, isInProject, messages, ...(provenance === undefined ? {} : { provenance }) } }]
+    const shown = messages.filter(m => !m.isSameAsMemory && !m.isGivenBefore)
+    const cost = shown.reduce((n, m) => n + [...m.text].length, 0)
+    const written = new Set(messages.map(m => m.seq)).size * QUOTE_ANNOTATION_CHARS + shown.reduce((n, m) => n + writtenBodyChars(m.text), 0)
+    return [{ key: quoteTurnKey(sessionId, turn.turnSeq), cost, written, view: { sessionId, isInProject, messages, ...(provenance === undefined ? {} : { provenance }) } }]
   }
   if (located.kind === 'unlocated') {
     const scope = unlocatedTurns(anchor.eventRange, turnRows)

@@ -47,7 +47,7 @@ export interface HealthToolDeps {
   thresholds: HealthThresholds
   /** 当前会话的 workspace（默认口径"当前项目"的来源）；带裁剪服务读取入口时报告检索输出上限是否偏低。 */
   host: ContextHost<{ workspacePath: string | undefined }> & Partial<PrunerSource>
-  /** 配置里检索输出上限的原值（每次现读），和 memory_search 同一个 getter；没传按默认 8000。 */
+  /** 配置里检索输出上限的原值（每次现读），和 memory_search 同一个 getter；没传按默认 7500。 */
   outputBudget?: () => number
   now?: () => number
 }

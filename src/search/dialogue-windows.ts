@@ -1,11 +1,22 @@
 import type { DialogueNeighbor, DialogueNeighbors } from '../storage/dialogue-records.ts'
 import { hasAllTerms, messageKey, segmentKey } from './dialogue-rank.ts'
 import type { DialogueSegment, FilledDialogueSegment, FusedDialogueMessage } from './dialogue-rank.ts'
+import { writtenBodyChars } from './dialogue-format.ts'
+import { QUOTE_ANNOTATION_CHARS } from './memory-quotes.ts'
 
 /** 默认保留八个独立窗口，在上下文跨度与原话预算之间取舍。 */
 export const DIALOGUE_MAX_WINDOWS = 8
 /** 邻居只提供开头二百码点，把主要预算留给命中正文。 */
 export const NEIGHBOR_MAX_CHARS = 200
+/**
+ * 并到记忆下面的命中段还能用多少字（按写进结果的量，正文加每条消息一份标注）。并进去的段收尾时拆不开，只能连整块附原话一起省，
+ * 不限的话出处那一轮很长时会把别的记忆和独立原话都挤掉。
+ */
+export interface MergeLimit {
+  chars: number
+  /** 附的出处原话里已经有的消息（messageKey）：标注已经写了，再并它的段不另算。 */
+  annotated: ReadonlySet<string>
+}
 /** 输入已完成消息融合、权限过滤和附属轮归属；装填不再判档。 */
 export interface BuildWindowsInput {
   messages: readonly FusedDialogueMessage[]
@@ -17,6 +28,8 @@ export interface BuildWindowsInput {
   given: ReadonlySet<string>
   alreadyGiven: ReadonlySet<string>
   costOf(segment: DialogueSegment): number
+  /** 没传时不限。和 budgetTokens 各管各的，都要满足。 */
+  mergeLimit?: MergeLimit
   maxWindows: number
 }
 /** 输出文字与原文分开保留，段间断点供渲染使用。 */
@@ -74,6 +87,8 @@ interface MessagePlan {
   message: FusedDialogueMessage
   destination: Destination
   pending: FusedDialogueMessage['segments']
+  /** 并入的字数上限截掉了后面的段：算一条没有列出。 */
+  isCut: boolean
   neighbors: DialogueNeighbors | undefined
   window: DialogueWindow | undefined
   loaded: boolean
@@ -104,7 +119,26 @@ function planOf(message: FusedDialogueMessage, input: BuildWindowsInput): Messag
   else if (remaining.length === message.segments.length && pending.length === 0) destination = 'given'
   else if (isAttached) destination = 'merged'
   else destination = 'independent'
-  return { message, destination, pending, neighbors: input.neighbors.get(messageKey(message)), window: undefined, loaded: false }
+  return { message, destination, pending, isCut: false, neighbors: input.neighbors.get(messageKey(message)), window: undefined, loaded: false }
+}
+
+/** 按名次给并到记忆下面的消息留段：某一段装不下，这条消息从它起都不并，后面的消息照常判。 */
+function capMerged(plans: readonly MessagePlan[], limit: MergeLimit): void {
+  let left = limit.chars
+  for (const plan of plans) {
+    if (plan.destination !== 'merged') continue
+    let annotation = limit.annotated.has(messageKey(plan.message)) ? 0 : QUOTE_ANNOTATION_CHARS
+    for (const [i, segment] of plan.pending.entries()) {
+      const chars = annotation + writtenBodyChars(segment.text)
+      if (chars > left) {
+        plan.pending = plan.pending.slice(0, i)
+        plan.isCut = true
+        break
+      }
+      left -= chars
+      annotation = 0
+    }
+  }
 }
 
 /**
@@ -214,6 +248,7 @@ function packBatch(plans: readonly MessagePlan[], maxWindows: number, candidateK
  */
 export function buildWindows(input: BuildWindowsInput): DialogueWindowFill {
   const plans = input.messages.map(message => planOf(message, input))
+  if (input.mergeLimit !== undefined) capMerged(plans, input.mergeLimit)
   const result: DialogueWindowFill = {
     windows: [], units: [], merged: [],
     attachedHits: plans.flatMap(({ message, destination }) => destination === 'merged' ? message.segments.filter(segment => input.given.has(segmentKey(segment))).map(segment => ({
@@ -234,7 +269,7 @@ export function buildWindows(input: BuildWindowsInput): DialogueWindowFill {
   result.fillUnits = result.units.length - firstUnits
   result.attachedHits.push(...result.merged)
   result.windows = windows.filter(window => window.messages.some(message => message.isHit)).map(orderedWindow)
-  const omitted = plans.filter(plan => (plan.destination === 'independent' || plan.destination === 'merged') && plan.pending.length > 0 && !plan.loaded)
+  const omitted = plans.filter(plan => (plan.destination === 'independent' || plan.destination === 'merged') && (plan.isCut || (plan.pending.length > 0 && !plan.loaded)))
   result.omitted = omitted.length
   result.omittedMerged = new Set(omitted.filter(plan => plan.destination === 'merged').map(plan => messageKey(plan.message)))
   return result

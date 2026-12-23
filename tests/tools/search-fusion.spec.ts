@@ -20,9 +20,8 @@ import { toToolOutput } from '../../src/output.ts'
 import { estimateTokens } from '../../src/snapshot.ts'
 import type { MemoryRecord, SourceAnchor } from '../../src/record-schema.ts'
 import type { RawEvent, SessionLog } from '../../src/session-log.ts'
-import { MEMORY_QUOTE_BUDGET_TOKENS } from '../../src/search/memory-quotes.ts'
 import {
-  DIALOGUE_BUDGET_DEFAULT, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_QUOTE_TAG, QUOTE_PENDING, SAME_AS_MEMORY_NOTE, DIALOGUE_SECTION_HEADING, MEMORY_SECTION_HEADING, dialogueNote, memoryQuoteStatus, omittedNote,
+  DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_QUOTE_TAG, QUOTE_PENDING, SAME_AS_MEMORY_NOTE, DIALOGUE_SECTION_HEADING, MEMORY_SECTION_HEADING, dialogueNote, memoryQuoteStatus, omittedNote,
 } from '../../src/search/dialogue-format.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
@@ -436,7 +435,7 @@ describe('去重', () => {
     expect(result.dialogueText).toContain('壬'.repeat(440))
     expect(result.dialogueText).not.toContain('辛辛辛')
     expect(result.dialogueText).toContain('癸'.repeat(440))
-    expect(result.dialogueText!.split('\n').at(-1)).toBe(omittedNote(1))
+    expect(result.dialogueText!.split('\n').at(-1)).toBe(omittedNote(1, false))
   })
 
   it('会话之间的先后只看在其他原话里输出的轮，不看已附在记忆下面的那轮', async () => {
@@ -490,29 +489,31 @@ describe('两份预算', () => {
     anchored('big', [30, 32], { id: 'mem_3', name: '写锁三', content: '写锁 第三条' }),
   ]
 
-  it.each([[undefined, DIALOGUE_BUDGET_DEFAULT], [600, 600]] as const)('上限 %s：记忆带出的不超过 1000，原话检索命中的不超过上限，合计不超过两者之和', async (configured, limit) => {
+  const charsOf = (bodies: readonly string[]) => bodies.reduce((n, body) => n + [...body].length, 0)
+  /** 输出上限 6000 字：附的出处原话最多 1600 字，连同并入的段最多 3200 字。 */
+  const capped = (deps: SearchToolDeps): SearchToolDeps => ({ ...deps, host: { ...deps.host, toolResultPrunerOf: () => undefined }, outputBudget: () => 6000 })
+
+  it.each([undefined, 600])('token 上限 %s：记忆带出的不超过字数上限的 4/15，原话检索命中的写了才按 token 限', async configured => {
     const { deps } = await setup(records(), { sessions: ['big', 'many'], ...(configured === undefined ? {} : { budget: configured }) })
-    // 真的超限：三条记忆要附的原话超过 1000，十轮命中超过上限
-    expect(3 * (estimateTokens(`写锁${'甲'.repeat(450)}`) + estimateTokens(`写锁${'乙'.repeat(200)}`))).toBeGreaterThan(MEMORY_QUOTE_BUDGET_TOKENS)
-    expect(10 * estimateTokens(`写锁${'丙'.repeat(450)}`)).toBeGreaterThan(limit)
-    const { result } = await run(deps)
-    const quoted = tokensOf(result.hits.flatMap(h => bodiesOf(h.quote)))
+    const { result } = await run(capped(deps))
+    const quoted = result.hits.flatMap(h => bodiesOf(h.quote))
     const dialogue = tokensOf(bodiesOf(result.dialogueText))
-    expect(quoted).toBeGreaterThan(0); expect(dialogue).toBeGreaterThan(0)
-    expect(quoted).toBeLessThanOrEqual(MEMORY_QUOTE_BUDGET_TOKENS)
-    expect(dialogue).toBeLessThanOrEqual(limit)
-    expect(quoted + dialogue).toBeLessThanOrEqual(MEMORY_QUOTE_BUDGET_TOKENS + limit)
+    // 三条记忆要附的原话各 654 字，合计超过 1600，只放得下两条
+    expect(charsOf(quoted)).toBe(2 * 654)
+    expect(dialogue).toBeGreaterThan(0)
+    if (configured === undefined) expect(dialogue).toBeGreaterThan(600)
+    else expect(dialogue).toBeLessThanOrEqual(configured)
     expect(result.dialogueText!.split('\n').at(-1)).toMatch(/^另有 [1-9]\d* 条命中没有列出/)
   })
 
-  it('并到记忆下面的命中段记在其他原话那份里', async () => {
+  it('并到记忆下面的命中段：写了 token 上限时和其他原话合记那一份，也不超过附原话的字数上限', async () => {
     const { deps } = await setup([anchored('a', [20, 22], { id: 'mem_l', name: '甲段写锁讲解', content: '丙段写锁 提交前' })], { sessions: ['a', 'many'], budget: 600 })
-    const { result } = await run(deps, '甲段')
+    const { result } = await run(capped(deps), '甲段')
     const quoteBodies = bodiesOf(result.hits[0]!.quote)
     const merged = quoteBodies.filter(body => body.startsWith('甲段') || body.startsWith('乙段'))
     expect(merged.length).toBeGreaterThan(0)
     expect(tokensOf(merged) + tokensOf(bodiesOf(result.dialogueText))).toBeLessThanOrEqual(600)
-    expect(tokensOf(quoteBodies.filter(body => !merged.includes(body)))).toBeLessThanOrEqual(MEMORY_QUOTE_BUDGET_TOKENS)
+    expect(charsOf(quoteBodies)).toBeLessThanOrEqual(3200)
   })
 })
 
@@ -548,7 +549,7 @@ describe('和记忆正文相同的原话段', () => {
     expect(dialogue).toContain('巳'.repeat(440))
     expect(dialogue).not.toContain('条命中没有列出')
     const noMemory = { ...deps, store: new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()) }
-    expect((await run(noMemory)).result.dialogueText!.split('\n').at(-1)).toBe(omittedNote(1))
+    expect((await run(noMemory)).result.dialogueText!.split('\n').at(-1)).toBe(omittedNote(1, false))
   })
 
   it('这次记忆条目只给了节选：不拿它判从略，节选外的尾句至少出现一处', async () => {

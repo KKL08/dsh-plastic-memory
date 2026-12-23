@@ -248,7 +248,7 @@ it('只有原话时不计记忆召回', async () => {
   deps.sessionRecall = { injectedCore: () => undefined, markRecalled }
   await search(deps, 'dialogue'); expect(markRecalled).not.toHaveBeenCalled()
 })
-it.each([[undefined, 9], [600, 2], [900, 3], [1500, 6], [3000, 12], [1000, 3]] as const)('预算配置 %s 按三百取整，分段按序拼回，引用展开整条消息', async (configured, expectedSegments) => {
+it.each([[undefined, 12], [600, 2], [900, 3], [1500, 6], [3000, 12], [1000, 3]] as const)('预算配置 %s 按三百取整、没写时不限，分段按序拼回，引用展开整条消息', async (configured, expectedSegments) => {
   const { deps, host, noReview, workspaceOf, gen, tokenizer } = await setup()
   const id = 'long'
   const parts = Array.from({ length: 12 }, (_, i) => `部署${i}` + '甲'.repeat(398))
@@ -256,18 +256,18 @@ it.each([[undefined, 9], [600, 2], [900, 3], [1500, 6], [3000, 12], [1000, 3]] a
   db.commitBatch({ gen, sessionId: id, revision: state.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 12,
     ...messageBatch(parts.map((text, segment) => ({ seq: 1, turnSeq: 0, segment, speaker: 'user', at: 1000, text })), tokenizer), turns: [{ turnSeq: 0, at: 1000 }] })
   host.listSessions.mockResolvedValue([{ id, cwd: '/proj', isSubagent: false, isLive: false }])
-  deps.dialogue!.budget = () => configured ?? NaN
+  deps.dialogue!.budget = () => configured
   const { searchDialogue } = await import('../../src/tools/dialogue-search.ts')
   const result = await searchDialogue({ query: '部署' }, { workspacePath: '/proj', session: { id: 's', lastSeq: 100, handle: { surface: { nodes: [] } } } }, deps.dialogue!)
-  expect(result.fill!.usedTokens).toBeLessThanOrEqual(configured === 1000 ? 900 : configured ?? 2400)
+  expect(result.fill!.usedTokens).toBeLessThanOrEqual(configured === 1000 ? 900 : configured ?? Infinity)
   const message = result.windows[0]!.messages[0]!
   expect(message.at).toBe(1000)
   expect(message.segmentCount).toBe(12)
   expect(message.givenSegments).toBe(expectedSegments)
   expect(message.segments.map(segment => segment.text).join('')).toBe(parts.slice(0, message.givenSegments).join(''))
-  expect(message.givenSegments < message.segmentCount).toBe(configured !== 3000)
+  expect(message.givenSegments < message.segmentCount).toBe(expectedSegments !== 12)
   const text = await search(deps, 'dialogue')
-  if (configured === 3000) { expect(text).not.toContain('节选'); expect(text).not.toContain('没放进来'); expect(text).not.toContain('只放了一部分') }
+  if (expectedSegments === 12) { expect(text).not.toContain('节选'); expect(text).not.toContain('没放进来'); expect(text).not.toContain('只放了一部分') }
   else {
     expect(text).toContain('（节选：这条消息共 12 段，这里只给了一部分，其余没有给出；memory_source 带上这个引用读整条）')
     expect(text).not.toContain('另有')

@@ -45,39 +45,42 @@ const QUIET_EVENTS: CallCapEvent[] = [
 /** 连着 claim n 次，回每次拿没拿到。 */
 const claims = (cap: DialogueCallCap, session: object | undefined, n: number) => Array.from({ length: n }, () => cap.claim(session))
 const granted = (n: number) => Array.from({ length: n }, () => true)
+/** 刚清零的会话连着拿到用完再多要一次。 */
+const drain = (cap: DialogueCallCap, session: object) => claims(cap, session, DIALOGUE_CALL_LIMIT + 1)
+const DRAINED = [...granted(DIALOGUE_CALL_LIMIT), false]
 
 describe('计数与清零', () => {
-  it('新一轮开始后连续拿三次，第四次拿不到，之后再调也拿不到', () => {
+  it('新一轮开始后连续拿六次，第七次拿不到，之后再调也拿不到', () => {
     const cap = new DialogueCallCap()
     const session = {}
     cap.observe(session, turnStart())
-    expect(DIALOGUE_CALL_LIMIT).toBe(3)
-    expect(claims(cap, session, 6)).toEqual([true, true, true, false, false, false])
+    expect(DIALOGUE_CALL_LIMIT).toBe(6)
+    expect(claims(cap, session, 8)).toEqual([true, true, true, true, true, true, false, false])
   })
 
-  it('用完以后新一轮开始：清零，又能连拿三次', () => {
+  it('用完以后新一轮开始：清零，又能从头连着拿', () => {
     const cap = new DialogueCallCap()
     const session = {}
     cap.observe(session, turnStart(1))
-    claims(cap, session, 4)
+    drain(cap, session)
     cap.observe(session, turnStart(2))
-    expect(claims(cap, session, 4)).toEqual([true, true, true, false])
+    expect(drain(cap, session)).toEqual(DRAINED)
   })
 
   it.each(['bash', 'memory_save', 'read', 'subagent'])('中间调了别的工具（%s）：清零一次', name => {
     const cap = new DialogueCallCap()
     const session = {}
     cap.observe(session, turnStart())
-    expect(claims(cap, session, 4)).toEqual([true, true, true, false])
+    expect(drain(cap, session)).toEqual(DRAINED)
     cap.observe(session, toolCall(name))
-    expect(claims(cap, session, 4)).toEqual([true, true, true, false])
+    expect(drain(cap, session)).toEqual(DRAINED)
   })
 
   it('中间只调了 memory_search、memory_source 或只输出了文字：不清零', () => {
     const cap = new DialogueCallCap()
     const session = {}
     cap.observe(session, turnStart())
-    expect(claims(cap, session, 3)).toEqual(granted(3))
+    expect(claims(cap, session, DIALOGUE_CALL_LIMIT)).toEqual(granted(DIALOGUE_CALL_LIMIT))
     cap.observe(session, toolCall('memory_search'))
     cap.observe(session, toolCall('memory_source'))
     for (const event of QUIET_EVENTS) cap.observe(session, event)
@@ -88,13 +91,13 @@ describe('计数与清零', () => {
     const cap = new DialogueCallCap()
     const session = {}
     cap.observe(session, turnStart())
-    claims(cap, session, 3)
+    claims(cap, session, DIALOGUE_CALL_LIMIT)
     cap.observe(session, toolCall('run_code'))
     cap.observe(session, programCall('memory_search'))
     cap.observe(session, programCall('memory_source'))
     expect(cap.claim(session)).toBe(false)
     cap.observe(session, programCall('bash'))
-    expect(claims(cap, session, 4)).toEqual([true, true, true, false])
+    expect(drain(cap, session)).toEqual(DRAINED)
   })
 
   it.each([
@@ -105,9 +108,9 @@ describe('计数与清零', () => {
     const cap = new DialogueCallCap()
     const session = {}
     cap.observe(session, turnStart())
-    claims(cap, session, 4)
+    drain(cap, session)
     cap.observe(session, event)
-    expect(claims(cap, session, 4)).toEqual([true, true, true, false])
+    expect(drain(cap, session)).toEqual(DRAINED)
   })
 
   it('会话还没见过清零事件：照给名额、不计数；见到第一条清零事件后开始计', () => {
@@ -116,7 +119,7 @@ describe('计数与清零', () => {
     for (const event of QUIET_EVENTS) cap.observe(session, event)
     expect(claims(cap, session, 10)).toEqual(granted(10))
     cap.observe(session, toolCall('bash'))
-    expect(claims(cap, session, 4)).toEqual([true, true, true, false])
+    expect(drain(cap, session)).toEqual(DRAINED)
   })
 
   it('拿不到会话：照给名额，不影响别的会话', () => {
@@ -124,7 +127,7 @@ describe('计数与清零', () => {
     const session = {}
     cap.observe(session, turnStart())
     expect(claims(cap, undefined, 10)).toEqual(granted(10))
-    expect(claims(cap, session, 4)).toEqual([true, true, true, false])
+    expect(drain(cap, session)).toEqual(DRAINED)
   })
 
   it('子 agent 会话和主会话各算各的：一边用完、一边清零都不影响另一边', () => {
@@ -133,8 +136,8 @@ describe('计数与清零', () => {
     const child = {}
     cap.observe(main, turnStart())
     cap.observe(child, turnStart())
-    expect(claims(cap, child, 4)).toEqual([true, true, true, false])
-    expect(claims(cap, main, 2)).toEqual([true, true])
+    expect(drain(cap, child)).toEqual(DRAINED)
+    expect(claims(cap, main, DIALOGUE_CALL_LIMIT - 1)).toEqual(granted(DIALOGUE_CALL_LIMIT - 1))
     cap.observe(child, toolCall('bash'))
     expect(claims(cap, main, 2)).toEqual([true, false])
     expect(claims(cap, child, 1)).toEqual([true])
@@ -144,12 +147,12 @@ describe('计数与清零', () => {
     const session = {}
     const before = new DialogueCallCap()
     before.observe(session, turnStart())
-    expect(claims(before, session, 4)).toEqual([true, true, true, false])
+    expect(drain(before, session)).toEqual(DRAINED)
     const after = new DialogueCallCap()
     after.observe(session, toolCall('memory_search'))
     expect(after.claim(session)).toBe(true)
     after.observe(session, turnStart())
-    expect(claims(after, session, 4)).toEqual([true, true, true, false])
+    expect(drain(after, session)).toEqual(DRAINED)
   })
 
   // 种子：缺省固定（helpers/interleave.ts），PM_INTERLEAVE_SEED 覆盖；轮数缺省 60，PM_INTERLEAVE_RUNS 覆盖
@@ -235,39 +238,48 @@ const text = async (pending: ReturnType<typeof start>) => renderSearchResult(awa
 const openSession = (cap: DialogueCallCap) => { const session = {}; cap.observe(session, turnStart()); return session }
 
 describe('memory_search 的连续调用上限', () => {
-  it('连续第四次原话检索：只回用完的说明，不查原话、不查记忆、不报错；做了别的事或新一轮开始后又能搜', async () => {
+  it('名额用完后再搜原话：只回用完的说明，不查原话、不查记忆、不报错；做了别的事或新一轮开始后又能搜', async () => {
     const { deps, cap, host } = await world()
     const session = openSession(cap)
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) {
       const got = await text(start(deps, session))
       expect(got).toContain('部署前先跑一遍测试'); expect(got).not.toContain(LIMIT)
     }
     const query = vi.spyOn(db, 'search')
     host.contextOf.mockClear()
-    const fourth = await start(deps, session)
-    expect(renderSearchResult(fourth)).toBe(LIMIT)
-    expect(fourth.hits).toEqual([])
+    const over = await start(deps, session)
+    expect(renderSearchResult(over)).toBe(LIMIT)
+    expect(over.hits).toEqual([])
     expect(query).not.toHaveBeenCalled(); expect(host.contextOf).not.toHaveBeenCalled()
     cap.observe(session, toolCall('bash'))
     expect(await text(start(deps, session))).toContain('部署前先跑一遍测试')
-    claims(cap, session, 2)
+    claims(cap, session, DIALOGUE_CALL_LIMIT - 1)
     expect(await text(start(deps, session))).toBe(LIMIT)
     cap.observe(session, turnStart(2))
     expect(await text(start(deps, session))).toContain('部署前先跑一遍测试')
   })
 
-  it('并行发起四次：前三次拿到，按开始的先后第四次只回说明', async () => {
+  it('并行发起的次数比名额多一次：按开始的先后，最后一次只回说明', async () => {
     const { deps, cap } = await world()
     const session = openSession(cap)
-    const results = await Promise.all([0, 1, 2, 3].map(() => text(start(deps, session))))
-    expect(results.slice(0, 3).every(r => r.includes('部署前先跑一遍测试'))).toBe(true)
-    expect(results[3]).toBe(LIMIT)
+    const results = await Promise.all(Array.from({ length: DIALOGUE_CALL_LIMIT + 1 }, () => text(start(deps, session))))
+    expect(results.slice(0, DIALOGUE_CALL_LIMIT).every(r => r.includes('部署前先跑一遍测试'))).toBe(true)
+    expect(results[DIALOGUE_CALL_LIMIT]).toBe(LIMIT)
+  })
+
+  it('并行发两条查询、各再搜一轮：四次都查', async () => {
+    const { deps, cap } = await world()
+    const session = openSession(cap)
+    for (let round = 0; round < 2; round++) {
+      const results = await Promise.all(['部署', '测试'].map(query => text(start(deps, session, { query }))))
+      for (const got of results) expect(got).toContain('部署前先跑一遍测试')
+    }
   })
 
   it('清零按开始的先后：用完后、清零事件之前开始的那次拿不到；清零之后开始的拿到，不管谁先结束', async () => {
     const { deps, cap } = await world()
     const session = openSession(cap)
-    const first = [start(deps, session), start(deps, session), start(deps, session)]
+    const first = Array.from({ length: DIALOGUE_CALL_LIMIT }, () => start(deps, session))
     const before = start(deps, session)
     cap.observe(session, toolCall('bash'))
     const after = start(deps, session)
@@ -279,7 +291,7 @@ describe('memory_search 的连续调用上限', () => {
   it('中间只调了 memory_source：不清零；中间调了别的工具：清零', async () => {
     const { deps, cap } = await world()
     const session = openSession(cap)
-    for (let i = 0; i < 3; i++) await start(deps, session)
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) await start(deps, session)
     cap.observe(session, toolCall('memory_source'))
     cap.observe(session, QUIET_EVENTS[1]!)
     expect(await text(start(deps, session))).toBe(LIMIT)
@@ -287,18 +299,18 @@ describe('memory_search 的连续调用上限', () => {
     expect(await text(start(deps, session))).toContain('部署前先跑一遍测试')
   })
 
-  it('原话这一路出故障（库打不开）的调用也占名额：三次故障之后第四次只回说明', async () => {
+  it('原话这一路出故障（库打不开）的调用也占名额：故障到用完之后只回说明', async () => {
     const { deps, cap } = await world({ isBroken: true })
     const session = openSession(cap)
-    for (let i = 0; i < 3; i++) expect(await text(start(deps, session))).toContain(dialogueNote('dialogue-unavailable'))
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) expect(await text(start(deps, session))).toContain(dialogueNote('dialogue-unavailable'))
     expect(await text(start(deps, session))).toBe(LIMIT)
   })
 
-  it('整次调用抛错也占名额：宿主读不出会话上下文的三次之后，第四次只回说明', async () => {
+  it('整次调用抛错也占名额：宿主一直读不出会话上下文，用完之后只回说明', async () => {
     const { deps, cap, host } = await world()
     const session = openSession(cap)
-    for (let i = 0; i < 3; i++) host.contextOf.mockRejectedValueOnce(new Error('宿主读不出会话'))
-    for (let i = 0; i < 3; i++) await expect(start(deps, session)).rejects.toThrow('宿主读不出会话')
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) host.contextOf.mockRejectedValueOnce(new Error('宿主读不出会话'))
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) await expect(start(deps, session)).rejects.toThrow('宿主读不出会话')
     expect(await text(start(deps, session))).toBe(LIMIT)
   })
 
@@ -309,14 +321,14 @@ describe('memory_search 的连续调用上限', () => {
     setConfigured('memory')
     for (let i = 0; i < 5; i++) expect(await text(start(deps, session, { source: 'dialogue' }))).toContain(dialogueNote('dialogue-source-off'))
     setConfigured('both')
-    for (let i = 0; i < 3; i++) expect(await text(start(deps, session))).toContain('部署前先跑一遍测试')
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) expect(await text(start(deps, session))).toContain('部署前先跑一遍测试')
     expect(await text(start(deps, session))).toBe(LIMIT)
   })
 
   it('不给参数时跟随配置：配置是两者时计数', async () => {
     const { deps, cap } = await world({ source: 'both' })
     const session = openSession(cap)
-    for (let i = 0; i < 3; i++) await start(deps, session, { source: undefined })
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) await start(deps, session, { source: undefined })
     expect(await text(start(deps, session, { source: undefined }))).toContain(LIMIT)
   })
 
@@ -324,7 +336,7 @@ describe('memory_search 的连续调用上限', () => {
     const { deps, cap } = await world()
     const session = openSession(cap)
     for (let i = 0; i < 5; i++) expect(await text(start(deps, session, { query: '  ' }))).toBe('搜原话要给关键词。')
-    for (let i = 0; i < 3; i++) expect(await text(start(deps, session))).toContain('部署前先跑一遍测试')
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) expect(await text(start(deps, session))).toContain('部署前先跑一遍测试')
     expect(await text(start(deps, session))).toBe(LIMIT)
   })
 
@@ -334,7 +346,7 @@ describe('memory_search 的连续调用上限', () => {
     const memoryOnly = await start(deps, session, { source: 'memory' })
     expect(memoryOnly.hits.map(h => h.id)).toEqual(['mem_a'])
     expect(memoryOnly.hits[0]!.quote).toContain('部署前先跑一遍测试')
-    for (let i = 0; i < 3; i++) await start(deps, session, { source: 'both' })
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) await start(deps, session, { source: 'both' })
     const query = vi.spyOn(db, 'search')
     const over = await start(deps, session, { source: 'both' })
     expect(query).not.toHaveBeenCalled()
@@ -349,8 +361,8 @@ describe('memory_search 的连续调用上限', () => {
     const session = openSession(cap)
     const query = vi.spyOn(db, 'search')
     // 没有一轮同时含两个词：每次调用先查全中、再查部分命中，至少两轮
-    for (let i = 0; i < 3; i++) expect(await text(start(deps, session, { query: '部署 不存在词' }))).toContain('好的，部署脚本已经改好')
-    expect(query.mock.calls.length).toBeGreaterThan(3)
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) expect(await text(start(deps, session, { query: '部署 不存在词' }))).toContain('好的，部署脚本已经改好')
+    expect(query.mock.calls.length).toBeGreaterThan(DIALOGUE_CALL_LIMIT)
     expect(await text(start(deps, session, { query: '部署 不存在词' }))).toBe(LIMIT)
   })
 
@@ -358,9 +370,9 @@ describe('memory_search 的连续调用上限', () => {
     const { deps, cap } = await world()
     const main = openSession(cap)
     const child = openSession(cap)
-    for (let i = 0; i < 3; i++) await start(deps, child)
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) await start(deps, child)
     expect(await text(start(deps, child))).toBe(LIMIT)
-    for (let i = 0; i < 3; i++) expect(await text(start(deps, main))).toContain('部署前先跑一遍测试')
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) expect(await text(start(deps, main))).toContain('部署前先跑一遍测试')
     expect(await text(start(deps, main))).toBe(LIMIT)
   })
 
@@ -372,7 +384,7 @@ describe('memory_search 的连续调用上限', () => {
       const value = await tool.execute({ query: '部署', source: 'dialogue' } as never, execOf(session))
       return tool.output.render!({} as never, value as never).map(b => (b as { text: string }).text).join('')
     }
-    for (let i = 0; i < 3; i++) expect(await run()).toContain('部署前先跑一遍测试')
+    for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) expect(await run()).toContain('部署前先跑一遍测试')
     expect(await run()).toBe(LIMIT)
   })
 })

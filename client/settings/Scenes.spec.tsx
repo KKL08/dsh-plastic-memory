@@ -43,8 +43,8 @@ function setup(opts: {
   return { form, ...view }
 }
 
-/** 设置页打开时发的两个查询和迁移无关，不算：列模型（list-models）、取对话记录库的状态（dialogue-records-state）。其余命令照样算进来。 */
-const OPENING_QUERIES: readonly string[] = ['list-models', 'dialogue-records-state']
+/** 设置页自己发的几个查询和迁移无关，不算：列模型（list-models）、取对话记录库的状态（dialogue-records-state）、查检索输出上限（search-output-state）。其余命令照样算进来。 */
+const OPENING_QUERIES: readonly string[] = ['list-models', 'dialogue-records-state', 'search-output-state']
 const migrationsOf = (gateway: ReturnType<typeof createFakeGateway>) => gateway.executed.filter(e => !OPENING_QUERIES.includes(e.command.cmd))
 const radio = (name: string) => screen.getByRole('radio', { name })
 const button = (name: string, scope: HTMLElement = document.body) => within(scope).getByRole('button', { name })

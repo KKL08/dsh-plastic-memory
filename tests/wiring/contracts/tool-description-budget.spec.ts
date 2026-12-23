@@ -28,7 +28,7 @@ import { guideBlock, lineContaining, lineStartingWith, saveGuideOf } from '../..
 const SAVE_TEXT_BUDGET = 4200
 /**
  * 默认加载的工具（五个工具加入口）合计的上限（码点）：编码、办公场景多一个类型，说明更长，上限放宽一档。
- * 实量通用 11,667、编码 11,937、办公 12,013，留约 3% 余量。
+ * 实量通用 11,699、编码 11,969、办公 12,045，留约 3% 余量。
  */
 const DEFAULT_LOAD_BUDGET: Record<string, number> = { [GENERAL_SCENE]: 12_000, coding: 12_400, office: 12_400 }
 /** 通用场景加全部出厂场景。 */
@@ -355,7 +355,7 @@ describe('memory_search 说明的关键事实', () => {
 
   it('原话不翻页，引用交给 memory_source，中英文写法不互通', () => {
     expect(search.description).not.toContain('补搜')
-    expect(all).toContain('原话不翻页')
+    expect(search.description).toContain('- 原话不翻页；结果里写着还有命中没列出时，用同样的查询再搜一次会接着给后面的。连着搜有次数上限。')
     expect(search.description).toContain('memory_source')
     expect(search.description).toContain('中英文写法不互通')
   })

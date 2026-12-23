@@ -59,7 +59,7 @@ describe('开关和灰底块', () => {
   it('关着时检索卡里只多一行开关和置灰的折叠行，排在最后，开关旁边没有别的按钮；打开页面不发检测、测试、进度，也不读写 key 的值', () => {
     const { gateway, form } = setup()
     expect(screen.queryByRole('heading', { name: '语义检索' })).toBeNull()
-    expect(labels()).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回', '语义检索'])
+    expect(labels()).toEqual(['检索策略', '每次检索最多返回', '语义检索'])
     expect(semanticSwitch()).toHaveAttribute('aria-checked', 'false')
     expect(semanticSwitch()).toHaveAccessibleDescription('除了按关键词，还按意思找相近的记忆和对话原文。开启后，记忆、对话原文和每次检索的查询会发给你填的接口。')
     const row = within(section()).getByText('语义检索').closest('.pm-setting') as HTMLElement

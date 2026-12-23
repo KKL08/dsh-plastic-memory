@@ -366,3 +366,40 @@ it('已附轮的缺词消息已有段也不进入合并命中', () => {
   expect(fill.windows).toEqual([])
   expect(fill.omitted).toBe(0)
 })
+
+// 并到记忆下面的段按写进结果的字数限：正文加每条消息一份标注（固定按 150 字估）。
+const mergeOf = (messages: readonly FusedDialogueMessage[], chars: number, rest: Partial<BuildWindowsInput> = {}, annotated: readonly string[] = []) =>
+  buildWindows(inputOf(messages, { attachedTurns: new Set(messages.filter(m => m.sessionId === 's').map(turnKey)), mergeLimit: { chars, annotated: new Set(annotated) }, ...rest }))
+const mergedOf = (fill: DialogueWindowFill) => fill.merged.map(s => [s.seq, s.segment])
+const long = (seq: number, rank: number, sizes: readonly number[]) => message(seq, rank, 's', { segments: sizes.map((size, i) => part(seq, i, '长'.repeat(size))), segmentCount: sizes.length })
+
+it('并入的段连同标注正好到上限时装得下，多一个字就不并', () => {
+  expect(mergedOf(mergeOf([long(1, 0, [100])], 250))).toEqual([[1, 0]])
+  const over = mergeOf([long(1, 0, [101])], 250)
+  expect(mergedOf(over)).toEqual([])
+  expect(over.omitted).toBe(1)
+})
+
+it('正文按写进结果的量数：续行的缩进也算', () => {
+  const lines = message(1, 0, 's', { segments: [part(1, 0, '行\n'.repeat(50))] })
+  expect(mergedOf(mergeOf([lines], 350))).toEqual([[1, 0]])
+  expect(mergedOf(mergeOf([lines], 349))).toEqual([])
+})
+
+it('一条消息的标注只算一次；出处原话里已经有这条消息时不再算', () => {
+  expect(mergedOf(mergeOf([long(1, 0, [100, 100])], 350))).toEqual([[1, 0], [1, 1]])
+  expect(mergedOf(mergeOf([long(1, 0, [100])], 100, {}, [messageKey(message(1))]))).toEqual([[1, 0]])
+})
+
+it('一条消息的某一段装不下：它剩下的段都不并、算一条没有列出，后面的消息照常判', () => {
+  const fill = mergeOf([long(1, 0, [100, 500, 10]), long(2, 1, [100])], 600)
+  expect(mergedOf(fill)).toEqual([[1, 0], [2, 0]])
+  expect(fill.omitted).toBe(1)
+  expect([...fill.omittedMerged]).toEqual([messageKey(message(1))])
+})
+
+it('并入的段装不下时，独立原话照装、不受这个上限影响', () => {
+  const fill = mergeOf([long(1, 0, [900]), message(5, 1, 'other', { segments: [part(5, 0, '独'.repeat(800), 'other')] })], 200)
+  expect(mergedOf(fill)).toEqual([])
+  expect(hitsOf(fill)).toEqual([['other', 5, 0]])
+})

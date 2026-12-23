@@ -89,8 +89,7 @@ import { CheckupSuggestions } from './gui/checkup-suggestions.ts'
 import { buildSessionView } from './gui/views.ts'
 import { ACCENTS, type Accent, type SessionView } from './gui/contract.ts'
 import { SEARCH_SOURCES, type SearchSource } from './contract-codes.ts'
-import { DIALOGUE_BUDGET_DEFAULT } from './search/dialogue-format.ts'
-import { SEARCH_OUTPUT_DEFAULT_CHARS } from './tools/search-budget.ts'
+import { SEARCH_OUTPUT_DEFAULT_CHARS, thresholdRaiseWarner } from './tools/search-budget.ts'
 
 /**
  * 进 GUI 的字段标 `.volatile()`：插件页或 yaml 改了它们，宿主 Loader 把新值写进运行中的引用、发 `loader/volatile-update`，
@@ -149,15 +148,15 @@ export interface Config {
     userDictionaryPath: Volatile<string | undefined>
     /** memory_search 查哪里：memory 只查记忆，dialogue 只查过往对话的原话，both 两者（缺省）。 */
     source: Volatile<SearchSource>
-    /** 一次检索里「其他原话」这一部分最多占多少 token（总量，不是单条上限）。按 300 一步取整，见 dialogueBudgetOf。 */
-    dialogueTokenBudget: Volatile<number>
+    /** 一次检索里「其他原话」这一部分最多占多少 token（总量，不是单条上限）；不设就不单独限。按 300 一步取整，见 dialogueBudgetOf。 */
+    dialogueTokenBudget: Volatile<number | undefined>
     /** 命中的记忆是否带上出处那一轮的一问一答。缺省开。 */
     memoryQuotes: Volatile<boolean>
     /** 原话检索是否包含工具结果（库里只收报错和短输出）。只在查询时过滤，切换不重建对话记录库。 */
     dialogueToolResults: Volatile<boolean>
     /**
      * memory_search 每次输出最多多少字（码点），和宿主裁剪阈值推出的上限取较小，不低于 3000；规范化见 outputCharBudgetOf。
-     * 设置页可调 3000 到 8000，配置文件可写更大；每次检索现读，改了下一次检索生效。
+     * 设置页可调 3000 到 20000，配置文件可写更大；每次检索现读，改了下一次检索生效。
      */
     outputCharBudget: Volatile<number>
   }
@@ -271,7 +270,7 @@ export const Config = z.object({
     }),
     userDictionaryPath: z.string().volatile(),
     source: z.union(SEARCH_SOURCES).default('both').volatile(),
-    dialogueTokenBudget: z.number().default(DIALOGUE_BUDGET_DEFAULT).volatile(),
+    dialogueTokenBudget: z.number().volatile(),
     memoryQuotes: z.boolean().default(true).volatile(),
     dialogueToolResults: z.boolean().default(false).volatile(),
     outputCharBudget: z.number().default(SEARCH_OUTPUT_DEFAULT_CHARS).volatile(),
@@ -584,12 +583,14 @@ export async function apply(ctx: Context, config: Config) {
   let disposeSave = registerSave()
   const callCap = new DialogueCallCap()
   const fullTextLedger = new FullTextLedger()
+  // 检索和设置页共用一个：没调成宿主阈值时，同一种原因只记一次日志
+  const onRaiseFailed = thresholdRaiseWarner(ctx.logger)
   // memory_search 的 types 说明同样从类型表生成，类型配置热更新时随 memory_save 一起重注册；执行时仍经转发对象现读类型表
   const registerSearch = () => ctx.tools.register(createSearchTool({
     store, registry, host, sessionRecall: snapshotCache, callCap, fullTextLedger, vectors,
     searchSource: () => config.search.source.get(),
     memoryQuotes: () => config.search.memoryQuotes.get(),
-    outputBudget: () => config.search.outputCharBudget.get(),
+    outputBudget: () => config.search.outputCharBudget.get(), onRaiseFailed,
     dialogue: {
       store: dialogueCatchup.readStore, catchup: dialogueCatchup, host, noReview,
       workspaceOf: cwd => resolveWorkspacePath(ctx, cwd),
@@ -729,6 +730,7 @@ export async function apply(ctx: Context, config: Config) {
         vectors, store, dialogue: { store: dialogueCatchup.readStore, noReview, isEnabled: isDialogueEnabled },
         savedBaseUrl: () => semantic.baseUrl.get(), resolveKey: resolveEmbeddingKey,
       }),
+      outputBudget: () => config.search.outputCharBudget.get(), onRaiseFailed,
       suggestions: checkupSuggestions, signal: unload.signal,
       host, log: ctx.logger,
       isGovernanceEnabled: () => config.governance.enabled.get(),
