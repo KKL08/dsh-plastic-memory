@@ -1,4 +1,4 @@
-import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
+import { sidecarSchemas } from '../../helpers/sidecar-schemas.ts'
 import { mkdtemp, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,157 +6,30 @@ import { describe, it, expect } from 'vitest'
 import fc from 'fast-check'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { SESSION_FORMAT_VERSION, type Session } from '@deepseek-ai/dsh-session'
-import { hostSession } from '../helpers/host-session.ts'
+import { hostSession } from '../../helpers/host-session.ts'
 import { createSystemMessage } from '@deepseek-ai/dsh-llm'
-import { slugifyName, isReservedFileName, INDEX_FILE, ARCHIVE_DIR } from '../../src/storage/paths.ts'
-import { expandQueryTerms } from '../../src/text.ts'
-import { apply, Config } from '../../src/index.ts'
-import { decodeFile } from '../../src/storage/frontmatter.ts'
-import { editFingerprint } from '../../src/governance/snapshots.ts'
-import { isPendingDelegated, type MemoryRecord } from '../../src/record-schema.ts'
-import { MEMORY_COMMAND_NAME, encodeMemoryCommand, type MemoryCommand } from '../../src/gui/contract.ts'
-import { createMemoryCommand } from '../../src/gui/commands.ts'
-import { FileTable } from '../../src/storage/file-table.ts'
-import { SidecarStore } from '../../src/storage/sidecar.ts'
-import { ModelSelectionStore } from '../../src/governance/background-llm.ts'
-import { createAgentsMdWriter } from '../../src/storage/agents-md.ts'
-import { MemoryStore } from '../../src/store.ts'
-import { buildTypeRegistry } from '../../src/type-registry.ts'
-import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
-import { SnapshotStore } from '../../src/governance/snapshots.ts'
-import { AdviceIgnoreStore } from '../../src/governance/advice-ignores.ts'
-import { PendingHoldStore } from '../../src/governance/pending-holds.ts'
-import { CheckupRecordStore } from '../../src/governance/checkup-records.ts'
-import { AutoCheckupSettingStore } from '../../src/governance/auto-checkups.ts'
-import { noInstructions } from '../helpers/instructions.ts'
-import { openUserTurn, readUserTurn, USER_TURN_BOUNDARY } from '../helpers/session-log.ts'
-import { removeTree } from '../helpers/remove-tree.ts'
-
-// Names mixing filesystem-forbidden chars, whitespace and CJK, long enough to
-// exercise the 40-char truncation path in slugifyName.
-const messyName = fc.oneof(
-  fc.string({ maxLength: 80 }),
-  fc
-    .array(
-      fc.constantFrom('a', 'B', '中', '文', '/', '\\', ':', '*', '?', '"', '<', '>', '|', ' ', '\t', '\n', '-', '.'),
-      { maxLength: 80 },
-    )
-    .map(cs => cs.join('')),
-)
-
-// One contiguous run of Han chars in slugifyName's CJK range (U+4E00..U+9FFF).
-const cjkRun = fc
-  .array(
-    fc.integer({ min: 0x4e00, max: 0x9fff }).map(c => String.fromCodePoint(c)),
-    { minLength: 2, maxLength: 8 },
-  )
-  .map(cs => cs.join(''))
-
-describe('slugifyName', () => {
-  // INVARIANT: slugifyName is idempotent — slug(slug(x)) === slug(x). The arbitrary
-  // targets the 40-char cut: 39 filler chars, one separator (collapsed to '-') and a
-  // non-dash tail, so the cut lands exactly on the collapsed dash.
-  const boundaryDash = fc
-    .tuple(
-      fc.constantFrom('a', 'b', 'x', '9', '中'),
-      fc.constantFrom(' ', '  ', '/', '\\', ':', '\t'),
-      fc.array(fc.constantFrom(...'abcxyz019中文'), { minLength: 1, maxLength: 6 }).map(cs => cs.join('')),
-    )
-    .map(([fill, sep, tail]) => fill.repeat(39) + sep + tail)
-  it('is idempotent, including at the truncation boundary', () => {
-    fc.assert(
-      fc.property(boundaryDash, name => {
-        expect(slugifyName(slugifyName(name))).toBe(slugifyName(name))
-      }),
-    )
-  })
-
-  // INVARIANT: the slug never contains a filesystem-forbidden char or whitespace,
-  // is at most 40 chars, and is never empty (falls back to "memory").
-  it('produces only safe chars, bounded length, never empty', () => {
-    fc.assert(
-      fc.property(messyName, name => {
-        const slug = slugifyName(name)
-        expect(slug.length).toBeGreaterThan(0)
-        expect(slug.length).toBeLessThanOrEqual(40)
-        expect(slug).not.toMatch(/[/\\:*?"<>|\s]/)
-      }),
-    )
-  })
-
-  // INVARIANT: the slug never starts with "._" or ".#" — the reader silently skips
-  // such files when they fail to parse (macOS AppleDouble files, editor locks), so a
-  // generated name must never take that shape. Idempotency must survive the fix-up.
-  const companionLike = fc
-    .tuple(
-      fc.constantFrom('', ' ', '-', '/', ' -/'),
-      fc.constantFrom('._', '.#'),
-      fc.array(fc.constantFrom(...'ab中._#- /'), { maxLength: 50 }).map(cs => cs.join('')),
-    )
-    .map(([lead, pair, tail]) => lead + pair + tail)
-  it('never yields a name the reader treats as a companion file', () => {
-    fc.assert(
-      fc.property(fc.oneof(companionLike, messyName), name => {
-        const slug = slugifyName(name)
-        expect(slug).not.toMatch(/^\.[_#]/)
-        expect(slugifyName(slug)).toBe(slug)
-      }),
-    )
-  })
-
-  // Not a contract: slugifyName is case-preserving by design (directory/file names keep
-  // the user's casing); case-insensitive comparison lives in the rename path
-  // (file-table) and in isReservedFileName, which the next block covers.
-})
-
-describe('isReservedFileName', () => {
-  // INVARIANT: every case variant of the index file name is always reserved.
-  const indexCaseVariant = fc
-    .tuple(...[...INDEX_FILE].map(ch => fc.constantFrom(ch.toLowerCase(), ch.toUpperCase())))
-    .map(chars => chars.join(''))
-  it('flags every case variant of the index file name', () => {
-    fc.assert(
-      fc.property(indexCaseVariant, name => {
-        expect(isReservedFileName(name)).toBe(true)
-      }),
-    )
-  })
-
-  // INVARIANT: a name that differs from the index file by more than case (i.e. is
-  // not a case variant of it) is never reported reserved.
-  it('never flags a name that is not a case variant of the index file', () => {
-    fc.assert(
-      fc.property(messyName, name => {
-        fc.pre(name.toLowerCase() !== INDEX_FILE.toLowerCase())
-        expect(isReservedFileName(name)).toBe(false)
-      }),
-    )
-  })
-})
-
-describe('expandQueryTerms', () => {
-  // INVARIANT: every emitted term is non-empty.
-  it('emits only non-empty terms', () => {
-    fc.assert(
-      fc.property(messyName, kw => {
-        for (const term of expandQueryTerms(kw)) expect(term.length).toBeGreaterThan(0)
-      }),
-    )
-  })
-
-  // INVARIANT: for a contiguous CJK query, every adjacent bigram of the input appears.
-  it('covers every adjacent bigram of a contiguous CJK query', () => {
-    fc.assert(
-      fc.property(cjkRun, run => {
-        const terms = new Set(expandQueryTerms(run))
-        const chars = [...run]
-        for (let i = 0; i < chars.length - 1; i++) {
-          expect(terms.has(chars[i] + chars[i + 1])).toBe(true)
-        }
-      }),
-    )
-  })
-})
+import { INDEX_FILE, ARCHIVE_DIR } from '../../../src/storage/paths.ts'
+import { apply, Config } from '../../../src/index.ts'
+import { decodeFile } from '../../../src/storage/frontmatter.ts'
+import { editFingerprint } from '../../../src/governance/snapshots.ts'
+import { isPendingDelegated, type MemoryRecord } from '../../../src/record-schema.ts'
+import { MEMORY_COMMAND_NAME, encodeMemoryCommand, type MemoryCommand } from '../../../src/gui/contract.ts'
+import { createMemoryCommand } from '../../../src/gui/commands.ts'
+import { FileTable } from '../../../src/storage/file-table.ts'
+import { SidecarStore } from '../../../src/storage/sidecar.ts'
+import { ModelSelectionStore } from '../../../src/governance/background-llm.ts'
+import { createAgentsMdWriter } from '../../../src/storage/agents-md.ts'
+import { MemoryStore } from '../../../src/store.ts'
+import { buildTypeRegistry } from '../../../src/type-registry.ts'
+import { PendingDecisionsStore } from '../../../src/governance/decisions.ts'
+import { SnapshotStore } from '../../../src/governance/snapshots.ts'
+import { AdviceIgnoreStore } from '../../../src/governance/advice-ignores.ts'
+import { PendingHoldStore } from '../../../src/governance/pending-holds.ts'
+import { CheckupRecordStore } from '../../../src/governance/checkup-records.ts'
+import { AutoCheckupSettingStore } from '../../../src/governance/auto-checkups.ts'
+import { noInstructions } from '../../helpers/instructions.ts'
+import { openUserTurn, readUserTurn, USER_TURN_BOUNDARY } from '../../helpers/session-log.ts'
+import { removeTree } from '../../helpers/remove-tree.ts'
 
 /**
  * 记忆生命周期：随机操作序列经 apply() 的完整接线跑在真实临时目录上——子会话的保存与改写、
@@ -226,7 +99,7 @@ describe('子 agent 记忆的生命周期', () => {
       registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), agentsMd: createAgentsMdWriter(join(memoryRoot, 'AGENTS.md')),
       views: { request: async () => undefined, rewriteAll: async () => undefined, collectViews: async () => { throw new Error('不收集视图') }, requestCheckups: async () => {} },
       instructions: noInstructions, host: { contextOf: async () => ({ workspacePath: ws, delegationDepth: 0, session: { id: 'sess-main' } }), llmOf: () => null },
-      
+
     })
     const session = (id: string, header: { delegationDepth?: number; parentSession?: string } = {}) =>
       openUserTurn(hostSession(id, { cwd: ws, ...header }))

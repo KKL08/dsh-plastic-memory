@@ -215,6 +215,8 @@ describe('必填字段按 action 校验', () => {
   it.each([
     ['create 缺 content', { action: 'create', name: 'n', type: 'project', scope: 'workspace', summary: 's' }, 'content'],
     ['create 缺 name、summary', { action: 'create', type: 'project', scope: 'workspace', content: 'c' }, 'name'],
+    ['create 只缺 type', { action: 'create', name: 'n', scope: 'workspace', content: 'c', summary: 's' }, 'type'],
+    ['create 只缺 summary', { action: 'create', name: 'n', type: 'project', scope: 'workspace', content: 'c' }, 'summary'],
     ['update 既没 content 也没 edits', { action: 'update', change: 'correct', id: 'mem_t', name: 'n', type: 'project', scope: 'workspace', summary: 's' }, 'edits'],
   ])('%s：schema-invalid，原因点名缺的字段', async (_label, partial, field) => {
     const e = await seeded()
