@@ -101,18 +101,10 @@ describe('parseView', () => {
     expect(parseView('pending', JSON.stringify({ ...view, futureKey: 1 }))).toEqual({ status: 'ready', data: view })
   })
 
-  it('上一版的读端（版本常量 24）读这一版写的、带「重要、等你定」的视图：按版本比较判为过期，不去解析不认识的种类', () => {
-    // 照 parseView 的版本比较：版本号和读端常量不等就是过期，等不到结构校验
-    const readAs = (readerVersion: number, text: string): 'outdated' | 'parse' =>
-      (JSON.parse(text) as { version?: unknown }).version !== readerVersion ? 'outdated' : 'parse'
-    const held = {
-      kind: 'important-pending', level: 'your-call', decisionId: 'd', firstSeenAt: 1, summary: 's', left: null, right: null,
-      fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [],
-    }
-    const written = JSON.stringify({ ...pending, version: GUI_VIEW_VERSION, items: [held] })
-    expect(GUI_VIEW_VERSION).toBe(27)
-    expect(readAs(24, written)).toBe('outdated')
-    expect(readAs(GUI_VIEW_VERSION, written)).toBe('parse')
+  it('页面还是旧的、视图由更新的插件写，带这一版不认识的种类：按版本判为过期，不当成结构错误', () => {
+    const items = [{ kind: 'from-the-future', decisionId: 'd' }]
+    expect(parseView('pending', JSON.stringify({ ...pending, items })).status).toBe('error')
+    expect(parseView('pending', JSON.stringify({ ...pending, version: GUI_VIEW_VERSION + 1, items }))).toEqual({ status: 'outdated' })
   })
 
   it('上一版插件写的待处理视图（版本 3，条目不带级别）→ outdated，交给重新生成，不当成结构错误', () => {

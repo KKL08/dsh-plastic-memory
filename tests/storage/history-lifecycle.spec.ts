@@ -626,9 +626,11 @@ describe('合并、并成版本：被并方物理删除时只留并成的那一�
     const e = env()
     const keeper = await withVersion(e, { name: '留下的', content: '甲一' })
     const gone = await withVersion(e, { name: '并进去的', content: '乙一' })
-    await mergedAway(e, gone, keeper)
+    // 只有并成版本的删除才会把历史搬给留下的那条，合并本来就不搬
+    await mergedAway(e, gone, keeper, 'version')
     expect(await e.store.hardDelete(gone, { at: GLOBAL })).toBe(true)
     expect(await merged(e, globalDir(), keeper.id)).toEqual([['甲一', null, STATE_CHANGE_VERSION]])
+    expect(await exists(historyDir(globalDir(), gone.id))).toBe(false)
   })
 
   it('并成版本后保留方被提升到全局：清扫前全局那份的历史列出那一版，清扫后它在全局那份名下', async () => {

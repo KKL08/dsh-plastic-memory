@@ -1494,6 +1494,12 @@ describe('交付卡与其他界面共用删除状态', () => {
       renderInShell(<SavedMemoriesCard sessionId="s1" cwd={WS} saved={[fresh()]} now={NOW} openDetail={() => {}} />, gateway)
       expand(chatCard())
     }
+    /** 先让视图里出现过这条，再推来两份都没有它的新视图：这样不会因为「视图里从没出现过」而不判，结果只取决于用例要守的那个条件。 */
+    const vanish = (next: ReturnType<typeof emptyViews>) => {
+      const gateway = createFakeGateway({ views: { library: freshLibrary(), deleted: { version: GUI_VIEW_VERSION, items: [] } } })
+      render(gateway)
+      act(() => { gateway.setView('library', next.library); gateway.setView('deleted', next.deleted) })
+    }
 
     it('晚于记下时刻的新视图到了：换成不可恢复的说明，没有删除按钮', () => {
       const gateway = createFakeGateway({ views: { library: freshLibrary(), deleted: { version: GUI_VIEW_VERSION, items: [], generatedAt: NOW - 10 } } })
@@ -1532,19 +1538,20 @@ describe('交付卡与其他界面共用删除状态', () => {
     })
 
     it('视图生成在记下之前（刚记下、视图还没写）：不判彻底删除', () => {
-      const views = emptyViews(NOW - 1000)
-      render(createFakeGateway({ views }))
-      expect(chatCard().getByRole('button', { name: '删除这条记忆' })).toBeInTheDocument()
+      vanish(emptyViews(NOW - 1000))
       expect(chatCard().queryByText(PURGED)).toBeNull()
+      expect(chatCard().getByRole('button', { name: '删除这条记忆' })).toBeInTheDocument()
     })
 
     it('旧视图文件没有 generatedAt：不判彻底删除', () => {
-      render(createFakeGateway({ views: emptyViews(undefined) }))
+      vanish(emptyViews(undefined))
+      expect(chatCard().queryByText(PURGED)).toBeNull()
       expect(chatCard().getByRole('button', { name: '删除这条记忆' })).toBeInTheDocument()
     })
 
     it('两份视图不是同一次收集写的：不判彻底删除', () => {
-      render(createFakeGateway({ views: emptyViews(NOW + 1000, NOW + 2000) }))
+      vanish(emptyViews(NOW + 1000, NOW + 2000))
+      expect(chatCard().queryByText(PURGED)).toBeNull()
       expect(chatCard().getByRole('button', { name: '删除这条记忆' })).toBeInTheDocument()
     })
 
