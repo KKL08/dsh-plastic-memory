@@ -45,7 +45,7 @@
 | `memory_confirm` | **保质期刷新与处置决策**：确认陈旧记忆的置信度以延长生命周期；裁决体检报出的发现，除了保留一方、都保留，还能判为不算冲突（`not-conflict`）、记成例外（`exception`）或新的替换旧的（`as-versions`，`current` 指定留作当前的那条），带记忆梦境方案的用 `adopt` 采纳；接受子 agent 存的待确认记忆，`memoryIds` 一次接受一批 |
 | `memory_promote` | **记忆提权流转**：将验证过的项目专属记忆提升至全局（Global），或写进 `${DSH_HOME:-~/.dsh}/AGENTS.md`（写入后原记忆移入归档，改由你在 AGENTS.md 里维护）；含密钥的跳过，**必须由用户明确指令确认** |
 
-`memory_save` 的 `change` 有五种取值：`corroborate`（只是又被提到）、`refine`（补充细节）、`correct`（改正错误）、`state-change`（情况变了）、`replace`（现在的结论明确，旧内容当时成不成立说不清）。`state-change` 和 `replace` 会把变化前的整条内容留成历史版本，`replace` 留下的那版标为未核实；`state-change` 的新正文只是在旧正文后面接着写时，旧内容还在正文里，不另存。`state-change` 还可以用 `previous` 从旧正文里逐字摘一句「之前是什么」，和日期、原因一起记进这条记忆的变化记录；摘录在旧正文里找不到时照常保存，只是不记这一句。更新时 `validTo` 传空字符串可以清除有效期。
+`memory_save` 的 `change` 有五种取值：`corroborate`（只是又被提到）、`refine`（补充细节）、`correct`（改正错误）、`state-change`（情况变了）、`replace`（现在的结论明确，旧内容当时成不成立说不清）。`state-change` 和 `replace` 会把变化前的整条内容留成历史版本，`replace` 留下的那版标为未核实；`state-change` 的新正文只是在旧正文后面接着写时，旧内容还在正文里，不另存。`state-change` 还可以用 `previous` 从旧正文里逐字摘一句「之前是什么」，和日期、原因一起记进这条记忆的变化记录；摘录在旧正文里找不到时照常保存，只是不记这一句。更新时 `validFrom`、`validTo` 传空字符串，分别清除开始时间和截止时间。
 
 `memory_snapshot`、`memory_scan`、`memory_health`、`memory_promote` 默认不在对话开头加载：模型要用时先调 `memory_load_tools`，它返回之后这个对话里就能用这四个工具，新开或恢复的对话要再调一次；想一开始就全部加载，把 [`governance.toolLoading`](configuration.md) 设为 `eager`。`governance.enabled` 设为 `false` 时没有 `memory_load_tools`，`memory_snapshot` 一开始就能用，删掉的记忆照样能恢复。
 

@@ -237,10 +237,11 @@ describe('保存说明的规则：怎么调用和参数', () => {
     expect(p('supersedes')).toContain('搜不到')
   })
 
-  it('validTo、factTime 在 update 时传 "" 清除', () => {
+  it('validFrom、validTo、factTime 在 update 时传 "" 清除', () => {
     expect(p('validTo')).toContain('""')
     expect(p('validTo')).toContain('清除')
     expect(p('factTime')).toContain('""')
+    expect(p('validFrom')).toContain('update 传 "" 清除')
   })
 
   it('scope 新建时必填、通常填 workspace，用户明说才填 global，用户确认后才提升', () => {
