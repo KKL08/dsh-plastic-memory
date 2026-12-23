@@ -70,7 +70,7 @@ describe('buildTypeRegistry', () => {
     expect(text).toContain('各类型记什么、什么时候记')
     for (const t of BUILTIN_TYPES) expect(text).toContain(t.name)
     expect(text).toMatch(/以后的你会因为这条做得更好/) // 守门句
-    expect(text).toMatch(/你推断需要记住的/)         // 推断出的也记，来源在 sourceMode 参数里标 agent-inferred
+    expect(text).toMatch(/你判断值得记的/)           // 推断出的也记，来源在 sourceMode 参数里标 agent-inferred
     expect(text).toMatch(/AGENTS\.md|CLAUDE\.md/)      // 别与基线重复
     expect(text).toMatch(/性别|年龄|没明说/)           // 隐私负向
   })
@@ -95,13 +95,15 @@ describe('buildTypeRegistry', () => {
 })
 
 describe('出厂类型的定义', () => {
+  const WITH_EXAMPLE = [...BUILTIN_TYPES, ...PRESET_TYPES].filter(t => t.description.includes('例：'))
+
   it('通用五类、预设两类、退役两类都写了「怎么用」', () => {
     for (const t of [...BUILTIN_TYPES, ...PRESET_TYPES, ...RETIRED_TYPES]) expect(t.howToUse?.trim(), t.name).toBeTruthy()
   })
 
-  it('说明按「一句定义 →（本类的写法）→ 例：用户原话 → 记下的内容」排；开头的定义正面写清范围，不靠否定句划界', () => {
+  it('说明先写一句定义，再写本类的写法；带例子的放在最后，写成「用户原话 → 记下的内容」；开头的定义正面写清范围，不靠否定句划界', () => {
     for (const t of [...BUILTIN_TYPES, ...PRESET_TYPES]) {
-      expect(t.description, t.name).toMatch(/^[^。]+。(.+。)?例：用户说「.+」→ 记(两条：)?「.+」$/)
+      expect(t.description, t.name).toMatch(/^[^。]+。([^例]+。)?(例：用户说「.+」→ 记(两条：)?「.+」)?$/)
       expect(t.description.split('。')[0], t.name).not.toMatch(/不要|不是|而非|不算/)
     }
   })
@@ -122,19 +124,18 @@ describe('出厂类型的定义', () => {
   })
 
   it('例子记下的内容守通用写法：相对时间已换成具体日期', () => {
-    for (const t of [...BUILTIN_TYPES, ...PRESET_TYPES]) {
+    for (const t of WITH_EXAMPLE) {
       expect(t.description.split('→')[1], t.name).not.toMatch(/今天|明天|昨天|这周|下周|上周|月底|今年|明年|去年|最近/)
     }
   })
 
   it('例子记下的内容：结论在前，原因、依据跟在句号后；不用括号补注，不用分号拼接', () => {
-    const saved = (name: string) => [...BUILTIN_TYPES, ...PRESET_TYPES].find(t => t.name === name)!.description.split('→ 记')[1]!
-    expect(saved('preference')).toMatch(/。原因：/)
+    const saved = (name: string) => WITH_EXAMPLE.find(t => t.name === name)!.description.split('→ 记')[1]!
     expect(saved('project')).toMatch(/。原因：/)
     expect(saved('knowledge')).toMatch(/。依据：/)
     expect(saved('decision')).toMatch(/。依据：/)
-    for (const name of ['profile', 'reference']) expect(saved(name), name).not.toMatch(/(原因|依据)：/)
-    for (const t of [...BUILTIN_TYPES, ...PRESET_TYPES]) {
+    expect(saved('profile')).not.toMatch(/(原因|依据)：/)
+    for (const t of WITH_EXAMPLE) {
       expect(saved(t.name), t.name).not.toMatch(/[；;（(]/)
       // 说明文腔：把具体情况套成「有…的习惯」
       expect(saved(t.name), t.name).not.toMatch(/有.{1,12}的习惯/)
@@ -142,20 +143,20 @@ describe('出厂类型的定义', () => {
   })
 
   it('例子记下的内容只写这件事本身：出处、记录经过不进正文', () => {
-    for (const t of [...BUILTIN_TYPES, ...PRESET_TYPES]) {
+    for (const t of WITH_EXAMPLE) {
       expect(t.description.split('→ 记')[1], t.name).not.toMatch(/用户告知|用户转述|用户说明|用户提到|用户表示/)
     }
   })
 
   it('事实与经验：没找到、行不通的结论限定在试过的范围，推测写明是推测', () => {
     const knowledge = BUILTIN_TYPES.find(t => t.name === 'knowledge')!
-    expect(knowledge.description).toContain('没找到、行不通这类结论写明在什么范围试过')
+    expect(knowledge.description).toContain('没找到、行不通的结论，写明在什么范围试过')
     expect(knowledge.description).toContain('推测的写明是推测')
   })
 
   it('「记住」不挂在某一类的触发上：通用说明让模型按最贴合的类型记', () => {
     for (const t of [...BUILTIN_TYPES, ...PRESET_TYPES]) expect(t.whenToSave, t.name).not.toContain('记住')
-    expect(buildTypeRegistry(base).renderSaveDescription()).toMatch(/用户明确要你记住的[^。]*按最贴合的类型记下/)
+    expect(buildTypeRegistry(base).renderSaveDescription()).toMatch(/用户要你记的[^。]*都按最贴合的类型记/)
   })
 })
 

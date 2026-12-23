@@ -14,7 +14,7 @@ import { readIndex, topicDisplayName } from '../topic-index.ts'
 import { scopeAt } from '../scope.ts'
 import { TOPIC_SCOPE_LABEL } from './search.ts'
 import { maskSecretSurface } from '../secrets.ts'
-import { runSavePipeline, type PipelineResult, type SaveDelegation, type SaveInput, type SupersedeOutcome, type SupersedeResult } from '../pipeline.ts'
+import { hasMessageRef, runSavePipeline, type PipelineResult, type SaveDelegation, type SaveInput, type SupersedeOutcome, type SupersedeResult } from '../pipeline.ts'
 import { MEMORY_TOOL_NAMES } from '../contract-codes.ts'
 import { anchorFactsOf, excludesPluginEvidence } from '../session-log.ts'
 import type { HostSession } from './host-session.ts'
@@ -158,7 +158,7 @@ export function renderSaveResult(result: PipelineResult, args?: Pick<SaveArgs, '
   // 子 agent 撞上重复、引用了别的会话时不重发，带回委派方
   const isResend = (result.kind === 'duplicate-suspected' && result.isFromSubagent !== true)
     || (result.kind === 'rejected' && result.code !== 'message-ref-invalid' && result.code !== 'message-ref-unavailable' && result.subcode !== 'subagent-message-ref')
-  if ((args?.messageRef ?? undefined) !== undefined && isResend) text += `\n${MESSAGE_REF_RESEND_NOTE}`
+  if (args !== undefined && hasMessageRef(args) && isResend) text += `\n${MESSAGE_REF_RESEND_NOTE}`
   return text
 }
 

@@ -486,6 +486,7 @@ describe('更新时带关联', () => {
       const r = rejected(await linkOnly(e, global.id, { [key]: [local.id], confirmGlobal: code }))
       expect(r.code).toBe('link-invalid')
       expect(r.reason).toContain(local.id)
+      expect(r.reason).toContain('全局记忆只能指向全局记忆')
       expect(r.reason).toContain('去掉它，或改挂全局里说同一件事的那条')
     }
     // 指向全局的照常挂上

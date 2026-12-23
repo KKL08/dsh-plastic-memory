@@ -18,15 +18,15 @@ import { MemoryStore } from '../../../src/store.ts'
 import { PendingDecisionsStore } from '../../../src/governance/decisions.ts'
 import { SnapshotStore } from '../../../src/governance/snapshots.ts'
 import { buildTypeRegistry, BUILTIN_TYPES, PRESET_TYPES, RETIRED_TYPES } from '../../../src/type-registry.ts'
-import { runSavePipeline } from '../../../src/pipeline.ts'
+import { runSavePipeline, type PipelineResult } from '../../../src/pipeline.ts'
 import type { MemorySnapshot, PendingDecision, ScanCacheEntry } from '../../../src/governance/schema.ts'
 import type { MemoryRecord } from '../../../src/record-schema.ts'
 import { InMemoryTable } from '../../helpers/in-memory-table.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from '../../helpers/in-memory-kv.ts'
+import { confirmCodeOf } from '../../helpers/global-confirm.ts'
 import { noInstructions } from '../../helpers/instructions.ts'
 import { userTurnLog } from '../../helpers/session-log.ts'
 import { guideBlock, saveGuideOf } from '../../helpers/save-guide.ts'
-import { LINKS_PER_KIND_MAX } from '../../../src/links.ts'
 
 /**
  * 九个工具绑定层（src/tools/*-tool.ts）的契约测试。纯逻辑在 src/tools/<x>.ts 有独立单测；
@@ -85,57 +85,74 @@ describe('memory_save 绑定', () => {
 
   const block = (heading: string) => guideBlock(saveGuideOf(registry), heading)
 
-  it('content 的参数说明讲替换全文、改几处用 edits；正文写法在保存说明里：结论在前、补充接在句号后、第三人称写明主体、不看对话也能懂、名称数字照原样、只写有依据的、不写很快过时的细节', () => {
-    expect(describedParam('content')).toMatch(/替换原来的全部正文[^。]*edits/)
-    const writing = block('正文写法：')
-    for (const rule of ['结论在前', '接在句号后', '第三人称，写明主体', '「用户」', '不看对话也能懂', '人名、数字、命令、路径照原样写', '只写有依据的，不替用户编理由', '使用场景和注意事项只写类型说明要的', '行号、临时路径', '「依据：」']) {
+  it('content 的参数说明讲 update 时替换全文；正文写法在保存说明里：结论在前、补充接在句号后、第三人称写明主体、没看过对话也能懂、名称数字照原样、只写有依据的、不写很快过时的细节', () => {
+    expect(describedParam('content')).toMatch(/update 时替换全部旧正文/)
+    expect(describedParam('edits')).toMatch(/update 时用它只改几处/)
+    const writing = block('正文怎么写：')
+    for (const rule of ['先写结论', '接在句号后', '第三人称，写明主体', '「用户」', '没看过对话的人也能读懂', '人名、数字、命令、路径照原样写', '只写有依据的内容，不替用户编理由', '行号、临时路径', '记下的时间和经过由插件记录']) {
       expect(writing, rule).toContain(rule)
     }
   })
 
-  it('supersedes 的参数说明：create 时填被整个接替的旧记忆 id；同一件事的新状态更新那条', () => {
+  it('supersedes 的参数说明：新建时填被整个接替的旧记忆 id；记过的事状态变了更新那条', () => {
     const supersedes = describedParam('supersedes')!
-    expect(supersedes).toMatch(/^create 时用/)
+    expect(supersedes).toMatch(/^新建时用/)
     expect(supersedes).toContain('整个接替')
-    expect(block('分条：')).toMatch(/同一件事[^\n]*更新那条/)
+    expect(block('一条记忆记多少')).toMatch(/记过的事状态变了[^\n]*更新那条/)
   })
 
-  it('related 与 premises 的参数说明：追加不删已有、每条的上限、作用域规则；premises 其余同 related；补挂时不带 change', () => {
-    const related = describedParam('related')!
-    expect(related).toContain('追加在已有的后面')
-    expect(related).toContain(`每条最多 ${LINKS_PER_KIND_MAX} 个`)
-    expect(related).toContain('全局记忆只能指向全局记忆')
-    expect(block('几种调用：')).toMatch(/只挂关联[^\n]*不带 change/)
+  it('related 与 premises 的参数说明：都是追加、不删已有；补挂时不带 change', () => {
+    expect(describedParam('related')).toContain('追加在已有的后面')
+    expect(block('怎么调用：')).toMatch(/只添加 related、premises[^\n]*不带 change/)
     const premises = describedParam('premises')!
     expect(premises).toContain('前提')
-    expect(premises).toContain('其余同 related')
+    expect(premises).toContain('追加在已有的后面')
   })
 
   it('summary 与 tags 分工：summary 一句话说清讲什么，tags 只写文本里没有的检索词', () => {
-    for (const rule of ['一句话说清这条讲什么', '索引', '不复述 name', '不堆关键词']) expect(describedParam('summary'), rule).toContain(rule)
-    for (const rule of ['正文、name、summary 里都没有', '同义词', '缩写']) expect(describedParam('tags'), rule).toContain(rule)
+    for (const rule of ['一句话说清讲什么', '不重复 name']) expect(describedParam('summary'), rule).toContain(rule)
+    for (const rule of ['正文、name、summary 里没有', '同义词', '缩写']) expect(describedParam('tags'), rule).toContain(rule)
   })
 
-  it('confirmGlobal 的参数说明：被拦下时原样填提示给的确认码；不举具体的码，免得模型直接填示例', () => {
-    expect(describedParam('confirmGlobal')).toMatch(/改全局记忆被拦下时[^。]*原样填[^。]*确认码/)
-    expect(describedParam('confirmGlobal')).not.toMatch(/\d/)
+  it('参数表里不列 confidence、force、confirmGlobal，列 allowSecret', () => {
+    const names = Object.keys((schemaOf(makeTool()) as { properties: object }).properties)
+    for (const hidden of ['confidence', 'force', 'confirmGlobal']) expect(names, hidden).not.toContain(hidden)
+    expect(names).toContain('allowSecret')
+    expect(names).toHaveLength(22) // 原话检索关着；开着时多 messageRef
+  })
+
+  it('没列出的三个参数传了照样生效：把握按给的存，几乎一样的按 force 存下，全局记忆按确认码改', async () => {
+    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
+    const tool = makeTool(store)
+    const args = { ...legal, scope: 'workspace', name: '提交语言', content: '提交信息用英文', summary: '提交用英文' }
+    expect(validateJsonSchemaValue(schemaOf(tool), { ...args, confidence: 0.4, force: true, confirmGlobal: '0001' })).toEqual([])
+    expect(await tool.execute({ ...args, confidence: 0.4 }, exec)).toMatchObject({ kind: 'saved', record: { confidence: 0.4 } })
+    expect(await tool.execute(args, exec)).toMatchObject({ kind: 'duplicate-suspected' })
+    expect(await tool.execute({ ...args, force: true }, exec)).toMatchObject({ kind: 'saved' })
+    await store.put(record({ id: 'mem_g', scope: 'global', content: '端口 3000' }))
+    const update = { action: 'update', id: 'mem_g', change: 'correct', sourceMode: 'user-explicit', edits: [{ oldString: '3000', newString: '8080' }] }
+    const guided = await tool.execute(update, exec) as unknown as PipelineResult
+    expect(await tool.execute({ ...update, confirmGlobal: confirmCodeOf(guided) }, exec)).toMatchObject({ kind: 'updated', record: { content: '端口 8080' } })
+  })
+
+  it.each([['confidence', '0.4'], ['force', 'yes'], ['confirmGlobal', 1234]])('没列出的参数类型填错照旧报类型错：%s', async (name, value) => {
+    await expect(makeTool().execute({ ...legal, [name]: value }, exec)).rejects.toThrow(name)
   })
 
   it('sourceMode 的参数说明逐一定义五种来源，推断链上有一步是推出来的就填 agent-inferred', () => {
     const d = describedParam('sourceMode')!
     for (const mode of ['user-explicit', 'agent-action-confirmed', 'user-behavior', 'environment-observed', 'agent-inferred']) expect(d, mode).toMatch(new RegExp(`${mode}：[^。]+。`))
     expect(d).toMatch(/agent-inferred：中间有一步是你推出来的/)
-    expect(d).toContain('决定置信度上限')
   })
 
-  it('有效期的参数说明：什么时候填、两种写法、到点后的效果、update 时随正文一起传', () => {
+  it('有效期的参数说明：什么时候填、两种写法、到点前和过期后搜不到、截止时间传空字符串清除', () => {
     const from = describedParam('validFrom')!
-    expect(from).toContain('用户说了从什么时候开始才填')
+    expect(from).toContain('用户说了从什么时候起才成立时填')
     expect(from).toContain('"YYYY-MM-DD HH:mm"')
     expect(from).toContain('"YYYY-MM-DD"')
-    expect(from).toContain('到点前不带入、也搜不到')
+    expect(from).toContain('到点前搜不到')
     const to = describedParam('validTo')!
-    for (const rule of ['用户给了截止时间', '确定到期日才填', '格式同 validFrom', '截止在今天的要写时刻', '不带入、也搜不到', 'update 时随 content 或 edits 一起传']) expect(to, rule).toContain(rule)
+    for (const rule of ['用户给了截止时间', '确定的到期日才填', '格式同 validFrom', '过期后搜不到', 'update 传 "" 清除']) expect(to, rule).toContain(rule)
   })
 
   it('有效期参数是字符串：数字毫秒在 schema 层就不收', () => {

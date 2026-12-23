@@ -114,6 +114,21 @@ describe('补证', () => {
     expect(rest).toEqual({ ...before, recallCount: 0, lastRecalledAt: null })
   })
 
+  it('没给把握、这次依据的上限更高：推断来的记忆经用户亲口确认，把握升到用户明说的上限', async () => {
+    const e = env()
+    const made = await create(e, { sourceMode: 'agent-inferred' })
+    expect(made.confidence).toBe(0.5)
+    updated(await update(e, made.id, { change: 'corroborate', sourceMode: 'user-explicit' }))
+    expect((await current(e, made.id)).confidence).toBe(0.9)
+  })
+
+  it('给了把握就按给的算：低于这次依据的上限时只升到给的值', async () => {
+    const e = env()
+    const made = await create(e, { sourceMode: 'agent-inferred' })
+    updated(await update(e, made.id, { change: 'corroborate', sourceMode: 'user-explicit', confidence: 0.7 }))
+    expect((await current(e, made.id)).confidence).toBe(0.7)
+  })
+
   it('原来存下时带疑似密钥的记忆照样能补证', async () => {
     const e = env()
     const made = await create(e, { allowSecret: true, content: `连接串 password=${'x'.repeat(4)}Zq9${'k'.repeat(12)}` })

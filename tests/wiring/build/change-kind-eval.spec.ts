@@ -176,7 +176,7 @@ describe('替身模型走一遍产品的保存工具', () => {
     ])
     const r = await runSample(open, s, 0)
     expect(seen.tool!.name).toBe('memory_save')
-    expect(seen.tool!.description).toContain('改内容：action=update，带 id 和 change')
+    expect(seen.tool!.description).toContain('更新：action=update，带 id。')
     expect(seen.messages[0]).toContain('项目周会每周二上午十点开')
     expect(seen.messages[1]).toBe(s.user)
     expect(seen.results[1]![0]).toContain('更新记忆要用 change 声明这次改动的性质')

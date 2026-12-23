@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildTypeRegistry, BUILTIN_TYPES, PRESET_SCENES, PRESET_TYPES } from '../../../src/type-registry.ts'
 import { GENERAL_SCENE } from '../../../src/contract-codes.ts'
-import { CHANGE_KIND_QUESTIONS, CHANGE_TRAIL_CAP } from '../../../src/change.ts'
+import { CHANGE_KIND_QUESTIONS } from '../../../src/change.ts'
 import { CHANGE_KINDS } from '../../../src/record-schema.ts'
 import { createSaveTool } from '../../../src/tools/save-tool.ts'
 import { createSearchTool } from '../../../src/tools/search-tool.ts'
@@ -25,8 +25,8 @@ import { InMemoryKvTable, InMemoryBatchKvTable } from '../../helpers/in-memory-k
 import { userTurnLog } from '../../helpers/session-log.ts'
 import { guideBlock, lineContaining, lineStartingWith, saveGuideOf } from '../../helpers/save-guide.ts'
 
-/** save「总说明 + 参数说明」的上限（码点）：用户定的目标，三个出厂场景都要守住。 */
-const SAVE_TEXT_BUDGET = 6000
+/** save「总说明 + 参数说明」的上限（码点）：三个出厂场景都要守住。实量通用 3,798、编码 4,037、办公 4,118。 */
+const SAVE_TEXT_BUDGET = 4200
 /**
  * 默认加载的工具（六个常驻工具加入口）合计的上限（码点）：编码、办公场景多一个类型，说明更长，上限放宽一档。
  * 依据是按已有读数加减估出的合计（通用约 13,560、编码约 14,690），留 2%–3% 余量。
@@ -67,13 +67,13 @@ const save = saveTool(general, { allowSubagent: true, allowMessageRef: true })
 const saveParams = (save.parameters as unknown as { properties: Record<string, Param> }).properties
 const p = (name: string) => saveParams[name]!.description!
 const editField = (name: string) => saveParams.edits!.items!.properties![name]!.description!
-const guide = saveGuideOf(general, { allowMessageRef: true })
+const guide = saveGuideOf(general)
 const lines = guide.split('\n')
 const block = (heading: string) => guideBlock(guide, heading)
-/** 「分条：」下第 n 条（从 1 数）。 */
-const splitRule = (n: number) => block('分条：').split('\n- ')[n]!
-/** 「正文写法：」里含某个词的那一条。 */
-const writing = (anchor: string) => lineContaining(block('正文写法：'), anchor)
+/** 「一条记忆记多少」下第 n 条（从 1 数）。 */
+const splitRule = (n: number) => block('一条记忆记多少，新建还是更新：').split('\n- ')[n]!
+/** 「正文怎么写：」里含某个词的那一条。 */
+const writing = (anchor: string) => lineContaining(block('正文怎么写：'), anchor)
 const question = (n: number) => CHANGE_KIND_QUESTIONS.split('\n')[n - 1]!
 const typeOf = (name: string) => [...BUILTIN_TYPES, ...PRESET_TYPES].find(t => t.name === name)!
 
@@ -104,7 +104,7 @@ describe('长度预算', () => {
     expect(total).toBeLessThanOrEqual(DEFAULT_LOAD_BUDGET[scene]!)
   })
 
-  it.each(SCENES)('%s 场景：save 总说明加参数说明不超过 6,000 字符', (scene) => {
+  it.each(SCENES)('%s 场景：save 总说明加参数说明不超过 4,200 字符', (scene) => {
     const tool = saveTool(registryOf(scene), { allowSubagent: true, allowMessageRef: true })
     const chars = [...tool.description].length + paramDescChars(tool.parameters)
     expect(chars).toBeLessThanOrEqual(SAVE_TEXT_BUDGET)
@@ -112,8 +112,8 @@ describe('长度预算', () => {
 })
 
 describe('保存说明的段落顺序', () => {
-  it('依次是：开头、这些不记、分条、几种调用、改动性质、旧内容去哪、正文写法、指令文件', () => {
-    const order = ['主动记下', '这些不记：', '分条：', '几种调用：', 'change 按顺序问：', CHANGE_KIND_QUESTIONS, '旧内容去哪：', '正文写法：', '指令文件']
+  it('依次是：开头、这些不记、指令文件、记多少、怎么调用、改动性质、正文怎么写', () => {
+    const order = ['主动记下', '这些不记：', '指令文件', '一条记忆记多少，新建还是更新：', '怎么调用：', 'change 按顺序问：', CHANGE_KIND_QUESTIONS, '正文怎么写：']
     const at = order.map(anchor => guide.indexOf(anchor))
     expect(at.every(i => i >= 0), JSON.stringify(at)).toBe(true)
     expect([...at].sort((a, b) => a - b)).toEqual(at)
@@ -126,22 +126,23 @@ describe('保存说明的规则：开头和不记清单', () => {
     expect(lines[0]).toContain('以后的你会因为这条做得更好')
   })
 
-  it('推断出的也记，sourceMode 参数写明 agent-inferred', () => {
-    expect(lines[1]).toContain('推断')
+  it('用户没开口、你判断值得的也记，sourceMode 参数写明 agent-inferred', () => {
+    expect(lines[0]).toContain('你判断值得记的')
     expect(p('sourceMode')).toContain('agent-inferred')
   })
 
-  it('按最贴合的类型记，不用提 id 和类型', () => {
-    expect(lines[1]).toContain('最贴合的类型')
-    expect(lines[1]).toContain('不用提 id 和类型')
+  it('按最贴合的类型记，回复里不用提 id 和类型；没有调用成功就不说已经记下', () => {
+    expect(lines[0]).toContain('最贴合的类型')
+    expect(lines[0]).toContain('不用说 id 和类型')
+    expect(lines[0]).toMatch(/没有调用成功，就不要说已经记下/)
   })
 
-  it('不记清单列全七项，步骤级进度在第一项', () => {
+  it('不记清单列全七项，进度在第一项', () => {
     const notSaved = lineStartingWith(guide, '这些不记：')
-    for (const item of ['步骤级进度', '还没落地的探索', '你没被采纳的提议', 'AGENTS.md 和 CLAUDE.md 里已有的', '项目里随时能读到的代码和文件', '没有依据的猜测', '琐碎的事']) {
+    for (const item of ['做到第几步之类的进度', '还没落地的探索', '你提了但没被采纳的建议', 'AGENTS.md 和 CLAUDE.md 里已有的', '项目里随时能读到的代码和文件', '没有依据的猜测', '琐碎的事']) {
       expect(notSaved, item).toContain(item)
     }
-    expect(notSaved.indexOf('步骤级进度')).toBeLessThan(notSaved.indexOf('还没落地的探索'))
+    expect(notSaved.indexOf('做到第几步')).toBeLessThan(notSaved.indexOf('还没落地的探索'))
   })
 
   it('不从姓名或上下文推断个人属性，写在 profile 的什么时候记里', () => {
@@ -149,12 +150,12 @@ describe('保存说明的规则：开头和不记清单', () => {
   })
 })
 
-describe('保存说明的规则：分条', () => {
-  it('一条一件事，各自变化就分开，拿不准要不要分就并成一条，不同主体的事、不同日期的独立事件各记一条', () => {
+describe('保存说明的规则：一条记忆记多少', () => {
+  it('一条一件事，各自变化就分开，拿不准要不要分就合成一条，不同主体的事、不同日期的独立事件也分开', () => {
     for (const word of ['一件事', '各自变化', '拿不准要不要分', '不同主体', '独立事件']) expect(splitRule(1), word).toContain(word)
   })
 
-  it('同一件事更新那条，相关的另一件事归进 topic，拿不准先用 memory_search 查', () => {
+  it('记过的事更新那条，相关的另一件事归进 topic，拿不准先用 memory_search 查', () => {
     for (const word of ['更新那条', 'topic', '先用 memory_search 查']) expect(splitRule(2), word).toContain(word)
   })
 
@@ -167,15 +168,11 @@ describe('保存说明的规则：分条', () => {
     expect(splitRule(3)).toContain('当前状态')
     expect(splitRule(3)).toContain('related')
   })
-
-  it('related 参数写明全局记忆只能指向全局记忆', () => {
-    expect(p('related')).toContain('全局记忆只能指向全局记忆')
-  })
 })
 
-describe('保存说明的规则：正文写法', () => {
-  it('用自己的话写到不看对话也能懂；messageRef 讲原话出处和 memory_source', () => {
-    expect(block('正文写法：')).toContain('不看对话也能懂')
+describe('保存说明的规则：正文怎么写', () => {
+  it('用自己的话写到没看过对话的人也能读懂；messageRef 讲原话出处和 memory_source', () => {
+    expect(block('正文怎么写：')).toContain('让没看过对话的人也能读懂')
     expect(p('messageRef')).toContain('原话')
     expect(p('messageRef')).toContain('memory_source')
   })
@@ -189,48 +186,52 @@ describe('保存说明的规则：正文写法', () => {
     expect(typeOf('decision').whenToSave).toContain('没选的方案')
   })
 
-  it('premises 参数讲前提、不和决定绑定；正文写法里 id 可填 premises', () => {
+  it('premises 参数讲前提、不和决定绑定；正文怎么写里 id 可填 premises', () => {
     expect(p('premises')).toContain('前提')
     expect(p('premises')).not.toContain('决定的前提')
-    expect(block('正文写法：')).toContain('premises')
+    expect(block('正文怎么写：')).toContain('premises')
   })
 
   it('相对时间换成具体日期，不编日期', () => {
-    expect(block('正文写法：')).toContain('具体日期')
-    expect(block('正文写法：')).toContain('不编日期')
+    expect(block('正文怎么写：')).toContain('具体日期')
+    expect(block('正文怎么写：')).toContain('不编日期')
   })
 })
 
 describe('messageRef 随原话检索开关', () => {
-  it('原话关着：参数里没有 messageRef，总说明和各参数说明都不提它，补证那行照旧', () => {
+  it('原话关着：参数里没有 messageRef，总说明和各参数说明都不提它', () => {
     const off = saveTool(general)
     const params = (off.parameters as unknown as { properties: Record<string, Param> }).properties
     expect(Object.keys(params)).not.toContain('messageRef')
     expect(off.description).not.toContain('messageRef')
     for (const [name, param] of Object.entries(params)) expect(param.description ?? '', name).not.toContain('messageRef')
-    expect(lineContaining(guideBlock(off.description, '几种调用：'), '补证：')).toBe('- 补证：update 带 id 和 change=corroborate。')
   })
 
-  it('原话开着：参数里有 messageRef，补证那行写可带 messageRef', () => {
+  it('原话开着：参数里有 messageRef，总说明和关着时一样', () => {
     expect(Object.keys(saveParams)).toContain('messageRef')
-    expect(lineContaining(block('几种调用：'), '补证：')).toBe('- 补证：update 带 id 和 change=corroborate，可带 messageRef。')
+    expect(saveTool(general, { allowMessageRef: true }).description).toBe(saveTool(general).description)
   })
 })
 
-describe('保存说明的规则：几种调用和参数', () => {
-  it('只挂关联不带 change；content 重写先读全文；补证只带 id 和 corroborate', () => {
-    const calls = block('几种调用：')
-    expect(calls).toContain('不带 change')
-    expect(calls).toContain('先读全文')
-    expect(calls).toContain('补证：update 带 id 和 change=corroborate')
+describe('保存说明的规则：怎么调用和参数', () => {
+  it('只添加关联不带 change；content 重写先读全文；又被提到时填 corroborate，change 参数写明它要带 change', () => {
+    const calls = block('怎么调用：')
+    expect(calls).toMatch(/只添加 related、premises 或只换 topic 时，不带 change/)
+    expect(calls).toMatch(/重写整条用 content[^\n]*先用 memory_search 读全文/)
+    expect(question(1)).toContain('corroborate')
+    expect(p('change')).toContain('记 corroborate 时必填')
+  })
+
+  it('只改事实时间或有效期：传 id、change 和要改的那一项', () => {
+    expect(lineContaining(block('怎么调用：'), '只改事实时间或有效期')).toBe('- 只改事实时间或有效期：传 id、change 和要改的那一项。')
   })
 
   it('oldString 从当前正文原样摘取', () => {
     expect(editField('oldString')).toContain('原样摘取')
   })
 
-  it('content 替换原来的全部正文', () => {
-    expect(p('content')).toContain('替换原来的全部正文')
+  it('content 在 update 时替换全部旧正文', () => {
+    expect(p('content')).toContain('update 时替换全部旧正文')
   })
 
   it('supersedes 接替的旧记忆搜不到', () => {
@@ -244,13 +245,19 @@ describe('保存说明的规则：几种调用和参数', () => {
   })
 
   it('scope 新建时必填、通常填 workspace，用户明说才填 global，用户确认后才提升', () => {
-    for (const word of ['新建时必填', '通常填 workspace', '明说', '用户确认后才提升', 'update 不用传']) expect(p('scope'), word).toContain(word)
+    for (const word of ['新建时必填', '通常填 workspace', '明说', '用户确认后才提升']) expect(p('scope'), word).toContain(word)
     expect(p('scope')).not.toContain('默认')
   })
 
-  it('整条 update 不用带 scope：重写整条那句列出 content 之外还要带的 name、type、summary 和 tags，scope 参数写 update 不用传', () => {
-    expect(lineContaining(block('几种调用：'), '改内容：')).toContain('用 content 重写整条时还要带 name、type、summary 和 tags')
-    expect(p('scope')).toMatch(/update 不用传，不改 scope。$/)
+  it('整条 update 不用带 scope：更新那行列出 content 之外还要带的 name、type、summary、tags，scope 只在新建那行和参数的新建必填里', () => {
+    const calls = block('怎么调用：')
+    expect(lineContaining(calls, '更新：')).toContain('重写整条用 content，同时带 name、type、summary、tags')
+    expect(lineContaining(calls, '更新：')).not.toContain('scope')
+    expect(lineContaining(calls, '新建：')).toContain('scope')
+  })
+
+  it('新建必填的 name、type、scope、content、summary 在各自的参数里写明', () => {
+    for (const name of ['name', 'type', 'scope', 'content', 'summary']) expect(p(name), name).toContain('新建时必填')
   })
 
   it('tags 写正文里没有的同义词和中英文别名，整条重写时不传就清空', () => {
@@ -258,8 +265,11 @@ describe('保存说明的规则：几种调用和参数', () => {
     expect(p('tags')).toContain('不传就清空')
   })
 
-  it('非用户本人发起的轮次只能填 environment-observed 或 agent-inferred', () => {
-    expect(p('sourceMode')).toMatch(/不是用户本人发起[^。]*environment-observed[^。]*agent-inferred/)
+  it('非用户本人发起的轮次只能填后两种：说明和枚举的最后两项都是 environment-observed、agent-inferred', () => {
+    expect(p('sourceMode')).toMatch(/不是用户本人发起[^。]*只能填后两种/)
+    expect((saveParams.sourceMode as unknown as { enum: string[] }).enum.slice(-2)).toEqual(['environment-observed', 'agent-inferred'])
+    const listed = [...p('sourceMode').matchAll(/([a-z]+-[a-z-]+)：/g)].map(m => m[1])
+    expect(listed).toEqual((saveParams.sourceMode as unknown as { enum: string[] }).enum)
   })
 })
 
@@ -286,22 +296,18 @@ describe('保存说明的规则：改动性质', () => {
   })
 })
 
-describe('保存说明的规则：旧内容去哪、作用域、指令文件', () => {
-  it('旧内容去哪：旧状态还要单独查到时新状态另建一条、用 related 连上，旧那条照第 3 问改；不出现「另一件事整个接替」', () => {
-    const where = block('旧内容去哪：')
-    expect(where).toMatch(/新状态另建一条[^\n]*related/)
-    expect(where).toMatch(/旧那条里现在不成立的部分[^\n]*第 3 问/)
+describe('保存说明的规则：旧状态、指令文件、子 agent', () => {
+  it('旧状态还要单独查到时给新状态另建一条、用 related 连上，旧那条照第 3 问改；不出现「另一件事整个接替」', () => {
+    const line = lineContaining(block('怎么调用：'), '旧状态')
+    expect(line).toMatch(/给新状态另建一条，用 related 连上/)
+    expect(line).toMatch(/旧那条里现在不成立的部分[^\n]*第 3 问/)
     expect(guide).not.toContain('另一件事整个接替了旧的那件')
   })
 
-  it('变化记录的条数取自上限常量', () => {
-    expect(block('旧内容去哪：')).toContain(`最多留 ${CHANGE_TRAIL_CAP} 条`)
-  })
-
-  it('和指令文件对不上时告诉用户', () => {
-    const last = lines.at(-1)!
-    expect(last).toContain('指令文件')
-    expect(last).toContain('告诉用户')
+  it('和指令文件对不上时告诉用户，问要不要改', () => {
+    const line = lineContaining(guide, '指令文件')
+    expect(line).toContain('告诉用户')
+    expect(line).toContain('问要不要改指令文件')
   })
 
   it('子 agent 段只在治理开着时出现', () => {
@@ -321,7 +327,7 @@ describe('保存说明的规则：旧内容去哪、作用域、指令文件', (
 describe('类型说明的关键事实', () => {
   it('每类的什么时候记写出本类的典型情形', () => {
     const expected: Record<string, string> = {
-      profile: '熟悉还是生疏', preference: '交付格式', knowledge: '规章制度', project: '分工和对接人', reference: '看板', decision: '没选的方案',
+      profile: '熟悉还是生疏', preference: '交付格式', knowledge: '规章制度', project: '分工和对接人', reference: '外部系统', decision: '没选的方案',
     }
     for (const [name, word] of Object.entries(expected)) expect(typeOf(name).whenToSave, name).toContain(word)
   })
@@ -330,8 +336,8 @@ describe('类型说明的关键事实', () => {
     expect(typeOf('procedure').description).not.toContain('完成某类任务的顺序、关键命令或操作')
   })
 
-  it('七个类型的说明都带例子', () => {
-    for (const t of [...BUILTIN_TYPES, ...PRESET_TYPES]) expect(t.description, t.name).toContain('例：')
+  it('行为偏好、参考引用不带例子，写法一句话说得清；其余五类带', () => {
+    expect([...BUILTIN_TYPES, ...PRESET_TYPES].filter(t => t.description.includes('例：')).map(t => t.name)).toEqual(['profile', 'knowledge', 'project', 'procedure', 'decision'])
   })
 })
 

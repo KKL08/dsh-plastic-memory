@@ -456,10 +456,10 @@ describe('子 agent', () => {
 })
 
 describe('参数组合', () => {
-  it('messageRef 给 null：按没带处理，照常保存、只记写入处；被判疑似重复时也不加重发提示', async () => {
+  it.each([null, '', '  '])('messageRef 给 %j：按没带处理，照常保存、只记写入处；被判疑似重复时也不加重发提示', async empty => {
     ingest([logA(), logB()])
     const f = setup()
-    const args = create({ messageRef: null as unknown as string })
+    const args = create({ messageRef: empty as unknown as string })
     const record = await saved(await f.save(args))
     expect(record.sourceTrail).toEqual([expect.objectContaining({ sessionId: 'A', eventRange: [10, 13] })])
     expect(f.host.listSessions).not.toHaveBeenCalled()
@@ -468,11 +468,11 @@ describe('参数组合', () => {
     expect(renderSaveResult(again, args)).not.toContain('重发时带上同一个 messageRef')
   })
 
-  it('update 只改主题、messageRef 给 null：按没带处理，照常改主题', async () => {
+  it.each([null, ''])('update 只改主题、messageRef 给 %j：按没带处理，照常改主题', async empty => {
     ingest([logA(), logB()])
     const f = setup()
     const { id } = await saved(await f.save(create()))
-    const result = await f.save({ action: 'update', id, sourceMode: 'user-explicit', topic: '部署', messageRef: null as unknown as string })
+    const result = await f.save({ action: 'update', id, sourceMode: 'user-explicit', topic: '部署', messageRef: empty as unknown as string })
     expect(result).toMatchObject({ kind: 'updated' })
   })
 

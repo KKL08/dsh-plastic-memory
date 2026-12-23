@@ -2,9 +2,9 @@
 // 找不到小标题或行时直接报错，免得断言落在空串上、静悄悄地放过。
 import type { TypeRegistry } from '../../src/type-registry.ts'
 
-/** 保存说明本身：类型列表之前的部分。缺省按原话检索关着取。 */
-export function saveGuideOf(registry: TypeRegistry, options?: { allowMessageRef?: boolean }): string {
-  return registry.renderSaveDescription(options).split('\n\n各类型记什么、什么时候记：')[0]!
+/** 保存说明本身：类型列表之前的部分。 */
+export function saveGuideOf(registry: TypeRegistry): string {
+  return registry.renderSaveDescription().split('\n\n各类型记什么、什么时候记：')[0]!
 }
 
 /** 保存说明里以某个小标题开头的一段（到下一个空行为止）。 */

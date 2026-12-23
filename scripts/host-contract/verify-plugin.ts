@@ -1291,6 +1291,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     })
 
     // 更新和新建闸的参数：change 是封闭枚举，其余都是可选参数，组合由管线按 action 校验。
+    // confidence、force、confirmGlobal 照收但不列给模型。
     await attempt('SAVE-UPDATE-PARAMS-SCHEMA', async () => {
       const schema = schemasOf(tools).find(s => s.name === 'memory_save') as
         { parameters?: { properties?: Record<string, { type?: string; enum?: string[]; items?: { type?: string } }>; required?: string[] } } | undefined
@@ -1300,8 +1301,9 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const isShaped = JSON.stringify(properties.change?.enum) === JSON.stringify(CHANGE_KINDS) && properties.changeReason?.type === 'string'
         && properties.previous?.type === 'string'
         && ['related', 'premises'].every(k => properties[k]?.type === 'array' && properties[k]?.items?.type === 'string')
-        && ['force', 'allowSecret'].every(k => properties[k]?.type === 'boolean')
-      return { ok: isShaped && !['change', 'changeReason', 'previous', 'related', 'premises', 'force', 'allowSecret'].some(k => required.includes(k)), detail: JSON.stringify(parameters) }
+        && properties.allowSecret?.type === 'boolean'
+        && ['confidence', 'force', 'confirmGlobal'].every(k => properties[k] === undefined)
+      return { ok: isShaped && !['change', 'changeReason', 'previous', 'related', 'premises', 'allowSecret'].some(k => required.includes(k)), detail: JSON.stringify(parameters) }
     })
 
     // 引用入口需要两个可选标识，由执行器校验二选一。

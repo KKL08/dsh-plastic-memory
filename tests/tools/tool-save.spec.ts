@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { executeSave, renderSaveResult, type SaveToolDeps } from '../../src/tools/save.ts'
+import { createSaveTool } from '../../src/tools/save-tool.ts'
 import { globalConfirmCode, globalUpdateGuide } from '../../src/pipeline.ts'
 import { confirmCodeOf } from '../helpers/global-confirm.ts'
 import { MemoryStore } from '../../src/store.ts'
@@ -412,23 +413,25 @@ describe('renderSaveDescription（memory_save 工具描述来源）', () => {
     expect(guide).toMatch(/确认仍适用于所有项目[^。]*confirmGlobal/)
   })
 
-  it('交代记录是过程动作：存下的记忆交给界面展示，不必专门回应，不提 id 和类型', () => {
+  it('存下的记忆交给界面展示，回复里不用再提，也不用说 id 和类型', () => {
     const description = registry.renderSaveDescription()
-    expect(description).toMatch(/界面会展示[^。]*不必专门回应[^。]*不用提 id 和类型/)
+    expect(description).toMatch(/界面会把存下的记忆展示给用户[^。]*回复里不用再提[^。]*不用说 id 和类型/)
   })
 
-  it('update 与 supersedes 分工：改内容带 id 和改动性质、状态变化时旧正文存成历史版本；supersedes 接替的旧记忆搜不到', () => {
+  it('update 与 supersedes 分工：更新带 id、除只添加关联或换主题外都带改动性质、状态变化时旧正文存成历史版本；supersedes 接替的旧记忆搜不到', () => {
     const description = registry.renderSaveDescription()
-    expect(description).toMatch(/改内容：action=update，带 id 和 change/)
-    expect(description).toMatch(/只挂关联、前提或换主题[^\n]*不带 change/)
+    expect(description).toMatch(/更新：action=update，带 id/)
+    expect(description).toMatch(/只添加 related、premises 或只换 topic 时，不带 change；其他更新都要带/)
     expect(description).toMatch(/用 state-change，正文写成现在的样子，旧正文存成历史版本/)
-    expect(description).toMatch(/supersedes 接替的旧记忆会失效、搜不到/)
+    const tool = createSaveTool({ registry } as unknown as SaveToolDeps)
+    const { supersedes } = (tool.parameters as { properties: Record<string, { description: string }> }).properties
+    expect(supersedes!.description).toMatch(/整个接替的旧记忆[^]*失效，搜不到/)
   })
 
   it('用户要求记住时按最贴合的类型记下内容，写入经过不进正文', () => {
     const description = registry.renderSaveDescription()
-    expect(description).toContain('按最贴合的类型记下')
-    expect(description).toMatch(/记下的时间、写入经过插件会记，正文不写/)
+    expect(description).toContain('都按最贴合的类型记')
+    expect(description).toMatch(/记下的时间和经过由插件记录，也不写/)
   })
 
   it('相对时间换成具体日期；确定不了的保留原来的精度，不编日期', () => {
