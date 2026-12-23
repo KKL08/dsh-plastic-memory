@@ -4,6 +4,8 @@ import { vi } from 'vitest'
 import { fakeExec } from './exec.ts'
 import { hostSession } from './host-session.ts'
 import { createSystemMessage } from '@deepseek-ai/dsh-llm'
+import { CATCHUP_BACKGROUND_INTERVAL_MS, DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
+import type { AutoCheckupTimer } from '../../src/gui/auto-checkup.ts'
 import { apply, Config } from '../../src/index.ts'
 import { encodeRecord } from '../../src/storage/frontmatter.ts'
 import { record } from './record.ts'
@@ -36,13 +38,36 @@ function commitVolatile(config: Config, raw: object): string[][] {
   return paths
 }
 
+/** 手动触发宿主的对话收录和向量回填，等这一拍的两项写入都结束。 */
+export function dialogueTimer() {
+  let tick!: () => void
+  const timer = {
+    timeout: () => () => {},
+    interval(callback: () => void, ms: number) {
+      if (ms === CATCHUP_BACKGROUND_INTERVAL_MS) tick = callback
+      return () => {}
+    },
+  }
+  const step = async () => {
+    // 计时器回调只返回向量回填的任务；同一拍的建库任务用 spy 旁听（调用照常执行），不另起一次。
+    const advance = vi.spyOn(DialogueCatchup.prototype, 'advance')
+    try {
+      await tick()
+      await Promise.all(advance.mock.results.map(r => r.value))
+    } finally {
+      advance.mockRestore()
+    }
+  }
+  return { timer, step }
+}
+
 /** services：额外的宿主服务（按名字给 ctx.get），如工具结果裁剪服务；其余照 mockCtx。 */
-export async function setup(raw: object = {}, services: Record<string, unknown> = {}) {
+export async function setup(raw: object = {}, services: Record<string, unknown> & { timer?: AutoCheckupTimer } = {}) {
   const memoryRoot = await makeTmpRoot()
   const workDir = await realpath(await makeTmpRoot())
   const defs = new Map<string, ToolDef>()
   const commands: CommandDef[] = []
-  const base = mockCtx({ commands: { register: def => { commands.push(def as CommandDef); return () => {} } } })
+  const base = mockCtx({ timer: services.timer, commands: { register: def => { commands.push(def as CommandDef); return () => {} } } })
   const ctx = {
     ...base,
     get: (name: string) => name in services ? services[name] : base.get(name),
@@ -100,7 +125,7 @@ export async function setup(raw: object = {}, services: Record<string, unknown> 
     { type: 'compaction/end', time, data: { compactionId: 'cmp_1', turn: 1, ...(error === undefined ? {} : { error }) } })
   /** 会话里一共发过几份快照消息（含已被后来那份取代的）。 */
   const snapshotCount = () => session.deriveMessages().filter(m => m.source.kind === SNAPSHOT_SOURCE_KIND).length
-  return { memoryRoot, defs, config, session, listeners: ctx.listeners, dispose: base.dispose, assembleOnce, snapshotCount, update, tool, exec, save, command, sessionView, putGlobal, endCompaction }
+  return { memoryRoot, defs, llmRequests: base.llmRequests, llmScript: base.llmScript, config, session, listeners: ctx.listeners, dispose: base.dispose, assembleOnce, snapshotCount, update, tool, exec, save, command, sessionView, putGlobal, endCompaction }
 }
 
 /** 全局视图是旁路写入：等它满足条件。 */

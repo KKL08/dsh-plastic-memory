@@ -1911,7 +1911,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     })
 
     // H34 对话记录库：从宿主真会话的日志建库，再用同一套分词搜中文双字词。H22 的会话里用户本人发的那条要搜得到，
-    // 定时任务发的那条不收；库里的文本和发出去的逐字相同。库建在临时目录，不碰装好的插件自己的那份。
+    // 定时任务发的那条不收；库里的文本和发出去的逐字相同。先在临时库核对，再从同项目的另一会话调用已安装插件的检索工具，用中文查到这条原话。
     await attempt('H34-DIALOGUE-RECORDS', async () => {
       if (!sq || probeParent === undefined) return { ok: false, detail: '前提缺失：H22 没建出会话' }
       const pid = probeParent.header.id
@@ -1956,10 +1956,12 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const source = ref === undefined ? undefined : await executeSource({ messageRef: ref }, { workspacePath: cwd, session: { id: pid } }, {
           store: memoryStore, host: probeHost, noReview, workspaceOf: async dir => dir, dialogueStore: records, isDialogueEnabled: () => true,
         })
+        const installed = await call('memory_search', { query: '用户本人', source: 'dialogue' }, mkExec(cwd)) as { dialogueText?: string; pathNote?: string }
+        const chineseHit = installed.dialogueText?.includes('H22 用户本人发的消息 dialoguereferenceprobe') === true
         const expanded = source !== undefined && source.kind === 'ok' && renderSourceResult(source).includes('H22 用户本人发的消息 dialoguereferenceprobe')
         return {
-          ok: hitText === 'H22 用户本人发的消息 dialoguereferenceprobe' && hit?.speaker === 'user' && fromSchedule.length === 0 && readiness.isCaughtUp && builtStatus === 'ready' && expanded,
-          detail: `status=${builtStatus} sessions=${listed} caughtUp=${readiness.isCaughtUp} hit=${JSON.stringify(hitText)} speaker=${hit?.speaker} scheduleHits=${fromSchedule.length} degraded=${tokenizer.degraded} referenceExpanded=${expanded}`,
+          ok: hitText === 'H22 用户本人发的消息 dialoguereferenceprobe' && hit?.speaker === 'user' && fromSchedule.length === 0 && readiness.isCaughtUp && builtStatus === 'ready' && expanded && chineseHit,
+          detail: `status=${builtStatus} sessions=${listed} caughtUp=${readiness.isCaughtUp} hit=${JSON.stringify(hitText)} speaker=${hit?.speaker} scheduleHits=${fromSchedule.length} degraded=${tokenizer.degraded} referenceExpanded=${expanded} chineseHit=${chineseHit}${chineseHit ? '' : ` returned=${JSON.stringify((installed.dialogueText ?? installed.pathNote)?.slice(0, 200))}`}`,
         }
       } finally {
         catchup.stop()
