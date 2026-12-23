@@ -132,7 +132,7 @@ async function main(ids: string[]) {
   }
 
   try {
-    for (const path of ['src', 'tests', 'scripts', 'locale', 'package.json', 'tsconfig.json', 'vitest.config.ts']) {
+    for (const path of ['src', 'client', 'tests', 'scripts', 'locale', 'package.json', 'tsconfig.json', 'vitest.config.ts']) {
       cpSync(path, join(cwd, path), { recursive: true })
     }
     symlinkSync(resolve('node_modules'), join(cwd, 'node_modules'), 'junction')

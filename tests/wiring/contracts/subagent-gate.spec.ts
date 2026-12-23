@@ -208,15 +208,15 @@ describe('子 agent 只读门', () => {
     expect(await h.assemble(1)).toContain(`[${id}] 子代理门探针`)
   })
 
-  it('主会话不受影响；稳定码进 contract-codes', async () => {
+  it('主会话不受影响：写工具照常执行', async () => {
     for (const depth of [undefined, 0]) {
       const h = await boot()
       const saved = await h.call('memory_save', saveArgs('主会话', '主会话的事实'), depth) as Saved
       expect(saved.kind).toBe('saved')
-      expect(await h.call('memory_confirm', { action: 'refresh', memoryId: saved.record.id }, depth)).not.toMatchObject({ code: SUBAGENT_READONLY })
-      expect(await h.call('memory_forget', { ids: [saved.record.id], reason: '不要了' }, depth)).not.toMatchObject({ code: SUBAGENT_READONLY })
-      expect(await h.call('memory_snapshot', { action: 'list' }, depth)).not.toMatchObject({ code: SUBAGENT_READONLY })
-      expect(await h.call('memory_scan', { layers: 'rule' }, depth)).not.toMatchObject({ code: SUBAGENT_READONLY })
+      expect(await h.call('memory_confirm', { action: 'refresh', memoryId: saved.record.id }, depth)).toMatchObject({ kind: 'refreshed', memoryId: saved.record.id })
+      expect(await h.call('memory_scan', { layers: 'rule' }, depth)).toMatchObject({ kind: 'single', stats: { scanned: 1 } })
+      expect(await h.call('memory_forget', { ids: [saved.record.id], reason: '不要了' }, depth)).toMatchObject({ ok: true, forgotten: [saved.record.id] })
+      expect(await h.call('memory_snapshot', { action: 'list' }, depth)).toMatchObject({ kind: 'listed', snapshots: [{ operation: 'pre-forget' }] })
     }
   })
 

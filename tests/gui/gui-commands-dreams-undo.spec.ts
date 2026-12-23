@@ -177,7 +177,7 @@ describe('删除梦境动过的记忆之后的运行记录', () => {
     await e.store.create(record({ id: 'mem_w', name: '项目里的', scope: 'workspace', workspacePath: SESSION_WS }))
     const dir = dirname((await e.store.locate('mem_w', { kind: 'workspace', workspacePath: SESSION_WS }))!.filePath)
     await writeFile(join(dir, '坏文件.md'), '---\nid: [坏的\n---\n正文')
-    expect((await resultOf(e, 'g1'))?.blockReason).not.toBe('member-deleted')
+    expect(await resultOf(e, 'g1')).toMatchObject({ isUndoable: false, blockReason: 'expired' })
   })
 
   it('同一个项目还有一个手工改名的目录，被删的那条在里面还有一份：报告不标 member-deleted，和撤销时的判定一致', async () => {
@@ -191,11 +191,9 @@ describe('删除梦境动过的记忆之后的运行记录', () => {
     await mkdir(renamed, { recursive: true })
     await writeFile(join(renamed, WORKSPACE_MARKER), `${SESSION_WS}\n`)
     await writeFile(join(renamed, 'mem_b.md'), encodeRecord(record({ id: 'mem_b', name: '乙', scope: 'workspace', workspacePath: SESSION_WS }), {}))
-    expect((await resultOf(e, 'g1'))?.blockReason).not.toBe('member-deleted')
+    expect(await resultOf(e, 'g1')).toMatchObject({ isUndoable: false, blockReason: 'expired' })
     // 按 op 撤 g1：撤销照样被挡（撤不回），但挡的原因不是成员已彻底删除
-    const blocked = err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g1') }))
-    expect(blocked.undoBlock).toBeDefined()
-    expect(blocked.undoBlock?.reason).not.toBe('member-deleted')
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g1') }))).toMatchObject({ code: 'not-found', undoBlock: { reason: 'expired' } })
   })
 
   it('记忆根下有一个断链：报告不标 member-deleted（认领里的副本清单同样读不全）', async () => {
@@ -204,10 +202,8 @@ describe('删除梦境动过的记忆之后的运行记录', () => {
     await adopt(e, entry, ['g1'])
     ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_b', layer: G }))
     await symlink(join(root, 'nowhere'), join(root, 'dangling'))
-    expect((await resultOf(e, 'g1'))?.blockReason).not.toBe('member-deleted')
-    const blocked = err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g1') }))
-    expect(blocked.undoBlock).toBeDefined()
-    expect(blocked.undoBlock?.reason).not.toBe('member-deleted')
+    expect(await resultOf(e, 'g1')).toMatchObject({ isUndoable: false, blockReason: 'expired' })
+    expect(err(await e.run({ cmd: 'undo', decisionId: 'pd_run', op: opOf(entry, 'g1') }))).toMatchObject({ code: 'not-found', undoBlock: { reason: 'expired' } })
   })
 
   it('一个项目目录的标记被删了（项目清单读不全）：报告不标 member-deleted', async () => {
@@ -217,7 +213,7 @@ describe('删除梦境动过的记忆之后的运行记录', () => {
     await e.store.create(record({ id: 'mem_w', name: '项目里的', scope: 'workspace', workspacePath: SESSION_WS }))
     const dir = dirname((await e.store.locate('mem_w', { kind: 'workspace', workspacePath: SESSION_WS }))!.filePath)
     await rm(join(dir, WORKSPACE_MARKER))
-    expect((await resultOf(e, 'g1'))?.blockReason).not.toBe('member-deleted')
+    expect(await resultOf(e, 'g1')).toMatchObject({ isUndoable: false, blockReason: 'expired' })
   })
 
   it.skipIf(!canDenyAccess)('全局的最近删除目录读不了（目录说明）：报告不标 member-deleted', async () => {
@@ -227,7 +223,7 @@ describe('删除梦境动过的记忆之后的运行记录', () => {
     const archive = join(root, GLOBAL_DIR, ARCHIVE_DIR)
     await chmod(archive, 0o000)
     try {
-      expect((await resultOf(e, 'g1'))?.blockReason).not.toBe('member-deleted')
+      expect(await resultOf(e, 'g1')).toMatchObject({ isUndoable: false, blockReason: 'expired' })
     } finally {
       await chmod(archive, 0o755)
     }

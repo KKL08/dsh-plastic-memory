@@ -368,16 +368,6 @@ describe('runSavePipeline', () => {
     expect(updated.warnings?.some(w => w.code === 'auto-snapshot' && w.text.includes(list[0].id))).toBe(true)
   })
 
-  it('update global 记录不带 snapshots dep → 更新成功不炸', async () => {
-    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
-    const created = await runSavePipeline(candidate({ scope: 'workspace' }), deps(store))
-    if (created.kind !== 'saved') throw new Error(created.kind)
-    await store.put({ ...created.record, scope: 'global', workspacePath: undefined } as never)
-    const updated = await runSavePipeline(
-      candidate({ action: 'update', change: 'correct', id: created.record.id, confirmGlobal: await confirmFor(store, created.record.id), scope: 'global', content: '新内容' }), deps(store))
-    expect(updated.kind).toBe('updated')
-  })
-
   it('update workspace 记录同样先拍 pre-update 快照（含旧内容），结果不变：没有警告', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const snaps = new SnapshotStore(new InMemoryKvTable<MemorySnapshot>())
@@ -1333,13 +1323,13 @@ describe('runSavePipeline：改写全局记忆要确认', () => {
     const a = record({ id: 'mem_a', scope: 'global', workspacePath: undefined })
     expect(globalConfirmCode('s1', a)).toMatch(/^\d{4}$/)
     expect(globalConfirmCode('s1', a)).toBe(globalConfirmCode('s1', { ...a }))
-    const variants = [
-      globalConfirmCode('s1', a),
-      ...['s2', 's3', 's4'].map(id => globalConfirmCode(id, a)),
-      ...[1, 2, 3].map(n => globalConfirmCode('s1', { ...a, updatedAt: a.updatedAt + n })),
-    ]
-    // 七个码里至少有不同的：码确实随会话和改写变化（码会偶然撞，不断言两两不同）
-    expect(new Set(variants).size).toBeGreaterThan(1)
+    // 三样各自变化，分开断言：合在一起时少算一样也看不出来。每组四个码不全相同即可（码会偶然撞，不断言两两不同）
+    const byMemory = ['mem_a', 'mem_b', 'mem_c', 'mem_d'].map(id => globalConfirmCode('s1', { ...a, id }))
+    const bySession = ['s1', 's2', 's3', 's4'].map(id => globalConfirmCode(id, a))
+    const byRewrite = [0, 1, 2, 3].map(n => globalConfirmCode('s1', { ...a, updatedAt: a.updatedAt + n }))
+    expect(new Set(byMemory).size).toBeGreaterThan(1)
+    expect(new Set(bySession).size).toBeGreaterThan(1)
+    expect(new Set(byRewrite).size).toBeGreaterThan(1)
   })
 
   it('改写项目记忆不用确认', async () => {

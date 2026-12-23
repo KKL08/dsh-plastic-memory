@@ -159,4 +159,34 @@ export const mutations: Mutation[] = [
       'tests/search/memory-quotes.spec.ts': ['库里有没有这一轮 > 库里没有这个会话的行：上次对账时它就不在收录范围、也没人排它进队，才算没有收录'],
     },
   },
+  {
+    id: 'purge-view-older',
+    description: '视图早于记下的时刻时，缺了这条不能判成已彻底删除',
+    file: 'client/deletions.ts',
+    before: 'at <= savedAt || ',
+    after: '',
+    tests: {
+      'client/chat/chat-cards.spec.tsx': ['交付卡与其他界面共用删除状态 > Agent 在对话里彻底删除（两份视图里都没有了） > 视图生成在记下之前（刚记下、视图还没写）：不判彻底删除'],
+    },
+  },
+  {
+    id: 'purge-view-pair',
+    description: '两份视图不是同一次收集写的，不能拿来判彻底删除',
+    file: 'client/deletions.ts',
+    before: 'const at = deleted?.at !== undefined && deleted.at === library?.at ? deleted.at : undefined',
+    after: 'const at = deleted?.at',
+    tests: {
+      'client/chat/chat-cards.spec.tsx': ['交付卡与其他界面共用删除状态 > Agent 在对话里彻底删除（两份视图里都没有了） > 两份视图不是同一次收集写的：不判彻底删除'],
+    },
+  },
+  {
+    id: 'purge-view-undated',
+    description: '旧视图文件没有生成时刻，不能拿来判彻底删除',
+    file: 'client/deletions.ts',
+    before: 'const at = deleted?.at !== undefined && deleted.at === library?.at ? deleted.at : undefined',
+    after: 'const at = deleted !== undefined && deleted.at === library?.at ? deleted.at ?? Infinity : undefined',
+    tests: {
+      'client/chat/chat-cards.spec.tsx': ['交付卡与其他界面共用删除状态 > Agent 在对话里彻底删除（两份视图里都没有了） > 旧视图文件没有 generatedAt：不判彻底删除'],
+    },
+  },
 ]
