@@ -89,7 +89,6 @@ import { CheckupSuggestions } from './gui/checkup-suggestions.ts'
 import { buildSessionView } from './gui/views.ts'
 import { ACCENTS, type Accent, type SessionView } from './gui/contract.ts'
 import { SEARCH_SOURCES, type SearchSource } from './contract-codes.ts'
-import { DIALOGUE_BUDGET_DEFAULT } from './search/dialogue-format.ts'
 import { SEARCH_OUTPUT_DEFAULT_CHARS } from './tools/search-budget.ts'
 
 /**
@@ -149,15 +148,15 @@ export interface Config {
     userDictionaryPath: Volatile<string | undefined>
     /** memory_search 查哪里：memory 只查记忆，dialogue 只查过往对话的原话，both 两者（缺省）。 */
     source: Volatile<SearchSource>
-    /** 一次检索里「其他原话」这一部分最多占多少 token（总量，不是单条上限）。按 300 一步取整，见 dialogueBudgetOf。 */
-    dialogueTokenBudget: Volatile<number>
+    /** 一次检索里「其他原话」这一部分最多占多少 token（总量，不是单条上限）；不设就不单独限。按 300 一步取整，见 dialogueBudgetOf。 */
+    dialogueTokenBudget: Volatile<number | undefined>
     /** 命中的记忆是否带上出处那一轮的一问一答。缺省开。 */
     memoryQuotes: Volatile<boolean>
     /** 原话检索是否包含工具结果（库里只收报错和短输出）。只在查询时过滤，切换不重建对话记录库。 */
     dialogueToolResults: Volatile<boolean>
     /**
      * memory_search 每次输出最多多少字（码点），和宿主裁剪阈值推出的上限取较小，不低于 3000；规范化见 outputCharBudgetOf。
-     * 设置页可调 3000 到 8000，配置文件可写更大；每次检索现读，改了下一次检索生效。
+     * 设置页可调 3000 到 7500，配置文件可写更大；每次检索现读，改了下一次检索生效。
      */
     outputCharBudget: Volatile<number>
   }
@@ -271,7 +270,7 @@ export const Config = z.object({
     }),
     userDictionaryPath: z.string().volatile(),
     source: z.union(SEARCH_SOURCES).default('both').volatile(),
-    dialogueTokenBudget: z.number().default(DIALOGUE_BUDGET_DEFAULT).volatile(),
+    dialogueTokenBudget: z.number().volatile(),
     memoryQuotes: z.boolean().default(true).volatile(),
     dialogueToolResults: z.boolean().default(false).volatile(),
     outputCharBudget: z.number().default(SEARCH_OUTPUT_DEFAULT_CHARS).volatile(),

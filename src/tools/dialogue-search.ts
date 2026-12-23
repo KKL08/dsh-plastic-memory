@@ -8,7 +8,7 @@ import { MESSAGE_INDEX_RULE } from '../search/segments.ts'
 import { isSameAsMemory, quoteTurnKey } from '../search/memory-quotes.ts'
 import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING, givenBeforeNote } from '../search/dialogue-format.ts'
 import { buildWindows, trimWindows, DIALOGUE_MAX_WINDOWS } from '../search/dialogue-windows.ts'
-import type { DialogueWindow, DialogueWindowMessage, DialogueWindowFill } from '../search/dialogue-windows.ts'
+import type { DialogueWindow, DialogueWindowMessage, DialogueWindowFill, MergeLimit } from '../search/dialogue-windows.ts'
 import { groupQueryTerms, judgeTopHit } from '../search/coverage.ts'
 import { estimateTokens } from '../snapshot.ts'
 import type { SearchContext } from './search.ts'
@@ -29,7 +29,8 @@ export interface DialogueSearchDeps {
   workspaceOf(cwd: string | undefined): Promise<string | undefined>
   tokenizer(): Promise<DialogueTokenizer>
   hasBackgroundTimer?(): boolean
-  budget?(): number
+  /** 其他原话的 token 上限（配置里的原值）；没写时不单独限。 */
+  budget?(): number | undefined
   includeTools?(): boolean
   /** 异步读取回来后复核开关，避免已关闭的原话仍被返回。 */
   isEnabled?(): boolean
@@ -347,6 +348,8 @@ export interface DialogueFusionInput {
   given?: ReadonlySet<string>
   /** 已附在记忆下面的轮：这些轮里装进来的段并到记忆下面，不在原话段里出现，也不再带前后轮。 */
   attached?: ReadonlySet<string>
+  /** 并到记忆下面的段还能用多少字；没传时不限。 */
+  mergeLimit?: MergeLimit
   /**
    * 一轮对应的记忆：名称（已遮盖、折成一行）和正文。原话段里写对应记忆用名称；和正文相同的段从略、不占预算。已附在记忆下面的轮对应附它的那条。
    * 记忆这次只给了节选时正文是 undefined，不判从略。
@@ -456,9 +459,10 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
   const alreadyGiven = new Set([...messages.flatMap(message => message.segments), ...[...neighbors.values()].flatMap(n => [n.before, n.after])]
     .flatMap(segment => segment !== undefined && wasGiven(segment) ? [segmentKey(segment)] : []))
   const isFill = (message: FusedDialogueMessage) => fillKeys.has(messageKey(message))
-  const fill = buildWindows({ messages: messages.filter(message => !isFill(message)), fillMessages: messages.filter(isFill), neighbors, budgetTokens: dialogueBudgetOf(deps.budget?.() ?? NaN),
+  const fill = buildWindows({ messages: messages.filter(message => !isFill(message)), fillMessages: messages.filter(isFill), neighbors, budgetTokens: dialogueBudgetOf(deps.budget?.()),
     attachedTurns: input.attached ?? new Set(), given: input.given ?? new Set(), alreadyGiven,
-    costOf: segment => isSameAsRelated(segment, related) ? 0 : estimateTokens(segment.text), maxWindows: DIALOGUE_MAX_WINDOWS })
+    costOf: segment => isSameAsRelated(segment, related) ? 0 : estimateTokens(segment.text), maxWindows: DIALOGUE_MAX_WINDOWS,
+    ...(input.mergeLimit === undefined ? {} : { mergeLimit: input.mergeLimit }) })
   const titles = new Map(await Promise.all([...new Set(fill.windows.map(window => window.sessionId))].map(async id => [id, await deps.host.sessionTitleOf(id)] as const)))
   if (deps.isEnabled?.() === false) return { kind: 'off', notes: [], windows: [], merged: [] }
   const reassemble: DialogueRefit['reassemble'] = (keep, isShownInFull, shownQuotes, hasQuoteInFull) => {

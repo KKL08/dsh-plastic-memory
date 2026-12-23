@@ -46,7 +46,7 @@ import { segmentKey, fuseMessages } from '../src/search/dialogue-rank.ts'
 import { dialogueTokenizer, DIALOGUE_BM25_WEIGHTS } from '../src/search/dialogue-tokenizer.ts'
 import { resetJieba } from '../src/search/jieba-segmenter.ts'
 import { dialogueBudgetOf, dialogueNote, formatMessageRef } from '../src/search/dialogue-format.ts'
-import { isSameAsMemory, memoryLabelOf, MEMORY_QUOTE_LIMIT, MEMORY_QUOTE_BUDGET_TOKENS } from '../src/search/memory-quotes.ts'
+import { isSameAsMemory, memoryLabelOf, MEMORY_QUOTE_LIMIT } from '../src/search/memory-quotes.ts'
 import { estimateTokens } from '../src/snapshot.ts'
 import { messageText } from '../src/session-log.ts'
 import { DIALOGUE_EVAL_QUERIES as queries, DIALOGUE_EVAL_SESSIONS as sessions, DIALOGUE_EVAL_MEMORIES as memories, DIALOGUE_EVAL_CATEGORIES as categories, type DialogueEvalQuery, type EvalMemory, type EvalSession } from '../tests/fixtures/dialogue-eval.ts'
@@ -466,7 +466,7 @@ async function main() {
         const text = messageText(sessions.find(s => s.log.header.id === a.sessionId)!.log.events.find(e => e.seq === a.seq)!)!.text
         console.log('去重现状', q.id, isSameAsMemory(text, m.body))
       }
-      console.log(`带原话条数 2/3/4/5：固定 MEMORY_QUOTE_LIMIT=${MEMORY_QUOTE_LIMIT}，无参数入口，跳过对照；附原话预算固定 ${MEMORY_QUOTE_BUDGET_TOKENS}，不向下取整。`)
+      console.log(`带原话条数 2/3/4/5：固定 MEMORY_QUOTE_LIMIT=${MEMORY_QUOTE_LIMIT}，无参数入口，跳过对照；附原话的字数上限跟着整次输出上限走，这里没有输出上限，不限。`)
       console.log('相似度 0.90/0.95/0.98：生产只按 NFKC、小写、去空白后完全相等判断，阈值对照跳过。')
       await supplementTable(undefined, deps, baselines.get('both')!)
       console.log('未提供模型，跳过重排对比')

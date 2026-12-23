@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { anchorTimeMatches } from '../../src/session-log.ts'
 import {
-  MEMORY_QUOTE_BUDGET_TOKENS, MEMORY_QUOTE_LIMIT,
+  MEMORY_QUOTE_LIMIT, memoryQuoteCharsOf,
   claimTurn, fillMemoryQuotes, isSameAsMemory, keywordRanker, memoryLabelOf, orderTurnsByRelevance, pickTurnMessages,
   quoteCoverage, quoteTurnKey, renderMemoryQuote, resolveAnchorTurns,
 } from '../../src/search/memory-quotes.ts'
@@ -183,9 +183,9 @@ describe('去重与预算装填', () => {
     expect(quoteTurnKey('s', 10)).not.toBe(quoteTurnKey('s1', 0))
   })
 
-  it('暂定只给排名前 3 条带，合计 1000 token', () => {
+  it('暂定只给排名前 3 条带；合计上限按整次输出上限的 4/15 算，向下取整', () => {
     expect(MEMORY_QUOTE_LIMIT).toBe(3)
-    expect(MEMORY_QUOTE_BUDGET_TOKENS).toBe(1000)
+    expect([7500, 3000, 5000, 7782].map(memoryQuoteCharsOf)).toEqual([2000, 800, 1333, 2075])
   })
 
   it('超出预算时从排名靠后的记忆开始不带', () => {

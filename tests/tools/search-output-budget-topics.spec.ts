@@ -150,7 +150,7 @@ describe('按主题浏览', () => {
     await writeTopicIndex(globalDir(root), [{ name: '长说明主题', about: '说'.repeat(8000), members: ['g_about'] }])
     const { result } = await env(root, 8192)({ topic: '长说明主题' })
     expect(result.browse!.sections[0]!.topic.about).toBe('')
-    expect(result.budgetNote).toBe('本次输出上限 7782 字：部分说明已省略。')
+    expect(result.budgetNote).toBe('本次输出上限 7500 字：部分说明已省略。')
   })
 })
 

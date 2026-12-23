@@ -13,12 +13,10 @@ export const DIALOGUE_STORE_FILE = 'dialogue-records.sqlite'
 
 /** 原话 token 上限的一步：一段的大小。设置页按步调，配置里存它的整数倍。 */
 export const DIALOGUE_BUDGET_STEP = SEGMENT_MAX_TOKENS
-/** 「其他原话」这一部分一次检索的 token 上限，缺省值。 */
-export const DIALOGUE_BUDGET_DEFAULT = 2400
 
-/** 配置里写的上限换成实际用的值：向下取到一步的整数倍，最少一步；不是数字时用缺省值。 */
-export function dialogueBudgetOf(configured: number): number {
-  if (!Number.isFinite(configured)) return DIALOGUE_BUDGET_DEFAULT
+/** 配置里写的上限换成实际用的值：向下取到一步的整数倍，最少一步。没写、不是有限数时不单独按 token 限，由整次输出的字数上限管。 */
+export function dialogueBudgetOf(configured: number | undefined): number {
+  if (configured === undefined || !Number.isFinite(configured)) return Infinity
   return Math.max(DIALOGUE_BUDGET_STEP, Math.floor(configured / DIALOGUE_BUDGET_STEP) * DIALOGUE_BUDGET_STEP)
 }
 
@@ -34,13 +32,20 @@ export interface DialogueLine {
 /** 多行正文从第二行起的缩进：顶格的行只能是一条消息的开头，正文里写着「助手：」的行冒充不了另一条消息。 */
 const CONTINUATION_INDENT = '  '
 
+const indented = (text: string) => text.replace(/\r\n|\r|\n/g, br => br + CONTINUATION_INDENT)
+
+/** 一段原话的正文写进结果占多少字（码点），含续行的缩进。 */
+export function writtenBodyChars(text: string): number {
+  return [...indented(text)].length
+}
+
 /**
  * 一条原话：`[YYYY-MM-DD HH:MM] 说话人：正文`（本机时间）；没有时刻时只有说话人和正文。
  * 多行正文从第二行起每行前面加两个空格，其余原样。
  */
 export function renderDialogueLine(line: DialogueLine): string {
   const time = line.at === undefined ? '' : `[${formatValidity(line.at)}] `
-  return `${time}${SPEAKER_LABELS[line.speaker]}：${line.text.replace(/\r\n|\r|\n/g, br => br + CONTINUATION_INDENT)}`
+  return `${time}${SPEAKER_LABELS[line.speaker]}：${indented(line.text)}`
 }
 
 /** 包住原话的标签名。 */

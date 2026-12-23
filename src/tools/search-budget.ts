@@ -20,10 +20,10 @@ export const SEARCH_BUDGET_FLOOR_CHARS = 3000
 /** 预算比宿主阈值少留的比例，给说明行、换行这些量不准的部分留余地。 */
 const SEARCH_BUDGET_MARGIN = 0.05
 /**
- * 配置项 search.outputCharBudget 的默认值，也是它读到坏值时用的值、阈值读不出时的封顶值：宿主缺省阈值 8192 留余量后的整数。
- * 宿主自带的预设阈值都是 8192，按它算出的预算 7782 低于这个数，用宿主自带预设时这个上限不起限制作用。
+ * 配置项 search.outputCharBudget 的默认值，也是它读到坏值时用的值、阈值读不出时的封顶值。
+ * 低于宿主缺省阈值 8192 留余量后的 7782：用宿主自带预设时，不改配置也不会被裁。
  */
-export const SEARCH_OUTPUT_DEFAULT_CHARS = 8000
+export const SEARCH_OUTPUT_DEFAULT_CHARS = 7500
 
 /**
  * 读一次宿主裁剪服务的阈值。read 返回服务对象（没有时 undefined），可能抛错（配置重启的瞬间）；
@@ -42,7 +42,7 @@ export function readPrunerThreshold(read: () => unknown): PrunerThreshold {
 }
 
 /**
- * 配置里检索输出上限的规范值：不是有限数按默认 8000；有限数向下取整，低于下限按下限，高于默认照用。
+ * 配置里检索输出上限的规范值：不是有限数按默认 7500；有限数向下取整，低于下限按下限，高于默认照用。
  * 值来自用户可手改的配置文件，schema 收下 NaN、±Infinity，所以在这里规范化；设置页显示的也是这个值。
  */
 export function outputCharBudgetOf(configured: unknown): number {
@@ -76,7 +76,7 @@ export function lowSearchBudgetOf(threshold: PrunerThreshold, configured: unknow
 /**
  * 组一次检索的预算：输出上限、读到的阈值、配置上限的规范值。configured 传配置里的原值，规范化在这里做。
  * 输出上限：阈值已知时取配置上限和阈值留余量后的较小值，不低于下限；确实没有裁剪服务时就是配置上限；
- * 有服务但阈值读不出时，配置上限再按 8000 封顶：真实阈值可能是宿主缺省的 8192，写大的配置会让输出长过它被裁掉。
+ * 有服务但阈值读不出时，配置上限再按 7500 封顶：真实阈值可能是宿主缺省的 8192，写大的配置会让输出长过它被裁掉。
  */
 export function searchBudgetFor(threshold: PrunerThreshold, configured: unknown): SearchBudget {
   const limit = outputCharBudgetOf(configured)

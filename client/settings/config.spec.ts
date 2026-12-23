@@ -576,9 +576,9 @@ describe('检索输出上限、梦境四个门槛：读值同服务端', () => {
   const search = (raw: unknown) => fieldsOf({ search: { outputCharBudget: raw } }).searchOutputBudget
   const dreams = (raw: unknown) => fieldsOf({ brewingDreams: { minIntervalDays: raw, minChanges: raw, minNewMessages: raw, idleMinutes: raw } })
 
-  it('检索输出上限没写、不是有限数时按 8,000；有限数向下取整、低于 3,000 按 3,000，高于 8,000 照用', () => {
-    expect(fieldsOf({}).searchOutputBudget).toBe(8000)
-    for (const raw of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 'abc', '5000']) expect(search(raw)).toBe(8000)
+  it('检索输出上限没写、不是有限数时按 7,500；有限数向下取整、低于 3,000 按 3,000，高于 7,500 照用', () => {
+    expect(fieldsOf({}).searchOutputBudget).toBe(7500)
+    for (const raw of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 'abc', '5000']) expect(search(raw)).toBe(7500)
     expect(search(2999.9)).toBe(3000)
     expect(search(2000)).toBe(3000)
     expect(search(0)).toBe(3000)
@@ -600,9 +600,9 @@ describe('检索输出上限、梦境四个门槛：读值同服务端', () => {
 describe('六个步进项的步进', () => {
   const { searchOutputBudget: search, dreamsIntervalDays: days, dreamsMinChanges: changes, dreamsMinMessages: messages, dreamsIdleMinutes: idle, scanTokenCap: cap } = STEP_RANGES
 
-  it('范围、一步：检索 3,000–8,000 一步 1,000；间隔 1–30 天一步 1；变化 10–200、新消息 10–500 一步 10；空闲 5–120 分钟一步 5；体检上限 10 万–100 万一步 5 万', () => {
+  it('范围、一步：检索 3,000–7,500 一步 1,000；间隔 1–30 天一步 1；变化 10–200、新消息 10–500 一步 10；空闲 5–120 分钟一步 5；体检上限 10 万–100 万一步 5 万', () => {
     expect(STEP_RANGES).toEqual({
-      searchOutputBudget: { min: 3000, max: 8000, step: 1000 },
+      searchOutputBudget: { min: 3000, max: 7500, step: 1000 },
       dreamsIntervalDays: { min: 1, max: 30, step: 1 },
       dreamsMinChanges: { min: 10, max: 200, step: 10 },
       dreamsMinMessages: { min: 10, max: 500, step: 10 },
@@ -616,7 +616,7 @@ describe('六个步进项的步进', () => {
     expect([stepInRange(30, 1, changes), stepInRange(30, -1, changes), stepInRange(10, -1, changes), stepInRange(200, 1, changes)]).toEqual([40, 20, 10, 200])
     expect([stepInRange(50, 1, messages), stepInRange(500, 1, messages)]).toEqual([60, 500])
     expect([stepInRange(30, 1, idle), stepInRange(30, -1, idle), stepInRange(5, -1, idle), stepInRange(120, 1, idle)]).toEqual([35, 25, 5, 120])
-    expect([stepInRange(8000, -1, search), stepInRange(3000, 1, search), stepInRange(3000, -1, search), stepInRange(8000, 1, search)]).toEqual([7000, 4000, 3000, 8000])
+    expect([stepInRange(7500, -1, search), stepInRange(3000, 1, search), stepInRange(3000, -1, search), stepInRange(7500, 1, search)]).toEqual([7000, 4000, 3000, 7500])
     expect([stepInRange(200_000, 1, cap), stepInRange(200_000, -1, cap), stepInRange(100_000, -1, cap), stepInRange(1_000_000, 1, cap)]).toEqual([250_000, 150_000, 100_000, 1_000_000])
   })
 
@@ -628,9 +628,9 @@ describe('六个步进项的步进', () => {
     expect([stepInRange(3500, 1, search), stepInRange(3500, -1, search)]).toEqual([4000, 3000])
   })
 
-  it('范围外的值一次回到最近的一端：45 天加减都是 30，检索 12,000 减是 8,000，0.5 天减是 1 天', () => {
+  it('范围外的值一次回到最近的一端：45 天加减都是 30，检索 12,000 减是 7,500，0.5 天减是 1 天', () => {
     expect([stepInRange(45, 1, days), stepInRange(45, -1, days)]).toEqual([30, 30])
-    expect(stepInRange(12_000, -1, search)).toBe(8000)
+    expect(stepInRange(12_000, -1, search)).toBe(7500)
     expect(stepInRange(0.5, -1, days)).toBe(1)
     expect(stepInRange(1000, -1, messages)).toBe(500)
   })
@@ -657,9 +657,9 @@ describe('「已改」：实际生效的值和默认值不同才算', () => {
     expect(editedFields(fieldsOf({ brewingDreams: { idleMinutes: 30, minIntervalDays: 0, minChanges: -5, minNewMessages: null } }), ALL)).toEqual([])
   })
 
-  it('检索那项按读出的值比：配置写 2,000（读出 3,000）算，写 8,000.9（读出 8,000）不算', () => {
+  it('检索那项按读出的值比：配置写 2,000（读出 3,000）算，写 7,500.9（读出 7,500）不算', () => {
     expect(editedFields(fieldsOf({ search: { outputCharBudget: 2000 } }), ALL)).toEqual(['searchOutputBudget'])
-    expect(editedFields(fieldsOf({ search: { outputCharBudget: 8000.9 } }), ALL)).toEqual([])
+    expect(editedFields(fieldsOf({ search: { outputCharBudget: 7500.9 } }), ALL)).toEqual([])
   })
 })
 

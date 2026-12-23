@@ -1123,12 +1123,12 @@ describe('怎么用 › 检索：每次检索最多返回', () => {
   const searchValue = (outputCharBudget: unknown) => section({ search: { ...DEFAULT_SECTION.search, outputCharBudget } })
   const HINT = '单次检索返回给 Agent 的字符数上限。'
 
-  it('排在段数后面、语义检索前面，一直显示；缺省 8,000 字，加号置灰，减一次 7,000 字；说明只写单位，没有「i」', () => {
+  it('排在段数后面、语义检索前面，一直显示；缺省 7,500 字，加号置灰，减一次 7,000 字；说明只写单位，没有「i」', () => {
     setup()
     open('怎么用')
     const labels = [...searchPart().querySelectorAll('.pm-setting-label')].map(el => el.textContent)
     expect(labels).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回', '语义检索', '接口和模型'])
-    expect(budget()).toHaveTextContent('8,000 字')
+    expect(budget()).toHaveTextContent('7,500 字')
     expect(budget()).toHaveAccessibleDescription(HINT)
     expect(within(searchPart()).queryByRole('button', { name: '关于每次检索最多返回' })).toBeNull()
     expect(more()).toBeDisabled()
@@ -1137,14 +1137,14 @@ describe('怎么用 › 检索：每次检索最多返回', () => {
     expect(within(searchPart()).queryByText(/^已改/)).toBeNull()
   })
 
-  it('配置文件里写 12,000：照实显示、不带「已改」，加号置灰，减一次到 8,000 字', () => {
+  it('配置文件里写 12,000：照实显示、不带「已改」，加号置灰，减一次到 7,500 字', () => {
     setup({ value: searchValue(12_000) })
     open('怎么用')
     expect(within(searchPart()).queryByText(/^已改/)).toBeNull()
     expect(budget()).toHaveTextContent('12,000 字')
     expect(more()).toBeDisabled()
     fireEvent.click(less())
-    expect(budget()).toHaveTextContent('8,000 字')
+    expect(budget()).toHaveTextContent('7,500 字')
     expect(within(searchPart()).queryByText(/^已改/)).toBeNull()
   })
 
@@ -1169,14 +1169,14 @@ describe('怎么用 › 检索：每次检索最多返回', () => {
     expect(less()).toBeEnabled()
   })
 
-  it('改了以后「怎么用」页签带圆点；保存确认写「每次检索最多返回：8,000 字 → 7,000 字」、不提重新带入，只写 search.outputCharBudget', async () => {
+  it('改了以后「怎么用」页签带圆点；保存确认写「每次检索最多返回：7,500 字 → 7,000 字」、不提重新带入，只写 search.outputCharBudget', async () => {
     const { form } = setup()
     open('怎么用')
     fireEvent.click(less())
     expect(screen.getByRole('tab', { name: /^怎么用/ }).querySelector('.pm-dirty-dot')).not.toBeNull()
     expect(screen.getByRole('tab', { name: /^怎么管/ }).querySelector('.pm-dirty-dot')).toBeNull()
     fireEvent.click(save())
-    expect(confirmLines()).toEqual(['每次检索最多返回：8,000 字 → 7,000 字'])
+    expect(confirmLines()).toEqual(['每次检索最多返回：7,500 字 → 7,000 字'])
     expect(within(saveDialog()).queryByText(/重新带入记忆/)).toBeNull()
     await clickDialogSave()
     await waitFor(() => { expect(form.calls).toHaveLength(1) })

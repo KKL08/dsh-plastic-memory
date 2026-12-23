@@ -13,10 +13,8 @@ import { NoReviewList } from '../../src/storage/no-review.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'
 import { toToolOutput } from '../../src/output.ts'
-import { estimateTokens } from '../../src/snapshot.ts'
 import type { MemoryRecord, SourceAnchor } from '../../src/record-schema.ts'
 import type { RawEvent, SessionLog } from '../../src/session-log.ts'
-import { MEMORY_QUOTE_BUDGET_TOKENS } from '../../src/search/memory-quotes.ts'
 import {
   DIALOGUE_QUOTE_TAG, MEMORY_QUOTES_UNAVAILABLE, dialogueNote, QUOTE_NOT_COLLECTED, QUOTE_NO_REVIEW, QUOTE_PENDING, QUOTE_SESSIONS_UNAVAILABLE,
   QUOTE_SESSION_GONE, QUOTE_UNLOCATED, TURN_NOT_INDEXED_NOTE,
@@ -201,17 +199,18 @@ describe('三种锚', () => {
 })
 
 describe('预算和多锚', () => {
-  it('附在记忆下面的原话合计不超过 1000 token：超出时从排名靠后的记忆开始不带', async () => {
+  it('附在记忆下面的原话合计不超过整次输出上限的 4/15：超出时从排名靠后的记忆开始不带；没有输出上限时不限', async () => {
     const records = [10, 20, 30].map((seq, i) => withAnchors([anchor('big', [seq, seq + 2])], { id: `mem_${i + 1}`, content: `写锁 第${i + 1}条` }))
     const { deps } = await setup(records)
-    const { result } = await run(deps)
-    // 三条记忆要附的原话合计超出预算
-    expect(3 * (estimateTokens(`写锁${'甲'.repeat(450)}`) + estimateTokens(`写锁${'乙'.repeat(200)}`))).toBeGreaterThan(MEMORY_QUOTE_BUDGET_TOKENS)
+    // 输出上限 5000 字，附原话最多 1333 字；三轮原话各 654 字，两轮放得下、三轮放不下
+    const { result } = await run({ ...deps, host: { ...deps.host, toolResultPrunerOf: () => undefined }, outputBudget: () => 5000 })
     const quoted = result.hits.filter(h => h.quote?.includes(DIALOGUE_QUOTE_TAG))
     const bodies = quoted.flatMap(h => [...h.quote!.matchAll(/(?:用户|助手)：([\s\S]*?)(?:〔|（节选|\n\[|\n<\/)/g)].map(m => m[1]!))
-    expect(bodies.reduce((n, t) => n + estimateTokens(t), 0)).toBeLessThanOrEqual(MEMORY_QUOTE_BUDGET_TOKENS)
+    expect(bodies.reduce((n, t) => n + [...t].length, 0)).toBe(2 * 654)
     expect(result.hits).toHaveLength(3)
     expect(result.hits.map(h => h.quote?.includes(DIALOGUE_QUOTE_TAG) ?? false)).toEqual([true, true, false])
+    const unlimited = await run(deps)
+    expect(unlimited.result.hits.map(h => h.quote?.includes(DIALOGUE_QUOTE_TAG) ?? false)).toEqual([true, true, true])
   })
 
   it('一个版本有几个锚：最新的先带，预算有余再加旧的', async () => {

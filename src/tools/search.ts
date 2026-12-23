@@ -13,9 +13,9 @@ import type { VectorLayer, VectorSearch } from '../vector/lifecycle.ts'
 import { semanticMemoryCandidates } from './semantic-memory.ts'
 import type { SearchTier } from '../search/ranking.ts'
 import type { MemoryCandidate, MemoryTermHitCount } from '../search/memory-candidates.ts'
-import { memoryLane, quoteMemories, withDialogueSegments, type MemoryQuotes } from './memory-quotes.ts'
+import { memoryLane, mergeLimitOf, quoteMemories, withDialogueSegments, type MemoryQuoteDeps, type MemoryQuotes } from './memory-quotes.ts'
 import { segmentKey } from '../search/dialogue-rank.ts'
-import { memoryLabelOf } from '../search/memory-quotes.ts'
+import { memoryLabelOf, memoryQuoteCharsOf } from '../search/memory-quotes.ts'
 import type { FullTextLedger, SegmentGiven } from '../search/full-text-ledger.ts'
 import { matchWindows } from '../search/window.ts'
 import { judgeTopHit, matchedTerms } from '../search/coverage.ts'
@@ -63,7 +63,7 @@ export interface SearchToolDeps {
   registry: TypeRegistry
   /** 带裁剪服务读取入口时按宿主阈值和配置的上限限制输出长度；不带（纯逻辑测试）时不限。 */
   host: ContextHost<SearchContext> & Partial<PrunerSource>
-  /** 配置里检索输出上限的原值，每次检索开头现读一次；没传按默认 8000。 */
+  /** 配置里检索输出上限的原值，每次检索开头现读一次；没传按默认 7500。 */
   outputBudget?: () => number
   /** 分词器选项：用户词典路径（现读）与降级告警的日志器。缺省只用主词典、告警走 console。 */
   tokenizer?: QueryTokenizerOptions
@@ -83,6 +83,8 @@ export interface SearchToolDeps {
  */
 interface SearchRun {
   threshold: PrunerThreshold
+  /** 这次检索的输出上限（字），附在记忆下面的原话按它的比例限；没有上限（纯逻辑测试）时不设。 */
+  outputChars?: number
   handle?: object
   wasGiven?: SegmentGiven
   semantic?: { deadline: number; search?: Promise<VectorSearch | undefined> }
@@ -665,7 +667,7 @@ type SearchOutcome = Awaited<ReturnType<typeof executeMemorySearch>> & { dialogu
  * 库这次用不了、这一路超时或出故障都只说明一次，记忆照常返回。
  * 带原话开不开在检索开头读一次，整次检索照它给；追库回来说功能关了，就当没开过。只查记忆时走这里；两者都查时附原话和原话检索一起做。
  */
-async function withMemoryQuotes(outcome: SearchOutcome, listing: MemoryListing, query: string, deps: SearchToolDeps & { dialogue: DialogueSearchDeps }, deadline: number, contextFilter: ReturnType<typeof createContextFilter>, wasGiven: SegmentGiven): Promise<SearchOutcome> {
+async function withMemoryQuotes(outcome: SearchOutcome, listing: MemoryListing, query: string, deps: SearchToolDeps & { dialogue: DialogueSearchDeps }, deadline: number, contextFilter: ReturnType<typeof createContextFilter>, run: SearchRun): Promise<SearchOutcome> {
   const now = deps.now ?? Date.now
   const { dialogue } = deps
   const remaining = deadline - now()
@@ -673,7 +675,7 @@ async function withMemoryQuotes(outcome: SearchOutcome, listing: MemoryListing, 
     const readiness = await catchUpFor(listing.context, dialogue)
     // 库这次用不了或功能关了：不查会话表、不加载分词器、不读库
     if (readiness.kind !== 'ready') return { kind: readiness.kind }
-    return { kind: 'ready' as const, ...await quoteMemories(shownOf(listing.top, outcome.hits), query, listing.context, quoteDepsOf(dialogue, wasGiven), contextFilter) }
+    return { kind: 'ready' as const, ...await quoteMemories(shownOf(listing.top, outcome.hits), query, listing.context, quoteDepsOf(dialogue, run), contextFilter) }
   }, remaining, now)
   if (!path.ok) return { ...outcome, quoteNote: MEMORY_QUOTES_UNAVAILABLE }
   if (path.value.kind !== 'ready') return path.value.kind === 'off' ? outcome : { ...outcome, quoteNote: MEMORY_QUOTES_UNAVAILABLE }
@@ -686,9 +688,10 @@ function shownOf(top: readonly MemoryCandidate[], hits: readonly SearchHit[]): A
 }
 
 /** 取原话要用的边界：会话表和原话检索共用这次检索查到的那一份，「给过」的判定和原话检索同一个。 */
-function quoteDepsOf(dialogue: DialogueSearchDeps, wasGiven: SegmentGiven) {
+function quoteDepsOf(dialogue: DialogueSearchDeps, run: SearchRun): MemoryQuoteDeps {
   const sessionTable = async () => (await (dialogue.sessions?.() ?? listSessionTable(dialogue))).table
-  return { store: dialogue.store, tokenizer: dialogue.tokenizer, sessionTable, isOutOfScope: (id: string) => dialogue.catchup.isOutOfScope(id), wasGiven }
+  return { store: dialogue.store, tokenizer: dialogue.tokenizer, sessionTable, isOutOfScope: (id: string) => dialogue.catchup.isOutOfScope(id),
+    wasGiven: run.wasGiven!, ...(run.outputChars === undefined ? {} : { budgetChars: memoryQuoteCharsOf(run.outputChars) }) }
 }
 
 /**
@@ -714,7 +717,7 @@ export async function executeSearch(args: SearchArgs, exec: ToolRunContext, deps
   const readPruner = deps.host.toolResultPrunerOf
   const threshold = readPruner === undefined ? undefined : readPrunerThreshold(() => readPruner.call(deps.host, exec))
   const budget = threshold === undefined ? undefined : searchBudgetFor(threshold, deps.outputBudget?.())
-  const run: SearchRun = { threshold: threshold ?? { kind: 'none' } }
+  const run: SearchRun = { threshold: threshold ?? { kind: 'none' }, ...(budget === undefined ? {} : { outputChars: budget.chars }) }
   const outcome = await searchOutcome(args, exec, deps, run)
   const ledger = deps.fullTextLedger
   const handle = run.handle
@@ -779,7 +782,7 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
     const memories = laterPage === undefined ? found : { ...found, page: laterPage, moreNote: memoryPageNote(laterPage, found.hits.length) }
     const outcome = configured === 'memory' && source !== 'memory' ? { ...memories, pathNote: dialogueNote('dialogue-source-off') } : memories
     // 记忆一条都没命中：没有要附原话的，结果照常（含「没有匹配的记忆。」）
-    return listing === undefined || listing.top.length === 0 ? outcome : withMemoryQuotes(outcome, listing, query, deps as SearchToolDeps & { dialogue: DialogueSearchDeps }, deadline, contextFilter, run.wasGiven!)
+    return listing === undefined || listing.top.length === 0 ? outcome : withMemoryQuotes(outcome, listing, query, deps as SearchToolDeps & { dialogue: DialogueSearchDeps }, deadline, contextFilter, run)
   }
   if (!hasQuery) return source === 'dialogue' ? { hits: [], dialogueText: DIALOGUE_QUERY_REQUIRED, onlyDialogue: true } : executeMemorySearch(args, exec, deps, run)
   // 含原话的调用在任何异步读取之前占名额，失败也不退还。
@@ -788,7 +791,7 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
     if (source === 'dialogue') return { hits: [], dialogueText, onlyDialogue: true }
     let listing: MemoryListing | undefined
     const memories = await executeMemorySearch(args, exec, deps, run, isQuoting ? listed => { listing = listed } : undefined)
-    const outcome = listing === undefined || listing.top.length === 0 ? memories : await withMemoryQuotes(memories, listing, query, deps as SearchToolDeps & { dialogue: DialogueSearchDeps }, deadline, contextFilter, run.wasGiven!)
+    const outcome = listing === undefined || listing.top.length === 0 ? memories : await withMemoryQuotes(memories, listing, query, deps as SearchToolDeps & { dialogue: DialogueSearchDeps }, deadline, contextFilter, run)
     return { ...outcome, dialogueText, onlyDialogue: false }
   }
   // 与追库和关键词召回并行。合查两路、原话不可用时退回的记忆检索都只等这一次请求。
@@ -836,7 +839,7 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
     const memoryHits = (await memories()).hits
     const top = listing?.top ?? []
     const shown = shownOf(top, memoryHits)
-    const quotes = wantsQuotes && top.length > 0 ? await quoteMemories(shown, query, ctx, quoteDepsOf(dialogue, run.wasGiven!), retrieval.contextFilter, retrieval.gen) : undefined
+    const quotes = wantsQuotes && top.length > 0 ? await quoteMemories(shown, query, ctx, quoteDepsOf(dialogue, run), retrieval.contextFilter, retrieval.gen) : undefined
     if (quotes?.note !== undefined && retrieval.notes.includes(quotes.note)) delete quotes.note
     const blocks = quotes?.quotes ?? []
     const { lane, related } = memoryLane(top, query, { store: dialogue.store, gen: retrieval.gen, tokenizer, allowed: retrieval.allowed })
@@ -846,6 +849,7 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
       semantic: await semantic, memory: lane,
       attached: new Set(blocks.flatMap(b => b?.turns.map(t => t.key) ?? [])),
       given: new Set(blocks.flatMap(b => b?.turns.flatMap(t => t.view.messages.map(m => segmentKey({ sessionId: t.view.sessionId, seq: m.seq, segment: m.segment }))) ?? [])),
+      ...(run.outputChars === undefined ? {} : { mergeLimit: mergeLimitOf(blocks, run.outputChars) }),
       related: new Map([...related].map(([turn, record]) => [turn, { label: memoryLabelOf(record), content: shown.some(c => c.record === record && c.isExcerpt) ? undefined : record.content, memory: record }])),
       wasGiven: run.wasGiven!,
     }

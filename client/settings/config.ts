@@ -525,7 +525,7 @@ const DEFAULTS: SettingsFields = {
   searchSource: 'both', memoryQuotes: true, dialogueBudget: 2400, historyCleanup: HISTORY_RETENTION_DEFAULTS.cleanupOldVersions, accent: 'ella',
   timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: undefined,
   dreamsWeeklyCap: 2_000_000,
-  searchOutputBudget: 8000, dreamsIntervalDays: 7, dreamsMinChanges: 30, dreamsMinMessages: 50, dreamsIdleMinutes: 30,
+  searchOutputBudget: 7500, dreamsIntervalDays: 7, dreamsMinChanges: 30, dreamsMinMessages: 50, dreamsIdleMinutes: 30,
   scanTokenCap: 200_000,
 }
 
@@ -567,7 +567,7 @@ export function isFocusTypesChanged(saved: SettingsFields, draft: SettingsFields
   return draft.dreamsFocusTypes !== undefined && !sameSet(draft.dreamsFocusTypes, focusTypesBefore(saved, draft, counts))
 }
 
-/** 每次检索带的其他原话：一段的 token 数、缺省上限（src/search/dialogue-format.ts，镜像测试守一致）。 */
+/** 每次检索带的其他原话：一段的 token 数（src/search/dialogue-format.ts，镜像测试守一致）；后面的缺省只是没写时页面显示的值，服务端没写就不限。 */
 export const DIALOGUE_BUDGET_STEP = 300
 export const DIALOGUE_BUDGET_DEFAULT = DEFAULTS.dialogueBudget
 /** 设置页能调的范围：2–10 段。配置文件里可以写范围外的值，服务端照用，界面照实显示。 */

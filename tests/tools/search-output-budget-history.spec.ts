@@ -310,7 +310,7 @@ describe('按版本读一版：全文例外', () => {
     const versionId = listed.result.history!.versions[0]!.versionId
     const { result, text } = await e.search({ id: m.id, version: versionId })
     expect(result.hits[0]!.content).toBe(big)
-    expect(text).toContain('按 id 查的这条全文照给，超出本次输出上限 7782 字')
+    expect(text).toContain('按 id 查的这条全文照给，超出本次输出上限 7500 字')
     expect(text).toContain('可能被裁掉中间部分')
   })
 
@@ -320,6 +320,6 @@ describe('按版本读一版：全文例外', () => {
     const listed = await e.search({ id: m.id, history: true })
     const { text } = await e.search({ id: m.id, version: listed.result.history!.versions[0]!.versionId })
     expect(points(text)).toBeGreaterThan(8192)
-    expect(text).toContain('超出本次输出上限 7782 字，DeepSeek Harness 压缩上下文时可能被裁掉中间部分。')
+    expect(text).toContain('超出本次输出上限 7500 字，DeepSeek Harness 压缩上下文时可能被裁掉中间部分。')
   })
 })

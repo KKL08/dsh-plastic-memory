@@ -5,11 +5,11 @@ import { parse } from 'yaml'
 import {
   BUILTIN_TYPE_NAMES, ENTRY_ID, OVERFLOW_MODES, PACKAGE_NAME, PRESET_SCENES as CLIENT_PRESET_SCENES, PRESET_TYPE_NAMES, PROMOTE_TARGETS,
   RETIRED_TYPE_NAMES, SENSITIVITY_NUMBERS, TYPE_DEFINITIONS, buildOps, builtinTypeOf, fieldsOf, removeType, toPluginConfig, withBuiltinType, withDecayDays,
-  DIALOGUE_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP, DREAMS_FOCUS_DEFAULT, DREAMS_TIERS, SEARCH_OUTPUT_DEFAULT_CHARS, SEARCH_OUTPUT_FLOOR_CHARS, STEP_RANGES, focusTypesIn,
+  DIALOGUE_BUDGET_STEP, DREAMS_FOCUS_DEFAULT, DREAMS_TIERS, SEARCH_OUTPUT_DEFAULT_CHARS, SEARCH_OUTPUT_FLOOR_CHARS, STEP_RANGES, focusTypesIn,
 } from '../../../client/settings/config.ts'
 import { DREAMS_TIERS as SERVER_DREAMS_TIERS, FOCUS_TYPES_DEFAULT } from '../../../src/governance/dreams-tiers.ts'
 import { DREAMS_DEFAULTS, resolveDreamsConfig } from '../../../src/governance/dreams-gate.ts'
-import { DIALOGUE_BUDGET_DEFAULT as SERVER_BUDGET_DEFAULT, DIALOGUE_BUDGET_STEP as SERVER_BUDGET_STEP, dialogueBudgetOf } from '../../../src/search/dialogue-format.ts'
+import { DIALOGUE_BUDGET_STEP as SERVER_BUDGET_STEP, dialogueBudgetOf } from '../../../src/search/dialogue-format.ts'
 import { applyOps, DEFAULT_SECTION } from '../../../client/settings/config-form.fake.ts'
 import { Config } from '../../../src/index.ts'
 import { SENSITIVITY_PRESETS } from '../../../src/governance/health-presets.ts'
@@ -178,12 +178,12 @@ describe('设置页手抄的服务端常量', () => {
     expect(toPluginConfig({ snapshotTokenBudget: 4000, snapshotOverflow: 'relax', governance: { enabled: true, globalPromoteTarget: 'plugin-global' } })!.isTimelineEnabled).toBe(config.timelineView.get())
   })
 
-  it('原话检索几项的缺省值与 Config 一致；一段的大小、缺省上限与服务端一致', () => {
+  it('原话检索几项的缺省值与 Config 一致；原话上限写过的值，一段的大小、取整与服务端一致', () => {
     const config = new Config({} as never)
     const fields = fieldsOf({})
-    expect({ source: config.search.source.get(), memoryQuotes: config.search.memoryQuotes.get(), budget: config.search.dialogueTokenBudget.get() })
-      .toEqual({ source: fields.searchSource, memoryQuotes: fields.memoryQuotes, budget: fields.dialogueBudget })
-    expect([DIALOGUE_BUDGET_STEP, DIALOGUE_BUDGET_DEFAULT]).toEqual([SERVER_BUDGET_STEP, SERVER_BUDGET_DEFAULT])
+    expect({ source: config.search.source.get(), memoryQuotes: config.search.memoryQuotes.get() })
+      .toEqual({ source: fields.searchSource, memoryQuotes: fields.memoryQuotes })
+    expect(DIALOGUE_BUDGET_STEP).toBe(SERVER_BUDGET_STEP)
     expect(dialogueBudgetOf(1650)).toBe(fieldsOf({ search: { dialogueTokenBudget: 1650 } }).dialogueBudget)
     expect(dialogueBudgetOf(100)).toBe(fieldsOf({ search: { dialogueTokenBudget: 100 } }).dialogueBudget)
   })

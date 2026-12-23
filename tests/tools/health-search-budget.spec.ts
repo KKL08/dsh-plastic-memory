@@ -78,7 +78,7 @@ describe('只在阈值压低了上限时列', () => {
     ['配置 8000、没有裁剪服务', 8000, 'none' as Pruner, undefined],
     ['配置 3000、阈值 5000（上限 3000，用户自己设的）', 3000, 5000 as Pruner, undefined],
     ['配置原值 2000、阈值 20000：按规范值 3000 判，上限 3000 是用户自己设的', 2000, 20_000 as Pruner, undefined],
-    ['配置原值 NaN、阈值 4000：按 8000 判（上限 3800）', Number.NaN, 4000 as Pruner, 3800],
+    ['配置原值 NaN、阈值 4000：按 7500 判（上限 3800）', Number.NaN, 4000 as Pruner, 3800],
   ])('%s', async (_label, outputBudget, pruner, listed) => {
     const text = renderHealthResult(await executeHealth({}, deps(pruner, outputBudget), fakeExec()))
     if (listed === undefined) expect(text).not.toContain('检索输出上限偏低')

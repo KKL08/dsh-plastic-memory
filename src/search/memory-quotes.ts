@@ -17,8 +17,16 @@ import {
 
 /** 只给排名前几条记忆带原话。暂定值。 */
 export const MEMORY_QUOTE_LIMIT = 3
-/** 一次检索里附在记忆下面的原话合计最多这么多 token，不占记忆条目的名额。 */
-export const MEMORY_QUOTE_BUDGET_TOKENS = 1000
+/** 一次检索里附在记忆下面的出处原话，正文合计最多这么多字（码点）：整次输出上限的 4/15，缺省上限 7500 下是 2000。不占记忆条目的名额。 */
+export function memoryQuoteCharsOf(outputChars: number): number {
+  return Math.floor(outputChars * 4 / 15)
+}
+/** 出处原话连同原话检索并进来的命中段，按写进结果的字数合计最多这么多：整次输出上限的 8/15，缺省上限 7500 下是 4000，其余留给别的记忆和独立原话。 */
+export function attachedQuoteCharsOf(outputChars: number): number {
+  return Math.floor(outputChars * 8 / 15)
+}
+/** 附在记忆下面的一条消息，正文以外的标注（时间、说话人、引用、节选说明）按这么多字估：引用里的会话 id 是 36 位时，最长约 130 字。 */
+export const QUOTE_ANNOTATION_CHARS = 150
 
 /** 对话记录库里一轮的边界。 */
 export interface TurnRow { turnSeq: number; at: number | undefined }
@@ -163,7 +171,7 @@ export function claimTurn(claims: Map<string, number>, key: string, owner: numbe
   return { kind: 'new' }
 }
 
-/** 一条记忆可以带的轮，按给的先后（最新的锚在前）；cost 是这一轮要给的原话正文的 token 数。 */
+/** 一条记忆可以带的轮，按给的先后（最新的锚在前）；cost 是这一轮要给的原话正文的字数。 */
 export interface MemoryQuotePlan { turns: ReadonlyArray<{ key: string; cost: number }> }
 /** 装填结果：附原话（turn 是 plan 里的下标），或指回已经附了这一轮的记忆（owner 是记忆的下标）。 */
 export type QuoteItem = { kind: 'quote'; turn: number } | { kind: 'same-source'; owner: number }
@@ -173,7 +181,7 @@ export type QuoteItem = { kind: 'quote'; turn: number } | { kind: 'same-source';
  * 再按排名给带上了的记忆加其余各轮（新到旧），放不下的跳过。别的记忆已经附过的轮不再附、不占预算。
  * 一条原话都没带上的记忆，才写「出处同」指向排在它前面、附了那一轮的记忆。
  */
-export function fillMemoryQuotes(plans: readonly MemoryQuotePlan[], budgetTokens: number): QuoteItem[][] {
+export function fillMemoryQuotes(plans: readonly MemoryQuotePlan[], budgetChars: number): QuoteItem[][] {
   const items: QuoteItem[][] = plans.map(() => [])
   const claims = new Map<string, number>()
   let used = 0
@@ -184,7 +192,7 @@ export function fillMemoryQuotes(plans: readonly MemoryQuotePlan[], budgetTokens
       if (owner < i && !items[i]!.some(x => x.kind === 'same-source' && x.owner === owner)) items[i]!.push({ kind: 'same-source', owner })
       return true
     }
-    if (used + cost > budgetTokens) return !mustFit
+    if (used + cost > budgetChars) return !mustFit
     claimTurn(claims, key, i)
     used += cost
     items[i]!.push({ kind: 'quote', turn })

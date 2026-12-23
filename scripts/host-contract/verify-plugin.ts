@@ -989,7 +989,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const ws = await seedLongMemories(isFloor ? 'floor' : 'nopruner', 12, 1500)
       await attempt(isFloor ? 'SEARCH-BUDGET-FLOOR' : 'SEARCH-BUDGET-NO-PRUNER', async () => withAgent(ws, 'budget', async exec => {
         const pruner = prunerOf(exec.agent)
-        const budget = isFloor ? 3000 : 8000
+        const budget = isFloor ? 3000 : 7500
         const args = { query: '预算探针', limit: 12 }
         const text = renderedOf('memory_search', args, await call('memory_search', args, exec))
         const health = renderedOf('memory_health', {}, await call('memory_health', {}, exec))
@@ -2468,7 +2468,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const gate = semanticGate(); if (gate) return gate
       return instructionTurn(wsH14, sel, h14Fingerprint)
     })
-    // 检索输出预算，默认配置（阈值 8192 → 上限 7782）：连搜三次，每次的输出都在上限以内、宿主的裁剪服务不裁它；
+    // 检索输出预算，默认配置（阈值 8192、上限 7500）：连搜三次，每次的输出都在上限以内、宿主的裁剪服务不裁它；
     // 第一次以全文给出的那条，第二次关键词命中时给说明句，之后按 id 查照给全文；第三次按类型列出时不再给全文
     // （说明句，排在后面时按降级顺序可再降成只剩头行）。
     // 按 id 查一条 9000 字的记忆照给全文，说明超出上限、可能被裁
@@ -2490,10 +2490,10 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
           const value = await call('memory_search', args, exec) as { hits: Hit[] }
           const text = renderedOf('memory_search', args, value)
           const isUnpruned = pruner.pruneContent([{ type: 'text', text }]) === null
-          ok &&= codePoints(text) <= 7782 && isUnpruned
+          ok &&= codePoints(text) <= 7500 && isUnpruned
           if (i === 0) {
             firstFull = value.hits.find(h => !h.isExcerpt && !h.isHeadOnly && h.content.length >= 1500)
-            ok &&= firstFull !== undefined && text.includes('本次输出上限 7782 字')
+            ok &&= firstFull !== undefined && text.includes('本次输出上限 7500 字')
           }
           const form = formOf(value.hits.find(h => h.id === firstFull?.id))
           forms.push(form)
@@ -2504,10 +2504,10 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
             const direct = await call('memory_search', directArgs, exec) as { hits: Array<{ id: string; content: string }> }
             const directText = renderedOf('memory_search', directArgs, direct)
             isDirectFull = direct.hits[0]?.id === firstFull.id && direct.hits[0]?.content === firstFull.content
-            ok &&= isDirectFull && codePoints(directText) <= 7782 && pruner.pruneContent([{ type: 'text', text: directText }]) === null
+            ok &&= isDirectFull && codePoints(directText) <= 7500 && pruner.pruneContent([{ type: 'text', text: directText }]) === null
           }
         }
-        return { ok, detail: `threshold=${pruner.config.thresholdChars} lengths=${rows.join(',')}/7782 firstFullForms=${forms.join(',')} directFull=${isDirectFull}` }
+        return { ok, detail: `threshold=${pruner.config.thresholdChars} lengths=${rows.join(',')}/7500 firstFullForms=${forms.join(',')} directFull=${isDirectFull}` }
       })
     })
     await attempt('SEARCH-BUDGET-FULL-TEXT', async () => {
@@ -2522,7 +2522,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const text = renderedOf('memory_search', args, value)
         const hit = value.hits?.[0]
         const isFull = hit?.id === id && hit.content === content
-        const hasNote = text.includes('按 id 查的这条全文照给，超出本次输出上限 7782 字，DeepSeek Harness 压缩上下文时可能被裁掉中间部分。')
+        const hasNote = text.includes('按 id 查的这条全文照给，超出本次输出上限 7500 字，DeepSeek Harness 压缩上下文时可能被裁掉中间部分。')
         return { ok: isFull && hasNote, detail: `first=${hit?.id} contentLength=${hit === undefined ? 0 : codePoints(hit.content)} note=${hasNote}` }
       })
     })
