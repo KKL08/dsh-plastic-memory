@@ -690,6 +690,90 @@ describe('runSavePipeline：有效期', () => {
     expect(found.candidates.map(c => c.record.id)).toContain(created.record.id)
   })
 
+  it('update 传 validFrom 空字符串：清掉开始时间，现在就能检索到', async () => {
+    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
+    const created = await save({ validFrom: '2026-11-01 09:30' }, store)
+    if (created.kind !== 'saved') throw new Error(created.kind)
+    const before = await findMemoryCandidates({ query: 'mock', scope: { kind: 'visible', workspacePath: '/proj' } }, { store, now: () => NOW })
+    expect(before.candidates.map(c => c.record.id)).not.toContain(created.record.id)
+    const cleared = await runSavePipeline(candidate({ action: 'update', change: 'correct', id: created.record.id, content: '测试里不要 mock 数据库，现在就算数', validFrom: '' }), deps(store))
+    if (cleared.kind !== 'updated') throw new Error(JSON.stringify(cleared))
+    expect('validFrom' in cleared.record).toBe(false)
+    expect((await store.get(created.record.id))!.validFrom).toBeUndefined()
+    const found = await findMemoryCandidates({ query: 'mock', scope: { kind: 'visible', workspacePath: '/proj' } }, { store, now: () => NOW })
+    expect(found.candidates.map(c => c.record.id)).toContain(created.record.id)
+  })
+
+  it('update 传 validFrom 空字符串、原有截止时间：开始时间清掉，截止时间不变', async () => {
+    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
+    const created = await save({ validFrom: '2026-11-01 09:30', validTo: '2026-11-05 18:00' }, store)
+    if (created.kind !== 'saved') throw new Error(created.kind)
+    const cleared = await runSavePipeline(candidate({ action: 'update', change: 'correct', id: created.record.id, content: '测试里不要 mock 数据库，现在就算数', validFrom: '' }), deps(store))
+    if (cleared.kind !== 'updated') throw new Error(JSON.stringify(cleared))
+    expect('validFrom' in cleared.record).toBe(false)
+    expect(cleared.record.validTo).toBe(local(2026, 11, 5, 18, 0))
+    const found = await findMemoryCandidates({ query: 'mock', scope: { kind: 'visible', workspacePath: '/proj' } }, { store, now: () => NOW })
+    expect(found.candidates.map(c => c.record.id)).toContain(created.record.id)
+  })
+
+  it('update 同传 validFrom 空字符串和新的 validTo：开始时间清掉，截止时间取新值', async () => {
+    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
+    const created = await save({ validFrom: '2026-11-01 09:30' }, store)
+    if (created.kind !== 'saved') throw new Error(created.kind)
+    const cleared = await runSavePipeline(candidate({ action: 'update', change: 'correct', id: created.record.id, content: '测试里不要 mock 数据库，到月底为止', validFrom: '', validTo: '2026-10-31 18:00' }), deps(store))
+    if (cleared.kind !== 'updated') throw new Error(JSON.stringify(cleared))
+    expect('validFrom' in cleared.record).toBe(false)
+    expect(cleared.record.validTo).toBe(local(2026, 10, 31, 18, 0))
+  })
+
+  it('update 同传 validFrom 空字符串和已过去的 validTo：照旧拒绝，原来的两个时间不变', async () => {
+    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
+    const created = await save({ validFrom: '2026-11-01 09:30', validTo: '2026-11-05 18:00' }, store)
+    if (created.kind !== 'saved') throw new Error(created.kind)
+    const rejected = await runSavePipeline({ action: 'update', id: created.record.id, sourceMode: 'user-explicit', change: 'correct', validFrom: '', validTo: '2026-10-28 23:00' }, deps(store))
+    expect(rejected).toMatchObject({ kind: 'rejected', code: 'validity-past' })
+    const stored = (await store.get(created.record.id))!
+    expect(stored.validFrom).toBe(local(2026, 11, 1, 9, 30))
+    expect(stored.validTo).toBe(local(2026, 11, 5, 18, 0))
+  })
+
+  it('update 只传 validFrom 空字符串：正文不变，开始时间清掉', async () => {
+    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
+    const created = await save({ validFrom: '2026-11-01 09:30' }, store)
+    if (created.kind !== 'saved') throw new Error(created.kind)
+    const cleared = await runSavePipeline({ action: 'update', id: created.record.id, sourceMode: 'user-explicit', change: 'correct', validFrom: '' }, deps(store))
+    if (cleared.kind !== 'updated') throw new Error(JSON.stringify(cleared))
+    expect(cleared.record.content).toBe(created.record.content)
+    expect('validFrom' in cleared.record).toBe(false)
+  })
+
+  it('update 同传 validFrom、validTo 空字符串：两个都清掉', async () => {
+    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
+    const created = await save({ validFrom: '2026-11-01 09:30', validTo: '2026-11-05 18:00' }, store)
+    if (created.kind !== 'saved') throw new Error(created.kind)
+    const cleared = await runSavePipeline({ action: 'update', id: created.record.id, sourceMode: 'user-explicit', change: 'correct', validFrom: '', validTo: '' }, deps(store))
+    if (cleared.kind !== 'updated') throw new Error(JSON.stringify(cleared))
+    expect('validFrom' in cleared.record).toBe(false)
+    expect('validTo' in cleared.record).toBe(false)
+  })
+
+  it('已过期的记忆 update 只传 validFrom 空字符串：开始时间清掉，截止时间不变，不报有效期错', async () => {
+    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
+    const created = await save({ validFrom: '2026-11-01 09:30', validTo: '2026-11-05 18:00' }, store)
+    if (created.kind !== 'saved') throw new Error(created.kind)
+    vi.setSystemTime(local(2026, 11, 10, 9, 0))
+    const cleared = await runSavePipeline({ action: 'update', id: created.record.id, sourceMode: 'user-explicit', change: 'correct', validFrom: '' }, deps(store))
+    if (cleared.kind !== 'updated') throw new Error(JSON.stringify(cleared))
+    expect('validFrom' in cleared.record).toBe(false)
+    expect(cleared.record.validTo).toBe(local(2026, 11, 5, 18, 0))
+  })
+
+  it('create 传 validFrom 空字符串：照旧报格式错、不落盘', async () => {
+    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
+    expect(await save({ validFrom: '' }, store)).toMatchObject({ kind: 'rejected', code: 'validity-format' })
+    expect(await store.query({})).toEqual([])
+  })
+
   it('create 传 validTo 空字符串：照旧报格式错、不落盘', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     expect(await save({ validTo: '' }, store)).toMatchObject({ kind: 'rejected', code: 'validity-format' })

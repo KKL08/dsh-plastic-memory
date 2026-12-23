@@ -65,7 +65,7 @@ export function createSaveTool(deps: SaveToolDeps, options: { allowSubagent?: bo
       confidence: { type: 'number' },
       supersedes: { type: 'array', items: { type: 'string' }, description: '新建时用，填被这条整个接替的旧记忆 id。同一作用域里的随即失效，搜不到。' },
       factTime: { type: 'string', description: '这件事发生或成立的时间：YYYY、YYYY-MM、YYYY-MM-DD 或带时刻的 ISO 8601。按用户说的精度写，没说不填。update 传 "" 清除。' },
-      validFrom: { type: 'string', description: `用户说了从什么时候起才成立时填，到点前搜不到。本机时间 "${VALIDITY_FORMAT}"，没说时刻只写 "${VALIDITY_DATE_FORMAT}"。` },
+      validFrom: { type: 'string', description: `用户说了从什么时候起才成立时填，到点前搜不到。本机时间 "${VALIDITY_FORMAT}"，没说时刻只写 "${VALIDITY_DATE_FORMAT}"，update 传 "" 清除。` },
       validTo: { type: 'string', description: '用户给了截止时间，或信息本身有确定的到期日才填，过期后搜不到。格式同 validFrom，update 传 "" 清除。' },
       allowSecret: { type: 'boolean', description: '疑似密钥被拦下、用户确认不是密钥后，带 true 重发。' },
       force: { type: 'boolean' },

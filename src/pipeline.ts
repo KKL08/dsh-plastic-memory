@@ -44,7 +44,7 @@ export interface SaveCandidate {
   sourceMode: SourceMode
   confidence?: number
   supersedes?: string[]
-  /** 本机时间 YYYY-MM-DD HH:mm，或 YYYY-MM-DD（补写入时刻的时分）；落库前换算成毫秒（validity.ts）。 */
+  /** 本机时间 YYYY-MM-DD HH:mm，或 YYYY-MM-DD（补写入时刻的时分）；落库前换算成毫秒（validity.ts）。update 空字符串清除，不传保留原值。 */
   validFrom?: string
   /** 失效截止，格式同 validFrom；update 空字符串清除，不传保留原值。 */
   validTo?: string
@@ -220,7 +220,7 @@ type ValidityKey = 'validFrom' | 'validTo'
 /**
  * 有效期入参换算与校验。传了的照写（只有日期补写入时刻的时分）；只传 validTo（截止时间）时起点沿用 target 的，
  * 没有就记写入时刻（到分钟）；没传的 update 保留 target 值，create 不加。update 的 validTo 传空字符串是清掉截止时间（同 factTime），
- * 起点照旧。validTo 不晚于现在、不晚于 validFrom 都拒——后者按生效的两个值比，只在这次传了有效期时查，清掉之后没有可比的。
+ * 起点照旧；validFrom 传空字符串是清掉起点，有没有截止时间都不留，这次同传的 validTo 也不给它补起点。validTo 不晚于现在、不晚于 validFrom 都拒——后者按生效的两个值比，只在这次传了有效期时查，清掉之后没有可比的。
  */
 function resolveValidity(
   candidate: SaveCandidate,
@@ -229,9 +229,10 @@ function resolveValidity(
 ): { validFrom?: number; validTo?: number } | { code: RejectCode; reason: string } {
   const given: Partial<Record<ValidityKey, number>> = {}
   const isValidToCleared = candidate.action === 'update' && candidate.validTo === ''
+  const isValidFromCleared = candidate.action === 'update' && candidate.validFrom === ''
   for (const key of ['validFrom', 'validTo'] as const) {
     const value: unknown = candidate[key]
-    if (value === undefined || (key === 'validTo' && isValidToCleared)) continue
+    if (value === undefined || (key === 'validTo' ? isValidToCleared : isValidFromCleared)) continue
     const parsed = parseValidityInput(value, now)
     if (!parsed.ok) {
       const shown = `${key}=${JSON.stringify(value)}`
@@ -250,7 +251,9 @@ function resolveValidity(
       reason: `validTo=${formatValidity(given.validTo)} 不晚于现在（${formatValidity(now)}），存下就已过期。核对用户说的截止时间（年份、上午下午）后重发；截止在当天的，写出具体时刻 "${VALIDITY_FORMAT}"——只写日期会把时分补成现在。`,
     }
   }
-  const validFrom = given.validFrom ?? target?.validFrom ?? (given.validTo !== undefined ? new Date(now).setSeconds(0, 0) : undefined)
+  const validFrom = isValidFromCleared
+    ? undefined
+    : given.validFrom ?? target?.validFrom ?? (given.validTo !== undefined ? new Date(now).setSeconds(0, 0) : undefined)
   const validTo = isValidToCleared ? undefined : given.validTo ?? target?.validTo
   const isGiven = given.validFrom !== undefined || given.validTo !== undefined
   if (isGiven && validFrom !== undefined && validTo !== undefined && validTo <= validFrom) {
