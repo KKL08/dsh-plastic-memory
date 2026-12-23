@@ -1845,6 +1845,16 @@ export const semanticStateSchema = z.object({
 })
 export type SemanticState = z.infer<typeof semanticStateSchema>
 
+/**
+ * 检索输出上限的生效情况。result：配置的上限用不着调宿主阈值（unneeded）、已经调高（ok）、该调但没调成（failed）；
+ * effectiveChars 是检索实际用的上限（字），没调成时比配置的小。
+ */
+export const searchOutputStateSchema = z.object({
+  result: z.enum(['unneeded', 'ok', 'failed']),
+  effectiveChars: z.number().int().positive(),
+})
+export type SearchOutputState = z.infer<typeof searchOutputStateSchema>
+
 /** 测试连接的结果：连上了交回接口实际给的向量维度，没连上交回原因。rejectedCode 是接口拒绝所填维度时的状态码，没填或没被拒就没有。 */
 export const semanticTestSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('ok'), dimensions: z.number().int().positive(), rejectedCode: z.number().int().optional() }),
@@ -2198,6 +2208,11 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
     estimateDialogue: z.boolean().optional(),
   }),
   /**
+   * 设置页查检索输出上限实际生效成多少，结果在 searchOutput。和检索开头做同一件事：配置的上限超过宿主裁剪阈值允许的量时，
+   * 当场把借来的会话所用的宿主阈值调高（只改宿主内存里的值，不写盘）。
+   */
+  z.object({ cmd: z.literal('search-output-state') }),
+  /**
    * 设置页改名或删除自建类型时处理已有记忆（全库：全局和所有项目，等同 allowCrossWorkspace）。retype 把这一类的记忆
    * （在用的和最近删除里的）改成 to，不刷新更新、确认时间；forget 把在用的这一类移到最近删除，含密钥的不动、计数返回。
    * 重复执行只处理还是 from 的记忆。from 不限格式：配置文件里手写的类型名也要能迁走。
@@ -2475,6 +2490,8 @@ const commandResultShapes = z.discriminatedUnion('ok', [
     ollama: ollamaDetectionSchema.optional(),
     /** semantic-state：语义检索的进度和规模。 */
     semanticState: semanticStateSchema.optional(),
+    /** search-output-state：检索输出上限的生效情况。 */
+    searchOutput: searchOutputStateSchema.optional(),
     /** migrate-type：这次改了类型或移到最近删除的条数。 */
     migrated: z.number().int().nonnegative().optional(),
     /** migrate-type forget：含密钥、没有移动的条数。 */

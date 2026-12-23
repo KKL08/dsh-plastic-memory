@@ -30,7 +30,7 @@ import { executeHistorySearch, UNVERIFIED_VERSION_NOTE, type HistoryListing, typ
 import { findTopicCandidates, type TopicScope } from '../search/topic-context.ts'
 import { usableMembers, topicDisplayName, topicDisplayAbout } from '../topic-members.ts'
 import { ALL_TOPICS, WEAK_SEARCH_NOTE_CODES } from '../contract-codes.ts'
-import { finalizeSearch, readPrunerThreshold, searchBudgetFor, type BrowseRowDraft, type HitDraft, type MemoryPage, type PrunerSource, type PrunerThreshold, type SearchDraft } from './search-budget.ts'
+import { finalizeSearch, prepareSearchBudget, type BrowseRowDraft, type HitDraft, type MemoryPage, type PrunerSource, type PrunerThreshold, type SearchDraft } from './search-budget.ts'
 
 /** memory_search 运行时需要的会话上下文，由宿主会话适配器的 contextOf 提供。 */
 export interface SearchContext {
@@ -65,6 +65,8 @@ export interface SearchToolDeps {
   host: ContextHost<SearchContext> & Partial<PrunerSource>
   /** 配置里检索输出上限的原值，每次检索开头现读一次；没传按默认 7500。 */
   outputBudget?: () => number
+  /** 该调高宿主阈值却没调成时调用，带原因（见 thresholdRaiseWarner）；没传时不记日志。 */
+  onRaiseFailed?: (reason: string) => void
   /** 分词器选项：用户词典路径（现读）与降级告警的日志器。缺省只用主词典、告警走 console。 */
   tokenizer?: QueryTokenizerOptions
   /** 缺省（纯测试场景）或拿不到 session 时：正文照常给全文，每次检索都计召回。 */
@@ -713,11 +715,10 @@ function withQuoteBlocks(outcome: SearchOutcome, quotes: MemoryQuotes, merged: F
  * 解析来源、分路检索。开头定一个截止时间，原话检索和附原话都用它剩下的部分；追库和会话表各路共用、各只做一次。
  */
 export async function executeSearch(args: SearchArgs, exec: ToolRunContext, deps: SearchToolDeps): Promise<SearchOutcome> {
-  // 阈值和配置的上限在检索开头读一次，整次检索照它；宿主没给读取入口（纯逻辑测试）时不限长度
-  const readPruner = deps.host.toolResultPrunerOf
-  const threshold = readPruner === undefined ? undefined : readPrunerThreshold(() => readPruner.call(deps.host, exec))
-  const budget = threshold === undefined ? undefined : searchBudgetFor(threshold, deps.outputBudget?.())
-  const run: SearchRun = { threshold: threshold ?? { kind: 'none' }, ...(budget === undefined ? {} : { outputChars: budget.chars }) }
+  // 每次检索都先看要不要调宿主阈值：预设重载会换上阈值复原的新实例。调完再读阈值和配置的上限，整次检索照它；
+  // 宿主没给读取入口（纯逻辑测试）时不限长度
+  const budget = prepareSearchBudget(deps.host, exec, deps.outputBudget?.(), deps.onRaiseFailed)?.budget
+  const run: SearchRun = budget === undefined ? { threshold: { kind: 'none' } } : { threshold: budget.threshold, outputChars: budget.chars }
   const outcome = await searchOutcome(args, exec, deps, run)
   const ledger = deps.fullTextLedger
   const handle = run.handle

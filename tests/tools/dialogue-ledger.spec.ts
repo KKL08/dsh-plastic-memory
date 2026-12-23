@@ -148,6 +148,27 @@ const omittedOf = (text: string) => Number(/另有 (\d+) 条命中没有列出/.
 const givenBeforeLine = (text: string) => text.split('\n').find(line => line.includes('在本会话里已经给过全文'))
 const segmentOf = (all: Record<string, SessionLog>, sessionId: string, seq: number) => ({ sessionId, seq, segment: 0, text: textOf(all, sessionId, seq) })
 
+describe('检索开头调高宿主阈值之后', () => {
+  it('第一次给出的超过原阈值，之后宿主换回原阈值的新实例：第二次仍认得给过，不重复给', async () => {
+    const hostPruner = () => ({ config: Object.freeze({ thresholdChars: 8192, headChars: 4096, tailChars: 1024 }) })
+    const records = ['甲', '乙', '丙', '丁'].map((ch, i) => anchored('a', [10, 11], { id: `mem_r${i}`, name: `写锁${i}`, content: `写锁 ${LONG(ch, 1800)}` }))
+    const { search, state } = await setup({ sessions: LADDER, records })
+    const raised = { outputBudget: () => 12_000 }
+    state.service = hostPruner()
+    const first = await search('写锁', {}, raised)
+    expect([...first.text].length).toBeGreaterThan(8192)
+    expect(first.dialogueText).toContain(ladderParts(0)[0])
+
+    // 登记的那次输出有八千多字：先读阈值再调的话，这里会按 8192 判它已被宿主裁掉、再给一遍
+    const reloaded = hostPruner()
+    state.service = reloaded
+    const second = await search('写锁', {}, raised)
+    expect(reloaded.config.thresholdChars).toBe(12_632)
+    expect(second.dialogueText).not.toContain(ladderParts(0)[0])
+    expect(givenBeforeLine(second.dialogueText)).toContain('l1#11')
+  })
+})
+
 describe('只查原话，连续两次同样的检索', () => {
   it('第二次不再给第一次给过全文的消息，末尾一行说明带引用；预算腾出来给别的；按引用仍取得到全文', async () => {
     const { search, source, all } = await setup({ sessions: ['p1', 'p2'], source: 'dialogue', budget: 300 })

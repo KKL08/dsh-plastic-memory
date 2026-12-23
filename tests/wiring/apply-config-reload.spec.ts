@@ -147,6 +147,26 @@ describe('配置热生效（loader/volatile-update）', () => {
     expect(t.tool('memory_search')).toBe(searchTool)
   })
 
+  it('检索输出上限改到宿主阈值允许的量以上：检索、设置页的查询都会调高宿主阈值，memory_health 只读不调', async () => {
+    const eager = { governance: { toolLoading: 'eager' } }
+    const pruner = (): { config: { thresholdChars: number } } => ({ config: Object.freeze({ thresholdChars: 8192 }) })
+    const services = { toolResultPruner: pruner() }
+    const t = await setup({ ...eager, search: { source: 'memory' } }, services)
+    const state = async () => (await t.command('/memory search-output-state')).body.searchOutput
+    expect(await state()).toEqual({ result: 'unneeded', effectiveChars: 7500 })
+    expect(services.toolResultPruner.config.thresholdChars).toBe(8192)
+
+    await t.update({ ...eager, search: { source: 'memory', outputCharBudget: 12_000 } })
+    await t.tool('memory_health').execute({}, t.exec)
+    expect(services.toolResultPruner.config.thresholdChars).toBe(8192)
+    await t.tool('memory_search').execute({ query: '' }, t.exec)
+    expect(services.toolResultPruner.config.thresholdChars).toBe(12_632)
+
+    services.toolResultPruner = pruner()
+    expect(await state()).toEqual({ result: 'ok', effectiveChars: 12_000 })
+    expect(services.toolResultPruner.config.thresholdChars).toBe(12_632)
+  })
+
   it('memory_health 按配置的检索输出上限判上限偏低，改了下一次就按新值', async () => {
     // 阈值 5000 推出 4750：配置 3000 时上限是用户自己设的，不列；改成 8000 后是阈值在压，列 4750
     const eager = { governance: { toolLoading: 'eager' } }

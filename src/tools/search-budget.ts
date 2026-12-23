@@ -73,6 +73,9 @@ export function lowSearchBudgetOf(threshold: PrunerThreshold, configured: unknow
   return thresholdLimitedLow(searchBudgetFor(threshold, configured))
 }
 
+/** 宿主阈值留出余量后，一次输出最多能有多少字。 */
+const charsWithin = (thresholdChars: number) => Math.floor((1 - SEARCH_BUDGET_MARGIN) * thresholdChars)
+
 /**
  * 组一次检索的预算：输出上限、读到的阈值、配置上限的规范值。configured 传配置里的原值，规范化在这里做。
  * 输出上限：阈值已知时取配置上限和阈值留余量后的较小值，不低于下限；确实没有裁剪服务时就是配置上限；
@@ -81,9 +84,64 @@ export function lowSearchBudgetOf(threshold: PrunerThreshold, configured: unknow
 export function searchBudgetFor(threshold: PrunerThreshold, configured: unknown): SearchBudget {
   const limit = outputCharBudgetOf(configured)
   const chars = threshold.kind === 'known'
-    ? Math.max(SEARCH_BUDGET_FLOOR_CHARS, Math.min(limit, Math.floor((1 - SEARCH_BUDGET_MARGIN) * threshold.chars)))
+    ? Math.max(SEARCH_BUDGET_FLOOR_CHARS, Math.min(limit, charsWithin(threshold.chars)))
     : threshold.kind === 'unknown' ? Math.min(limit, SEARCH_OUTPUT_DEFAULT_CHARS) : limit
   return { chars, threshold, configuredChars: limit }
+}
+
+/** 放得下 limit 字所需的宿主阈值；除法有浮点误差，回算差一个字时加 1。 */
+function thresholdFor(limit: number): number {
+  const chars = Math.ceil(limit / (1 - SEARCH_BUDGET_MARGIN))
+  return charsWithin(chars) < limit ? chars + 1 : chars
+}
+
+/** 调宿主阈值的结果：不需要调、调成了、没调成（reason 给日志用）。 */
+export type ThresholdRaise = { result: 'unneeded' | 'ok' } | { result: 'failed'; reason: string }
+
+/**
+ * 用户把检索输出上限设到宿主阈值允许的量以上时，把宿主裁剪服务的阈值调到刚好够用。只调高，不调低，也不恢复。
+ * configured 传配置里的原值；没有高过默认的一律不调，宿主阈值再低也由检索自己缩短输出。
+ * 宿主的 config 是深冻结的，只能整份换掉；宿主没有承诺可以这样改，所以换完再读一次，读到够用的值才算成。
+ */
+export function raisePrunerThreshold(read: () => unknown, configured: unknown): ThresholdRaise {
+  const limit = outputCharBudgetOf(configured)
+  if (limit <= SEARCH_OUTPUT_DEFAULT_CHARS) return { result: 'unneeded' }
+  const before = readPrunerThreshold(read)
+  if (before.kind === 'unknown') return { result: 'failed', reason: '读不出裁剪服务现在的阈值' }
+  if (before.kind === 'none' || charsWithin(before.chars) >= limit) return { result: 'unneeded' }
+  const needed = thresholdFor(limit)
+  try {
+    const service = read() as { config: object }
+    service.config = { ...service.config, thresholdChars: needed }
+  } catch (error) {
+    return { result: 'failed', reason: `换不了裁剪服务的配置：${String(error)}` }
+  }
+  const after = readPrunerThreshold(read)
+  return after.kind === 'known' && after.chars >= needed ? { result: 'ok' } : { result: 'failed', reason: '换了裁剪服务的配置，读回来的阈值仍不够' }
+}
+
+/** 没调成时记日志的函数：同一种原因只记一次，每次检索都会试，不该刷屏。 */
+export function thresholdRaiseWarner(log: { warn(message: string): void }): (reason: string) => void {
+  const warned = new Set<string>()
+  return (reason) => {
+    if (warned.has(reason)) return
+    warned.add(reason)
+    log.warn(`[plastic-memory] 没能调高 DeepSeek Harness 的工具结果裁剪阈值，检索输出按它现在允许的量给：${reason}`)
+  }
+}
+
+/**
+ * 先调宿主阈值、再读阈值组预算：检索和设置页的查询都走这里，设置页显示的上限就是检索实际用的。
+ * 宿主没给读取入口（纯逻辑测试）时为 undefined，不限长度。
+ */
+export function prepareSearchBudget(
+  host: Partial<PrunerSource>, exec: ToolRunContext, configured: unknown, onRaiseFailed?: (reason: string) => void,
+): { raise: ThresholdRaise; budget: SearchBudget } | undefined {
+  if (host.toolResultPrunerOf === undefined) return undefined
+  const read = () => host.toolResultPrunerOf!(exec)
+  const raise = raisePrunerThreshold(read, configured)
+  if (raise.result === 'failed') onRaiseFailed?.(raise.reason)
+  return { raise, budget: searchBudgetFor(readPrunerThreshold(read), configured) }
 }
 
 /**

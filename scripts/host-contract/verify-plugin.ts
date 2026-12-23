@@ -24,6 +24,8 @@
  * 在真 agent 上查入口工具：调了之后这个 agent 取得到四个工具、调得通 memory_health 和 memory_snapshot，再调不报错，另一个会话里取不到。
  * 第六趟末尾经宿主改设置、停用再启用插件。第七趟关闭治理，启用自定义类型和记忆目录。
  * 第八趟起网页端，经真实 HTTP 查面板通道：登录后的读写命令、没登录和会话不存在时的拒绝。
+ * 第九趟（HOST_CONTRACT_PHASE=search-raise）也起网页端，检索输出上限配成 12000，在按宿主自带预设起的会话里查：
+ * 检索一次之后，这个预设里的裁剪阈值调到了够用。
  * run.sh 始终用合成凭据起第三趟（HOST_CONTRACT_PHASE=bad-key），仅替换 HTTP 响应：
  * 验证无会话的默认模型自动体检落盘、带出处的处理建议（H20b：先核对请求里两段出处，再回固定建议）、认证错误脱敏、普通 550 记失败，
  * 550 带认证类型时仍归 AUTH，选了别的体检模型时按所选模型发请求，以及工具结果经宿主派发后原样进入下一次请求。
@@ -122,6 +124,7 @@ type Agents = {
   create(options: {
     sessionId: string; meta?: { cwd?: string; parentSession?: string; isSeeded?: boolean; origin?: 'subagent'; delegationDepth?: number }
     seed?: readonly unknown[]; inheritedEventCount?: number; agentOptions?: ModelOpts & { maxTokens?: number }
+    setup?: (agentCtx: unknown) => Promise<void>
   }): Promise<AgentHandle>
   resume(options: { resumeSessionId: string; agentOptions?: ModelOpts }): Promise<AgentHandle>
   get(id: string): LiveAgent | undefined
@@ -1001,6 +1004,37 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
           detail: `pruner=${pruner === undefined ? '（没有）' : pruner.config.thresholdChars} length=${codePoints(text)}/${budget} lowNote=${hasLowNote} healthLine=${hasHealthLine}`,
         }
       }))
+      finish()
+      return
+    }
+    if (process.env.HOST_CONTRACT_PHASE === 'search-raise') {
+      const ws = await seedLongMemories('raise', 12, 1500)
+      await attempt('SEARCH-BUDGET-RAISE', async () => {
+        const agents = ctx.get('agents') as Agents | undefined
+        const presets = ctx.get('agentPresets') as { mount(agentCtx: unknown): Promise<{ id: string }>; serviceFor(agent: unknown, name: string): unknown } | undefined
+        if (!agents || !presets) throw new Error('宿主缺 agents 或 agentPresets 服务')
+        // 照宿主网页端建会话的做法，在 setup 里挂上缺省预设
+        let preset = ''
+        const handle = await agents.create({ sessionId: randomUUID(), meta: { cwd: ws }, setup: async (agentCtx) => { preset = (await presets.mount(agentCtx)).id } })
+        try {
+          const exec = { agent: handle.agent, signal: new AbortController().signal } as unknown as Exec
+          const inPreset = () => presets.serviceFor(handle.agent, 'toolResultPruner') as PrunerShape | undefined
+          const before = inPreset()?.config.thresholdChars
+          const args = { query: '预算探针', limit: 12 }
+          const text = renderedOf('memory_search', args, await call('memory_search', args, exec))
+          const pruner = inPreset()
+          const after = pruner?.config.thresholdChars
+          // null 是没有超过阈值、不裁；多一个字的那条照样会裁，说明裁剪服务仍在工作
+          const isKept = pruner?.pruneContent([{ type: 'text', text: '字'.repeat(12_000) }]) === null
+          const isLongerPruned = Array.isArray(pruner?.pruneContent([{ type: 'text', text: '字'.repeat(12_633) }]))
+          return {
+            ok: before === 8192 && after === 12_632 && isKept && isLongerPruned && codePoints(text) > 7782 && codePoints(text) <= 12_000,
+            detail: `preset=${preset} before=${before} after=${after} kept12000=${isKept} pruned12633=${isLongerPruned} length=${codePoints(text)}/12000`,
+          }
+        } finally {
+          await handle.dispose()
+        }
+      })
       finish()
       return
     }

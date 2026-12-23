@@ -50,6 +50,7 @@ import { generateDraft, type DraftRecord } from './model-draft.ts'
 import { contradictionText, generateProposal, generateSuggestion, generateVerticalProposal, generateVerticalSuggestion } from './model-suggestion.ts'
 import { readSuggestionSources } from './suggestion-source.ts'
 import type { ReadEventFn } from '../tools/source.ts'
+import { prepareSearchBudget, type PrunerSource } from '../tools/search-budget.ts'
 import { generatePlan } from './model-plan.ts'
 import { generatePlanDrafts } from './model-draft-plan.ts'
 import { holdCheckups, processInterval, runCheckup, type IntervalTimer } from './checkup-run.ts'
@@ -104,6 +105,10 @@ export interface MemoryCommandDeps {
   dialogueRecords?: Pick<DialogueRecordStore, 'probe'>
   /** 设置页语义检索的三条命令（semantic-test、semantic-ollama、semantic-state）；缺省回 failed（没接向量层）。 */
   semantic?: Pick<SemanticSettings, 'test' | 'detectOllama' | 'state'>
+  /** 配置里检索输出上限的原值（search-output-state 用），用时现读；缺省按默认值。 */
+  outputBudget?: () => number
+  /** 该调高宿主阈值却没调成时调用，带原因；和检索传同一个，同一种原因合起来只记一次。 */
+  onRaiseFailed?: (reason: string) => void
   /** set-auto-checkup 写完设置表、重写体检视图后调用：本进程的自动体检调度立刻重算。缺省不通知（没有调度器）。 */
   onAutoCheckupChanged?: () => void
   /** scan 持有范围认领期间的心跳计时；缺省用进程自己的 setInterval。 */
@@ -126,6 +131,8 @@ export interface MemoryCommandDeps {
   host: ContextHost<{ workspacePath: string | undefined; delegationDepth: number; session: { id: string } }> & Pick<HostSession, 'llmOf'> & Partial<Pick<HostSession, 'modelCatalog'>>
     // timeline 经它取出处会话的标题；缺省当宿主不给标题
     & Partial<Pick<HostSession, 'sessionTitleOf'>>
+    // search-output-state 经它取宿主裁剪服务；缺省回 failed
+    & Partial<PrunerSource>
   /** 按作用域取指令文件（AGENTS.md / CLAUDE.md）：体检、垂直冲突的建议与采纳都按记忆对应的那份，和借来的会话在哪个项目无关。 */
   instructions: ReadInstructions
   /** 增量体检：体检结果库和整次的 token 上限（见 tools/scan.ts ScanToolDeps）。缺省每次整批重查、用默认上限。 */
@@ -330,6 +337,8 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   if (command.cmd === 'dialogue-records-state') return dialogueRecordsState(deps.dialogueRecords)
   // 设置页的语义检索：只读、和借来的会话无关，不受体检开关影响
   if (command.cmd === 'semantic-test' || command.cmd === 'semantic-ollama' || command.cmd === 'semantic-state') return await semanticCommand(deps.semantic, command)
+  // 会改宿主内存里的裁剪阈值，不动记忆；子 agent 会话也能查，不受体检开关影响
+  if (command.cmd === 'search-output-state') return searchOutputState(deps, exec)
   // 记忆详情：只读、打开时现取，和借来的会话无关，不受体检开关影响
   if (command.cmd === 'memory-detail') {
     const undo = { decisions: deps.decisions, snapshots: deps.snapshots, now: deps.now?.() ?? Date.now() }
@@ -772,6 +781,14 @@ async function semanticCommand(
   return { ok: true, cmd, semanticState }
 }
 
+/** 检索输出上限的生效情况：和检索开头走同一步，该调宿主阈值就当场调。 */
+function searchOutputState(deps: Pick<MemoryCommandDeps, 'host' | 'outputBudget' | 'onRaiseFailed'>, exec: ToolRunContext): MemoryCommandResult {
+  const cmd = 'search-output-state'
+  const prepared = prepareSearchBudget(deps.host, exec, deps.outputBudget?.(), deps.onRaiseFailed)
+  if (prepared === undefined) return fail(cmd, 'failed', '检索输出上限没有接上')
+  return { ok: true, cmd, searchOutput: { result: prepared.raise.result, effectiveChars: prepared.budget.chars } }
+}
+
 /** 对话记录库的状态：只读，库文件还不存在时不建它；库读不出时回 failed，界面显示读不到，不当成没建。 */
 function dialogueRecordsState(store: MemoryCommandDeps['dialogueRecords']): MemoryCommandResult {
   const cmd = 'dialogue-records-state'
@@ -807,7 +824,7 @@ async function info(deps: MemoryCommandDeps, sessionId: string): Promise<Ok> {
 
 async function dispatch(
   deps: MemoryCommandDeps,
-  command: Exclude<MemoryCommand, { cmd: 'info' | 'model-info' | 'list-models' | 'dialogue-records-state' | 'semantic-test' | 'semantic-ollama' | 'semantic-state' | 'memory-detail' | 'read-version' | 'topic-groups' | 'topic-graph' | 'timeline' | 'list-review-sessions' | 'dreams-report' | 'await-job' }>,
+  command: Exclude<MemoryCommand, { cmd: 'info' | 'model-info' | 'list-models' | 'dialogue-records-state' | 'semantic-test' | 'semantic-ollama' | 'semantic-state' | 'search-output-state' | 'memory-detail' | 'read-version' | 'topic-groups' | 'topic-graph' | 'timeline' | 'list-review-sessions' | 'dreams-report' | 'await-job' }>,
   gov: GovernanceContext,
   exec: ToolRunContext,
   now: number,

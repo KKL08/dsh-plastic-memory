@@ -89,7 +89,7 @@ import { CheckupSuggestions } from './gui/checkup-suggestions.ts'
 import { buildSessionView } from './gui/views.ts'
 import { ACCENTS, type Accent, type SessionView } from './gui/contract.ts'
 import { SEARCH_SOURCES, type SearchSource } from './contract-codes.ts'
-import { SEARCH_OUTPUT_DEFAULT_CHARS } from './tools/search-budget.ts'
+import { SEARCH_OUTPUT_DEFAULT_CHARS, thresholdRaiseWarner } from './tools/search-budget.ts'
 
 /**
  * 进 GUI 的字段标 `.volatile()`：插件页或 yaml 改了它们，宿主 Loader 把新值写进运行中的引用、发 `loader/volatile-update`，
@@ -583,12 +583,14 @@ export async function apply(ctx: Context, config: Config) {
   let disposeSave = registerSave()
   const callCap = new DialogueCallCap()
   const fullTextLedger = new FullTextLedger()
+  // 检索和设置页共用一个：没调成宿主阈值时，同一种原因只记一次日志
+  const onRaiseFailed = thresholdRaiseWarner(ctx.logger)
   // memory_search 的 types 说明同样从类型表生成，类型配置热更新时随 memory_save 一起重注册；执行时仍经转发对象现读类型表
   const registerSearch = () => ctx.tools.register(createSearchTool({
     store, registry, host, sessionRecall: snapshotCache, callCap, fullTextLedger, vectors,
     searchSource: () => config.search.source.get(),
     memoryQuotes: () => config.search.memoryQuotes.get(),
-    outputBudget: () => config.search.outputCharBudget.get(),
+    outputBudget: () => config.search.outputCharBudget.get(), onRaiseFailed,
     dialogue: {
       store: dialogueCatchup.readStore, catchup: dialogueCatchup, host, noReview,
       workspaceOf: cwd => resolveWorkspacePath(ctx, cwd),
@@ -728,6 +730,7 @@ export async function apply(ctx: Context, config: Config) {
         vectors, store, dialogue: { store: dialogueCatchup.readStore, noReview, isEnabled: isDialogueEnabled },
         savedBaseUrl: () => semantic.baseUrl.get(), resolveKey: resolveEmbeddingKey,
       }),
+      outputBudget: () => config.search.outputCharBudget.get(), onRaiseFailed,
       suggestions: checkupSuggestions, signal: unload.signal,
       host, log: ctx.logger,
       isGovernanceEnabled: () => config.governance.enabled.get(),

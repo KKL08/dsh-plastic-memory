@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
-import { outputCharBudgetOf, readPrunerThreshold, searchBudgetOf, SEARCH_BUDGET_FLOOR_CHARS, SEARCH_OUTPUT_DEFAULT_CHARS } from '../../src/tools/search-budget.ts'
+import { outputCharBudgetOf, raisePrunerThreshold, readPrunerThreshold, searchBudgetOf, thresholdRaiseWarner, SEARCH_BUDGET_FLOOR_CHARS, SEARCH_OUTPUT_DEFAULT_CHARS } from '../../src/tools/search-budget.ts'
 import { executeSearch, renderSearchResult, IN_SNAPSHOT_NOTE, type SearchArgs, type SearchContext, type SearchHit, type SearchToolDeps } from '../../src/tools/search.ts'
 import { createSearchTool } from '../../src/tools/search-tool.ts'
 import { SnapshotCache } from '../../src/runtime.ts'
@@ -98,6 +98,75 @@ describe('预算跟随宿主裁剪阈值', () => {
   })
 })
 
+/** 宿主自带的裁剪服务：实例一直是同一个，config 是冻结的，只能整份换掉。 */
+const hostPruner = (thresholdChars: number) => ({ config: Object.freeze({ thresholdChars, headChars: 4096, tailChars: 1024 }) })
+/** 换不了 config 的实例：赋值当场抛错。 */
+const lockedPruner = (thresholdChars: number) => Object.freeze(hostPruner(thresholdChars))
+/** 赋值不报错、读回来还是原值的实例。 */
+const stubbornPruner = (thresholdChars: number) => {
+  const config = hostPruner(thresholdChars).config
+  return { get config() { return config }, set config(_next) { /* 收下但不用 */ } }
+}
+
+describe('配置的上限超过宿主阈值允许的量时，调高宿主阈值', () => {
+  it.each([7500, 5000, Number.NaN])('配置 %s 没有高过默认：阈值再低也不去调', (configured) => {
+    const service = hostPruner(2000)
+    const before = service.config
+    expect(raisePrunerThreshold(() => service, configured)).toEqual({ result: 'unneeded' })
+    expect(service.config).toBe(before)
+  })
+
+  it('配置 7782 时阈值 8192 已经够用：不调', () => {
+    const service = hostPruner(8192)
+    expect(raisePrunerThreshold(() => service, 7782)).toEqual({ result: 'unneeded' })
+    expect(service.config.thresholdChars).toBe(8192)
+  })
+
+  it('宿主阈值已经更高：不往下调', () => {
+    const service = hostPruner(50_000)
+    expect(raisePrunerThreshold(() => service, 12_000)).toEqual({ result: 'unneeded' })
+    expect(service.config.thresholdChars).toBe(50_000)
+  })
+
+  it('没有裁剪服务：不需要调', () => {
+    expect(raisePrunerThreshold(() => undefined, 12_000)).toEqual({ result: 'unneeded' })
+  })
+
+  it('配置 12000、阈值 8192：调到 12632，头尾保留量原样', () => {
+    const service = hostPruner(8192)
+    expect(raisePrunerThreshold(() => service, 12_000)).toEqual({ result: 'ok' })
+    expect(service.config).toEqual({ thresholdChars: 12_632, headChars: 4096, tailChars: 1024 })
+  })
+
+  it('赋值抛错：回失败和原因，不往外抛', () => {
+    const service = lockedPruner(8192)
+    expect(raisePrunerThreshold(() => service, 12_000)).toEqual({ result: 'failed', reason: expect.stringContaining('TypeError') })
+    expect(service.config.thresholdChars).toBe(8192)
+  })
+
+  it('赋值没报错但读回来没变：失败', () => {
+    expect(raisePrunerThreshold(() => stubbornPruner(8192), 12_000)).toMatchObject({ result: 'failed' })
+  })
+
+  it.each([
+    ['取服务抛错', () => { throw new Error('服务重启中') }],
+    ['阈值不合法', () => pruner('8192')],
+  ])('调之前就读不出（%s）：失败', (_label, read) => {
+    expect(raisePrunerThreshold(read, 12_000)).toMatchObject({ result: 'failed' })
+  })
+
+  it('3000–20000 每 500 一格：调完都放得下配置的上限，头尾保留量不动', () => {
+    for (let configured = 3000; configured <= 20_000; configured += 500) {
+      const service = hostPruner(8192)
+      const { result } = raisePrunerThreshold(() => service, configured)
+      expect(result, `配置 ${configured}`).toBe(configured > 7500 ? 'ok' : 'unneeded')
+      if (result === 'ok') expect(Math.floor(0.95 * service.config.thresholdChars), `配置 ${configured}`).toBeGreaterThanOrEqual(configured)
+      expect(service.config).toMatchObject({ headChars: 4096, tailChars: 1024 })
+      expect(searchBudgetOf(readPrunerThreshold(() => service), configured), `配置 ${configured}`).toBe(configured)
+    }
+  })
+})
+
 // ── 检索输出按预算收尾 ──
 
 const registry = buildTypeRegistry({ template: 'coding', customTypes: {} })
@@ -163,6 +232,61 @@ describe('预算按每次检索现读', () => {
     expect(result.noteCode).toBeUndefined()
     expect(text).toContain('本次输出上限 7500 字')
     expect(points(text)).toBeLessThanOrEqual(7500)
+  })
+})
+
+describe('检索开头先调宿主阈值', () => {
+  /** 配置 12000 的检索环境；裁剪服务的实例可以中途换掉。 */
+  async function raising(service: unknown) {
+    const { search, seed, deps } = setup()
+    await seed(new Array<number>(12).fill(1500))
+    const state = { service }
+    const warnings: string[] = []
+    const d: SearchToolDeps = {
+      ...deps, host: { ...deps.host, toolResultPrunerOf: () => state.service }, outputBudget: () => 12_000,
+      onRaiseFailed: thresholdRaiseWarner({ warn: (message: string) => { warnings.push(message) } }),
+    }
+    return { state, warnings, run: () => search({ query: '', limit: 12 }, d) }
+  }
+
+  it('配置 12000、阈值 8192：阈值调到 12632，这次检索就按 12000 给', async () => {
+    const service = hostPruner(8192)
+    const { run, warnings } = await raising(service)
+    const { text } = await run()
+    expect(points(text)).toBeGreaterThan(7782)
+    expect(points(text)).toBeLessThanOrEqual(12_000)
+    expect(service.config.thresholdChars).toBe(12_632)
+    expect(warnings).toEqual([])
+  })
+
+  it.each([['赋值抛错', lockedPruner(8192)], ['读回来没变', stubbornPruner(8192)]])('调不动（%s）：检索照常，按宿主阈值允许的 7782 给', async (_label, service) => {
+    const { run } = await raising(service)
+    const { text, result } = await run()
+    expect(result.hits.length).toBeGreaterThan(0)
+    expect(text).toContain('本次输出上限 7782 字')
+    expect(points(text)).toBeLessThanOrEqual(7782)
+    expect(text).not.toContain('阈值')
+  })
+
+  it('两次检索之间宿主换了实例：第二次检索把新实例也调上去', async () => {
+    const { state, run } = await raising(hostPruner(8192))
+    await run()
+    const reloaded = hostPruner(8192)
+    state.service = reloaded
+    const { text } = await run()
+    expect(reloaded.config.thresholdChars).toBe(12_632)
+    expect(points(text)).toBeGreaterThan(7782)
+  })
+
+  it('调不动时同一种原因只记一条日志，换了原因再记一条', async () => {
+    const { state, warnings, run } = await raising(lockedPruner(8192))
+    await run()
+    await run()
+    expect(warnings).toHaveLength(1)
+    state.service = stubbornPruner(8192)
+    await run()
+    await run()
+    expect(warnings).toHaveLength(2)
   })
 })
 
