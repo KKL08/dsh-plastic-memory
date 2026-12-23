@@ -33,6 +33,7 @@ afterEach(() => {
   store.close()
   layer.close()
   vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   fetcher.mockReset()
   removeTree(dir)
@@ -297,6 +298,127 @@ it('扫描按乘加次数让出，取向量和扫描共用查询时限，到点�
       return response([...vector])
     })
     expect(await layer.search('查询', { dialogue }, 1)).toBeUndefined()
+    expect(layer.status([], undefined)?.failure).toEqual({ kind: 'scan-timeout', at: 1200 })
+  } finally { now.mockRestore() }
+})
+
+it('比对没赶上时限的记录，取到查询向量、写进一批都不清，按时比完一次才清', async () => {
+  memories()
+  const now = vi.spyOn(Date, 'now').mockReturnValue(0)
+  const failure = () => layer.status([], undefined)?.failure
+  fetcher.mockImplementation(async () => response([1, 0]))
+  const slow = async () => {
+    now.mockReturnValue(1200)
+    return { memories: copies }
+  }
+  try {
+    expect(await layer.search('查询', slow, 1)).toBeUndefined()
+    expect(failure()).toEqual({ kind: 'scan-timeout', at: 1200 })
+    await layer.embed([{ kind: 'segment', text: '原话' }])
+    expect(failure()?.kind).toBe('scan-timeout')
+    const search = await layer.prepareQuery('查询', undefined, 2400)
+    expect(failure()?.kind).toBe('scan-timeout')
+    expect((await search!({ memories: copies }, 1))?.memories).toEqual(['乙'])
+    expect(failure()).toBeUndefined()
+  } finally { now.mockRestore() }
+})
+
+/** 请求的时限由测试触发。 */
+function requestTimer() {
+  const timer = new AbortController()
+  vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timer.signal)
+  return () => { timer.abort(new DOMException('超时', 'TimeoutError')) }
+}
+
+it.each(['请求被时限打断', '回包到得太晚'])('取查询向量没赶上时限（%s）：记成检索超时，后台写进一批不清，按时查完一次才清', async cause => {
+  memories()
+  const now = vi.spyOn(Date, 'now').mockReturnValue(0)
+  const failure = () => layer.status([], undefined)?.failure
+  const expire = requestTimer()
+  fetcher.mockImplementationOnce(async () => {
+    now.mockReturnValue(1200)
+    if (cause === '请求被时限打断') expire()
+    return response([1, 0])
+  })
+  try {
+    expect(await layer.search('查询', { memories: copies }, 1)).toBeUndefined()
+    expect(failure()).toEqual({ kind: 'scan-timeout', at: 1200 })
+    vi.mocked(AbortSignal.timeout).mockRestore()
+    now.mockReturnValue(1300)
+    fetcher.mockImplementation(async () => response([1, 0]))
+    await layer.embed([{ kind: 'segment', text: '原话' }])
+    expect(failure()?.kind).toBe('scan-timeout')
+    expect((await layer.search('查询', { memories: copies }, 1))?.memories).toEqual(['乙'])
+    expect(failure()).toBeUndefined()
+  } finally { now.mockRestore() }
+})
+
+it('后台写入时请求超时，照旧记请求超时，下一批写进去就清掉', async () => {
+  memories()
+  const failure = () => layer.status([], undefined)?.failure
+  const expire = requestTimer()
+  fetcher.mockImplementationOnce(async () => { expire(); return response([1, 0]) })
+  await layer.embed([{ kind: 'segment', text: '原话' }])
+  expect(failure()?.kind).toBe('timeout')
+  vi.mocked(AbortSignal.timeout).mockRestore()
+  fetcher.mockImplementation(async () => response([1, 0]))
+  await layer.embed([{ kind: 'segment', text: '原话' }])
+  expect(failure()).toBeUndefined()
+})
+
+it('取查询向量途中调用方取消，即使时限也过了，也不记检索超时', async () => {
+  memories()
+  const now = vi.spyOn(Date, 'now').mockReturnValue(0)
+  const caller = new AbortController()
+  const expire = requestTimer()
+  fetcher.mockImplementationOnce(async () => {
+    now.mockReturnValue(1200)
+    caller.abort()
+    expire()
+    return response([1, 0])
+  })
+  try {
+    expect(await layer.search('查询', { memories: copies }, 1, caller.signal)).toBeUndefined()
+    expect(layer.status([], undefined)?.failure).toBeUndefined()
+  } finally { now.mockRestore() }
+})
+
+it('同一次检索一路按时比完、另一路没赶上时限，记录还在', async () => {
+  memories()
+  const now = vi.spyOn(Date, 'now').mockReturnValue(0)
+  fetcher.mockResolvedValueOnce(response([1, 0]))
+  try {
+    const search = (await layer.prepareQuery('查询', undefined, 1200))!
+    let finish!: () => void
+    const ready = new Promise<void>(done => { finish = done })
+    const late = search(async () => {
+      await ready
+      return { memories: copies }
+    }, 1)
+    expect((await search({ memories: copies }, 1))?.memories).toEqual(['乙'])
+    now.mockReturnValue(1200)
+    finish()
+    expect(await late).toBeUndefined()
+    expect(layer.status([], undefined)?.failure?.kind).toBe('scan-timeout')
+  } finally { now.mockRestore() }
+})
+
+it.each(['调用方取消', '换源', '停用', '换维度'])('比对途中%s，即使时限也过了，也不记没赶上时限', async action => {
+  memories()
+  const now = vi.spyOn(Date, 'now').mockReturnValue(0)
+  const caller = new AbortController()
+  fetcher.mockResolvedValueOnce(response([1, 0]))
+  try {
+    expect(await layer.search('查询', async () => {
+      now.mockReturnValue(1200)
+      if (action === '调用方取消') caller.abort()
+      if (action === '换源') layer.configure({ ...source, model: '其他' })
+      if (action === '停用') layer.configure({ ...source, enabled: false })
+      if (action === '换维度') store.setMode({ ...mode, dimensions: 3 })
+      return { memories: copies }
+    }, 1, caller.signal)).toBeUndefined()
+    expect(layer.status([], undefined)?.failure).toBeUndefined()
+    expect(existsSync(path)).toBe(action === '调用方取消' || action === '换维度')
   } finally { now.mockRestore() }
 })
 

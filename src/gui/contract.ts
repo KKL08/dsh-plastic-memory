@@ -1815,10 +1815,11 @@ export function isLoopbackHost(hostname: string): boolean {
 }
 
 /**
- * 嵌入请求失败的种类：unreachable 连不上，timeout 超时，auth key 不对（401、403），model 没有这个模型（404 或接口明确报模型不存在），
+ * 语义检索失败的种类：unreachable 连不上，timeout 请求超时（后台算向量、测试连接），auth key 不对（401、403），model 没有这个模型（404 或接口明确报模型不存在），
  * http 其他状态码（code），invalid-response 回的不是能用的向量，credential 宿主凭据库读不出，invalid-url 地址不合要求，other 认不出的原因。
+ * scan-timeout 是检索没赶上时限：取查询向量超时，或拿到了却没在时限内和库里的向量比完，那次检索只用关键词。
  */
-export const SEMANTIC_FAILURES = ['unreachable', 'timeout', 'auth', 'model', 'http', 'invalid-response', 'credential', 'invalid-url', 'other'] as const
+export const SEMANTIC_FAILURES = ['unreachable', 'timeout', 'auth', 'model', 'http', 'invalid-response', 'credential', 'invalid-url', 'scan-timeout', 'other'] as const
 /** 测试连接和后台失败记录共用的类别与状态码。 */
 export const semanticFailureSchema = z.object({ kind: z.enum(SEMANTIC_FAILURES), code: z.number().int().optional() })
 export type SemanticFailure = z.infer<typeof semanticFailureSchema>

@@ -211,9 +211,13 @@ export class VectorStore {
     }))
   }
 
-  /** 请求恢复正常后，上次失败不再留着。先看有没有记录，平时查询不占写锁。 */
-  clearFailure() {
-    if (this.lastFailure()) this.run(db => db.exec('DELETE FROM status'))
+  /**
+   * 恢复正常后，上次失败不再留着：请求成功只清请求类的，按时比完只清 scan-timeout。
+   * 后台每几秒就写入一批，也清 scan-timeout 的话，用户打开设置页时已经看不到了。先看有没有记录，平时查询不占写锁。
+   */
+  clearFailure(recovered: 'request' | 'scan') {
+    const failure = this.lastFailure()
+    if (failure && (failure.kind === 'scan-timeout') === (recovered === 'scan')) this.run(db => db.exec('DELETE FROM status'))
   }
 
   skip({ kind, key }: VectorKey, status: number) {
