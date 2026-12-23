@@ -462,9 +462,10 @@ describe('指令文件：体检按项目读宿主的指令文件', () => {
 })
 
 describe('治理工具按需加载', () => {
-  const ON_DEMAND = ['memory_confirm', 'memory_forget', 'memory_load_tools', 'memory_save', 'memory_search', 'memory_snapshot', 'memory_source']
+  const ON_DEMAND = ['memory_confirm', 'memory_forget', 'memory_load_tools', 'memory_save', 'memory_search', 'memory_source']
   const EAGER = ['memory_confirm', 'memory_forget', 'memory_health', 'memory_promote', 'memory_save', 'memory_scan', 'memory_search', 'memory_snapshot', 'memory_source']
-  const LOADED = ['memory_health', 'memory_promote', 'memory_scan']
+  const GOVERNANCE_OFF = ['memory_forget', 'memory_save', 'memory_search', 'memory_snapshot', 'memory_source']
+  const LOADED = ['memory_health', 'memory_promote', 'memory_scan', 'memory_snapshot']
   type LoadOut = { kind: string; message: string }
   const memoryTools = (defs: Map<string, unknown>) => [...defs.keys()].filter(name => name.startsWith('memory_')).sort()
 
@@ -487,20 +488,31 @@ describe('治理工具按需加载', () => {
     const exec = fakeExec({ agent } as never)
     return { agent, scoped, exec, load: async () => await t.tool('memory_load_tools').execute({}, exec) as LoadOut }
   }
-  it('默认配置：常驻六个工具加入口，没有体检、健康分、提升', async () => {
+  it('默认配置：五个工具加入口，没有快照、体检、健康分、提升', async () => {
     const t = await setup()
     expect(memoryTools(t.defs)).toEqual(ON_DEMAND)
   })
 
-  it('调入口后三个工具注册进这个 agent 的作用域，health 能调通，回执写明下一步起可用；插件作用域里照旧没有', async () => {
+  it('调入口后四个工具注册进这个 agent 的作用域，health、snapshot 能调通，回执列出四个并写明下一步起可用；插件作用域里照旧没有', async () => {
     const t = await setup()
     const main = scopedAgent(t, t.session)
     const out = await main.load()
     expect(out.kind).toBe('loaded')
     expect(out.message).toContain('下一步')
+    for (const name of LOADED) expect(out.message, name).toContain(name)
     expect([...main.scoped.keys()].sort()).toEqual(LOADED)
     expect(memoryTools(t.defs)).toEqual(ON_DEMAND)
     expect(await main.scoped.get('memory_health')!.execute({}, main.exec)).toMatchObject({ kind: 'single', score: expect.any(Number) })
+    expect(await main.scoped.get('memory_snapshot')!.execute({ action: 'list' }, main.exec)).toMatchObject({ kind: 'listed' })
+  })
+
+  it('删掉的记忆，加载后能用快照工具恢复', async () => {
+    const t = await setup()
+    await t.putGlobal({ id: 'mem_gone', content: '误删的记忆' })
+    const forgot = await t.tool('memory_forget').execute({ ids: ['mem_gone'], reason: '误删' }, t.exec) as { snapshotId: string }
+    const main = scopedAgent(t, t.session)
+    await main.load()
+    expect(await main.scoped.get('memory_snapshot')!.execute({ action: 'restore', snapshotId: forgot.snapshotId }, main.exec)).toMatchObject({ restored: ['mem_gone'] })
   })
 
   it('拿不到会话的调用：报错，不加载', async () => {
@@ -515,10 +527,11 @@ describe('治理工具按需加载', () => {
     const again = await main.load()
     expect(again.kind).toBe('already-loaded')
     expect(again.message).toContain('已加载过')
+    for (const name of LOADED) expect(again.message, name).toContain(name)
     expect([...main.scoped.keys()].sort()).toEqual(LOADED)
   })
 
-  it('另一个 agent 里没有这三个工具，要自己调入口；子会话里 scan、promote 只读拒绝，health 可用', async () => {
+  it('另一个 agent 里没有这四个工具，要自己调入口；子会话里 scan、promote、snapshot 只读拒绝，health 可用', async () => {
     const t = await setup()
     const main = scopedAgent(t, t.session)
     await main.load()
@@ -533,6 +546,7 @@ describe('治理工具按需加载', () => {
     expect((await child.load()).kind).toBe('loaded')
     expect(await child.scoped.get('memory_scan')!.execute({ layers: 'rule' }, child.exec)).toMatchObject({ code: 'subagent-readonly' })
     expect(await child.scoped.get('memory_promote')!.execute({ ids: ['mem_x'] }, child.exec)).toMatchObject({ code: 'subagent-readonly' })
+    for (const args of [{ action: 'create' }, { action: 'list' }]) expect(await child.scoped.get('memory_snapshot')!.execute(args, child.exec)).toMatchObject({ code: 'subagent-readonly' })
     expect(await child.scoped.get('memory_health')!.execute({}, child.exec)).toMatchObject({ kind: 'single', score: expect.any(Number) })
   })
 
@@ -541,7 +555,7 @@ describe('治理工具按需加载', () => {
     expect(memoryTools(t.defs)).toEqual(EAGER)
   })
 
-  it('热更新：按需改全加载，三个工具进插件作用域、入口消失、agent 作用域的登记清空；改回来反过来', async () => {
+  it('热更新：按需改全加载，四个工具进插件作用域、入口消失、agent 作用域的登记清空；改回来反过来', async () => {
     const t = await setup()
     const main = scopedAgent(t, t.session)
     await main.load()
@@ -556,15 +570,37 @@ describe('治理工具按需加载', () => {
     expect([...main.scoped.keys()].sort()).toEqual(LOADED)
   })
 
-  it('关掉治理：入口、confirm、agent 作用域里加载的三个工具都没了；重开回到按需', async () => {
+  it.each(['on-demand', 'eager'] as const)('治理关着（加载方式 %s）：没有入口，快照工具直接可用', async toolLoading => {
+    const t = await setup({ governance: { enabled: false, toolLoading } })
+    expect(memoryTools(t.defs)).toEqual(GOVERNANCE_OFF)
+    expect(await t.tool('memory_snapshot').execute({ action: 'list' }, t.exec)).toMatchObject({ kind: 'listed' })
+  })
+
+  it('关掉治理：入口、confirm、agent 作用域里加载的四个工具都没了，快照工具改为直接可用；重开回到按需', async () => {
     const t = await setup()
     const main = scopedAgent(t, t.session)
     await main.load()
     await t.update({ governance: { enabled: false } })
-    expect(memoryTools(t.defs)).toEqual(['memory_forget', 'memory_save', 'memory_search', 'memory_snapshot', 'memory_source'])
+    expect(memoryTools(t.defs)).toEqual(GOVERNANCE_OFF)
     expect(main.scoped.size).toBe(0)
     await t.update({ governance: { enabled: true } })
     expect(memoryTools(t.defs)).toEqual(ON_DEMAND)
+  })
+
+  it('治理和加载方式来回切换：每一步的工具清单都对，每个工具只注册一份', async () => {
+    const t = await setup()
+    const steps: Array<[{ enabled: boolean; toolLoading: string }, string[]]> = [
+      [{ enabled: false, toolLoading: 'on-demand' }, GOVERNANCE_OFF],
+      [{ enabled: false, toolLoading: 'eager' }, GOVERNANCE_OFF],
+      [{ enabled: true, toolLoading: 'eager' }, EAGER],
+      [{ enabled: false, toolLoading: 'eager' }, GOVERNANCE_OFF],
+      [{ enabled: true, toolLoading: 'on-demand' }, ON_DEMAND],
+      [{ enabled: true, toolLoading: 'eager' }, EAGER],
+    ]
+    for (const [governance, expected] of steps) {
+      await t.update({ governance })
+      expect(memoryTools(t.defs), JSON.stringify(governance)).toEqual(expected)
+    }
   })
 
   it('agent 销毁后移出记账表，同一个 agent 再调入口重新注册；插件卸载时撤掉表里剩下的注册', async () => {

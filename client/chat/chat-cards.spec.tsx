@@ -68,7 +68,7 @@ describe('折叠行：对齐宿主通用工具行，只换摘要', () => {
       [result('memory_scan', { scopes: ['/w/a', '/w/b'] }, '体检完成'), '体检 2 个项目'],
       [result('memory_health', { scope: 'all' }, '健康分'), '查看全部记忆的健康分'],
       [result('memory_promote', { ids: ['mem_1', 'mem_2'], target: 'agents-md' }, '已写入'), '把 2 条写进 AGENTS.md'],
-      [result('memory_load_tools', {}, '已加载'), '加载了体检工具'],
+      [result('memory_load_tools', {}, '已加载'), '加载了更多记忆工具'],
     ]
     expect(cases.map(([props]) => props.toolName)).toEqual([...MEMORY_TOOLS])
     for (const [props, summary] of cases) expect(rowSummary(props)).toBe(summary)
@@ -119,9 +119,9 @@ describe('折叠行：对齐宿主通用工具行，只换摘要', () => {
 
   it('入口工具一句摘要，中英文各一', () => {
     const { container, unmount } = render(<PanelShell gateway={createFakeGateway()} t={createTranslator(en)}><MemoryToolRow {...result('memory_load_tools', {}, 'ok')} hostT={hostT} /></PanelShell>)
-    expect(container.querySelector('.pm-tr-summary')?.textContent).toBe('Loaded checkup tools')
+    expect(container.querySelector('.pm-tr-summary')?.textContent).toBe('Loaded more memory tools')
     unmount()
-    expect(rowSummary(result('memory_load_tools', {}, 'ok'))).toBe('加载了体检工具')
+    expect(rowSummary(result('memory_load_tools', {}, 'ok'))).toBe('加载了更多记忆工具')
   })
 
   it('点开后是宿主的输入 / 输出块', () => {

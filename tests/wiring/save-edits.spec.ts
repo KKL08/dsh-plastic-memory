@@ -280,12 +280,12 @@ describe('工具层', () => {
     expect(edits.type).toBe('array')
     expect(edits.items).toMatchObject({ type: 'object', required: ['oldString', 'newString'] })
     expect(Object.keys(edits.items!.properties).sort()).toEqual(['newString', 'oldString', 'replaceAll'])
-    expect(schema.properties.content!.description).toContain('edits')
+    expect(edits.description).toMatch(/update 时用它只改几处，不和 content 同传/)
   })
 
   it('保存说明交代：改几处用 edits，重写整条才传 content', () => {
     const description = registry.renderSaveDescription()
-    expect(description).toContain('edits')
+    expect(description).toMatch(/只改几处用 edits；重写整条用 content/)
     expect(description).not.toContain('更新会替换整条正文')
   })
 })

@@ -180,6 +180,43 @@ describe('事实时间与有效期', () => {
     // 补上正文就能存
     expect(await runSavePipeline({ ...candidate({ content: '测试里用 MySQL 8' }), ...input, scope: undefined }, d)).toMatchObject({ kind: 'updated', record: { content: '测试里用 MySQL 8', factTime: '2025' } })
   })
+  it.each([
+    ['截止时间', { validTo: '2030-02-01' }, { validTo: new Date(2030, 1, 1, 12).getTime() }],
+    ['起始时间', { validFrom: '2030-01-10' }, { validFrom: new Date(2030, 0, 10, 12).getTime() }],
+  ])('只带%s的更新：有效期改了，正文、标题、摘要、标签、类型不变', async (_label, fields, expected) => {
+    const d = setup()
+    const created = await runSavePipeline(candidate({ tags: ['db'] }), d)
+    if (created.kind !== 'saved') throw new Error(created.kind)
+    const result = await runSavePipeline({ action: 'update', id: created.record.id, sourceMode: 'user-explicit', change: 'refine', ...fields }, d)
+    expect(result).toMatchObject({ kind: 'updated', record: expected })
+    const saved = await d.store.get(created.record.id, { workspacePath: '/proj' })
+    expect(saved).toMatchObject(expected)
+    for (const key of ['name', 'content', 'summary', 'tags', 'type'] as const) expect(saved![key]).toEqual(created.record[key])
+  })
+  it('只带截止时间的更新：传空字符串清除', async () => {
+    const d = setup()
+    const created = await runSavePipeline(candidate({ validTo: '2030-02-01' }), d)
+    if (created.kind !== 'saved') throw new Error(created.kind)
+    expect(await runSavePipeline({ action: 'update', id: created.record.id, sourceMode: 'user-explicit', change: 'correct', validTo: '' }, d)).toMatchObject({ kind: 'updated' })
+    const saved = await d.store.get(created.record.id, { workspacePath: '/proj' })
+    expect(saved?.validTo).toBeUndefined()
+    expect(saved?.content).toBe(created.record.content)
+  })
+  it.each(['validTo', 'validFrom'] as const)('只带 %s、同时给了摘要却没给正文：拒绝并提示补上正文，记录不变', async key => {
+    const d = setup()
+    const created = await runSavePipeline(candidate(), d)
+    if (created.kind !== 'saved') throw new Error(created.kind)
+    const result = await runSavePipeline({ action: 'update', id: created.record.id, sourceMode: 'user-explicit', change: 'state-change', [key]: '2030-02-01', summary: '数据库换成了 MySQL 8' }, d)
+    expect(result).toMatchObject({ kind: 'rejected', code: 'schema-invalid', reason: expect.stringContaining('缺少 content') })
+    expect(await d.store.get(created.record.id, { workspacePath: '/proj' })).toEqual(created.record)
+  })
+  it.each(['validTo', 'validFrom'] as const)('只带 %s、不带 change：拒绝并要求声明改动性质，记录不变', async key => {
+    const d = setup()
+    const created = await runSavePipeline(candidate(), d)
+    if (created.kind !== 'saved') throw new Error(created.kind)
+    expect(await runSavePipeline({ action: 'update', id: created.record.id, sourceMode: 'user-explicit', [key]: '2030-02-01' }, d)).toMatchObject({ kind: 'rejected', code: 'change-kind-missing' })
+    expect(await d.store.get(created.record.id, { workspacePath: '/proj' })).toEqual(created.record)
+  })
   it('事实时间与关联同传时要求改动性质，并一起保存', async () => {
     const d = setup()
     const other = record({ scope: 'workspace', workspacePath: '/proj' })
@@ -190,6 +227,18 @@ describe('事实时间与有效期', () => {
     expect(await runSavePipeline(input, d)).toMatchObject({ kind: 'rejected', code: 'change-kind-missing' })
     expect(await runSavePipeline({ ...input, change: 'correct' }, d)).toMatchObject({ kind: 'updated', record: { factTime: '2025', related: [other.id] } })
     expect(await d.store.get(created.record.id, { workspacePath: '/proj' })).toMatchObject({ factTime: '2025', related: [other.id], content: created.record.content })
+  })
+  it('只带截止时间与关联同传：一起保存，正文不变', async () => {
+    const d = setup()
+    const other = record({ scope: 'workspace', workspacePath: '/proj' })
+    await d.store.put(other)
+    const created = await runSavePipeline(candidate(), d)
+    if (created.kind !== 'saved') throw new Error(created.kind)
+    const input = { action: 'update' as const, id: created.record.id, sourceMode: 'user-explicit' as const, validTo: '2030-02-01', related: [other.id] }
+    expect(await runSavePipeline({ ...input, change: 'correct' }, d)).toMatchObject({ kind: 'updated' })
+    const saved = await d.store.get(created.record.id, { workspacePath: '/proj' })
+    expect(saved).toMatchObject({ related: [other.id], content: created.record.content })
+    expect(saved?.validTo).toBeGreaterThan(Date.UTC(2030, 0, 30))
   })
   it('未来生效的相同记忆阻止重复新建，但检索仍不可见', async () => {
     const d = setup()

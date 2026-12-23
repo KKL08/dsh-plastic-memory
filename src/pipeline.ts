@@ -336,7 +336,9 @@ const WHOLE_WRITE_REQUIRED = {
   create: ['name', 'type', 'scope', 'content', 'summary'],
   update: ['content', 'name', 'type', 'summary'],
 } as const satisfies Record<SaveInput['action'], readonly (keyof SaveInput)[]>
-/** 传了其中任一项就是在改这条的内容，不能只当补事实时间。 */
+/** 不带正文也能单独改的时间。 */
+const TIME_ONLY_KEYS = ['factTime', 'validFrom', 'validTo'] as const satisfies readonly (keyof SaveInput)[]
+/** 传了其中任一项就是在改这条的内容，不能只当改时间。 */
 const REWRITES_CONTENT = ['name', 'type', 'summary', 'previous'] as const satisfies readonly (keyof SaveInput)[]
 /** 精确修改没传时沿用目标的字段。 */
 const INHERITED_KEYS = ['name', 'type', 'summary', 'tags'] as const
@@ -364,13 +366,13 @@ function editTarget(target: MemoryRecord, edits: readonly SaveEdit[]): { content
  * 把入参补成完整的候选。整条写入：校验必填项，tags 缺省按空数组。精确修改：只能配 update、不能和 content 同传；
  * 读到目标后在它的正文上应用 edits，没传的字段沿用目标的（inherited 列出是哪几个），返回的 base 就是这份读数。
  * 写入时锁内读到的正文和 base 不一样，就拿 edits 在最新正文上重做一次，沿用的字段也取最新的。
- * update 带 factTime、没带 content 和 edits 时，正文沿用锁内最新版，关联、有效期这些同传的照常应用；
+ * update 带事实时间或有效期、没带 content 和 edits 时，正文沿用锁内最新版，关联这些同传的照常应用；
  * 同时传了 REWRITES_CONTENT 里任一项的，说明正文也要改，按漏了 content 拒绝，不留下标题、摘要是新的而正文还是旧的记忆。
  */
 async function resolveInput(input: SaveInput, deps: PipelineDeps): Promise<{ candidate: SaveCandidate; base?: MemoryRecord; ignored?: string[]; edits?: readonly SaveEdit[]; inherited?: readonly InheritedKey[] } | Rejection> {
   const { edits, ...rest } = input
   if (input.action === 'update' && input.change === 'corroborate') return resolveCorroboration(input, deps)
-  const keepsContent = input.action === 'update' && input.factTime !== undefined && input.content === undefined && edits === undefined
+  const keepsContent = input.action === 'update' && TIME_ONLY_KEYS.some(k => input[k] !== undefined) && input.content === undefined && edits === undefined
     && REWRITES_CONTENT.every(k => input[k] === undefined)
   if (edits === undefined && !keepsContent) {
     const missing = WHOLE_WRITE_REQUIRED[input.action].filter(k => rest[k] === undefined)
@@ -749,6 +751,12 @@ async function runLinkOnly(input: SaveInput, deps: PipelineDeps, now: number): P
   })
 }
 
+/** 带没带原话出处：null、空字符串、只有空白都算没带（参数表管不住模型传什么）。 */
+export function hasMessageRef(input: Pick<SaveInput, 'messageRef'>): boolean {
+  const ref: unknown = input.messageRef
+  return ref !== undefined && ref !== null && !(typeof ref === 'string' && ref.trim() === '')
+}
+
 export async function runSavePipeline(
   input: SaveInput,
   deps: {
@@ -791,8 +799,7 @@ export async function runSavePipeline(
   const { store, registry, session } = deps
   const now = deps.now?.() ?? Date.now()
   // 关联和前提的每一项先按记忆 id 的形状校验，各条路径（新建、改内容、补证、只挂关联）都过这一道
-  // messageRef 给 null 和没带一样（参数表管不住模型传什么）
-  input = { ...input, ...((input.messageRef as unknown) === null ? { messageRef: undefined } : {}), ...(input.topic !== undefined ? { topic: maskSecrets(input.topic.trim()) } : {}), topicAbout: input.topicAbout?.trim() ? maskSecrets(input.topicAbout.trim()).replace(/\s+/g, ' ') : undefined }
+  input = { ...input, ...(hasMessageRef(input) ? {} : { messageRef: undefined }), ...(input.topic !== undefined ? { topic: maskSecrets(input.topic.trim()) } : {}), topicAbout: input.topicAbout?.trim() ? maskSecrets(input.topicAbout.trim()).replace(/\s+/g, ' ') : undefined }
   const badLinks = linkShapeProblem(input)
   if (badLinks !== undefined) return linkRejection(badLinks)
   // 原话出处跟着内容走：update 既不改内容也不是补证（只改主题、只挂关联、只带 change）时没有可记的写入，排在两条快捷路径之前
@@ -936,10 +943,9 @@ export async function runSavePipeline(
     return kept.length > 0 ? kept : undefined
   }
 
-  // 2. confidence 决议：只能下调。补证没给把握就不动，给了也不超过这次依据的上限（落盘时和原值取高的）
+  // 2. confidence 决议：没给按这次依据的上限，给了只能下调。补证落盘时和原值取高的，只升不降
   const cap = CONFIDENCE_BY_SOURCE[candidate.sourceMode]
   const confidence = Math.min(candidate.confidence ?? cap, cap)
-  const corroboratedConfidence = candidate.confidence === undefined ? undefined : confidence
 
   // 检索可能加载词典，放在写入段外，避免拖住其他写入。
   let similar: SimilarMemory[] = []
@@ -991,7 +997,7 @@ export async function runSavePipeline(
   // update 要改的字段：怎么落到记录上由改动性质定（change.ts 的落盘行为表），补证只带把握。
   // 按 on 这一版拼：这次没传的都取它的值，所以落盘时拿锁内读到的最新版再拼一遍，预读之后别处改的不会被盖回去
   const inherited = new Set<InheritedKey>(resolved.inherited ?? [])
-  const fieldsOn = (on: MemoryRecord, content: string, valid: { validFrom?: number; validTo?: number }): ChangeFields => isCorroboration ? { confidence: corroboratedConfidence } : {
+  const fieldsOn = (on: MemoryRecord, content: string, valid: { validFrom?: number; validTo?: number }): ChangeFields => isCorroboration ? { confidence } : {
     name: inherited.has('name') ? on.name : candidate.name,
     type: inherited.has('type') ? on.type : candidate.type,
     tags: inherited.has('tags') ? on.tags : candidate.tags,
@@ -1255,7 +1261,7 @@ export async function runSavePipeline(
         ? [{ code: 'cross-bucket-supersede' as const, text: '不允许跨作用域替代：supersedes 目标和本次写入的记忆不在同一作用域，已跳过不置 superseded。global 记忆的矛盾由 memory_scan 登记、memory_confirm 裁决，跨层提升合并走 memory_promote（工具列表里没有 memory_scan、memory_promote 时先调 memory_load_tools）' }]
         : []),
       ...(updateSnapshotId
-        ? [{ code: 'auto-snapshot' as const, text: `已自动快照（${updateSnapshotId}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复` }]
+        ? [{ code: 'auto-snapshot' as const, text: `已自动快照（${updateSnapshotId}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复（工具列表里没有它时先调 memory_load_tools）` }]
         : []),
       ...(suspected.length > 0
         ? [{ code: 'secret-suspected' as const, text: `疑似密钥（${suspected.map(h => h.name).join('、')}），建议改写后再存——记忆将来可能随同步离开本机` }]

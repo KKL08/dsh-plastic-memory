@@ -281,7 +281,7 @@ describe('GUI 命令接线', () => {
   })
 
   it('模型 memory_forget / memory_snapshot 恢复后，全部记忆与最近删除跟着变', async () => {
-    const t = await setup()
+    const t = await setup({ governance: { toolLoading: 'eager' } })
     const saved = await t.save({ type: 'project', name: '冻结到 3 月', content: 'merge freeze 到 3 月 5 日' })
     const id = saved.record!.id
     await globalView(t, 'library', libraryViewSchema, v => expect(libraryIds(v)).toContain(id))

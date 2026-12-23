@@ -357,6 +357,6 @@ describe('工具描述', () => {
   })
 
   it('保存工具描述：少量修改走 edits，整条重写前用检索按 id 读全文', () => {
-    expect(registry.renderSaveDescription()).toMatch(/改几处用 edits；用 content 重写整条时[^\n]*先读全文（memory_search 的 query 填 id）/)
+    expect(registry.renderSaveDescription()).toMatch(/只改几处用 edits；重写整条用 content[^\n]*先用 memory_search 读全文（query 填 id）/)
   })
 })

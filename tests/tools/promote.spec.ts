@@ -77,6 +77,7 @@ describe('executePromote', () => {
       expect(list[0].data[0].scope).toBe('workspace')
       expect(list[0].data[0].content).toBe('用 pnpm')
       expect(r.message).toContain(list[0].id) // 成功话术里带快照 id
+      expect(r.message).toContain('可用 memory_snapshot 恢复（工具列表里没有它时先调 memory_load_tools）')
     }
   })
 

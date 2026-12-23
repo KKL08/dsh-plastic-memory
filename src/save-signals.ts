@@ -53,7 +53,7 @@ export function factsDroppedText(lost: readonly Fact[]): string {
 
 /** 说明细化删句的规模；有改前快照时给出恢复入口。 */
 export function refineShrankText(removal: { removed: number; ratio: number }, snapshotId: string | undefined): string {
-  return `声明的是细化（只增不删），这次正文去掉了约 ${removal.removed} 个字符的原句（改前正文的 ${Math.round(removal.ratio * 100)}%）。${snapshotId ? `改前的全文在快照 ${snapshotId} 里，要恢复用 memory_snapshot 恢复这份快照。` : ''}`
+  return `声明的是细化（只增不删），这次正文去掉了约 ${removal.removed} 个字符的原句（改前正文的 ${Math.round(removal.ratio * 100)}%）。${snapshotId ? `改前的全文在快照 ${snapshotId} 里，要恢复用 memory_snapshot 恢复这份快照（工具列表里没有它时先调 memory_load_tools）。` : ''}`
 }
 
 /** 长正文提示按会独立变化的状态或事件拆分，已经过去的状态按状态变化改写掉。 */

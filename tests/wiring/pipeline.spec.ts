@@ -365,7 +365,9 @@ describe('runSavePipeline', () => {
     expect(list[0].operation).toBe('pre-update')
     expect(list[0].data[0].content).toBe('旧的全局内容')
     expect(updated.record.content).toBe('新的全局内容')
-    expect(updated.warnings?.some(w => w.code === 'auto-snapshot' && w.text.includes(list[0].id))).toBe(true)
+    const warning = updated.warnings?.find(w => w.code === 'auto-snapshot')?.text
+    expect(warning).toContain(list[0].id)
+    expect(warning).toContain('可用 memory_snapshot 恢复（工具列表里没有它时先调 memory_load_tools）')
   })
 
   it('update workspace 记录同样先拍 pre-update 快照（含旧内容），结果不变：没有警告', async () => {

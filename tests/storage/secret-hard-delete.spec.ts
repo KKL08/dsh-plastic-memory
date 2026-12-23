@@ -286,7 +286,7 @@ describe('密钥硬删', () => {
     expect(await h.store.get('mem_z', { workspacePath: WS })).toBeUndefined()
   })
 
-  it('save：critical 仍拒绝；suspected 拒绝并返回 secret-suspected，allowSecret: true 放行并保留警告；allowSecret 工具说明含「疑似密钥拦截」', async () => {
+  it('save：critical 仍拒绝；suspected 拒绝并返回 secret-suspected，allowSecret: true 放行并保留警告；allowSecret 的参数说明写明疑似密钥被拦下、用户确认后才带', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const deps = { store, registry, snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()), workspacePath: WS, session: { id: 's', lastSeq: 1 } }
 
@@ -314,7 +314,7 @@ describe('密钥硬删', () => {
 
     const tool = createSaveTool({ store, registry, snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()), host: { saveContextOf: async () => ({ workspacePath: WS, session: { id: 's', lastSeq: 1 } }), readSessionLog: userTurnLog } })
     const params = (tool.parameters as unknown as { properties: Record<string, { description?: string }> }).properties
-    expect(params.force.description).not.toContain('密钥')
+    expect(params).not.toHaveProperty('force')
     expect(params.allowSecret.description).not.toContain('重复')
     expect(params.allowSecret.description).toMatch(/疑似密钥被拦下、用户确认不是密钥后，带 true 重发/)
   })

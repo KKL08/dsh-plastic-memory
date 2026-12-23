@@ -133,7 +133,7 @@ describe('对话卡解析的文本格式与服务端渲染器一致', () => {
     // forget 的 message 在 executeForget 里拼装（要真实 store 才能跑），这里直接核对源码里的模板开头
     const source = readFileSync(new URL('../../../src/tools/forget.ts', import.meta.url), 'utf8')
     expect(source).toContain('`已遗忘 ${forgotten.length} 条记忆${missingNote}。')
-    const message = `已遗忘 2 条记忆；未找到：mem_x。已自动快照（snap_1），14 天内可用 memory_snapshot 恢复。`
+    const message = `已遗忘 2 条记忆；未找到：mem_x。已自动快照（snap_1），14 天内可用 memory_snapshot 恢复（工具列表里没有它时先调 memory_load_tools）。`
     expect(toolSummary('memory_forget', { ids: ['a', 'b', 'x'] }, message)).toEqual({ key: 'chat.tool.forget.done', params: { count: 2 } })
     expect(toolSummary('memory_forget', { ids: ['x'] }, '没有找到可遗忘的记忆（mem_x），可能 id 有误或已删除。')).toEqual({ key: 'chat.tool.forget.none' })
   })

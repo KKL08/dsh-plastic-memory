@@ -86,7 +86,7 @@ describe('子 agent 记忆的生命周期', () => {
       effect: () => () => {},
       logger: { info() {}, warn() {}, error() {} },
     }
-    await apply(ctx as never, new Config({ memoryRoot } as never))
+    await apply(ctx as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
     // 记忆页的「直接改」：同一记忆根目录上另一个宿主进程里的 /memory 命令（磁盘是唯一真相，多进程共用一份），借主会话、视图不写
     const sidecar = new SidecarStore({ root: memoryRoot, schemas: sidecarSchemas })
     const command = createMemoryCommand({
