@@ -1,6 +1,6 @@
 import { sidecarSchemas } from './sidecar-schemas.ts'
 /**
- * 双进程工具调用测试的子进程脚本（tests/sidecar-two-process.spec.ts 起两份，模拟同时开着的两个 dsh 进程）。
+ * 双进程工具调用测试的子进程脚本（tests/storage/sidecar-two-process.spec.ts 起两份，模拟同时开着的两个 dsh 进程）。
  * 用法：node tool-worker.ts <memoryRoot> <workspacePath> <标签>
  * 存储按接线层的方式搭：FileTable + .state/ 侧表，工具走真实执行器（forget / search / snapshot）。
  * 协议：搭好后 stdout 打 `ready`；之后 stdin 每行一条 JSON 命令，按序执行，stdout 每条回一行 JSON 结果：

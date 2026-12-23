@@ -1,5 +1,5 @@
 /**
- * 写锁接入后的双进程写路径子进程脚本（tests/root-lock-wiring.spec.ts 起两份）。文件表按接线层的方式注入真写锁，
+ * 写锁接入后的双进程写路径子进程脚本（tests/storage/root-lock-wiring.spec.ts 起两份）。文件表按接线层的方式注入真写锁，
  * 写锁外面套一层计时：记下每次 run 从进入到拿到锁等了多久，拿锁超时也记下。
  * 用法：node lock-write-worker.ts <memoryRoot> <标签>
  * 协议：就绪后 stdout 打 `ready`；之后 stdin 每行一条命令，做完回一行：

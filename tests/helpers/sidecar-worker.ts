@@ -1,6 +1,6 @@
 import { sidecarSchemas } from './sidecar-schemas.ts'
 /**
- * 双进程侧表测试的子进程脚本（tests/sidecar-two-process.spec.ts 起两份）。
+ * 双进程侧表测试的子进程脚本（tests/storage/sidecar-two-process.spec.ts 起两份）。
  * 用法：node sidecar-worker.ts <memoryRoot> <快照条数> <标签>
  * 协议：就绪后 stdout 打 `ready`，等 stdin 一行 `go` 再开写（两个进程同时起跑，不靠 sleep）；
  * 写完 stdout 打一行 JSON `{ "ids": [...] }`（本进程拍下的快照 id），退出码 0。

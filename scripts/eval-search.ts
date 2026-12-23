@@ -94,7 +94,7 @@ const missingJieba = {
   readMainDictionary(): Uint8Array { throw new Error('unreachable') },
 }
 
-/** 生产路径逐条跑全部评估查询；跑完把 jieba 加载器复原。tests/search-eval.spec.ts 也用它，各档只跑一遍、各用例共用。 */
+/** 生产路径逐条跑全部评估查询；跑完把 jieba 加载器复原。tests/tools/search-eval.spec.ts 也用它，各档只跑一遍、各用例共用。 */
 export async function productionRun(store: MemoryStore, tier: 'bigram' | 'jieba', limit = LIMIT, match?: 'any' | 'all'): Promise<ProductionRun> {
   resetJieba(tier === 'bigram' ? missingJieba : undefined)
   const deps = {
@@ -257,7 +257,7 @@ function runVariantLocal(v: Variant): Results {
   return out
 }
 
-/** 字段探针：tests/search-ranking.spec.ts「字段权重」的四条用例，同样的记录与查询，预期第一名。 */
+/** 字段探针：tests/tools/search-ranking.spec.ts「字段权重」的四条用例，同样的记录与查询，预期第一名。 */
 const probeRecord = (id: string, name: string, summary: string, content: string): MemoryRecord => ({ ...EVAL_RECORDS[0]!, id, name, summary, content, tags: [] })
 const ORDINARY_BODY = '上线前先在预发环境演练一遍，确认监控面板、告警规则、数据库连接池配置都正常；'
   + '值守的人要提前在频道里报到，出了问题按预案处理，处理完把时间线和原因补进复盘文档，'
@@ -487,7 +487,7 @@ async function main(): Promise<void> {
     console.log('\n## 加权方式 × 字段权重 × 平均长度\n')
     const roundedLengths = Object.fromEntries(RANKING_FIELDS.map(f => [f, Math.round(measuredLengths[f])])) as Lengths
     console.log(`平均长度：当前常量 ${JSON.stringify(currentLengths)}；调参前初值 ${JSON.stringify(INITIAL_LENGTHS)}；语料实测取整 ${JSON.stringify(roundedLengths)}`)
-    console.log('字段探针：tests/search-ranking.spec.ts「字段权重」四条（词频相当时 name 优先；正文反复出现胜过 name 碰巧含一次；name 平淡 content 全命中不被压；summary + content 胜过只在 name）')
+    console.log('字段探针：tests/tools/search-ranking.spec.ts「字段权重」四条（词频相当时 name 优先；正文反复出现胜过 name 碰巧含一次；name 平淡 content 全命中不被压；summary + content 胜过只在 name）')
     console.log('列：加权 | 权重 n/s/t/c | 长度 | bigram top-1 top-3 MRR | jieba top-1 top-3 MRR | plain-name top-1 (b/j) | 探针\n')
     const weightGrid: Weights[] = []
     for (const n of [1, 1.5, 2, 2.5, 3, 4]) for (const st of [1, 1.5, 2]) weightGrid.push({ name: n, summary: st, tags: st, content: 1 })

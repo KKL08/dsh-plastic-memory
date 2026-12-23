@@ -138,6 +138,6 @@ jobs:
       - run: pnpm bench:scale
       - run: pnpm bench:dialogue --tier ci --rounds 5
       - name: Checkup bench fixtures at 1,000 and 3,000 memories
-        run: pnpm vitest run tests/bench-checkup-baseline.spec.ts
+        run: pnpm vitest run tests/wiring/build/bench-checkup-baseline.spec.ts
         env:
           PM_BENCH_ALL_TIERS: '1'

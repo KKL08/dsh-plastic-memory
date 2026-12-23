@@ -4,7 +4,7 @@
 // 文件 mtime 由文件系统按真实时间记，不跟着平移。
 import { beforeEach } from 'vitest'
 
-/** 平移量（年）。tests/shift-clock.spec.ts 按三年核对。 */
+/** 平移量（年）。tests/wiring/harness/shift-clock.spec.ts 按三年核对。 */
 const CLOCK_SHIFT_YEARS = 3
 
 const ORIGINAL = Symbol.for('pm.shift-clock.original')

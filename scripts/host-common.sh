@@ -248,7 +248,7 @@ host_mark_real_home() {
 # removed during the run counts as changed. Sets
 # REAL_HOME_NOTE. (Read isolation rests on the DSH_HOME redirect and on test
 # scripts naming the host credentials file only for the contract's synthetic
-# one, which a static check in tests/host-isolation.spec.ts enforces; mtimes
+# one, which a static check in tests/wiring/harness/host-isolation.spec.ts enforces; mtimes
 # cannot prove that nothing was read.)
 host_scan_real_home() {
   local real="${DSH_HOME_REAL:-$HOME/.dsh}" touched="" errors="" count bad=0

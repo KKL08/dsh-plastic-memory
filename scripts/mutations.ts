@@ -17,7 +17,7 @@ export const mutations: Mutation[] = [
     before: 'if (isAbort(err, signal)) throw err\n    // 普通错误落到下面的重试',
     after: 'if (isAbort(err, signal)) return []',
     tests: {
-      'tests/semantic-scan.spec.ts': ['runSemanticScan > 用户取消（signal）时立即抛 AbortError，不重试'],
+      'tests/governance/semantic-scan.spec.ts': ['runSemanticScan > 用户取消（signal）时立即抛 AbortError，不重试'],
     },
   },
   {
@@ -27,7 +27,7 @@ export const mutations: Mutation[] = [
     before: 'if (record === undefined) return\n      if (!isIntact) {',
     after: 'if (record === undefined) return\n      if (false) {',
     tests: {
-      'tests/undo-after-recovery.spec.ts': [
+      'tests/tools/undo-after-recovery.spec.ts': [
         '新建后手改了正文，恢复时不补回执，撤销后记忆仍在用且保留手改内容',
         '改写后由 0.2.0 续写，恢复时不补回执，撤销后仍是第三版',
       ],
@@ -40,7 +40,7 @@ export const mutations: Mutation[] = [
     before: 'rows.filter(row => hashes.has(row.hash))',
     after: 'rows.filter(row => hashes.has(row.hash) && rows.find(r => r.hash === row.hash) === row)',
     tests: {
-      'tests/vector-dialogue-backfill.spec.ts': ['两个会话的原话相同，取凭据期间只标 b 不回看，整批不发'],
+      'tests/search/vector-dialogue-backfill.spec.ts': ['两个会话的原话相同，取凭据期间只标 b 不回看，整批不发'],
     },
   },
   {
@@ -50,7 +50,7 @@ export const mutations: Mutation[] = [
     before: 'noReview.isMarkedNoReview(id).catch(() => true)',
     after: 'noReview.isMarkedNoReview(id).catch(() => false)',
     tests: {
-      'tests/vector-dialogue-backfill.spec.ts': ['取凭据期间发生读不出清单，整批不发并撤掉失效会话的旧引用'],
+      'tests/search/vector-dialogue-backfill.spec.ts': ['取凭据期间发生读不出清单，整批不发并撤掉失效会话的旧引用'],
     },
   },
   {
@@ -60,8 +60,8 @@ export const mutations: Mutation[] = [
     before: ' || entry.workspacePath !== context.workspacePath',
     after: '',
     tests: {
-      'tests/dialogue-search.spec.ts': ['主会话搜原话时查不到其他项目下会话的引用'],
-      'tests/source-message-ref.spec.ts': [
+      'tests/tools/dialogue-search.spec.ts': ['主会话搜原话时查不到其他项目下会话的引用'],
+      'tests/tools/source-message-ref.spec.ts': [
         '会话表无此会话或跨项目以及不回看均禁止读取',
         '日志放行与库路径一致，跨项目 时不读取日志',
         '带 offset 接着读和不带时一样过会话放行，跨项目 时正文一个字不给',
@@ -76,8 +76,8 @@ export const mutations: Mutation[] = [
     // 保留读取，另一条并发用例等读完才启动新运行。这里只去掉运行 id 核对。
     after: 'await this.records.get(key)',
     tests: {
-      'tests/dreams-records.spec.ts': ['一次运行的记录 > 别的进程已经开始了新的一次：旧的那次做完、没做完都不改记录，也不写基线'],
-      'tests/dreams-records-complete-lock.spec.ts': ['新运行更早接手并完成时旧运行返回 false，记录和基线原文不变'],
+      'tests/governance/dreams-records.spec.ts': ['一次运行的记录 > 别的进程已经开始了新的一次：旧的那次做完、没做完都不改记录，也不写基线'],
+      'tests/governance/dreams-records-complete-lock.spec.ts': ['新运行更早接手并完成时旧运行返回 false，记录和基线原文不变'],
     },
   },
   {
@@ -87,7 +87,7 @@ export const mutations: Mutation[] = [
     before: 'if (semantic.ok) ranked = semantic.value',
     after: 'ranked = semantic.ok ? semantic.value : []',
     tests: {
-      'tests/vector-memory-search.spec.ts': ['向量一路抛错时沿用原来的关键词结果'],
+      'tests/tools/vector-memory-search.spec.ts': ['向量一路抛错时沿用原来的关键词结果'],
     },
   },
   {
@@ -97,8 +97,8 @@ export const mutations: Mutation[] = [
     before: 'return !rowsOf(copies[0]!).some(isRecheck)',
     after: 'return true',
     tests: {
-      'tests/checkup-evidence.spec.ts': ['现行发现 > 更晚一次体检的有效行重新查过同一组记忆（没再报）→ 旧发现不算现行；更晚的行只含其中一条、或指纹对不上，旧发现照旧'],
-      'tests/write-random-sequences.spec.ts': ['增量体检随机序列 > 更晚一次体检复查了同一条记忆却没再报，视图去掉旧发现'],
+      'tests/governance/checkup-evidence.spec.ts': ['现行发现 > 更晚一次体检的有效行重新查过同一组记忆（没再报）→ 旧发现不算现行；更晚的行只含其中一条、或指纹对不上，旧发现照旧'],
+      'tests/tools/write-random-sequences.spec.ts': ['增量体检随机序列 > 更晚一次体检复查了同一条记忆却没再报，视图去掉旧发现'],
     },
   },
   {
@@ -108,7 +108,7 @@ export const mutations: Mutation[] = [
     before: "current.status !== 'active' || notOwnPending(current, deps.session.id) !== undefined",
     after: "current.status !== 'active'",
     tests: {
-      'tests/pipeline.spec.ts': ['runSavePipeline：子 agent 写入约束 > 归属检查之后、管线再读之前记录被接受：锁内重判后不写，接受后的内容和 reviewed 都保留'],
+      'tests/wiring/pipeline.spec.ts': ['runSavePipeline：子 agent 写入约束 > 归属检查之后、管线再读之前记录被接受：锁内重判后不写，接受后的内容和 reviewed 都保留'],
     },
   },
   {
@@ -118,7 +118,7 @@ export const mutations: Mutation[] = [
     before: 'resolveDuplicates(live.length > 0 ? live : copies, session)[0]',
     after: 'resolveDuplicates(copies, session)[0]',
     tests: {
-      'tests/duplicate-id-writes.spec.ts': [
+      'tests/wiring/contracts/duplicate-id-writes.spec.ts': [
         '按 id 定位先挑在用副本：一层在用、另一层有更新的已删副本 > memory_forget 删的是在用那份：含密钥的 global 副本被物理删除',
         '按 id 定位先挑在用副本：一层在用、另一层有更新的已删副本 > memory_forget 软删的是在用那份',
         '按 id 定位先挑在用副本：一层在用、另一层有更新的已删副本 > memory_confirm refresh 刷新的是在用那份',
@@ -132,7 +132,7 @@ export const mutations: Mutation[] = [
     before: 'if (settled !== undefined && settled.redacted !== true) continue',
     after: 'if (settled?.redacted !== true) continue',
     tests: {
-      'tests/snapshots.spec.ts': ['SnapshotStore.restore：恢复途中别处动了快照 > 写入时别的会话彻底删除了快照里唯一的一条（快照空了整份删掉）：仍在保留期内，刚写回的撤回'],
+      'tests/governance/snapshots.spec.ts': ['SnapshotStore.restore：恢复途中别处动了快照 > 写入时别的会话彻底删除了快照里唯一的一条（快照空了整份删掉）：仍在保留期内，刚写回的撤回'],
     },
   },
   {
@@ -142,7 +142,7 @@ export const mutations: Mutation[] = [
     before: "if (!deps.isDialogueEnabled?.()) return unavailable('原话检索没开')\n    const current = store.state()",
     after: 'const current = store.state()',
     tests: {
-      'tests/source-message-ref.spec.ts': [
+      'tests/tools/source-message-ref.spec.ts': [
         '等会话表的时候原话功能关了：不给原话',
         '等会话表的时候原话功能关了：带 {"offset":8000} 读日志也不给原话',
         '等会话表的时候原话功能关了：带 {"window":24} 读日志也不给原话',
@@ -156,7 +156,7 @@ export const mutations: Mutation[] = [
     before: "library.isOutOfScope && !library.isQueued ? 'not-collected' : 'pending'",
     after: "'pending'",
     tests: {
-      'tests/memory-quotes.spec.ts': ['库里有没有这一轮 > 库里没有这个会话的行：上次对账时它就不在收录范围、也没人排它进队，才算没有收录'],
+      'tests/search/memory-quotes.spec.ts': ['库里有没有这一轮 > 库里没有这个会话的行：上次对账时它就不在收录范围、也没人排它进队，才算没有收录'],
     },
   },
 ]

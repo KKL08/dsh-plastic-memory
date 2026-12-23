@@ -1,6 +1,6 @@
 import { sidecarSchemas } from './sidecar-schemas.ts'
 /**
- * 侧表读改写的双进程用例子进程脚本（tests/sidecar-read-modify-write.spec.ts 起两份）。存储按接线层的方式搭：
+ * 侧表读改写的双进程用例子进程脚本（tests/storage/sidecar-read-modify-write.spec.ts 起两份）。存储按接线层的方式搭：
  * 一把真写锁注入文件表、侧表、待决账本，写锁外面套屏障装饰器（lock-barrier.ts）。
  * 用法：node sidecar-rmw-worker.ts <memoryRoot> <信号目录> <标签>
  * 协议：就绪后 stdout 打 `ready`；stdin 每行一条命令，命令之间不互相等待，做完各回一行：
