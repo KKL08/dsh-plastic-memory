@@ -70,7 +70,7 @@ jobs:
       - run: pnpm host:smoke
       - run: pnpm host:contract
 
-  # The oldest host the peer range admits (`>=x` on the dsh-* peers). The job
+  # The oldest host the peer range admits (the `>=x` part on the dsh-* peers). The job
   # above runs on the pinned host; this one rewrites the dev dependencies to the
   # floor so a change that needs a newer host fails here instead of on users.
   host-floor:
