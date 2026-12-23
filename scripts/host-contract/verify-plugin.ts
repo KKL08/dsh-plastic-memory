@@ -2017,27 +2017,27 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     await attempt('H36-CALL-CAP-SERIAL', async () => {
       const exec = mkExec(mkWs('h36-serial'))
       const limited: boolean[] = []
-      for (let i = 0; i < 5; i++) limited.push(await capSearch(exec))
-      return { ok: JSON.stringify(limited) === JSON.stringify([false, false, false, true, true]), detail: `第几次用完=${JSON.stringify(limited)}` }
+      for (let i = 0; i < 8; i++) limited.push(await capSearch(exec))
+      return { ok: JSON.stringify(limited) === JSON.stringify([false, false, false, false, false, false, true, true]), detail: `第几次用完=${JSON.stringify(limited)}` }
     })
     await attempt('H36b-CALL-CAP-PARALLEL', async () => {
       const exec = mkExec(mkWs('h36-parallel'))
-      const limited = await Promise.all([0, 1, 2, 3].map(() => capSearch(exec)))
-      return { ok: JSON.stringify(limited) === JSON.stringify([false, false, false, true]), detail: `并行四次用完=${JSON.stringify(limited)}` }
+      const limited = await Promise.all([0, 1, 2, 3, 4, 5, 6].map(() => capSearch(exec)))
+      return { ok: JSON.stringify(limited) === JSON.stringify([false, false, false, false, false, false, true]), detail: `并行七次用完=${JSON.stringify(limited)}` }
     })
     await attempt('H36c-CALL-CAP-INTERLEAVED', async () => {
       const exec = mkExec(mkWs('h36-interleaved'))
       const steps: string[] = []
       const search = async (label: string) => { steps.push(`${label}:${await capSearch(exec) ? '用完' : '拿到'}`) }
-      for (let i = 0; i < 3; i++) await search('连续')
+      for (let i = 0; i < 6; i++) await search('连续')
       capToolCall(exec, 'memory_source')
       await search('memory_source 之后')
       capToolCall(exec, 'bash')
-      for (let i = 0; i < 3; i++) await search('bash 之后')
-      await search('bash 之后第四次')
+      for (let i = 0; i < 6; i++) await search('bash 之后')
+      await search('bash 之后第七次')
       ;(exec.agent.session as SessionLike).append('turn/start', { turn: 2 })
       await search('新一轮')
-      const expected = ['连续:拿到', '连续:拿到', '连续:拿到', 'memory_source 之后:用完', 'bash 之后:拿到', 'bash 之后:拿到', 'bash 之后:拿到', 'bash 之后第四次:用完', '新一轮:拿到']
+      const expected = [...Array<string>(6).fill('连续:拿到'), 'memory_source 之后:用完', ...Array<string>(6).fill('bash 之后:拿到'), 'bash 之后第七次:用完', '新一轮:拿到']
       return { ok: JSON.stringify(steps) === JSON.stringify(expected), detail: steps.join(' → ') }
     })
 

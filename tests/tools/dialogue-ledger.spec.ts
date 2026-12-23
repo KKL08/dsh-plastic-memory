@@ -63,6 +63,8 @@ function logs(): Record<string, SessionLog> {
     q: logOf('q', [turn(10), user(11, '写锁怎么配置'), assistant(12, '写锁要在提交前拿，拿锁顺序固定'), assistant(13, '写锁 另外补一句：超时三十秒')]),
     // 降级用例：五条两段的长消息
     ...Object.fromEntries(LADDER.map((id, i) => [id, logOf(id, [turn(10), user(11, ladderParts(i).join('\n\n'))])])),
+    // 英文长段：每条一段、960 字
+    ...Object.fromEntries(['e1', 'e2'].map(id => [id, logOf(id, [turn(10), user(11, `lock ${id} ${LONG('word ', 200)}`.slice(0, 960))])])),
     // 三段的一条消息：第 1 段和第 3 段各含记忆名和一个别的词
     tri: logOf('tri', [turn(10), user(11, TRI_PARTS.join('\n\n'))]),
   }
@@ -196,6 +198,60 @@ describe('只查原话，连续两次同样的检索', () => {
     expect(givenBeforeLine(third.dialogueText)).toBe(givenBeforeNote([`${shown}#11`, `${other}#11`]))
     expect(third.dialogueText).not.toContain(DIALOGUE_NO_HIT)
     expect(third.dialogueText).not.toContain(DIALOGUE_REREAD_EMPTY_NOTE)
+  })
+})
+
+describe('还有命中没列出时的说明', () => {
+  const CONTINUE = /^另有 [1-9]\d* 条命中没有列出；用同样的查询再搜一次，会接着给后面的。$/
+  const NO_PAGING = /^另有 [1-9]\d* 条命中没有列出，原话不翻页。$/
+  const lastLine = (text: string) => text.split('\n').at(-1)
+  const service = (config: unknown) => ({ config })
+
+  it.each(['dialogue', 'both'] as const)('查 %s：说明再搜接着给；照做一次，给的都是上次没给过的', async source => {
+    const { search, state } = await setup({ sessions: MANY, source })
+    state.service = service({ thresholdChars: 8192 })
+    const places = (text: string) => text.match(/第\d+处/g) ?? []
+    const first = await search('写锁')
+    expect(lastLine(first.dialogueText)).toMatch(CONTINUE)
+    expect(places(first.dialogueText)).toHaveLength(DIALOGUE_MAX_WINDOWS)
+    const second = await search('写锁')
+    expect([...places(first.dialogueText), ...places(second.dialogueText)].sort()).toEqual(MANY.map((_, i) => `第${i + 1}处`).sort())
+    expect(omittedOf(second.dialogueText)).toBe(0)
+  })
+
+  it('宿主没有裁剪服务：照样登记，说明再搜接着给', async () => {
+    const { search } = await setup({ sessions: MANY, source: 'dialogue' })
+    expect(lastLine((await search('写锁')).dialogueText)).toMatch(CONTINUE)
+  })
+
+  it('裁剪阈值读不出：不登记，再搜给的还是同一批，所以不说再搜', async () => {
+    const { search, state } = await setup({ sessions: MANY, source: 'dialogue' })
+    state.service = service({})
+    const first = await search('写锁')
+    expect(lastLine(first.dialogueText)).toMatch(NO_PAGING)
+    expect((await search('写锁')).dialogueText).toBe(first.dialogueText)
+  })
+
+  it('没有账本：不说再搜', async () => {
+    const { search, state } = await setup({ sessions: MANY, source: 'dialogue', isLedgerMissing: true })
+    state.service = service({ thresholdChars: 8192 })
+    expect(lastLine((await search('写锁')).dialogueText)).toMatch(NO_PAGING)
+  })
+
+  it('宿主没给读阈值的入口：不说再搜', async () => {
+    const { search, deps } = await setup({ sessions: MANY, source: 'dialogue' })
+    const { toolResultPrunerOf: _, ...host } = deps.host
+    expect(lastLine((await search('写锁', {}, { host })).dialogueText)).toMatch(NO_PAGING)
+  })
+
+  it('上限三千字、英文长段一段都放不下：不说再搜', async () => {
+    const records = [1, 2, 3].map(i => anchored('a', [10, 11], { id: `mem_e${i}`, name: `lock ${i}`, content: `lock ${LONG('note ', 120)}` }))
+    const { search, state, all } = await setup({ sessions: ['e1', 'e2'], records })
+    for (const id of ['e1', 'e2']) expect(textOf(all, id, 11).length).toBe(960)
+    state.service = service({ thresholdChars: 8192 })
+    const { dialogueText } = await search('lock', {}, { outputBudget: () => 3000 })
+    expect(dialogueText).not.toContain(`<${DIALOGUE_QUOTE_TAG}>`)
+    expect(lastLine(dialogueText)).toMatch(NO_PAGING)
   })
 })
 

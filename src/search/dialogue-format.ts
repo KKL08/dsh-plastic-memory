@@ -159,9 +159,10 @@ export function coverageNote(coveredUntil: number): string {
   return `对话记录库覆盖到 ${formatValidity(coveredUntil)}`
 }
 
-/** 最终没有给出命中段的消息数。原话不翻页，这些消息这次取不到。 */
-export function omittedNote(omitted: number): string | undefined {
-  return omitted > 0 ? `另有 ${omitted} 条命中没有列出，原话不翻页。` : undefined
+/** 最终没有给出命中段的消息数。canContinue：这次给过的段再搜时会跳过，同样的查询接着给后面的。 */
+export function omittedNote(omitted: number, canContinue: boolean): string | undefined {
+  if (omitted === 0) return undefined
+  return canContinue ? `另有 ${omitted} 条命中没有列出；用同样的查询再搜一次，会接着给后面的。` : `另有 ${omitted} 条命中没有列出，原话不翻页。`
 }
 
 const DIALOGUE_NOTES: Record<Exclude<DialogueNoteCode, 'dialogue-index-building'>, string> = {

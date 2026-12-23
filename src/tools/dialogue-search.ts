@@ -357,6 +357,8 @@ export interface DialogueFusionInput {
   related?: ReadonlyMap<string, RelatedMemory>
   /** 这一段原话本会话里给过全文（内容没变）：不再给正文。没传时都算没给过。 */
   wasGiven?: SegmentGiven
+  /** 这次给出的段会登记，同样的查询再搜会接着给后面的。没传时按不能。 */
+  canContinue?: boolean
 }
 
 /**
@@ -375,11 +377,15 @@ export interface DialogueRefit {
   fill: DialogueWindowFill
   /**
    * shownQuotes：最终还显示着的附原话段（含从略的），「第一条」和没列出的条数按它算。
-   * hasQuoteInFull：其中有没有给了正文的段（本会话已给过、从略的不算）；判这次一条原话都没给出时按它。
+   * hasQuoteInFull：其中有没有给了正文的段（本会话已给过、从略的不算）；判这次一条原话都没给出、能不能接着搜时按它。
    * 交回的 givenBefore 是已给过说明行：分窗定下的，加上附原话最终没显示、全部命中段都给过的并入消息，按名次排。
    */
   reassemble(keep: number, isShownInFull: (memory: { content: string }) => boolean, shownQuotes: ReadonlySet<string>, hasQuoteInFull: boolean): {
     windows: DialogueSearchResult['windows']; notes: string[]; omitted?: string; givenBefore?: string; fullSegments: FullDialogueSegment[]
+    /** 这次给出了原话正文、给过的段再搜会跳过：同样的查询再搜能接着给。 */
+    canContinue: boolean
+    /** 独立原话里因字数省掉的段有命中段。只省掉前后相邻的段时，再搜拿不回它们。 */
+    hasCutHit: boolean
   }
 }
 /** 原话一路的输出，附带要并入记忆的段和收尾入口。 */
@@ -516,12 +522,15 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     // 附原话最终没显示的并入消息，全部命中段本会话都给过全文的：改列进已给过说明，不算没有列出
     const droppedGiven = new Set(messages.filter(message => droppedMerged.has(JSON.stringify([message.sessionId, message.seq])) &&
       message.segments.every(segment => alreadyGiven.has(segmentKey(segment)))).map(message => JSON.stringify([message.sessionId, message.seq])))
-    const omitted = omittedNote(trimmed.omitted + [...droppedMerged].filter(key => !trimmed.omittedMerged.has(key) && !droppedGiven.has(key)).length)
+    // 这次一段都没给出时没有新登记的段，再搜接不上
+    const canContinue = input.canContinue === true && (windows.length > 0 || hasQuoteInFull)
+    const omitted = omittedNote(trimmed.omitted + [...droppedMerged].filter(key => !trimmed.omittedMerged.has(key) && !droppedGiven.has(key)).length, canContinue)
     const givenKeys = new Set([...trimmed.givenBefore.map(row => JSON.stringify([row.sessionId, row.seq])), ...droppedGiven])
     const givenRefs = messages.filter(message => givenKeys.has(JSON.stringify([message.sessionId, message.seq]))).map(formatMessageRef)
     const givenBefore = givenRefs.length > 0 ? givenBeforeNote(givenRefs) : undefined
     const fullSegments = trimmed.units.filter(unit => unit.isFull && !isSameAsRelated(unit, finalRelated)).map(unit => ({ key: segmentKey(unit), text: unit.text }))
-    return { windows, notes, omitted, givenBefore, fullSegments }
+    const hasCutHit = fill.units.slice(keep, fill.units.length - fill.fillUnits).some(unit => unit.isHit)
+    return { windows, notes, omitted, givenBefore, fullSegments, canContinue, hasCutHit }
   }
   // 草稿：收尾时按最终的附原话重组，那时才分得出附原话里哪些段从略
   const drafted = new Set([...input.given ?? [], ...fill.merged.map(segmentKey)])

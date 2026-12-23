@@ -182,7 +182,7 @@ it('窗口前按覆盖、分词、上下文、排序和条数说明，结尾单�
   retrieval.notes = ['覆盖说明', '分词说明', '这次没查当前会话更早的内容']
   const result = await finish(300)
   const text = renderDialogueSearch(result)
-  const lines = ['覆盖说明', '分词说明', '这次没查当前会话更早的内容', DIALOGUE_OR_FALLBACK_NOTE, '各关键词在范围内出现的消息条数', '<past-dialogue>', '</past-dialogue>', omittedNote(1)!]
+  const lines = ['覆盖说明', '分词说明', '这次没查当前会话更早的内容', DIALOGUE_OR_FALLBACK_NOTE, '各关键词在范围内出现的消息条数', '<past-dialogue>', '</past-dialogue>', omittedNote(1, false)!]
   for (const line of lines) expect(text).toContain(line)
   for (let i = 1; i < lines.length; i++) expect(text.indexOf(lines[i - 1]!)).toBeLessThan(text.indexOf(lines[i]!))
 })

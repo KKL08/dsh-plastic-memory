@@ -89,6 +89,8 @@ interface SearchRun {
   outputChars?: number
   handle?: object
   wasGiven?: SegmentGiven
+  /** 这次给出的原话段会登记进账本：没列出的命中用同样的查询再搜能接着给。 */
+  canContinue: boolean
   semantic?: { deadline: number; search?: Promise<VectorSearch | undefined> }
 }
 
@@ -718,7 +720,8 @@ export async function executeSearch(args: SearchArgs, exec: ToolRunContext, deps
   // 每次检索都先看要不要调宿主阈值：预设重载会换上阈值复原的新实例。调完再读阈值和配置的上限，整次检索照它；
   // 宿主没给读取入口（纯逻辑测试）时不限长度
   const budget = prepareSearchBudget(deps.host, exec, deps.outputBudget?.(), deps.onRaiseFailed)?.budget
-  const run: SearchRun = budget === undefined ? { threshold: { kind: 'none' } } : { threshold: budget.threshold, outputChars: budget.chars }
+  const run: SearchRun = budget === undefined ? { threshold: { kind: 'none' }, canContinue: false }
+    : { threshold: budget.threshold, outputChars: budget.chars, canContinue: deps.fullTextLedger !== undefined && budget.threshold.kind !== 'unknown' }
   const outcome = await searchOutcome(args, exec, deps, run)
   const ledger = deps.fullTextLedger
   const handle = run.handle
@@ -833,7 +836,7 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
       const current = dialogue.store.state()
       if (current.status === 'none' || current.read.gen !== retrieval.gen) return { result: { kind: 'unavailable' as const, notes: [], windows: [] } }
       const lane = bridge?.ok ? bridge.value : undefined
-      const input: DialogueFusionInput = { semantic: candidates, ...lane !== undefined && lane.items.length > 0 ? { memory: lane } : {}, wasGiven: run.wasGiven! }
+      const input: DialogueFusionInput = { semantic: candidates, ...lane !== undefined && lane.items.length > 0 ? { memory: lane } : {}, wasGiven: run.wasGiven!, canContinue: run.canContinue }
       return { result: await finishDialogue(retrieval, dialogue, input) }
     }
     // 两路候选都出自这一次检索：记忆取自这次读盘，原话取自这次追到的库；融合时不再读记忆
@@ -852,7 +855,7 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
       given: new Set(blocks.flatMap(b => b?.turns.flatMap(t => t.view.messages.map(m => segmentKey({ sessionId: t.view.sessionId, seq: m.seq, segment: m.segment }))) ?? [])),
       ...(run.outputChars === undefined ? {} : { mergeLimit: mergeLimitOf(blocks, run.outputChars) }),
       related: new Map([...related].map(([turn, record]) => [turn, { label: memoryLabelOf(record), content: shown.some(c => c.record === record && c.isExcerpt) ? undefined : record.content, memory: record }])),
-      wasGiven: run.wasGiven!,
+      wasGiven: run.wasGiven!, canContinue: run.canContinue,
     }
     const result = await finishDialogue(retrieval, dialogue, input)
     return { result, quotes }

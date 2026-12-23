@@ -92,10 +92,12 @@ describe('标注的固定写法', () => {
     expect(coverageNote(AT)).toBe('对话记录库覆盖到 2026-11-24 09:05')
   })
 
-  it('预算装不下时按消息说明完全省略数，并说明原话不翻页', () => {
-    expect(omittedNote(3)).toBe('另有 3 条命中没有列出，原话不翻页。')
-    expect(omittedNote(1)).toBe('另有 1 条命中没有列出，原话不翻页。')
-    expect(omittedNote(0)).toBeUndefined()
+  it('没有列出的命中按消息计数：能接着给时说明用同样的查询再搜，不能时只说原话不翻页', () => {
+    expect(omittedNote(3, true)).toBe('另有 3 条命中没有列出；用同样的查询再搜一次，会接着给后面的。')
+    expect(omittedNote(0, true)).toBeUndefined()
+    expect(omittedNote(3, false)).toBe('另有 3 条命中没有列出，原话不翻页。')
+    expect(omittedNote(1, false)).toBe('另有 1 条命中没有列出，原话不翻页。')
+    expect(omittedNote(0, false)).toBeUndefined()
   })
 
   it('每个说明码都有文案', () => {

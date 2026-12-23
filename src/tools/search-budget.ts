@@ -461,7 +461,8 @@ function materialize<T extends DraftOutcome>(o: T, st: FitState, budget: SearchB
   const firstQuote = result.hits.find(hit => hit.quote?.includes(tag))
   if (firstQuote) firstQuote.quote = firstQuote.quote!.replace(tag, DIALOGUE_AS_DATA_NOTE + '\n' + tag)
   else if (result.dialogueText?.includes(tag)) result.dialogueText = result.dialogueText.replace(tag, DIALOGUE_AS_DATA_NOTE + '\n' + tag)
-  const line = budget === undefined ? undefined : budgetLine(o, st, budget, hits)
+  // 结尾那句已经写了怎么再搜时不重复
+  const line = budget === undefined ? undefined : budgetLine(o, st, budget, hits, finalDialogue?.canContinue === true && finalDialogue.hasCutHit && finalDialogue.omitted === undefined)
   if (line !== undefined) result.budgetNote = line
   // 删掉值为 undefined 的键：结果按 JSON 交给宿主，没有的字段不出现
   for (const key of Object.keys(result) as Array<keyof DraftOutcome>) if (result[key] === undefined) delete result[key]
@@ -544,7 +545,7 @@ function browseLine(id: string, d: BrowseRowDraft, level: number): string {
 const fullDialogueSegments = (o: DraftOutcome) => (o.dialogue?.refit?.segments ?? 0) - (o.dialogue?.refit?.fillSegments ?? 0)
 
 /** 降级生效时开头说明区的一行：缩短、省略了什么，怎么取全文；例外目标照给时写明超出上限。 */
-function budgetLine(o: DraftOutcome, st: FitState, budget: SearchBudget, hits: readonly SearchHit[]): string | undefined {
+function budgetLine(o: DraftOutcome, st: FitState, budget: SearchBudget, hits: readonly SearchHit[], canResumeDialogue: boolean): string | undefined {
   const pinned = o.version !== undefined || o.hits.some(h => h.draft?.isPinned === true)
   if (!st.isChanged && !(st.isOver && pinned)) return undefined
   const initial = o.hits.map(h => h.draft?.form)
@@ -573,6 +574,7 @@ function budgetLine(o: DraftOutcome, st: FitState, budget: SearchBudget, hits: r
   ].filter(x => x !== undefined)
   const sentences = [
     parts.length > 0 ? `${parts.join('，')}。` : undefined,
+    canResumeDialogue && st.dialogueKept < fullDialogueSegments(o) ? '省略的原话用同样的查询再搜一次，会接着给。' : undefined,
     excerpted + headOnly > 0 || st.headLevel > 0 ? '要某条的全文，query 填它的 id，或读头行末尾的路径。' : undefined,
     st.isOver && pinned ? `按 id 查的这条全文照给，超出本次输出上限 ${budget.chars} 字${st.isOverThreshold ? '，DeepSeek Harness 压缩上下文时可能被裁掉中间部分' : ''}。` : undefined,
     st.isChanged && thresholdLimitedLow(budget) !== undefined ? '当前上限偏低，更多条目可能只给节选。' : undefined,

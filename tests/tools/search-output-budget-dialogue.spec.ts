@@ -122,7 +122,7 @@ describe('记忆和原话一起检索', () => {
     expect(outcomes).toContain('memory')
   })
 
-  it('省掉的命中按消息计数，在结尾给出继续检索的方法', async () => {
+  it('省掉的命中按消息计数，写在结尾', async () => {
     const memories = [record({ id: 'mem_w', scope: 'workspace', workspacePath: '/proj', name: '写锁', content: `写锁 ${'正'.repeat(1500)}` })]
     const { search } = await setup(memories, ['many'], { threshold: 3000, quotes: false })
     const { result, text } = await search({ query: '写锁' })
@@ -215,6 +215,76 @@ describe('出处那一轮很长时，附在记忆下面的原话有自己的字�
     expect(marksOf(own).size).toBeGreaterThan(0)
     expect(marksOf(own).size).toBeLessThan(given.size)
     expect(points([...own.matchAll(/(?:用户|助手)：([\s\S]*?)〔引用/g)].map(m => m[1]!).join(''))).toBeLessThanOrEqual(2000)
+  })
+})
+
+describe('没给完时的说明，命中都并在记忆下面', () => {
+  const events = [turn(10), ...Array.from({ length: 12 }, (_, i) => (i % 2 === 0 ? user : assistant)(11 + i, `写锁${String.fromCodePoint(0x5200 + i).repeat(480)}`))]
+  const source = anchored('long', [10, 11], { id: 'mem_src', name: '写锁出处', content: '写锁要在提交前拿', lastConfirmedAt: 1 })
+  const lastLine = (text: string | undefined) => text!.split('\n').at(-1)
+
+  it('独立原话一段没有，并进记忆下面的给了几段：说明用同样的查询再搜', async () => {
+    const { search } = await setup([source], ['long'], { threshold: 8192, ledger: true, logs: { long: logOf('long', events) } })
+    const { result } = await search({ query: '写锁' })
+    expect(result.hits[0]!.quote).toContain('刀'.repeat(480))
+    expect(result.dialogueText).not.toContain('<past-dialogue>')
+    expect(lastLine(result.dialogueText)).toMatch(/^另有 [1-9]\d* 条命中没有列出；用同样的查询再搜一次，会接着给后面的。$/)
+  })
+
+  it('并进去的连同出处原话因长度省掉，一段都没给出：不说再搜', async () => {
+    const others = [1, 2, 3].map(i => record({ id: `mem_o${i}`, scope: 'workspace', workspacePath: '/proj', name: `写锁${i}`, content: `写锁 ${'正'.repeat(1000)}`, lastConfirmedAt: 50 + i }))
+    const { search } = await setup([source, ...others], ['long'], { threshold: 3000, ledger: true, logs: { long: logOf('long', events) } })
+    const { result, text } = await search({ query: '写锁' })
+    expect(text).not.toContain('<past-dialogue>')
+    expect(lastLine(result.dialogueText)).toMatch(/^另有 [1-9]\d* 条命中没有列出，原话不翻页。$/)
+  })
+})
+
+describe('因字数上限省掉的原话段，也说明可以再搜', () => {
+  const HINT = '省略的原话用同样的查询再搜一次，会接着给。'
+  // 两条消息各十二段命中，每段的字都不一样，合起来超过整次输出的上限：第二条只放得下前几段
+  const distinct = logOf('distinct', [0, 1].flatMap(n => [turn(n * 10 + 10), user(n * 10 + 11, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(k => `写锁${String.fromCodePoint(0x5200 + n * 12 + k).repeat(450)}`).join('\n\n'))]))
+  const segmentsIn = (text: string | undefined) => text!.match(/([\u5200-\u5217])\1{449}/g) ?? []
+
+  it('一条长消息只放下前几段、没有整条没列出的：上限说明里写再搜能接着给，再搜给的是没给过的', async () => {
+    const { search } = await setup([], ['distinct'], { threshold: 8192, ledger: true, logs: { distinct } })
+    const first = await search({ query: '写锁' })
+    expect(first.text).toMatch(/本次输出上限 7500 字：\d+ 段其他原话已省略。/)
+    expect(first.text).not.toContain('条命中没有列出')
+    expect(first.text).toContain(HINT)
+    expect(first.text).toContain('节选：这条消息共 12 段')
+    const given = new Set(segmentsIn(first.result.dialogueText))
+    expect(given.size).toBeGreaterThan(0)
+    const second = await search({ query: '写锁' })
+    const again = segmentsIn(second.result.dialogueText)
+    expect(again.length).toBeGreaterThan(0)
+    expect(again.filter(text => given.has(text))).toEqual([])
+  })
+
+  it('命中段都给了、省掉的只是前后相邻的段：不写，再搜拿不回它们', async () => {
+    // 七条单段命中各在一轮里，前后各有一条不含查询词的回复
+    const events = [0, 1, 2, 3, 4, 5, 6].flatMap(n => [turn(n * 10 + 10), assistant(n * 10 + 11, String.fromCodePoint(0x5300 + n).repeat(180)),
+      user(n * 10 + 12, `写锁${String.fromCodePoint(0x5200 + n).repeat(440)}`), assistant(n * 10 + 13, String.fromCodePoint(0x5400 + n).repeat(180))])
+    const memories = [0, 1, 2].map(i => record({ id: `mem_n${i}`, scope: 'workspace', workspacePath: '/proj', name: `写锁${i}`, content: `写锁 ${'正'.repeat(400)}`, lastConfirmedAt: 100 - i }))
+    const { search } = await setup(memories, ['near'], { threshold: 8192, ledger: true, logs: { near: logOf('near', events) } })
+    const first = await search({ query: '写锁' })
+    expect(first.text).toMatch(/\d+ 段其他原话已省略。/)
+    expect(first.result.dialogueText!.match(/([\u5200-\u5206])\1{439}/g)).toHaveLength(7)
+    expect(first.text).not.toContain(HINT)
+  })
+
+  it('结尾已经写了再搜的那句：上限说明里不重复', async () => {
+    const { search } = await setup([], ['wide', 'many'], { threshold: 8192, ledger: true })
+    const { text } = await search({ query: '写锁' })
+    expect(text).toContain('用同样的查询再搜一次，会接着给后面的。')
+    expect(text).not.toContain(HINT)
+  })
+
+  it('再搜接不上（没有账本）：不写', async () => {
+    const { search } = await setup([], ['wide'], { threshold: 8192 })
+    const { text } = await search({ query: '写锁' })
+    expect(text).toMatch(/段其他原话已省略。/)
+    expect(text).not.toContain(HINT)
   })
 })
 

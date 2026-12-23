@@ -435,7 +435,7 @@ describe('去重', () => {
     expect(result.dialogueText).toContain('壬'.repeat(440))
     expect(result.dialogueText).not.toContain('辛辛辛')
     expect(result.dialogueText).toContain('癸'.repeat(440))
-    expect(result.dialogueText!.split('\n').at(-1)).toBe(omittedNote(1))
+    expect(result.dialogueText!.split('\n').at(-1)).toBe(omittedNote(1, false))
   })
 
   it('会话之间的先后只看在其他原话里输出的轮，不看已附在记忆下面的那轮', async () => {
@@ -549,7 +549,7 @@ describe('和记忆正文相同的原话段', () => {
     expect(dialogue).toContain('巳'.repeat(440))
     expect(dialogue).not.toContain('条命中没有列出')
     const noMemory = { ...deps, store: new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()) }
-    expect((await run(noMemory)).result.dialogueText!.split('\n').at(-1)).toBe(omittedNote(1))
+    expect((await run(noMemory)).result.dialogueText!.split('\n').at(-1)).toBe(omittedNote(1, false))
   })
 
   it('这次记忆条目只给了节选：不拿它判从略，节选外的尾句至少出现一处', async () => {
