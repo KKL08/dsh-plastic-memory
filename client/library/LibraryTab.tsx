@@ -61,6 +61,9 @@ function shortPath(path: string, root: string): string {
   return path.startsWith(`${base}/`) ? path.slice(base.length + 1) : path
 }
 
+/** 去掉句末的句号：填进后面还接着一句的文案里。 */
+const withoutStop = (text: string) => text.replace(/[。.]$/, '')
+
 function issueText(issue: LibraryView['directoryIssues'][number], root: string, t: Translate): string {
   const path = shortPath(issue.path, root)
   switch (issue.code) {
@@ -976,9 +979,9 @@ function LibraryBody({ nav, scope, session, fold, grouping, runs, now = Date.now
         ? <TopicOverview layer={layer} data={topicData} groups={allTopicRows} session={session} now={now} runs={runs} />
         : null}
       {choice === 'topic' && topics.load.kind === 'unreadable' ? <p className="pm-notice" role="status">{t('library.topics.unreadable')}</p> : null}
-      {choice === 'topic' && topics.load.kind === 'failed' ? <p className="pm-notice" role="status">{t('library.topics.failed', { detail: topics.load.text })}</p> : null}
+      {choice === 'topic' && topics.load.kind === 'failed' ? <p className="pm-notice" role="status" title={topics.load.title}>{t('library.topics.failed', { detail: withoutStop(topics.load.text) })}</p> : null}
       {choice === 'timeline' && timeline.kind === 'unreadable' ? <p className="pm-notice" role="status">{t('library.timeline.unreadable')}</p> : null}
-      {choice === 'timeline' && timeline.kind === 'failed' ? <p className="pm-notice" role="status">{t('library.timeline.failed', { detail: timeline.text })}</p> : null}
+      {choice === 'timeline' && timeline.kind === 'failed' ? <p className="pm-notice" role="status" title={timeline.title}>{t('library.timeline.failed', { detail: withoutStop(timeline.text) })}</p> : null}
       {actions.strayFailures([...listed.map(m => m.id), TIDY])}
       {isAll ? listArea : (
         // 分组控件各选项指向的区域：读取中、空列表时也在

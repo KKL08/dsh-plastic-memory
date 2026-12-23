@@ -23,6 +23,12 @@ const BATCH_TOKENS = 20_000
 export const BATCH_SIZE = 64
 const INPUT_REJECTIONS = [400, 413, 422]
 
+/** 又失败一次后最早什么时候再试。failures 是在它之前已经连续失败的次数。 */
+export function nextRetryAt(failures: number) {
+  // 请求本身要花时间，留半拍余量，免得错过该试的那一拍
+  return Date.now() + Math.min(RETRY_MS * 2 ** failures, RETRY_MAX_MS) - RETRY_MS / 2
+}
+
 function reportsMissingModel(raw: string, model: string) {
   // 接口可能把原输入回显在同一个对象里，只看错误码和错误消息。
   type Failure = { code?: unknown; type?: unknown; message?: unknown }
@@ -171,9 +177,7 @@ export class EmbeddingClient {
 
   private backOff(err: unknown) {
     if (err instanceof EmbeddingPaused || err instanceof EmbeddingUnavailable && needsUser(err.failure)) return
-    const delay = Math.min(RETRY_MS * 2 ** this.retryFailures++, RETRY_MAX_MS)
-    // 请求本身要花时间，留半拍余量，免得错过该试的那一拍
-    this.retryAt = Date.now() + delay - RETRY_MS / 2
+    this.retryAt = nextRetryAt(this.retryFailures++)
   }
 
   /** 连接测试只发固定文本，不碰用户数据。带维度被拒、退回后成功时，另交回被拒的状态码。 */
@@ -234,9 +238,10 @@ export class EmbeddingClient {
           offset++
           continue
         }
-        this.recover()
         mode = batch.mode
         yield { offset, ...batch }
+        // 调用方写完这一批才会接着要下一批，写库出错就走不到这里
+        this.recover()
         offset += part.length
       }
     }

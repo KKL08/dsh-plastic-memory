@@ -1376,6 +1376,36 @@ describe('进度一行', () => {
     expect(document.querySelector('.pm-semantic-progress .pm-setting-note')!.textContent).toBe(text)
   })
 
+  it.each([
+    {
+      name: '还会重试', isStopped: undefined,
+      zh: '向量算好了，但没能存进本地库（10 月 17 日 09:05）。会自动重试。',
+      foldedZh: '向量没能存进本地库，会自动重试', foldedEn: "Couldn't save vectors to the local library; it retries automatically",
+      english: "Vectors were computed but couldn't be saved to the local library (Oct 17, 09:05). It retries automatically.",
+    },
+    {
+      name: '已停下', isStopped: true,
+      zh: '向量算好了，但没能存进本地库（10 月 17 日 09:05）。后台已停止重试。检查磁盘空间和文件权限，然后保存或点「刷新」，几秒后会重新存。',
+      foldedZh: '向量没能存进本地库，已停止重试', foldedEn: "Couldn't save vectors to the local library; retries have stopped",
+      english: "Vectors were computed but couldn't be saved to the local library (Oct 17, 09:05). Background retries have stopped. Check disk space and file permissions, then save or select Refresh; it saves again a few seconds later.",
+    },
+  ])('向量存不进本地库、$name：收着写存不进和停没停，点开写时间和怎么办，中英文各一套', async ({ isStopped, zh, english, foldedZh, foldedEn }) => {
+    const respond = stateReply({ failure: { kind: 'store-write', at: failedAt, isStopped } })
+    const { unmount } = setup({ semantic: ON, respond })
+    await waitFor(() => { expect(more()).toHaveAccessibleDescription(`emb ${foldedZh}`) })
+    expand()
+    expect(within(section()).getByText(zh)).toBeVisible()
+    unmount()
+
+    const form = createFakeConfigForm({ value: { ...DEFAULT_SECTION, search: { ...DEFAULT_SECTION.search, semantic: { ...DEFAULT_SECTION.search.semantic, ...ON } } } })
+    render(<PanelShell gateway={createFakeGateway({ respond })} t={createTranslator(en)}><SettingsPage form={form} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
+    fireEvent.click(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: 'How to use' }))
+    const row = screen.getByRole('button', { name: 'Endpoint and model' })
+    await waitFor(() => { expect(row).toHaveAccessibleDescription(`emb ${foldedEn}`) })
+    fireEvent.click(row)
+    expect(screen.getByText(english)).toBeVisible()
+  })
+
   it('暂停时写明；原文收录关着时不写原文', async () => {
     setup({ semantic: ON, respond: command => command.cmd === 'semantic-state' ? { ok: true, cmd: command.cmd, semanticState: state({ segments: null, isPaused: true }) } : { ok: true, cmd: command.cmd } })
     expand()

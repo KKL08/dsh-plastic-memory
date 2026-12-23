@@ -228,6 +228,18 @@ describe('主题内的关系图', () => {
     expect(screen.getByRole('status')).toHaveTextContent('这个主题已经不在了。')
   })
 
+  it('读不出来、服务端只有中文原话：英文界面写英文原因，原话在悬停提示里', async () => {
+    const respond = respondWith({ graph: { ok: false, cmd: 'topic-graph', code: 'failed', detail: '主题索引读不出' } })
+    const gateway = createFakeGateway({ session, views: { library: library(), pending: noPending }, respond })
+    const { render } = await import('@testing-library/react')
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} grouping={{ current: 'type' }} /></PanelShell>)
+    await act(async () => {})
+    await act(async () => { fireEvent.click(within(screen.getByText('发版走 release 分支').closest('li')!).getByRole('button', { name: 'Details' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^发版 · 8 memories/ })) })
+    expect(screen.getByRole('status')).toHaveTextContent(/^Could not read it: Something went wrong\. Hover for the original message\.$/)
+    expect(screen.getByRole('status')).toHaveAttribute('title', '主题索引读不出')
+  })
+
   it('英文', async () => {
     const gateway = createFakeGateway({ session, views: { library: library(), pending: noPending }, respond: respondWith() })
     const { render } = await import('@testing-library/react')

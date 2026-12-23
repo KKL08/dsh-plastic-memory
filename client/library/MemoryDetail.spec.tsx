@@ -90,6 +90,14 @@ describe('打开详情', () => {
     expect(screen.getByRole('status')).not.toHaveTextContent('已经不在')
   })
 
+  it('这一条读不出、服务端只有中文原话：英文界面写英文原因，原话在悬停提示里', async () => {
+    const gateway = createFakeGateway({ session, views: { library: library() }, respond: command => ({ ok: false, cmd: command.cmd, code: 'failed', detail: '这个作用域有读不出的文件或目录' }) })
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><LibraryTab grouping={byType()} nav={createNavStore()} scope={app} session={session} now={NOW} /></PanelShell>)
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: 'Details' })[0]!) })
+    expect(screen.getByRole('status')).toHaveTextContent(/^Could not read it: Something went wrong\. Hover for the original message\.$/)
+    expect(screen.getByRole('status')).toHaveAttribute('title', '这个作用域有读不出的文件或目录')
+  })
+
   it('被取代的记忆：名称旁标「已被取代」', async () => {
     setup(okDetail(detail({ status: 'superseded' })))
     await openDetail()

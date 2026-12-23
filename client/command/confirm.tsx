@@ -7,6 +7,7 @@ import { baseName, useT } from '../i18n.tsx'
 import { Button } from '../ui/Button.tsx'
 import { useReturnFocus } from '../ui/focus-return.ts'
 import type { Failure } from './protocol.ts'
+import { failureReason, type ReasonText } from './reason.ts'
 import type { CommandRunner } from './useCommandRunner.ts'
 
 /**
@@ -120,14 +121,19 @@ export function CommandFeedback({ runner, id }: { runner: CommandRunner; id: str
   }
 }
 
+/** 写在动作旁边的失败原因（role=alert）；英文界面换掉了服务端原话时，原话在悬停提示里。 */
+export function ErrorLine({ error }: { error: ReasonText }) {
+  return <p className="pm-pending-error" role="alert" title={error.title}>{error.text}</p>
+}
+
 /** 没做成的一句：失败（role=alert）、别处已处理、结果不明。不经 CommandRunner 发命令的地方（记忆查看的整理索引）也用它。 */
 export function OutcomeLine({ outcome }: { outcome: Failure | { kind: 'handled-elsewhere' } }) {
   const t = useT()
   // 连接断了、结果不明：不套「没有成功」，单独一句中性说法
   if (outcome.kind === 'failed' && outcome.code === 'outcome-unknown') return <p className="pm-pending-error" role="status">{t('command.outcomeUnknown')}</p>
-  return outcome.kind === 'failed'
-    ? <p className="pm-pending-error" role="alert">{t('command.failed', { detail: outcome.isLocalized ? t(outcome.detail, outcome.params) : outcome.detail })}</p>
-    : <p className="pm-pending-error" role="status">{t('command.handledElsewhere')}</p>
+  if (outcome.kind !== 'failed') return <p className="pm-pending-error" role="status">{t('command.handledElsewhere')}</p>
+  const reason = failureReason(outcome, t)
+  return <ErrorLine error={{ ...reason, text: t('command.failed', { detail: reason.text }) }} />
 }
 
 /**

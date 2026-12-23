@@ -1,15 +1,16 @@
 // 记忆查看「时间线」（实验）：分组切换的第三格、主题收起和展开、固定最近 30 天和「只看变过的」、三种段和空档的画法、图例和摘要、
 // 共用的顶轴和横向滚动、点一段进详情并定位、返回后筛选和位置照旧、索引读不到时退回按类型。对假网关断言画出什么、发了哪些命令。
 import { describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import type {
   LibraryView, MemoryCard, MemoryCommand, MemoryCommandResult, MemoryDetail, Timeline, TimelineLane, TimelineTopic,
 } from '../../src/gui/contract.ts'
 import type { BorrowedSession, PluginConfig } from '../gateway.ts'
 import { createFakeGateway } from '../gateway.fake.ts'
 import { createTranslator, formatDay } from '../i18n.tsx'
-import { zh } from '../locales.ts'
+import { en, zh } from '../locales.ts'
 import { createNavStore } from '../nav.ts'
+import { PanelShell } from '../ui/PanelShell.tsx'
 import { themeCss } from '../ui/theme.ts'
 import { timelineCss } from './timeline.tsx'
 import { memory, NOW, renderInShell, stubPrototype } from '../test-utils.tsx'
@@ -520,5 +521,22 @@ describe('读不到', () => {
     await setup(answer({ status: 'unreadable' }))
     expect(screen.getByText('主题索引读不到，时间线画不出来，先按类型列出。')).toBeInTheDocument()
     expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.querySelector('.pm-memgroup-title')?.textContent)).toEqual(['行为偏好', '事实与经验'])
+  })
+})
+
+describe('时间线命令没做成', () => {
+  const failed: Respond = c => ({ ok: false, cmd: c.cmd, code: 'busy', detail: '/w/app 正在体检，查完再来' })
+
+  it('中文界面写服务端原话，先按类型列出', async () => {
+    await setup(failed)
+    expect(screen.getByText('时间线没有读出来：/w/app 正在体检，查完再来。先按类型列出。')).not.toHaveAttribute('title')
+  })
+
+  it('英文界面写英文原因，原话在悬停提示里', async () => {
+    const gateway = createFakeGateway({ session, views: { library: library() }, respond: failed })
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} grouping={timelineOn()} fold={new Map()} /></PanelShell>)
+    await act(async () => {})
+    expect(screen.getByText("The timeline could not be read: This scope is busy with a checkup, tidying or Brewing Dreams. Try again when it's done. Listing by type for now."))
+      .toHaveAttribute('title', '/w/app 正在体检，查完再来')
   })
 })

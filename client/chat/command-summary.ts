@@ -2,8 +2,8 @@
  * 面板发的 `/memory` 命令在对话里那一行的摘要。宿主每执行一条命令都在会话日志里记下参数原文和结果文本，
  * 对话界面默认把结果 JSON 原样摊开；这里按子命令写成一句话，失败原因和面板走同一套文案（interpret）。纯函数，不碰 React。
  */
-import { maskSecrets, memoryCommandResultSchema, parseMemoryCommand, type MaskOptions, type MemoryCommand, type ResolveVerdict } from '../../src/gui/contract.ts'
-import { interpret } from '../command/protocol.ts'
+import { maskSecrets, memoryCommandResultSchema, parseMemoryCommand, type GuiErrorCode, type MaskOptions, type MemoryCommand, type ResolveVerdict } from '../../src/gui/contract.ts'
+import { interpret, serverReasonKey } from '../command/protocol.ts'
 import { baseName } from '../path.ts'
 import type { LocaleKey } from '../locales.ts'
 import type { Summary } from './tool-summary.ts'
@@ -114,6 +114,13 @@ function withDroppedLinks(action: Summary | undefined, dropped: ReadonlyArray<{ 
 
 const firstLine = (text: string) => text.split('\n', 1)[0]!
 
+/** 服务端原话的首行；英文界面有通用说法的那几种换成文案（中文文案就是原话）。 */
+function rawReason(code: GuiErrorCode, detail: string | undefined): Summary | string {
+  const raw = firstLine(detail ?? code)
+  const key = serverReasonKey(code, detail)
+  return key === undefined ? raw : { key, params: { detail: raw } }
+}
+
 /** 页面自己发、不是用户动作的命令：查记忆根、刷新视图、查模型、列能选的模型。请求被中断时服务端照常做完，下次打开会再发。 */
 const MAINTENANCE: ReadonlySet<MemoryCommand['cmd']> = new Set(['info', 'refresh-views', 'model-info', 'list-models'])
 
@@ -149,7 +156,7 @@ export function commandLine(args: string | null, outcome: CommandOutcome): Comma
   if (result.code === 'governance-disabled') return { state: 'error', action, reason: { key: 'settings.governanceOff' } }
   if (result.code === 'llm-unavailable' && command?.cmd === 'scan') return { state: 'error', action, reason: { key: 'checkup.result.llmUnavailable' } }
   if (result.code === 'selection-unreadable') return { state: 'error', action, reason: { key: 'checkup.result.selectionUnreadable' } }
-  if (command === undefined) return { state: 'error', action, reason: firstLine(result.detail ?? result.code) }
+  if (command === undefined) return { state: 'error', action, reason: rawReason(result.code, result.detail) }
   const handled = interpret(command, result)
   switch (handled.kind) {
     case 'confirm-cross':
@@ -157,7 +164,7 @@ export function commandLine(args: string | null, outcome: CommandOutcome): Comma
     case 'confirm-suspected': return { state: 'ok', action, note: 'awaiting' }
     case 'handled-elsewhere': return { state: 'ok', action, note: 'elsewhere' }
     case 'ok': return { state: 'ok', action }
-    case 'failed': return { state: 'error', action, reason: handled.isLocalized ? { key: handled.detail, ...(handled.params !== undefined ? { params: handled.params } : {}) } : firstLine(handled.detail) }
+    case 'failed': return { state: 'error', action, reason: handled.isLocalized ? { key: handled.detail, ...(handled.params !== undefined ? { params: handled.params } : {}) } : rawReason(result.code, result.detail) }
   }
 }
 

@@ -9,7 +9,7 @@
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject } from 'react'
 import { scopeKey, type MemoryCard, type Scope, type Timeline, type TimelineLane, type TimelineSegment } from '../../src/gui/contract.ts'
-import { NOT_RUN_KEYS } from '../command/protocol.ts'
+import { readFailure, type ReasonText } from '../command/reason.ts'
 import { Switch } from '../settings/controls.tsx'
 import { useGateway, type BorrowedSession, type ExecutionResult } from '../gateway.ts'
 import { formatCalendarDay, formatDay, formatNumber, useT, type Translate } from '../i18n.tsx'
@@ -24,10 +24,10 @@ import {
 export type ReadyTimeline = Extract<Timeline, { status: 'ready' }>
 
 /** 时间线读到哪一步：读不出索引（unreadable）和命令没做成（failed）时，列表临时改按类型列出（同按主题）。 */
-export type TimelineLoad = { kind: 'loading' } | { kind: 'ready'; data: ReadyTimeline } | { kind: 'unreadable' } | { kind: 'failed'; text: string }
+export type TimelineLoad = { kind: 'loading' } | { kind: 'ready'; data: ReadyTimeline } | { kind: 'unreadable' } | ({ kind: 'failed' } & ReasonText)
 
 function loadOf(r: ExecutionResult, t: Translate): TimelineLoad {
-  if (!r.ok) return { kind: 'failed', text: r.notRun !== undefined ? t(NOT_RUN_KEYS[r.notRun]) : r.detail ?? r.code }
+  if (!r.ok) return { kind: 'failed', ...readFailure(r, t) }
   if (r.timeline === undefined) return { kind: 'failed', text: r.cmd }
   return r.timeline.status === 'ready' ? { kind: 'ready', data: r.timeline } : { kind: 'unreadable' }
 }

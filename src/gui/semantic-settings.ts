@@ -114,7 +114,7 @@ export function createSemanticSettings(deps: SemanticSettingsDeps) {
 
     /** 进度按已存配置计算，确认框按草稿决定是否估算原话。已嵌数只算和当前内容对得上的向量。暂时读不全时返回 undefined。只在用户打开设置页、保存、点刷新、确认框估算时读，顺带让后台马上再试。 */
     async state(includeDialogue = deps.dialogue.isEnabled()): Promise<SemanticState | undefined> {
-      deps.vectors.resume()
+      const wasStopped = deps.vectors.resume()
       const at = now()
       const copies: MemoryCopy[] = []
       let tokens = 0
@@ -133,7 +133,7 @@ export function createSemanticSettings(deps: SemanticSettingsDeps) {
         segments: dialogue === undefined ? null : { embedded: progress?.segments ?? 0, total: dialogue.total },
         tokens: tokens + (dialogue?.tokens ?? 0),
         skipped: progress?.skipped ?? 0,
-        ...progress?.failure !== undefined ? { failure: progress.failure } : {},
+        ...progress?.failure !== undefined ? { failure: { ...progress.failure, ...wasStopped && progress.failure.kind === 'store-write' ? { isStopped: true } : {} } } : {},
         isPaused: progress?.isPaused ?? false,
         ...progress?.mode !== undefined ? { vector: { dimensions: progress.mode.dimensions, isRequested: progress.mode.sendDimensions } } : {},
       }

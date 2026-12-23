@@ -22,7 +22,7 @@ import { FAKE_SECRET } from '../helpers/secrets.ts'
 import { equalEmbeddings, useVectorClock } from '../helpers/vector.ts'
 import { removeTree } from '../helpers/remove-tree.ts'
 import { secondConnection } from '../helpers/second-connection.ts'
-import { canDenyAccess } from '../helpers/platform.ts'
+import { canDenyAccess, canDenyFileWrite } from '../helpers/platform.ts'
 
 // 设置页语义检索的服务端：测试连接、检测本机 Ollama、状态和规模估算。网络是进程边界，用假的全局 fetch；向量库、对话库用临时目录里的真库。
 
@@ -520,6 +520,32 @@ describe('状态和规模', () => {
     expect(await settings.state()).toMatchObject({ isPaused: false, failure: { kind: 'auth', code: 401 } })
     await vectors.embed([{ kind: 'segment', text: '新的' }])
     expect(fetcher).toHaveBeenCalledOnce()
+  })
+
+  it.skipIf(!canDenyFileWrite)('向量写不进本地库：读进度时报这一种失败，停下后带上标记，读过一次后台就再试', async () => {
+    useVectorClock(1000)
+    vectors.configure(source)
+    const { settings, store, dialogue, noReview } = setup()
+    await store.create(record({ id: 'm1' }))
+    await settings.state()
+    vectors.close()
+    vectors.configure(source)
+    chmodSync(vectorPath(dir, source), 0o444)
+    fetcher.mockImplementation(equalEmbeddings)
+    const backfill = new VectorBackfill(store, vectors, { store: dialogue, noReview, isEnabled: () => false })
+    const advance = async (seconds: number) => {
+      for (let i = 0; i < seconds; i += 5) {
+        await backfill.advance()
+        vi.advanceTimersByTime(5000)
+      }
+    }
+    await advance(5)
+    expect((await settings.state())!.failure).toStrictEqual({ kind: 'store-write', at: 1000 })
+    await advance(300)
+    expect(fetcher).toHaveBeenCalledTimes(4)
+    expect((await settings.state())!.failure).toStrictEqual({ kind: 'store-write', at: expect.any(Number), isStopped: true })
+    await advance(5)
+    expect(fetcher).toHaveBeenCalledTimes(5)
   })
 
   it('开着但还没嵌过：已嵌、跳过都是 0，没有失败，不发请求', async () => {

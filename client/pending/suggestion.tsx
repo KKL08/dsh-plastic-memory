@@ -10,7 +10,9 @@
  */
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { MemoryCard, MemoryCommand, NoSuggestion, PendingItem, ProposalAction, Suggestion } from '../../src/gui/contract.ts'
+import { ErrorLine } from '../command/confirm.tsx'
 import { interpret } from '../command/protocol.ts'
+import type { ReasonText } from '../command/reason.ts'
 import { causeText } from '../checkup/cause.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { formatNumber, useT, type Translate } from '../i18n.tsx'
@@ -40,7 +42,7 @@ type Phase =
   | { kind: 'idle' }
   | { kind: 'busy' }
   | { kind: 'waiting'; signature: string }
-  | { kind: 'failed'; message: string; signature: string }
+  | { kind: 'failed'; error: ReasonText; signature: string }
   | { kind: 'unavailable' }
 
 /** 命令成功后等视图带来建议的上限：视图通常随命令结果一起到。 */
@@ -151,7 +153,7 @@ export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggest
       // 认领不到只是这次没写进去，条目还在：回到可以再点的样子
       if (r.code === 'claimed') { setPhase({ kind: 'idle' }); return }
       if (interpret(command, r).kind === 'handled-elsewhere') { setPhase({ kind: 'idle' }); onRefused(); return }
-      setPhase(isViewChanged ? { kind: 'idle' } : { kind: 'failed', message: modelFailureOf(command, r, t), signature: clicked })
+      setPhase(isViewChanged ? { kind: 'idle' } : { kind: 'failed', error: modelFailureOf(command, r, t), signature: clicked })
     })
   }
   const stop = () => {
@@ -208,7 +210,7 @@ export function SuggestionBlock({ decisionId, left, right, suggestion, noSuggest
           </p>
         )}
       {blocked !== undefined && reason !== blocked ? <p className="pm-suggestion-line">{blocked}</p> : null}
-      {phase.kind === 'failed' ? <p className="pm-pending-error" role="alert">{phase.message}</p> : null}
+      {phase.kind === 'failed' ? <ErrorLine error={phase.error} /> : null}
       {isDreamsPending && !isDreamsLine ? <p className="pm-suggestion-line">{t('pending.dreams.pending')}</p> : null}
       {isUnavailable || !canGenerate || isRequesting
         ? null

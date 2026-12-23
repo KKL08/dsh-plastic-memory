@@ -526,6 +526,20 @@ describe('命令行：面板发的 /memory 命令在对话里画成一句话', (
     cleanup()
   })
 
+  it('服务端只有中文原话：英文界面写英文原因，中文界面照旧写原话首行', () => {
+    const refused = node(` promote-memory ${JSON.stringify(memoryLayer)}`, done({ ok: false, cmd: 'promote-memory', code: 'subagent-readonly', detail: '借用的会话是子 agent，记忆只读\n详情' }))
+    expect(line(refused).summary).toMatch(/：没有成功，借用的会话是子 agent，记忆只读$/)
+    const unknown = node(' nope {}', done({ ok: false, code: 'invalid-args', detail: '未知子命令' }))
+    for (const [row, text] of [
+      [refused, 'This session belongs to a subagent and can only read memories. Switch to the main session and try again.'],
+      [unknown, 'This action does not apply to the current selection. Refresh the page and try again.'],
+    ] as const) {
+      const { container } = render(<PanelShell gateway={createFakeGateway()} t={createTranslator(en)}><MemoryCommandRow node={row} hostT={hostT} /></PanelShell>)
+      expect(container.querySelector('.pm-tr-summary')!.textContent!.endsWith(`: didn’t go through. ${text}`)).toBe(true)
+      cleanup()
+    }
+  })
+
   it('跨项目确认、疑似密钥确认也是「需要你确认」', () => {
     const cross = line(node(` forget ${JSON.stringify(memoryLayer)}`, done({ ok: false, cmd: 'forget', code: 'cross-workspace', rejected: [{ id: 'm1', workspacePath: '/w/other' }] })))
     expect(cross.summary).toBe('删除一条记忆：需要你确认')

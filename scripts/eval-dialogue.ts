@@ -134,7 +134,8 @@ export async function setup(root: string, fixture: { sessions: readonly EvalSess
 }
 
 // 只替换真实数据库接受的参数；不复制召回或排序算法。
-function variant(deps: SearchToolDeps, weights: Weights, budget = 1500): SearchToolDeps {
+// budget 缺省不传：和产品默认一样不单独按 token 限，自检才是拿两份相同配置互相比。
+export function variant(deps: SearchToolDeps, weights: Weights, budget?: number): SearchToolDeps {
   const d = deps.dialogue!
   const store = d.store
   return { ...deps, dialogue: { ...d, budget: () => budget, store: {

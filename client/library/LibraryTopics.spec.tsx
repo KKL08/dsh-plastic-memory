@@ -604,6 +604,14 @@ describe('索引读不到', () => {
     expect(screen.getByText('主题没有读出来：读盘出错。先按类型列出。')).toBeInTheDocument()
     expect(headings()).toEqual(['行为偏好', '事实与经验'])
   })
+
+  it('命令没做成、服务端只有中文原话：英文界面写英文原因，原话在悬停提示里', async () => {
+    const gateway = createFakeGateway({ session, views: { library: library() }, respond: c => ({ ok: false, cmd: c.cmd, code: 'failed', detail: '读盘出错' }) })
+    const { render } = await import('@testing-library/react')
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><LibraryTab nav={createNavStore()} scope={app} session={session} now={NOW} /></PanelShell>)
+    await act(async () => {})
+    expect(screen.getByText('Topics could not be read: Something went wrong. Hover for the original message. Listing by type for now.')).toHaveAttribute('title', '读盘出错')
+  })
 })
 
 describe('搜索', () => {

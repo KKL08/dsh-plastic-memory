@@ -897,6 +897,14 @@ describe('手动体检什么都没执行（真网关，只假宿主的传输）'
     expect(within(live()).getByText(RAW)).toHaveAttribute('title', RAW)
   })
 
+  it('服务端只有中文原话：英文界面写英文原因，悬停是原话', async () => {
+    const RAW = '插件已停用或重载，这次体检停下了，没有提交'
+    await runWith(createFakeGateway({ currentWorkspace: '/w/app', views, respond: () => ({ ok: false, cmd: 'scan', code: 'failed', detail: RAW }) }), en)
+    expect(cardTitle()).toHaveTextContent(/^Checkup didn't finish$/)
+    expect(within(live()).getByText('Something went wrong. Hover for the original message.')).toHaveAttribute('title', RAW)
+    expect(live()).not.toHaveTextContent(RAW)
+  })
+
   const RUNNING = '可以先做别的，做完在这里写结果。'
   const UNKNOWN = '连接中断，这次操作可能已经完成，以页面上显示的为准。'
 

@@ -107,7 +107,7 @@ export function factTimeInterval(text: string): { start: number; end: number } |
   return { start, end: start + width }
 }
 
-/** 先后分不清的原因：新的一方时间不明；不晚于旧的一方（区间相等、重叠，或不晚于上限）；旧的一方没填事实时间但带生效时间；旧的一方出处时间不知道。 */
+/** 先后分不清的原因：新的一方时间不明；不晚于旧的一方（区间相等、重叠，不晚于上限，或不晚于用户最近一次定下旧内容的时刻）；旧的一方没填事实时间但带生效时间；旧的一方出处时间不知道。 */
 export type FactOrderUnclear = 'newer-missing' | 'not-later' | 'older-valid-from' | 'older-source-unknown'
 
 /**
@@ -118,6 +118,8 @@ export type FactOrder = { kind: 'clear'; olderBoundAt?: number } | { kind: 'uncl
 
 /** 事实区间右端不含在内，内容时间上限则可能就是用户说话的那一刻。 */
 export function factOrder({ newer, older }: { newer: MemoryRecord; older: MemoryRecord }): FactOrder {
+  // 用户定下旧内容之后才说的话，才可能推翻它；事实时间讲的是哪天的事，不能拿来和这一刻比
+  if (settledAt(newer).to <= Math.max(...older.ruledAt ?? [])) return { kind: 'unclear', reason: 'not-later' }
   const next = usableDates(newer).factTime
   const start = next === undefined ? settledAt(newer).from : factTimeInterval(next)?.start
   if (start === undefined) return { kind: 'unclear', reason: 'newer-missing' }

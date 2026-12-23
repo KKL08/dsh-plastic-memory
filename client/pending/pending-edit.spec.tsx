@@ -83,6 +83,40 @@ describe('待处理：自己动手改', () => {
     expect(screen.queryByText('正文改了，摘要还是旧的')).toBeNull()
   })
 
+  it('名称里的数字原来正文里也有、改完没有了：提示名称里还是旧的，不挡保存；点「去改名称」展开更多并聚焦名称，改了名称提示消失', () => {
+    const STALE = '正文里的数字改了，名称里还是旧的'
+    const leave = memory({ ...target, name: '年假 15 天', content: '员工年假每年 15 天，满 2 年起算。', summary: '年假天数' })
+    setup([{ ...bloat, memories: [leave] }])
+    startEdit()
+    const type = (value: string) => { fireEvent.change(screen.getByRole('textbox', { name: '正文' }), { target: { value } }) }
+    // 名称里没有的数字改了、同一个数字还在正文里：都不提示
+    type('员工年假每年 15 天，满 3 年起算。')
+    expect(screen.queryByText(STALE)).toBeNull()
+    // 旧数字只是另一个数字的一部分，不算还在
+    type('员工年假每年 150 天，满 2 年起算。')
+    expect(screen.getByText(STALE)).toBeInTheDocument()
+    type('员工年假每年 20 天，满 2 年起算。')
+    expect(screen.getByText(STALE)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '保存' })).not.toHaveAttribute('aria-disabled')
+    fireEvent.click(screen.getByRole('button', { name: '去改名称' }))
+    const name = screen.getByRole('textbox', { name: '名称' })
+    expect(name).toHaveFocus()
+    fireEvent.change(name, { target: { value: '年假 20 天' } })
+    expect(screen.queryByText(STALE)).toBeNull()
+  })
+
+  it('名称里没有数字，或名称里的数字原来正文里就没有：改正文不提示名称', () => {
+    const { unmount } = setup([bloat])
+    startEdit()
+    fireEvent.change(screen.getByRole('textbox', { name: '正文' }), { target: { value: '短了' } })
+    expect(screen.queryByRole('button', { name: '去改名称' })).toBeNull()
+    unmount()
+    setup([{ ...bloat, memories: [memory({ ...target, name: '2026 发版流程' })] }])
+    startEdit()
+    fireEvent.change(screen.getByRole('textbox', { name: '正文' }), { target: { value: '短了' } })
+    expect(screen.queryByRole('button', { name: '去改名称' })).toBeNull()
+  })
+
   it('正文或名称清空：保存不可用；「取消」收起编辑框、回到原来的卡片，不发命令', () => {
     const { commands } = setup([bloat])
     startEdit()

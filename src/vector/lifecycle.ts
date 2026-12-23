@@ -1,6 +1,7 @@
 import { setImmediate } from 'node:timers/promises'
 import type { SemanticFailure } from '../gui/contract.ts'
-import { EmbeddingClient, EmbeddingPaused, EmbeddingUnavailable, QUERY_TIMEOUT_MS, embeddingInput, textHash } from './embedding.ts'
+import type { MemoryLogger } from '../storage/table.ts'
+import { EmbeddingClient, EmbeddingPaused, EmbeddingUnavailable, QUERY_TIMEOUT_MS, embeddingInput, nextRetryAt, textHash } from './embedding.ts'
 import { vectorSource } from './identity.ts'
 import type { VectorSource } from './identity.ts'
 import { VectorStore, VectorStoreUnavailable } from './store.ts'
@@ -33,7 +34,12 @@ interface ActiveSource {
   store: VectorStore
   client: EmbeddingClient
   stop: AbortController
+  /** 向量算回来却写不进库的情况。库写不进时记不进库里，只放内存。at 是最近一次的时刻，写成功才清。 */
+  unsaved: { failures: number; retryAt: number; at?: number }
 }
+
+// 算回来的向量没存下，下次还得重新请求、重新计费，连续这么多次就停下。
+const WRITE_FAILURE_LIMIT = 3
 
 type Scored<T> = { id: T; score: number }
 
@@ -70,11 +76,13 @@ function dot(a: Float32Array, b: Float32Array) {
 export class VectorLayer {
   private readonly dir: string
   private readonly resolveKey: () => Promise<string | undefined>
+  private readonly log?: Pick<MemoryLogger, 'warn'>
   private current?: ActiveSource
 
-  constructor(dir: string, resolveKey: () => Promise<string | undefined>) {
+  constructor(dir: string, resolveKey: () => Promise<string | undefined>, log?: Pick<MemoryLogger, 'warn'>) {
     this.dir = dir
     this.resolveKey = resolveKey
+    this.log = log
   }
 
   /** 关闭或地址不可用时，调用方连向量一路的读盘和计时都省掉。 */
@@ -87,7 +95,10 @@ export class VectorLayer {
     const previous = this.current
     if (previous && source && previous.source.baseUrl === source.baseUrl && previous.source.model === source.model
       && previous.source.dimensions === source.dimensions) return
-    this.current = source ? { source, stop: new AbortController(), store: new VectorStore(this.dir, source), client: new EmbeddingClient(source, this.resolveKey) } : undefined
+    this.current = source ? {
+      source, stop: new AbortController(), store: new VectorStore(this.dir, source), client: new EmbeddingClient(source, this.resolveKey),
+      unsaved: { failures: 0, retryAt: 0 },
+    } : undefined
     previous?.stop.abort()
     // 新来源先就位：删旧文件失败（如状态目录只读）只留下一个孤儿文件，不挡新来源
     previous?.store.remove()
@@ -131,9 +142,30 @@ export class VectorLayer {
     return this.run(undefined, (current, signal) => work(current.store, signal))
   }
 
-  /** 让后台下一拍就再试，不等间隔。 */
+  /** 让后台下一拍就再试，不等间隔。交回在这之前后台是不是因为写不进库停下了。 */
   resume() {
-    this.current?.client.resume()
+    if (!this.current) return false
+    const { client, unsaved } = this.current
+    const wasStopped = unsaved.failures >= WRITE_FAILURE_LIMIT
+    unsaved.failures = unsaved.retryAt = 0
+    client.resume()
+    return wasStopped
+  }
+
+  /** 请求返回后的写库。写不进就拉长下次请求的间隔，连续几次后停下。 */
+  private save({ unsaved }: ActiveSource, write: () => void) {
+    try {
+      write()
+    } catch (err) {
+      unsaved.at = Date.now()
+      unsaved.retryAt = nextRetryAt(unsaved.failures++)
+      if (unsaved.failures === WRITE_FAILURE_LIMIT) {
+        this.log?.warn(`[plastic-memory] 向量连续 ${WRITE_FAILURE_LIMIT} 次没能存进本地库，后台停止计算:`, (err as Error).message)
+      }
+      throw err
+    }
+    unsaved.failures = unsaved.retryAt = 0
+    unsaved.at = undefined
   }
 
   /**
@@ -144,12 +176,12 @@ export class VectorLayer {
   status(copies: readonly MemoryCopy[], dialogue: VectorScope['dialogue']) {
     const current = this.current
     if (!current) return
-    const { store, client } = current
+    const { store, client, unsaved } = current
     return {
       memories: store.memories(copies).size,
       segments: dialogue === undefined ? 0 : store.embeddedSegments(dialogue.gen, dialogue.sessions),
       skipped: store.skippedCount(),
-      failure: store.lastFailure(),
+      failure: unsaved.at === undefined ? store.lastFailure() : { kind: 'store-write' as const, at: unsaved.at },
       mode: store.mode(),
       isPaused: client.isPaused,
     }
@@ -158,7 +190,8 @@ export class VectorLayer {
   /** 每批回包后先核对发出时的库，核对通过才写，停用后不继续发剩余批次。 */
   embed(items: VectorInput[], caller?: AbortSignal, canSend?: (batch: VectorKey[]) => Promise<boolean>) {
     return this.run(caller, async (current, signal, ticket) => {
-      const { client, store } = current
+      const { client, store, unsaved } = current
+      if (unsaved.failures >= WRITE_FAILURE_LIMIT || Date.now() < unsaved.retryAt) return
       const pending = store.pending(items.map(item => {
         const input = embeddingInput(item.text)
         const text = item.kind === 'memory' ? input.text : item.text
@@ -169,10 +202,12 @@ export class VectorLayer {
       for await (const batch of client.embed(pending.map(item => item.input), ticket.mode, signal, check)) {
         if (!store.isCurrent(ticket)) return
         if (batch.skipped !== undefined) {
-          store.skip(pending[batch.offset], batch.skipped)
+          this.save(current, () => { store.skip(pending[batch.offset], batch.skipped) })
         } else {
-          if (ticket.mode?.dimensions !== batch.mode.dimensions) store.setMode(batch.mode)
-          store.write(pending.slice(batch.offset, batch.offset + batch.vectors.length), batch.vectors)
+          this.save(current, () => {
+            if (ticket.mode?.dimensions !== batch.mode.dimensions) store.setMode(batch.mode)
+            store.write(pending.slice(batch.offset, batch.offset + batch.vectors.length), batch.vectors)
+          })
           store.clearFailure('request')
         }
         Object.assign(ticket, store.begin())
