@@ -332,6 +332,17 @@ describe('出处锚横跨很多轮时，附的出处原话连同标注也有上�
     const second = marksOf((await search({ source: 'memory' })).body)
     expect([...second].filter(m => !given.has(m)).length).toBeGreaterThan(0)
   })
+
+  it('正文加标注刚好 4,000 字时放得下；给过的轮之后只算标注', async () => {
+    // 每轮两条、各 100 字：写进结果按 2 × 150 + 200 = 500 字算，8 轮正好 4,000；正文才 1,600，不到它自己的 2,000
+    const search = await wide(20, 93, 93)
+    const first = marksOf((await search({ source: 'memory' })).body)
+    expect(first.size).toBe(8)
+    // 给过的 8 轮只剩标注 2,400 字，余下 1,600 字放得下 3 个新的轮；给过的轮正文从略，不带轮号
+    const second = marksOf((await search({ source: 'memory' })).body)
+    expect(second.size).toBe(3)
+    expect([...second].filter(m => first.has(m))).toEqual([])
+  })
 })
 
 describe('出处原话放完后，留给并入段的字数', () => {

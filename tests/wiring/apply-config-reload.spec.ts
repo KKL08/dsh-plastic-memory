@@ -167,6 +167,21 @@ describe('配置热生效（loader/volatile-update）', () => {
     expect(services.toolResultPruner.config.thresholdChars).toBe(12_632)
   })
 
+  it.each(['检索', '设置页的查询'])('宿主阈值调不动，先跑%s：当场记一条日志，另一个再跑不重复记', async (first) => {
+    const toolResultPruner = Object.freeze({ config: Object.freeze({ thresholdChars: 8192 }) })
+    const t = await setup({ search: { source: 'memory', outputCharBudget: 12_000 } }, { toolResultPruner })
+    const runs = [
+      async () => { await t.tool('memory_search').execute({ query: '' }, t.exec) },
+      async () => { expect((await t.command('/memory search-output-state')).body.searchOutput).toEqual({ result: 'failed', effectiveChars: 7782 }) },
+    ]
+    if (first === '设置页的查询') runs.reverse()
+    const raiseWarnings = () => t.warnings.filter(w => w.includes('工具结果裁剪阈值'))
+    for (const run of runs) {
+      await run()
+      expect(raiseWarnings()).toHaveLength(1)
+    }
+  })
+
   it('memory_health 按配置的检索输出上限判上限偏低，改了下一次就按新值', async () => {
     // 阈值 5000 推出 4750：配置 3000 时上限是用户自己设的，不列；改成 8000 后是阈值在压，列 4750
     const eager = { governance: { toolLoading: 'eager' } }

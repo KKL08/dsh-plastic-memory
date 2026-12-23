@@ -67,11 +67,13 @@ export async function setup(raw: object = {}, services: Record<string, unknown> 
   const workDir = await realpath(await makeTmpRoot())
   const defs = new Map<string, ToolDef>()
   const commands: CommandDef[] = []
+  /** 插件记的 warn 日志。 */
+  const warnings: string[] = []
   const base = mockCtx({ timer: services.timer, commands: { register: def => { commands.push(def as CommandDef); return () => {} } } })
   const ctx = {
     ...base,
     get: (name: string) => name in services ? services[name] : base.get(name),
-    logger: { info() {}, warn() {}, error() {} },
+    logger: { info() {}, warn: (message: unknown) => { warnings.push(String(message)) }, error() {} },
     // 同名重复注册在宿主里直接抛错：重注册必须先注销
     tools: {
       register: (def: ToolDef) => {
@@ -125,7 +127,7 @@ export async function setup(raw: object = {}, services: Record<string, unknown> 
     { type: 'compaction/end', time, data: { compactionId: 'cmp_1', turn: 1, ...(error === undefined ? {} : { error }) } })
   /** 会话里一共发过几份快照消息（含已被后来那份取代的）。 */
   const snapshotCount = () => session.deriveMessages().filter(m => m.source.kind === SNAPSHOT_SOURCE_KIND).length
-  return { memoryRoot, defs, llmRequests: base.llmRequests, llmScript: base.llmScript, config, session, listeners: ctx.listeners, dispose: base.dispose, assembleOnce, snapshotCount, update, tool, exec, save, command, sessionView, putGlobal, endCompaction }
+  return { memoryRoot, defs, warnings, llmRequests: base.llmRequests, llmScript: base.llmScript, config, session, listeners: ctx.listeners, dispose: base.dispose, assembleOnce, snapshotCount, update, tool, exec, save, command, sessionView, putGlobal, endCompaction }
 }
 
 /** 全局视图是旁路写入：等它满足条件。 */
