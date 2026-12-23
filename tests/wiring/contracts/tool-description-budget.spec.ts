@@ -348,7 +348,7 @@ describe('memory_search 说明的关键事实', () => {
 
   it('代码去 grep 查；query 填 id 取全文；history、version 看历史；只给 types 按类型列；topic 传 * 列主题', () => {
     expect(search.description).toContain('grep')
-    expect(search.description).toMatch(/query 填它的 id/)
+    expect(search.description).toContain('- 取一条的当前全文：query 填它的 id，source 传 memory。')
     expect(search.description).toMatch(/history[^\n]*version/)
     expect(search.description).toContain('只给 types')
     expect(all).toContain('topic 传 *')
@@ -356,7 +356,7 @@ describe('memory_search 说明的关键事实', () => {
 
   it('原话不翻页，引用交给 memory_source，中英文写法不互通', () => {
     expect(search.description).not.toContain('补搜')
-    expect(search.description).toContain('- 原话不翻页；结果里写着还有命中没列出时，用同样的查询再搜一次会接着给后面的。连着搜有次数上限。')
+    expect(search.description).toContain('- 原话不翻页；结果里写着会接着给时，原样带上 query 再搜一次。连着搜原话有次数上限。')
     expect(search.description).toContain('memory_source')
     expect(search.description).toContain('中英文写法不互通')
   })

@@ -92,8 +92,8 @@ describe('标注的固定写法', () => {
     expect(coverageNote(AT)).toBe('对话记录库覆盖到 2026-11-24 09:05')
   })
 
-  it('没有列出的命中按消息计数：能接着给时说明用同样的查询再搜，不能时只说原话不翻页', () => {
-    expect(omittedNote(3, true)).toBe('另有 3 条命中没有列出；用同样的查询再搜一次，会接着给后面的。')
+  it('没有列出的命中按消息计数：能接着给时说明原样带上 query 再搜，不能时只说原话不翻页', () => {
+    expect(omittedNote(3, true)).toBe('另有 3 条命中没有列出；要看后面的，原样带上 query、不带 offset 再搜一次，会接着给。')
     expect(omittedNote(0, true)).toBeUndefined()
     expect(omittedNote(3, false)).toBe('另有 3 条命中没有列出，原话不翻页。')
     expect(omittedNote(1, false)).toBe('另有 1 条命中没有列出，原话不翻页。')
@@ -106,7 +106,7 @@ describe('标注的固定写法', () => {
     expect(dialogueNote('dialogue-timeout')).toBe('过往对话的原话这次没在时限内查完，只查了记忆；需要原话时可以再搜一次。')
     expect(dialogueNote('dialogue-index-building', 12)).toBe('对话记录库还在建，已覆盖 12 个会话。')
     expect(dialogueNote('dialogue-tokenizer-basic')).toBe('分词组件没装上，原话按相邻两字匹配，长词可能匹配得偏宽。')
-    expect(dialogueNote('dialogue-search-limit')).toBe('连续检索次数已用完，请根据已有结果回答，或先做别的再搜。')
+    expect(dialogueNote('dialogue-search-limit')).toBe('原话的连续检索次数已用完，请根据已有结果回答；查记忆不受限，source 传 memory。要再搜原话，先用一次别的工具；memory_search、memory_source 不算，run_code 里要用到别的工具才算。')
     for (const code of DIALOGUE_NOTE_CODES) expect(dialogueNote(code)).not.toBe('')
   })
 })

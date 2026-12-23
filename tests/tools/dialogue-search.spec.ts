@@ -84,7 +84,7 @@ it('参数覆盖配置且两路分段，原话不受记忆筛选影响', async (
 })
 it('原话缺关键词时只给说明，两路缺关键词只出记忆', async () => {
   const { deps, host } = await setup()
-  expect(await search(deps, 'dialogue', '  ')).toBe('搜原话要给关键词。')
+  expect(await search(deps, 'dialogue', '  ')).toBe('搜原话要在 query 里给关键词，接着上次的结果再搜也要原样带上；只按类型列记忆，source 传 memory。')
   expect(await search(deps, 'both', '')).not.toContain('其他原话')
   expect(host.listSessions).not.toHaveBeenCalled()
 })

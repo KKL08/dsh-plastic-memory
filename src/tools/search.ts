@@ -89,7 +89,7 @@ interface SearchRun {
   outputChars?: number
   handle?: object
   wasGiven?: SegmentGiven
-  /** 这次给出的原话段会登记进账本：没列出的命中用同样的查询再搜能接着给。 */
+  /** 这次给出的原话段会登记进账本：没列出的命中，原样带上 query 再搜能接着给。 */
   canContinue: boolean
   semantic?: { deadline: number; search?: Promise<VectorSearch | undefined> }
 }
@@ -214,13 +214,21 @@ export function versionCountNote(count: number): string {
   return ` · 有 ${count} 个历史版本`
 }
 
+/** 只查原话又带了起点：原话不翻页，写明三种本意各怎么做。 */
+const DIALOGUE_OFFSET_ERROR = '原话不翻页，请去掉 offset 再搜：上次结果写着会接着给的，原样带上 query；没写的，换更具体的关键词。翻记忆的话，source 传 memory。'
+
+/** 这次实际只查原话：自己传的，或设置定的；设置只查记忆时不会查原话。 */
+function isDialogueOnly(args: SearchArgs, configured: SearchSource): boolean {
+  return configured !== 'memory' && (args.source ?? configured) === 'dialogue'
+}
+
 /**
  * 参数组合校验，纯函数：合法返回 undefined；不合法返回给模型看的一句说明，写明是哪两个参数冲突或哪个参数不对。
  * 不合法的组合：query、types、id 一个都没给；history 或 version 没带 id；history 和 version 同时给；id 和 query 或 types 同时给；
  * 只给 id 没配 history 或 version；id 配了 match，或 source 不是 memory；version 配了 limit 或 offset；version 不合版本标识的写法；id 为空串；
- * offset 不是不小于 0 的整数。
+ * offset 不是不小于 0 的整数；传了只查原话又带大于 0 的 offset。configured 是设置里的检索来源，漏了 query 时按实际来源给说明。
  */
-export function searchArgsError(args: SearchArgs): string | undefined {
+export function searchArgsError(args: SearchArgs, configured: SearchSource): string | undefined {
   if (args.id === '') return '请在 id 中填写记忆 id。'
   if (args.limit !== undefined && !(Number.isInteger(args.limit) && args.limit > 0)) return `limit 请填写正整数，最大 ${MAX_SEARCH_LIMIT}。`
   if (args.offset !== undefined && !(Number.isInteger(args.offset) && args.offset >= 0)) return 'offset 请填写不小于 0 的整数。'
@@ -239,9 +247,12 @@ export function searchArgsError(args: SearchArgs): string | undefined {
     if (args.history !== true && args.version === undefined) return '给 id 后，列历史请配 history: true，读一版请配 version；要这条当前的内容，请把 id 填进 query。'
   } else {
     if (args.topic !== undefined && args.topic.trim() === '') return '请在 topic 中填写主题名。'
-    if (args.offset !== undefined && args.source === 'dialogue') return '原话检索不翻页，请去掉 offset；要看更多原话，换更具体的关键词再搜。'
+    if ((args.offset ?? 0) > 0 && args.source === 'dialogue') return DIALOGUE_OFFSET_ERROR
     if (args.topic !== undefined && args.source !== undefined && args.source !== 'memory') return 'topic 只查记忆，source 请设为 memory 或不传。'
-    if (args.query === undefined && !args.types?.length && args.topic === undefined) return '请填写 query、非空 types 或 topic，或用 id 配 history: true 或 version 查历史。'
+    if (args.query === undefined && !args.types?.length && args.topic === undefined) {
+      return isDialogueOnly(args, configured) ? DIALOGUE_QUERY_REQUIRED
+        : '请填写 query、非空 types 或 topic，或用 id 配 history: true 或 version 查历史。接着上次的结果再搜，也要原样带上 query。'
+    }
   }
   return undefined
 }
@@ -264,7 +275,7 @@ export const WINDOW_MAX_CHARS = 300
  * 结果里有节选条目时接在开头说明最后：讲清节选是什么、取全文的两条路，并提醒更新是整条替换。
  * 不带说明码，渲染时由命中里有没有节选条目推出。
  */
-export const EXCERPT_NOTE = '下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，用 memory_search 按 id 查，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。'
+export const EXCERPT_NOTE = '下面头行标「节选」的条目只给出正文的一段（有命中词时取它附近）。要全文，query 填它的 id、source 传 memory，或读头行末尾路径指向的文件。整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。'
 
 /** 节选正文：窗口前后还有正文时各加一行省略标记；标记不以头行格式开头，对话卡片按头行计数不受影响。 */
 function excerptOf(content: string, terms: readonly string[]): string {
@@ -277,7 +288,7 @@ function excerptOf(content: string, terms: readonly string[]): string {
 export const IN_SNAPSHOT_NOTE = '全文已在本会话带入的长期记忆里。'
 
 /** 本会话已经给过且仍可安全复用的全文，按 id 可再次取回。 */
-const IN_SESSION_NOTE = '本会话前面已给过全文，内容未变；要再看，query 填这条的 id。'
+const IN_SESSION_NOTE = '本会话前面已给过全文，内容未变；要再看，query 填这条的 id、source 传 memory。'
 
 /** 命中弱时附在说明末尾：排第一的连一半都没对上，提示模型可以换词再搜，而不是把弱结果当定论。 */
 export const RETRY_HINT = '命中弱，可以换同义词、换成另一种语言的写法、减少词数或换个角度再搜一次。'
@@ -361,16 +372,21 @@ export function truncationNote(total: number, offset: number, shown: number): st
   return offset + shown < total ? `${range}下一页用 offset: ${offset + shown}，想缩小范围可以换更具体的关键词。` : range
 }
 
-/** 两者都查、翻到第二页及以后时接在翻页说明后面：其他原话只在第一页给出。 */
-const MEMORY_PAGE_ONLY_NOTE = '翻页只翻记忆条目，其他原话只在第一页给出。'
+/** 两者都查、翻到第二页及以后时接在翻页说明后面：要原话就去掉 offset。 */
+const MEMORY_PAGE_ONLY_NOTE = '翻页只翻记忆条目，其他原话只在不带 offset 时给出。'
+/** 同上，原话的连搜名额不够时用：不指去搜原话。 */
+const MEMORY_PAGE_ONLY_NOTE_NO_CALLS = '翻页只翻记忆条目。'
+/** 要搜的是原话、退回只查记忆，后面还有记忆时接在翻页说明后面：来源不换，带 offset 会被拒。 */
+const FALLBACK_PAGE_NOTE = '翻页时 source 传 memory。'
 
 /** 记忆一路这一页的翻页说明：按本页实际给出的条数算，输出收尾截掉条数后重算。 */
 export function memoryPageNote(page: MemoryPage, shown: number): string | undefined {
   const base = page.isTopic
     ? (page.total > 0 ? pageNote(page.total, page.offset, shown) : undefined)
     : truncationNote(page.total, page.offset, shown)
-  const hint = !page.isTopic && page.offset + shown < page.total && page.hasAllHint ? MATCH_ALL_HINT : ''
-  const tail = page.isMemoriesOnly ? MEMORY_PAGE_ONLY_NOTE : ''
+  const hasMore = page.offset + shown < page.total
+  const hint = !page.isTopic && hasMore && page.hasAllHint ? MATCH_ALL_HINT : ''
+  const tail = page.isMemoriesOnly ? (page.isShortOfDialogueCalls ? MEMORY_PAGE_ONLY_NOTE_NO_CALLS : MEMORY_PAGE_ONLY_NOTE) : page.isDialogueFallback && hasMore ? FALLBACK_PAGE_NOTE : ''
   return base === undefined ? (tail === '' ? undefined : tail) : base + hint + tail
 }
 
@@ -741,7 +757,7 @@ async function searchOutcome(args: SearchArgs, exec: ToolRunContext, deps: Searc
   }
   // 不合法的组合都落在这几种参数上：只给 query（以及 source、types、scope、match）的老用法不经校验
   if (args.query === undefined || args.id !== undefined || args.history !== undefined || args.version !== undefined || args.topic !== undefined || args.offset !== undefined || args.limit !== undefined) {
-    const reason = searchArgsError(args)
+    const reason = searchArgsError(args, deps.searchSource?.() ?? 'memory')
     if (reason !== undefined) return { hits: [], noteCode: 'invalid-args', note: reason }
     if (args.id !== undefined) return executeHistorySearch({ ...args, id: args.id }, exec, deps)
   }
@@ -771,10 +787,19 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
   const asked = args.source ?? configured
   const query = args.query ?? ''
   const hasQuery = query.trim() !== ''
-  // 原话不翻页：两者都查翻到后面几页时只翻记忆，其他原话只在第一页给出。设置只查记忆、或没有关键词时第一页本来就不查原话
+  // 原话不翻页：两者都查翻到后面几页时只翻记忆，其他原话只在不带 offset 时给出。设置只查记忆、或没有关键词时第一页本来就不查原话
   const isLaterPage = (args.offset ?? 0) > 0 && asked === 'both' && configured !== 'memory' && hasQuery
   const source = isLaterPage ? 'memory' : asked
-  if (asked === 'dialogue' && configured !== 'memory' && args.offset !== undefined) return { hits: [], noteCode: 'invalid-args', note: '原话检索不翻页，请去掉 offset；要看更多原话，换更具体的关键词再搜。' }
+  if (isDialogueOnly(args, configured) && (args.offset ?? 0) > 0) return { hits: [], noteCode: 'invalid-args', note: DIALOGUE_OFFSET_ERROR }
+  /** 给记忆这一页加上标记，翻页说明跟着重写。 */
+  const markPage = (found: SearchOutcome, mark: Partial<MemoryPage>): SearchOutcome => {
+    if (found.page === undefined) return found
+    const page = { ...found.page, ...mark }
+    return { ...found, page, moreNote: memoryPageNote(page, found.hits.length) }
+  }
+  // 名额不够时，说明里不劝人再搜原话。写说明时现问
+  const canRetry = () => deps.callCap?.hasCallsToSpare(exec.agent?.session) !== false
+  const fallenBack = (found: SearchOutcome) => asked === 'dialogue' ? markPage(found, { isDialogueFallback: true }) : found
   // 带原话开不开只在开头读一次：检索中途改了设置，下次检索才生效
   const isQuoting = deps.memoryQuotes?.() === true && deps.dialogue !== undefined && hasQuery
   // 只查记忆也可能需要附原话。先预留装填时间，等排除直达和零词浏览后再发请求。
@@ -782,9 +807,8 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
   if (configured === 'memory' || source === 'memory') {
     let listing: MemoryListing | undefined
     const found = await executeMemorySearch(args, exec, deps, run, isQuoting ? listed => { listing = listed } : undefined)
-    const laterPage = isLaterPage && found.page !== undefined ? { ...found.page, isMemoriesOnly: true } : undefined
-    const memories = laterPage === undefined ? found : { ...found, page: laterPage, moreNote: memoryPageNote(laterPage, found.hits.length) }
-    const outcome = configured === 'memory' && source !== 'memory' ? { ...memories, pathNote: dialogueNote('dialogue-source-off') } : memories
+    const memories = isLaterPage ? markPage(found, { isMemoriesOnly: true, isShortOfDialogueCalls: !canRetry() }) : found
+    const outcome = configured === 'memory' && source !== 'memory' ? { ...fallenBack(memories), pathNote: dialogueNote('dialogue-source-off') } : memories
     // 记忆一条都没命中：没有要附原话的，结果照常（含「没有匹配的记忆。」）
     return listing === undefined || listing.top.length === 0 ? outcome : withMemoryQuotes(outcome, listing, query, deps as SearchToolDeps & { dialogue: DialogueSearchDeps }, deadline, contextFilter, run)
   }
@@ -836,7 +860,7 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
       const current = dialogue.store.state()
       if (current.status === 'none' || current.read.gen !== retrieval.gen) return { result: { kind: 'unavailable' as const, notes: [], windows: [] } }
       const lane = bridge?.ok ? bridge.value : undefined
-      const input: DialogueFusionInput = { semantic: candidates, ...lane !== undefined && lane.items.length > 0 ? { memory: lane } : {}, wasGiven: run.wasGiven!, canContinue: run.canContinue }
+      const input: DialogueFusionInput = { semantic: candidates, ...lane !== undefined && lane.items.length > 0 ? { memory: lane } : {}, wasGiven: run.wasGiven!, canContinue: run.canContinue, canRetry }
       return { result: await finishDialogue(retrieval, dialogue, input) }
     }
     // 两路候选都出自这一次检索：记忆取自这次读盘，原话取自这次追到的库；融合时不再读记忆
@@ -855,18 +879,18 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
       given: new Set(blocks.flatMap(b => b?.turns.flatMap(t => t.view.messages.map(m => segmentKey({ sessionId: t.view.sessionId, seq: m.seq, segment: m.segment }))) ?? [])),
       ...(run.outputChars === undefined ? {} : { mergeLimit: mergeLimitOf(blocks, run.outputChars) }),
       related: new Map([...related].map(([turn, record]) => [turn, { label: memoryLabelOf(record), content: shown.some(c => c.record === record && c.isExcerpt) ? undefined : record.content, memory: record }])),
-      wasGiven: run.wasGiven!, canContinue: run.canContinue,
+      wasGiven: run.wasGiven!, canContinue: run.canContinue, canRetry,
     }
     const result = await finishDialogue(retrieval, dialogue, input)
     return { result, quotes }
   }, deadline - now(), now)
   // 只查原话时不提前召回记忆；两路同时查时也立即接住记忆的失败。
   const [path] = await Promise.all([dialogueTask, source === 'both' ? memories() : undefined])
-  if (deps.searchSource?.() === 'memory') return { ...await memories(), pathNote: dialogueNote('dialogue-source-off') }
+  if (deps.searchSource?.() === 'memory') return { ...fallenBack(await memories()), pathNote: dialogueNote('dialogue-source-off') }
   if (!path.ok || path.value.result.kind !== 'ready') {
-    const code = !path.ok && path.timedOut ? 'dialogue-timeout' : path.ok && path.value.result.kind === 'off' ? 'dialogue-source-off' : 'dialogue-unavailable'
+    const code = !path.ok && path.timedOut && canRetry() ? 'dialogue-timeout' : path.ok && path.value.result.kind === 'off' ? 'dialogue-source-off' : 'dialogue-unavailable'
     const note = path.ok && path.value.result.notes.length > 0 ? path.value.result.notes.join('\n') : dialogueNote(code)
-    return { ...await memories(), ...(source === 'both' ? { dialogueText: note } : { pathNote: note }) }
+    return { ...fallenBack(await memories()), ...(source === 'both' ? { dialogueText: note } : { pathNote: note }) }
   }
   const result = path.value.result
   const dialogueText = renderDialogueSearch(result)

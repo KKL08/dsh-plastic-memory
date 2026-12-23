@@ -628,7 +628,7 @@ describe('参数校验', () => {
     const r = await e.search({ topic: '排查' })
     expect(rowIds(r)).toEqual(['g_dbg1'])
     expect(r.noteCode).not.toBe('invalid-args')
-    expect(await e.search({})).toMatchObject({ noteCode: 'invalid-args', note: '请填写 query、非空 types 或 topic，或用 id 配 history: true 或 version 查历史。' })
+    expect(await e.search({})).toMatchObject({ noteCode: 'invalid-args', note: '请填写 query、非空 types 或 topic，或用 id 配 history: true 或 version 查历史。接着上次的结果再搜，也要原样带上 query。' })
   })
 
   it('id 配 topic：参数错误，点出 id 和 topic', async () => {

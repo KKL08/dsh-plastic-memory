@@ -202,7 +202,7 @@ describe('只查原话，连续两次同样的检索', () => {
 })
 
 describe('还有命中没列出时的说明', () => {
-  const CONTINUE = /^另有 [1-9]\d* 条命中没有列出；用同样的查询再搜一次，会接着给后面的。$/
+  const CONTINUE = /^另有 [1-9]\d* 条命中没有列出；要看后面的，原样带上 query、不带 offset 再搜一次，会接着给。$/
   const NO_PAGING = /^另有 [1-9]\d* 条命中没有列出，原话不翻页。$/
   const lastLine = (text: string) => text.split('\n').at(-1)
   const service = (config: unknown) => ({ config })

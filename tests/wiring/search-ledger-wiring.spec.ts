@@ -31,7 +31,7 @@ it('成功压缩只清本会话账本，失败压缩和单独裁剪保留账本'
   const search = async (session: object) => (await tools.get('memory_search')!.execute({ query: '部署', source: 'memory' }, exec(session)) as Awaited<ReturnType<typeof executeSearch>>).hits[0]!.content
   expect(await search(parent)).toBe('部署前先验证')
   expect(await search(child)).toBe('部署前先验证')
-  const note = '本会话前面已给过全文，内容未变；要再看，query 填这条的 id。'
+  const note = '本会话前面已给过全文，内容未变；要再看，query 填这条的 id、source 传 memory。'
   expect(await search(parent)).toBe(note)
   events.get('session/event')!(parent, { type: 'compaction/prune', data: {} })
   expect(await search(parent)).toBe(note)

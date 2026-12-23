@@ -44,7 +44,7 @@ export function createSearchTool(deps: SearchToolDeps): ToolDefinition {
       '',
       '几种查法：',
       '- 关键词：query 填关键词，按相关性返回。',
-      '- 取一条的当前全文：query 填它的 id。',
+      '- 取一条的当前全文：query 填它的 id，source 传 memory。',
       '- 看历史：id 配 history: true 列出版本，id 配 version 读某一版。',
       '- 按类型列出：只给 types。',
       SEARCH_TOPIC_DESCRIPTION,
@@ -59,7 +59,7 @@ export function createSearchTool(deps: SearchToolDeps): ToolDefinition {
       '- 当前上下文里还看得到的消息不在结果里。',
       '- 原话照当时的原文给，可能含密钥等敏感内容。',
       '- 很长的消息只有开头能搜到。结果里每条消息带引用，memory_source 带上引用能读整条和前后各一轮。',
-      '- 原话不翻页；结果里写着还有命中没列出时，用同样的查询再搜一次会接着给后面的。连着搜有次数上限。',
+      '- 原话不翻页；结果里写着会接着给时，原样带上 query 再搜一次。连着搜原话有次数上限。',
     ].join('\n'),
     parameters: {
       source: SEARCH_SOURCE_PARAMETER,

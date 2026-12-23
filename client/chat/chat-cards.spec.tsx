@@ -281,8 +281,8 @@ describe('检索折叠行：按这次调用的参数说清做了什么', () => {
     })
 
     it('参数错、检索次数用完：不说找到几条，也不说没搜到', () => {
-      expect(rowSummary(search({ source: 'dialogue' }, '搜原话要给关键词。'))).toBe('搜索了过往对话「」')
-      expect(rowSummary(search(args, '连续检索次数已用完，请根据已有结果回答，或先做别的再搜。'))).toBe('搜索了过往对话「数据库」')
+      expect(rowSummary(search({ source: 'dialogue' }, '搜原话要在 query 里给关键词，接着上次的结果再搜也要原样带上；只按类型列记忆，source 传 memory。'))).toBe('搜索了过往对话「」')
+      expect(rowSummary(search(args, '原话的连续检索次数已用完，请根据已有结果回答；查记忆不受限，source 传 memory。要再搜原话，先用一次别的工具；memory_search、memory_source 不算，run_code 里要用到别的工具才算。'))).toBe('搜索了过往对话「数据库」')
     })
 
     it('原话没查成、改查了记忆（结果以路径说明开头）：照关键词检索数', () => {
