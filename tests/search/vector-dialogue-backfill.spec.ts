@@ -117,12 +117,17 @@ it('建引用每批写完让出一次事件循环，不在一拍里同步跑到�
   append('a', Array.from({ length: 130 }, (_, i) => ['第' + i + '条']))
   append('b', [['短会话']])
   let ticks = 0
-  const tick = () => { if (++ticks < 1000) setImmediate(tick) }
-  setImmediate(tick)
+  // 不设上限：第一批之前要读文件，磁盘慢时会先空转很多次
+  const tick = () => { ticks++; next = setImmediate(tick) }
+  let next = setImmediate(tick)
   const seen: number[] = []
   const read = store.messageSeqsAfter.bind(store)
   vi.spyOn(store, 'messageSeqsAfter').mockImplementation((...args) => (seen.push(ticks), read(...args)))
-  await backfill.advance()
+  try {
+    await backfill.advance()
+  } finally {
+    clearImmediate(next)
+  }
   // a 三批、b 一批，每两批之间都让出过
   expect(seen).toHaveLength(4)
   for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeGreaterThan(seen[i - 1])
