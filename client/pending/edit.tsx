@@ -13,6 +13,14 @@ import { closeOnEscape, useReportEditState, type EditState } from './edit-modes.
 
 export interface EditDraft { content: string; name: string; summary: string; tags: string[] }
 
+const numbersIn = (text: string) => new Set(text.match(/\d+(?:[.,]\d+)*/g))
+
+/** 名称里有个数字，改前的正文里也有、改后没有了：名称多半还是旧说法。 */
+function hasStaleNumber(name: string, before: string, after: string): boolean {
+  const [old, now] = [numbersIn(before), numbersIn(after)]
+  return [...numbersIn(name)].some(n => old.has(n) && !now.has(n))
+}
+
 export function EditPanel({ initial, original, isMerge, unavailable, onCancel, onSave, onStateChange }: {
   /** 编辑框和「更多」的预填值。 */
   initial: EditDraft
@@ -34,22 +42,26 @@ export function EditPanel({ initial, original, isMerge, unavailable, onCancel, o
   const [hasSaved, setSaved] = useState(false)
   // 卡片不忙了（命令回来了：失败、确认被取消，或发送前就拦下）就复位，之后卡片因别的原因不可用不算保存中
   useEffect(() => { if (hasSaved && unavailable === undefined) setSaved(false) }, [hasSaved, unavailable])
-  /** 点了「去改摘要」：「更多」展开后把焦点放进摘要。 */
-  const [isSummaryWanted, setSummaryWanted] = useState(false)
+  /** 点了「去改名称」「去改摘要」：「更多」展开后把焦点放进那一项。 */
+  const [wanted, setWanted] = useState<'name' | 'summary'>()
+  const nameRef = useRef<HTMLInputElement>(null)
   const summaryRef = useRef<HTMLInputElement>(null)
   // 取消时焦点回到「修改」，保存后卡片换成结果行就落在结果行上
   const root = useRef<HTMLDivElement>(null)
   useReturnFocus(root)
   useEffect(() => {
-    if (!isSummaryWanted || !isMoreOpen) return
-    summaryRef.current?.focus()
-    setSummaryWanted(false)
-  }, [isSummaryWanted, isMoreOpen])
+    if (wanted === undefined || !isMoreOpen) return
+    const field = wanted === 'name' ? nameRef : summaryRef
+    field.current?.focus()
+    setWanted(undefined)
+  }, [wanted, isMoreOpen])
 
   const set = (patch: Partial<EditDraft>) => { setDraft(prev => ({ ...prev, ...patch })) }
   const content = draft.content.trim()
   // 只提示不拦：摘要进注入索引，正文改了它却还是旧的，agent 会按旧摘要找
   const isSummaryStale = content !== original.content.trim() && draft.summary === original.summary
+  // 名称也进注入索引，又收在「更多」里看不到；只比数字，免得每次改正文都提示
+  const isNameStale = draft.name === initial.name && hasStaleNumber(draft.name, original.content, content)
   const isEmpty = content === '' || draft.name.trim() === ''
   const isDirty = tagText.trim() !== '' || draft.content !== initial.content || draft.name !== initial.name || draft.summary !== initial.summary
     || draft.tags.join('\n') !== initial.tags.join('\n')
@@ -87,7 +99,7 @@ export function EditPanel({ initial, original, isMerge, unavailable, onCancel, o
         ? (
           <div id={`${id}-more`} className="pm-edit-fields">
             <label className="pm-edit-label" htmlFor={`${id}-name`}>{t('pending.edit.name')}</label>
-            <input id={`${id}-name`} className="pm-edit-input" value={draft.name} onChange={(event) => { set({ name: event.target.value }) }} />
+            <input id={`${id}-name`} ref={nameRef} className="pm-edit-input" value={draft.name} onChange={(event) => { set({ name: event.target.value }) }} />
             <label className="pm-edit-label" htmlFor={`${id}-summary`}>{t('pending.edit.summary')}</label>
             <input id={`${id}-summary`} ref={summaryRef} className="pm-edit-input" value={draft.summary} onChange={(event) => { set({ summary: event.target.value }) }} />
             <label className="pm-edit-label" htmlFor={`${id}-tag`}>{t('pending.edit.tags')}</label>
@@ -116,7 +128,15 @@ export function EditPanel({ initial, original, isMerge, unavailable, onCancel, o
         ? (
           <p className="pm-pending-hint">
             <span>{t('pending.edit.summaryStale')}</span>
-            <button type="button" className="pm-link" onClick={() => { setMoreOpen(true); setSummaryWanted(true) }}>{t('pending.edit.summaryFix')}</button>
+            <button type="button" className="pm-link" onClick={() => { setMoreOpen(true); setWanted('summary') }}>{t('pending.edit.summaryFix')}</button>
+          </p>
+        )
+        : null}
+      {isNameStale
+        ? (
+          <p className="pm-pending-hint">
+            <span>{t('pending.edit.nameStale')}</span>
+            <button type="button" className="pm-link" onClick={() => { setMoreOpen(true); setWanted('name') }}>{t('pending.edit.nameFix')}</button>
           </p>
         )
         : null}
