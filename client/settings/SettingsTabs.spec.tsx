@@ -5,7 +5,7 @@ import type { CheckupView, HealthView, LibraryView, MemoryCommand, MemoryCommand
 import { createFakeGateway, type FakeGateway } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
-import { gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
+import { deferred, gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
 import { checkupView, healthLayer, healthView, libraryView, pendingView } from '../test-views.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { createFakeConfigForm, DEFAULT_SECTION } from './config-form.fake.ts'
@@ -159,12 +159,12 @@ describe('「怎么用」：带入、检索、核对', () => {
     expect(screen.queryByRole('switch', { name: /工具结果/ })).toBeNull()
   })
 
-  it('检索小节的顺序：检索策略、段数、最多返回、语义检索和它的「接口和模型」；没有「高级」，没有缩进的子项，卡下没有脚注', () => {
+  it('检索小节的顺序：检索策略、最多返回、语义检索和它的「接口和模型」；没有「高级」，没有缩进的子项，卡下没有脚注', () => {
     setup()
     open('怎么用')
     const search = within(panel()).getByRole('heading', { name: '检索' }).closest('section')!
     const labels = [...search.querySelectorAll('.pm-setting-label')].map(el => el.textContent)
-    expect(labels).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回', '语义检索', '接口和模型'])
+    expect(labels).toEqual(['检索策略', '每次检索最多返回', '语义检索', '接口和模型'])
     expect(within(search).queryByRole('button', { name: '高级' })).toBeNull()
     expect(search.querySelector('.pm-setting--sub')).toBeNull()
     expect(search.lastElementChild).toHaveClass('pm-group-card')
@@ -191,20 +191,18 @@ describe('「怎么用」：带入、检索、核对', () => {
     expect(sent(gateway, 'set-model-selection')).toEqual([{ cmd: 'set-model-selection', key: 'dreams', selection: { provider: 'deepseek-official', model: 'deepseek-pro' } }])
   })
 
-  it('旧配置文件（没有 search 段）打开不报错：检索策略两路都查、附带原话开、8 段', async () => {
+  it('旧配置文件（没有 search 段）打开不报错：检索策略两路都查、附带原话开', async () => {
     setup()
     open('怎么用')
     expect(seg('检索策略', '两路都查')).toHaveAttribute('aria-selected', 'true')
     expect(sw('记忆附带出处原话')).toHaveAttribute('aria-checked', 'true')
-    expect(screen.getByRole('group', { name: '每次检索最多几段原话' })).toHaveTextContent('8 段（约 2,400 token）')
   })
 
   it('读配置里写的值；旧配置留着的 queryExpansion 不出开关，保存别的检索项时原样留着、不写不删', async () => {
-    const { form } = setup({ value: section({ search: { source: 'dialogue', memoryQuotes: false, dialogueTokenBudget: 2400, queryExpansion: false } }) })
+    const { form } = setup({ value: section({ search: { source: 'dialogue', memoryQuotes: false, queryExpansion: false } }) })
     open('怎么用')
     expect(seg('检索策略', '只查原话')).toHaveAttribute('aria-selected', 'true')
     expect(sw('记忆附带出处原话')).toHaveAttribute('aria-checked', 'false')
-    expect(screen.getByRole('group', { name: '每次检索最多几段原话' })).toHaveTextContent('8 段（约 2,400 token）')
     expect(screen.queryByRole('switch', { name: /扩查/ })).toBeNull()
     fireEvent.click(seg('检索策略', '两路都查'))
     await clickSave(form)
@@ -233,35 +231,6 @@ describe('「怎么用」：带入、检索、核对', () => {
     expect(within(item as HTMLElement).queryByRole('tablist')).toBeNull()
   })
 
-  it('其他原话：每点一次变一段（300 token），到 10 段加号不可点、到 2 段减号不可点；存进配置的值和显示一致', async () => {
-    const { form } = setup()
-    open('怎么用')
-    const group = () => screen.getByRole('group', { name: '每次检索最多几段原话' })
-    const more = () => within(group()).getByRole('button', { name: '多一段' })
-    const less = () => within(group()).getByRole('button', { name: '少一段' })
-    fireEvent.click(more())
-    expect(group()).toHaveTextContent('9 段（约 2,700 token）')
-    fireEvent.click(more())
-    expect(group()).toHaveTextContent('10 段（约 3,000 token）')
-    expect(more()).toBeDisabled()
-    for (let i = 0; i < 8; i += 1) fireEvent.click(less())
-    expect(group()).toHaveTextContent('2 段（约 600 token）')
-    expect(less()).toBeDisabled()
-    fireEvent.click(more())
-    fireEvent.click(save())
-    expect(confirmLines()).toEqual(['每次检索最多几段原话：8 段（约 2,400 token） → 3 段（约 900 token）'])
-    await clickDialogSave()
-    await waitFor(() => { expect(form.calls).toHaveLength(1) })
-    expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['search', 'dialogueTokenBudget'], value: 900 }])
-  })
-
-  it('检索策略是「只查记忆」：段数置灰，不再写一遍用不上', () => {
-    setup({ value: section({ search: { source: 'memory' } }) })
-    open('怎么用')
-    expect(within(screen.getByRole('group', { name: '每次检索最多几段原话' })).getByRole('button', { name: '多一段' })).toBeDisabled()
-    expect(screen.queryByText('检索策略是「只查记忆」时用不上。')).toBeNull()
-  })
-
   it('核对的「i」跟着「记忆附带出处原话」换：开着时弹出多一段先看附带的原话', () => {
     setup()
     open('怎么用')
@@ -274,6 +243,172 @@ describe('「怎么用」：带入、检索、核对', () => {
     expect(screen.getByText(/^主动核对：/)).toBeInTheDocument()
     expect(screen.queryByText(/^另外，「记忆附带出处原话」开着时/)).toBeNull()
     expect(seg('核对溯源策略', '遇到矛盾或高风险时')).toHaveAttribute('aria-selected', 'true')
+  })
+})
+
+describe('检索输出上限没调成时的红字', () => {
+  const FAILED = '自动调高工具结果裁剪阈值失败，每次检索实际最多返回 7,782 字。'
+  const at = (outputCharBudget: number) => section({ search: { ...DEFAULT_SECTION.search, outputCharBudget } })
+  const reply = (result: 'unneeded' | 'ok' | 'failed', effectiveChars = 7782) => (command: MemoryCommand): MemoryCommandResult | undefined =>
+    command.cmd === 'search-output-state' ? { ok: true, cmd: command.cmd, searchOutput: { result, effectiveChars } } : undefined
+  const step = (name: string) => { fireEvent.click(within(screen.getByRole('group', { name: '每次检索最多返回' })).getByRole('button', { name })) }
+  /** 等打开时那次查询回来、画完。 */
+  const settled = async (gateway: FakeGateway) => {
+    await waitFor(() => { expect(sent(gateway, 'search-output-state')).toHaveLength(1) })
+    await act(async () => {})
+  }
+
+  it('没调成：名称下面写实际最多返回多少字；调走就收起，调回来又有', async () => {
+    const { gateway } = setup({ value: at(12_000), respond: reply('failed') })
+    open('怎么用')
+    await settled(gateway)
+    const text = screen.getByText(FAILED)
+    expect(text).toHaveClass('pm-input-invalid')
+    expect(text.previousElementSibling).toHaveTextContent('每次检索最多返回')
+    expect(text.parentElement!.querySelector('.pm-setting-hint')).toBeNull()
+    step('多 500 字')
+    expect(screen.queryByText(FAILED)).toBeNull()
+    step('少 500 字')
+    expect(screen.getByText(FAILED)).toBeInTheDocument()
+  })
+
+  it.each(['ok', 'unneeded'] as const)('结果是 %s：没有红字', async (result) => {
+    const { gateway } = setup({ value: at(12_000), respond: reply(result, 12_000) })
+    open('怎么用')
+    await settled(gateway)
+    expect(screen.queryByText(/^自动调高工具结果裁剪阈值失败/)).toBeNull()
+  })
+
+  it('命令失败：没有红字', async () => {
+    const { gateway } = setup({ value: at(12_000), respond: command => command.cmd === 'search-output-state' ? { ok: false, cmd: command.cmd, code: 'failed' } : undefined })
+    open('怎么用')
+    await settled(gateway)
+    expect(screen.queryByText(/^自动调高工具结果裁剪阈值失败/)).toBeNull()
+  })
+
+  it('没有会话：不发命令，也没有红字', async () => {
+    const { gateway } = setup({ value: at(12_000), respond: reply('failed'), session: 'none' })
+    open('怎么用')
+    await act(async () => {})
+    expect(sent(gateway, 'search-output-state')).toEqual([])
+    expect(screen.queryByText(/^自动调高工具结果裁剪阈值失败/)).toBeNull()
+  })
+
+  it('会话断开后收起红字', async () => {
+    const { gateway } = setup({ value: at(12_000), respond: reply('failed') })
+    open('怎么用')
+    await settled(gateway)
+    expect(screen.getByText(FAILED)).toBeInTheDocument()
+    await act(async () => { gateway.setSession({ kind: 'none' }) })
+    expect(screen.queryByText(FAILED)).toBeNull()
+  })
+
+  it('改了字数保存成功后重新查一次，按新结果显示；保存被拒时不查', async () => {
+    let result: 'ok' | 'failed' = 'ok'
+    const { form, gateway } = setup({ value: at(8000), respond: command => reply(result)(command) })
+    open('怎么用')
+    await settled(gateway)
+    result = 'failed'
+    step('多 500 字')
+    form.rejectNext()
+    await clickSave(form)
+    expect(sent(gateway, 'search-output-state')).toHaveLength(1)
+    await clickSave(form)
+    expect(await screen.findByText(FAILED)).toBeInTheDocument()
+    expect(sent(gateway, 'search-output-state')).toHaveLength(2)
+  })
+
+  const savedOps = (savedChars: number) => [{ op: 'set' as const, path: ['search', 'outputCharBudget'], value: savedChars }]
+  const failed = (effectiveChars = 7782): MemoryCommandResult => ({ ok: true, cmd: 'search-output-state', searchOutput: { result: 'failed', effectiveChars } })
+  /** 第 n 次查询回 replies[n]（可以是还没回来的）。 */
+  const replies = (...list: Array<MemoryCommandResult | Promise<MemoryCommandResult>>) => (command: MemoryCommand) =>
+    command.cmd === 'search-output-state' ? list.shift() : undefined
+  const RED = /^自动调高工具结果裁剪阈值失败/
+
+  it('红字在时只保存别的项：红字一直在，不再查', async () => {
+    const { form, gateway } = setup({ value: at(12_000), respond: replies(failed(), new Promise(() => {})) })
+    open('怎么用')
+    await settled(gateway)
+    fireEvent.click(seg('检索策略', '只查记忆'))
+    await clickSave(form)
+    expect(screen.getByText(FAILED)).toBeInTheDocument()
+    expect(sent(gateway, 'search-output-state')).toHaveLength(1)
+  })
+
+  it('改了字数保存、新结果还没回来：旧红字已经收起', async () => {
+    const { form, gateway } = setup({ value: at(8000), respond: replies(failed(), new Promise(() => {})) })
+    open('怎么用')
+    await settled(gateway)
+    expect(screen.getByText(FAILED)).toBeInTheDocument()
+    step('少 500 字')
+    // 逐次看页面变动，保存过程里红字一帧都不该出现
+    let isSeen = false
+    const observer = new MutationObserver(() => { isSeen ||= screen.queryByText(RED) !== null })
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+    await clickSave(form)
+    observer.disconnect()
+    expect(isSeen).toBe(false)
+    expect(screen.queryByText(RED)).toBeNull()
+    expect(sent(gateway, 'search-output-state')).toHaveLength(2)
+  })
+
+  it('页面开着时别处改小了字数：红字收起，按新值重查', async () => {
+    const { form, gateway } = setup({ value: at(12_000), respond: replies(failed(), { ok: true, cmd: 'search-output-state', searchOutput: { result: 'unneeded', effectiveChars: 5000 } }) })
+    open('怎么用')
+    await settled(gateway)
+    expect(screen.getByText(FAILED)).toBeInTheDocument()
+    await act(async () => { form.externalChange(savedOps(5000)) })
+    expect(screen.queryByText(RED)).toBeNull()
+    expect(sent(gateway, 'search-output-state')).toHaveLength(2)
+  })
+
+  it('旧值的查询晚回来：不盖掉新值的结果', async () => {
+    const slow = deferred<MemoryCommandResult>()
+    const { form, gateway } = setup({ value: at(8000), respond: replies(slow.promise, failed()) })
+    open('怎么用')
+    await settled(gateway)
+    await act(async () => { form.externalChange(savedOps(12_000)) })
+    expect(screen.getByText(FAILED)).toBeInTheDocument()
+    await act(async () => { slow.resolve({ ok: true, cmd: 'search-output-state', searchOutput: { result: 'ok', effectiveChars: 8000 } }) })
+    expect(screen.getByText(FAILED)).toBeInTheDocument()
+  })
+
+  it('换了会话：先前会话的红字收起，它晚回来的查询也不算数', async () => {
+    const slow = deferred<MemoryCommandResult>()
+    const { gateway } = setup({ value: at(12_000), respond: replies(failed(), slow.promise, failed(7000)) })
+    open('怎么用')
+    await settled(gateway)
+    expect(screen.getByText(FAILED)).toBeInTheDocument()
+    await act(async () => { gateway.setSession({ kind: 'ready', sessionId: 's2', cwd: '/w/app' }) })
+    expect(screen.queryByText(RED)).toBeNull()
+    await act(async () => { gateway.setSession({ kind: 'ready', sessionId: 's3', cwd: '/w/app' }) })
+    expect(screen.getByText(RED)).toHaveTextContent('7,000 字')
+    await act(async () => { slow.resolve(failed()) })
+    expect(screen.getByText(RED)).toHaveTextContent('7,000 字')
+  })
+
+  it('重查失败：不显示红字', async () => {
+    const { form, gateway } = setup({ value: at(12_000), respond: replies(failed(), { ok: false, cmd: 'search-output-state', code: 'failed' }) })
+    open('怎么用')
+    await settled(gateway)
+    expect(screen.getByText(FAILED)).toBeInTheDocument()
+    await act(async () => { form.externalChange(savedOps(12_500)) })
+    expect(sent(gateway, 'search-output-state')).toHaveLength(2)
+    expect(screen.queryByText(RED)).toBeNull()
+  })
+
+  it('配置还在读：先不查', async () => {
+    const gateway = createFakeGateway()
+    renderInShell(<SettingsPage form={createFakeConfigForm({ status: 'loading' })} onOpenMemoryPage={() => {}} now={NOW} />, gateway)
+    await act(async () => {})
+    expect(sent(gateway, 'search-output-state')).toEqual([])
+  })
+
+  it('英文界面写同一句', async () => {
+    const gateway = createFakeGateway({ respond: command => reply('failed')(command) ?? { ok: true, cmd: command.cmd } })
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><SettingsPage form={createFakeConfigForm({ value: at(12_000) })} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
+    fireEvent.click(screen.getByRole('tab', { name: 'How to use' }))
+    expect(await screen.findByText("Couldn't raise the trim limit for tool results automatically, so each search actually returns at most 7,782 characters.")).toBeInTheDocument()
   })
 })
 
@@ -631,7 +766,6 @@ describe('英文文案', () => {
     expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Brought in', 'Search', 'Memory sources'])
     expect(screen.getByRole('switch', { name: 'Semantic search' })).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Attach source quotes to memories' })).toBeInTheDocument()
-    expect(screen.getByRole('group', { name: 'Past-conversation passages per search' })).toHaveTextContent('8 passages (about 2,400 tokens)')
     fireEvent.click(tabs.getByRole('tab', { name: 'How to manage' }))
     expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Brewing Dreams Experimental', 'Checkups', 'Storage'])
     expect(await screen.findByText('Building in the background: 1 session added')).toBeInTheDocument()
@@ -647,7 +781,7 @@ describe('小节和项的顺序', () => {
     open('怎么用')
     expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['带入', '检索', '记忆溯源'])
     expect(labelsOf('带入')).toEqual(['带入上限（token）', '超出上限时'])
-    expect(labelsOf('检索')).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回', '语义检索', '接口和模型'])
+    expect(labelsOf('检索')).toEqual(['检索策略', '每次检索最多返回', '语义检索', '接口和模型'])
     expect(labelsOf('记忆溯源')).toEqual(['核对溯源策略', '记忆附带出处原话'])
   })
 
@@ -675,16 +809,6 @@ describe('小节和项的顺序', () => {
 
 describe('检索策略和溯源的说明', () => {
   const hintOf = (label: string) => within(panel()).getByText(label, { selector: '.pm-setting-label' }).closest('.pm-setting')!.querySelector('.pm-setting-hint')!
-
-  it('只查记忆：段数只置灰、保留自己的说明，原因写在检索策略的说明末尾', () => {
-    setup({ value: section({ search: { source: 'memory' } }) })
-    open('怎么用')
-    expect(within(screen.getByRole('group', { name: '每次检索最多几段原话' })).getByRole('button', { name: '多一段' })).toBeDisabled()
-    expect(hintOf('每次检索最多几段原话')).toHaveTextContent(/^单次检索返回给 Agent 的原话段数上限。$/)
-    expect(hintOf('每次检索最多几段原话').closest('.pm-setting')).toHaveClass('pm-setting--disabled')
-    expect(screen.queryByText(/时用不上。$/)).toBeNull()
-    expect(hintOf('检索策略')).toHaveTextContent(/选只查记忆时，下面的原话段数不起作用。$/)
-  })
 
   it('只查原话：记忆附带出处原话换成很少用得上的说明，开关照常能改', () => {
     setup({ value: section({ search: { source: 'dialogue' } }) })

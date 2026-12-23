@@ -7,7 +7,7 @@
  * 重试只处理还是旧类型的记忆，重复执行无害。
  */
 import { useCallback, useState, useSyncExternalStore } from 'react'
-import { buildOps, fieldsOf, isDimensionsChanged, isFocusTypesChanged, type ConfigForm, type ConfigFormSnapshot, type MemoryCounts, type MigrationAction, type Migrations, type SemanticVector, type SettingsFields } from './config.ts'
+import { buildOps, fieldsOf, hasPassageLimit, isDimensionsChanged, isFocusTypesChanged, type ConfigForm, type ConfigFormSnapshot, type MemoryCounts, type MigrationAction, type Migrations, type SemanticVector, type SettingsFields } from './config.ts'
 
 export type SaveOutcome = 'idle' | 'failed' | 'conflict'
 
@@ -73,7 +73,7 @@ export function useSettingsDraft(form: ConfigForm, migrate: MigrateType | undefi
   const [migration, setMigration] = useState<MigrationState>({ status: 'idle' })
   const saved = fieldsOf(snapshot.value, snapshot.user)
   const fields: SettingsFields = { ...saved, ...state.edits }
-  const ops = buildOps(saved, fields, counts, vector)
+  const ops = buildOps(saved, fields, counts, vector, hasPassageLimit(snapshot.value))
   // 重要记忆的类型没存过时缺省跟着场景走，向量维度没设过时跟着地址和模型走，单拿这一项放回已存的值里比会比错，按草稿整体判断
   const changed = new Set((Object.keys(state.edits) as (keyof SettingsFields)[]).filter((key) => {
     if (key === 'dreamsFocusTypes') return isFocusTypesChanged(saved, fields, counts)

@@ -60,18 +60,21 @@ const infoParagraphs = (label: string) => {
 
 const isBefore = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
 
-/** 页、项名、正文、「i」的各段（没有「i」的给空）。 */
+/** 页、项名、正文（没有正文的给空）、「i」的各段（没有「i」的给空）。 */
 const HINTS: Array<[page: number, label: string, hint: string, info: string[]]> = [
   [1, '超出上限时', '记忆超出上限时，照常带入还是不带入。', [
     '自动放宽：超出的照常带入，每多出上限的 25% 提醒你一次，不截断。',
     '严格按上限：超出的不带入，用到 95% 时提醒你。',
   ]],
-  [1, '每次检索最多几段原话', '单次检索返回给 Agent 的原话段数上限。', []],
-  [1, '每次检索最多返回', '单次检索返回给 Agent 的字符数上限。', []],
+  [1, '每次检索最多返回', '', [
+    '超过 7,500 字时，会自动调高 DeepSeek Harness 的工具结果裁剪阈值。',
+    '调高后，其他工具的长结果也会保留得更多、更占上下文。',
+    '重启 DeepSeek Harness 后阈值恢复原值，下次检索时自动再调。',
+  ]],
   [1, '语义检索', '除了按关键词，还按意思找相近的记忆和对话原文。开启后，记忆、对话原文和每次检索的查询会发给你填的接口。', []],
   [1, '记忆附带出处原话', '检索到记忆时，排在前三的记忆附上它出处的那一轮对话（你的话和 Agent 的回答）。', [
     '附上后 Agent 不用再回去翻。',
-    '每次检索最多多用约 1,000 token。',
+    '算在「每次检索最多返回」的字数里，最多占 50%。',
   ]],
   [2, '开启和查看报告', '在那里按范围开启、查看每次的报告，现在默认开着。', []],
   [2, '记忆梦境用的模型', '改动立即生效，不用点保存。', []],
@@ -130,10 +133,10 @@ describe('各项的说明', () => {
     setup({ dict: en })
     await screen.findByText('Ready')
     const keyOf = (text: string) => (Object.keys(zh) as LocaleKey[]).find(key => /^settings\..*(label|enabled)$/.test(key) && zh[key] === text)!
-    for (const [page, label, , info] of HINTS) {
+    for (const [page, label, hint, info] of HINTS) {
       open(page)
       const name = label.startsWith('自动清理') ? 'Automatically delete past versions older than 14 days' : en[keyOf(label)]
-      expect(control(name).getAttribute('aria-describedby'), name).not.toBeNull()
+      expect(control(name).getAttribute('aria-describedby') !== null, name).toBe(hint !== '')
       const texts = info.length === 0 ? [] : infoParagraphs(name)
       expect(texts, name).toHaveLength(info.length)
       expect(texts.map(numbers), name).toEqual(info.map(numbers))
@@ -149,13 +152,13 @@ describe('各项的说明', () => {
 
   it('「i」跟在项名后面、说明前面，不进项名的标签里', () => {
     setup()
-    for (const [page, label, , info] of HINTS) {
+    for (const [page, label, hint, info] of HINTS) {
       if (info.length === 0) continue
       open(page)
       const name = within(item(label)).getByText(label, { selector: '.pm-setting-label' })
       const button = infoButton(label)!
       expect(name.nextElementSibling, label).toBe(button.parentElement)
-      expect(isBefore(button, item(label).querySelector('.pm-setting-hint')!), label).toBe(true)
+      if (hint !== '') expect(isBefore(button, item(label).querySelector('.pm-setting-hint')!), label).toBe(true)
     }
   })
 })
@@ -200,7 +203,7 @@ describe('项名、说明、控件的先后', () => {
   it('左右排的项：先项名、说明，再控件', () => {
     setup()
     const side: Array<[number, string[]]> = [
-      [1, ['带入上限（token）', '超出上限时', '检索策略', '每次检索最多几段原话', '每次检索最多返回', '核对溯源策略']],
+      [1, ['带入上限（token）', '超出上限时', '检索策略', '核对溯源策略']],
       [2, [
         '开启和查看报告', '记忆梦境用的模型', '改重要记忆前', '每周用量上限', '两次运行的最短间隔', '记忆变化最少', '新消息最少', '最短空闲时间',
         '体检用的模型', '自动体检', '单次体检的 token 上限', '适用所有项目的记忆放到', '提醒的灵敏度', '删除的记忆',
@@ -210,6 +213,9 @@ describe('项名、说明、控件的先后', () => {
       open(page)
       for (const label of labels) expect(isBefore(hintOf(label), control(label)), label).toBe(true)
     }
+    // 没有说明的一项：项名在控件前面
+    open(1)
+    expect(isBefore(within(item('每次检索最多返回')).getByText('每次检索最多返回', { selector: '.pm-setting-label' }), control('每次检索最多返回'))).toBe(true)
   })
 
   it('保持上下排的项：先控件，再说明', () => {

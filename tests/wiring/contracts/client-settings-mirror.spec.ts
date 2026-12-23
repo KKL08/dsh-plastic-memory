@@ -5,11 +5,10 @@ import { parse } from 'yaml'
 import {
   BUILTIN_TYPE_NAMES, ENTRY_ID, OVERFLOW_MODES, PACKAGE_NAME, PRESET_SCENES as CLIENT_PRESET_SCENES, PRESET_TYPE_NAMES, PROMOTE_TARGETS,
   RETIRED_TYPE_NAMES, SENSITIVITY_NUMBERS, TYPE_DEFINITIONS, buildOps, builtinTypeOf, fieldsOf, removeType, toPluginConfig, withBuiltinType, withDecayDays,
-  DIALOGUE_BUDGET_STEP, DREAMS_FOCUS_DEFAULT, DREAMS_TIERS, SEARCH_OUTPUT_DEFAULT_CHARS, SEARCH_OUTPUT_FLOOR_CHARS, STEP_RANGES, focusTypesIn,
+  DREAMS_FOCUS_DEFAULT, DREAMS_TIERS, SEARCH_OUTPUT_DEFAULT_CHARS, SEARCH_OUTPUT_FLOOR_CHARS, STEP_RANGES, focusTypesIn,
 } from '../../../client/settings/config.ts'
 import { DREAMS_TIERS as SERVER_DREAMS_TIERS, FOCUS_TYPES_DEFAULT } from '../../../src/governance/dreams-tiers.ts'
 import { DREAMS_DEFAULTS, resolveDreamsConfig } from '../../../src/governance/dreams-gate.ts'
-import { DIALOGUE_BUDGET_STEP as SERVER_BUDGET_STEP, dialogueBudgetOf } from '../../../src/search/dialogue-format.ts'
 import { applyOps, DEFAULT_SECTION } from '../../../client/settings/config-form.fake.ts'
 import { Config } from '../../../src/index.ts'
 import { SENSITIVITY_PRESETS } from '../../../src/governance/health-presets.ts'
@@ -178,14 +177,11 @@ describe('设置页手抄的服务端常量', () => {
     expect(toPluginConfig({ snapshotTokenBudget: 4000, snapshotOverflow: 'relax', governance: { enabled: true, globalPromoteTarget: 'plugin-global' } })!.isTimelineEnabled).toBe(config.timelineView.get())
   })
 
-  it('原话检索几项的缺省值与 Config 一致；原话上限写过的值，一段的大小、取整与服务端一致', () => {
+  it('原话检索几项的缺省值与 Config 一致', () => {
     const config = new Config({} as never)
     const fields = fieldsOf({})
     expect({ source: config.search.source.get(), memoryQuotes: config.search.memoryQuotes.get() })
       .toEqual({ source: fields.searchSource, memoryQuotes: fields.memoryQuotes })
-    expect(DIALOGUE_BUDGET_STEP).toBe(SERVER_BUDGET_STEP)
-    expect(dialogueBudgetOf(1650)).toBe(fieldsOf({ search: { dialogueTokenBudget: 1650 } }).dialogueBudget)
-    expect(dialogueBudgetOf(100)).toBe(fieldsOf({ search: { dialogueTokenBudget: 100 } }).dialogueBudget)
   })
 
   it('记忆梦境的档位、重点关注：取值和缺省与服务端一致，缺省值与 Config 一致', () => {
@@ -222,9 +218,11 @@ describe('设置页手抄的服务端常量', () => {
     expect(new Config(written as never).governance.scan.tokenCap.get()).toBe(350_000)
   })
 
-  it('检索输出上限：下限、缺省与服务端常量和 Config 一致，也是设置页能调的两端；读值和服务端对同一组输入一致；写进 Config 原样读回', () => {
+  it('检索输出上限：下限、缺省与服务端常量和 Config 一致，下限也是设置页能调的下端，缺省落在整格上；读值和服务端对同一组输入一致；写进 Config 原样读回', () => {
     expect([SEARCH_OUTPUT_FLOOR_CHARS, SEARCH_OUTPUT_DEFAULT_CHARS]).toEqual([SEARCH_BUDGET_FLOOR_CHARS, SERVER_OUTPUT_DEFAULT])
-    expect([STEP_RANGES.searchOutputBudget.min, STEP_RANGES.searchOutputBudget.max]).toEqual([SEARCH_BUDGET_FLOOR_CHARS, SERVER_OUTPUT_DEFAULT])
+    expect(STEP_RANGES.searchOutputBudget.min).toBe(SEARCH_BUDGET_FLOOR_CHARS)
+    expect(STEP_RANGES.searchOutputBudget.max).toBeGreaterThan(SERVER_OUTPUT_DEFAULT)
+    expect(SERVER_OUTPUT_DEFAULT % STEP_RANGES.searchOutputBudget.step).toBe(0)
     expect(fieldsOf({}).searchOutputBudget).toBe(new Config({} as never).search.outputCharBudget.get())
     for (const raw of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 'abc', 0, -5, 2000, 2999.9, 3500.7, 8000, 8000.9, 12_000]) {
       expect(fieldsOf({ search: { outputCharBudget: raw } }).searchOutputBudget).toBe(outputCharBudgetOf(raw))

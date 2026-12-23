@@ -156,7 +156,7 @@ export interface Config {
     dialogueToolResults: Volatile<boolean>
     /**
      * memory_search 每次输出最多多少字（码点），和宿主裁剪阈值推出的上限取较小，不低于 3000；规范化见 outputCharBudgetOf。
-     * 设置页可调 3000 到 7500，配置文件可写更大；每次检索现读，改了下一次检索生效。
+     * 设置页可调 3000 到 20000，配置文件可写更大；每次检索现读，改了下一次检索生效。
      */
     outputCharBudget: Volatile<number>
   }
