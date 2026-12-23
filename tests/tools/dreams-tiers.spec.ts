@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import fc from 'fast-check'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileTable } from '../../src/storage/file-table.ts'
@@ -646,6 +646,23 @@ describe('没把握：两档都交给用户，条目照旧，记下这次核实�
   it('新的没填事实时间且出处落在旧日期内：交给用户', async () => {
     const [old, neu] = await npmPair({ neu: { factTime: undefined, at: OLD_AT } })
     await report([old, neu])
+    reply = confident()
+    await handedOver('order-unclear')
+  })
+
+  it('用户手改旧的一方之前说的话，事实时间更新也交给用户', async () => {
+    const [old, neu] = await npmPair({
+      old: { content: '项目用 yarn 管依赖', factTime: '2025-01' },
+      neu: { factTime: '2025-06', extra: { createdAt: NEW_AT } },
+    })
+    const editedAt = NEW_AT + 86_400_000
+    const { filePath } = (await store.locate(old.id, GLOBAL))!
+    await writeFile(filePath, (await readFile(filePath, 'utf8')).replace('项目用 yarn 管依赖', '项目用 npm 管依赖'))
+    await utimes(filePath, editedAt / 1000, editedAt / 1000)
+    await store.maintain(GLOBAL)
+    const edited = await get(old.id)
+    expect(edited).toMatchObject({ factTime: '2025-01', ruledAt: [editedAt] })
+    await report([edited, neu])
     reply = confident()
     await handedOver('order-unclear')
   })

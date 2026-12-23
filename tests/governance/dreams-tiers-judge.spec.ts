@@ -151,6 +151,49 @@ describe('先后清楚：溯源定界', () => {
   })
 })
 
+describe('先后清楚：用户亲手定过旧的一方', () => {
+  const ruled = local(2026, 3, 1, 9)
+  const saidAt = (at: number, partial: Partial<MemoryRecord> = {}) => mem('new', { sourceTrail: [anchor({ at, saidAt: at })], ...partial })
+  const notLater = { kind: 'unclear', reason: 'not-later' }
+
+  it('手改文件之前说的话，事实时间更新也分不清', () => {
+    const newer = saidAt(local(2026, 2, 1), { factTime: '2025-06' })
+    const older = mem('old', { factTime: '2025-01' })
+    expect(factOrder({ newer, older })).toEqual({ kind: 'clear' })
+    expect(factOrder({ newer, older: { ...older, updatedAt: ruled, lastConfirmedAt: ruled, ruledAt: [ruled] } })).toEqual(notLater)
+  })
+
+  it('点「仍然有效」之前说的话，事实时间更新也分不清', () => {
+    const newer = saidAt(local(2026, 2, 1), { factTime: '2025-06' })
+    expect(factOrder({ newer, older: mem('old', { factTime: '2025-01', lastConfirmedAt: ruled, ruledAt: [ruled] }) })).toEqual(notLater)
+  })
+
+  it('定下之后才说的话，讲的是更早的事也照旧比事实时间', () => {
+    const newer = saidAt(local(2026, 4, 1), { factTime: '2025-06' })
+    expect(factOrder({ newer, older: mem('old', { factTime: '2025-01', ruledAt: [ruled] }) })).toEqual({ kind: 'clear' })
+  })
+
+  it('比的是新的一方内容时间的上限：正好是定下的那一刻分不清，晚一点就清楚', () => {
+    const older = mem('old', { factTime: '2025-01', ruledAt: [ruled] })
+    const savedAt = (at: number) => saidAt(at - 6000, { factTime: '2025-06', lastChange: { kind: 'state-change', at, op: 'o' } })
+    expect(factOrder({ newer: savedAt(ruled), older })).toEqual(notLater)
+    expect(factOrder({ newer: savedAt(ruled + 1), older })).toEqual({ kind: 'clear' })
+  })
+
+  it.each([[[70, 40]], [[40, 70]]])('定过几次的按最近一次比，不看记录的先后（%j）', (ruledAt) => {
+    const older = mem('old', { factTime: '1969', ruledAt })
+    expect(factOrder({ newer: saidAt(50), older })).toEqual(notLater)
+    expect(factOrder({ newer: saidAt(71), older })).toEqual({ kind: 'clear' })
+  })
+
+  it('旧的没填事实时间，点「仍然有效」之前说好以后才改的，分不清', () => {
+    const newer = saidAt(local(2026, 2, 1), { factTime: '2026-09' })
+    const older = mem('old', { lastConfirmedAt: ruled, ruledAt: [ruled] })
+    expect(factOrder({ newer, older })).toEqual(notLater)
+    expect(factOrder({ newer, older: { ...older, validFrom: local(2025, 1, 1) } })).toEqual(notLater)
+  })
+})
+
 describe('先后清楚：精度不同的事实时间', () => {
   const order = (newer: string, older: string) => {
     const r = orderWithDates({ newer: { factTime: newer }, older: { factTime: older } })
