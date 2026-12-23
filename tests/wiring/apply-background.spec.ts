@@ -213,6 +213,39 @@ describe('自动体检接线', () => {
     expect(other).not.toContain('maxDrillDowns')
   })
 
+  it('启动后会话开始运行，到期的梦境等会话空闲满一分钟才跑', async () => {
+    const memoryRoot = await seedMemory(await makeTmpRoot())
+    const sidecar = sidecarAt(memoryRoot)
+    const dreams = new DreamsStore(sidecar.dreams, sidecar.dreamMarks)
+    await dreams.setEnabled('all', true)
+    const timer = fakeTimer()
+    const ctx = mockCtx({ timer, agents: { list: () => [] }, agentDefaultModel: { currentSelection: () => DEFAULT_ROUTE } })
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_700_000_000_000 })
+    const rounds = vi.spyOn(DreamsScheduler.prototype, 'recheck')
+    try {
+      await apply({ ...ctx, logger: { info() {}, warn() {}, error() {} } } as never, new Config({ memoryRoot, brewingDreams: { minChanges: 1, idleMinutes: 1 } } as never))
+      const agent = { session: { header: { id: 'sess-active' } } }
+      expect(ctx.listeners.has('agent/status')).toBe(true)
+      const status = ctx.listeners.get('agent/status')!
+      const fire = async (delayMs: number) => {
+        const tick = timer.timers.find(t => !t.every && t.isLive && t.delayMs === delayMs)!
+        tick.isLive = false
+        vi.advanceTimersByTime(delayMs)
+        tick.callback()
+        await rounds.mock.results.at(-1)!.value
+      }
+      status({ agent, status: 'running' })
+      await fire(3 * 60_000)
+      expect((await dreams.read()).records.size).toBe(0)
+      status({ agent, status: 'idle' })
+      await fire(61_000)
+      expect((await dreams.read()).records.get('global')?.lastResult).toBeDefined()
+    } finally {
+      rounds.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('记忆梦境跑完一次、放掉认领之后，重写待处理视图', async () => {
     const memoryRoot = await seedMemory(await makeTmpRoot())
     const sidecar = sidecarAt(memoryRoot)

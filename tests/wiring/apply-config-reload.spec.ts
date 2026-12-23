@@ -1,11 +1,12 @@
 import { readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it, vi } from 'vitest'
 import { fakeExec } from '../helpers/exec.ts'
 import { apply, Config } from '../../src/index.ts'
 import { vectorPath } from '../../src/vector/identity.ts'
 import { VectorStore } from '../../src/vector/store.ts'
-import { localStateDir } from '../../src/storage/paths.ts'
+import { DIALOGUE_RECORDS_FILE, localStateDir } from '../../src/storage/paths.ts'
 import { overflowLevel } from '../../src/snapshot.ts'
 import { PRESET_SCENES } from '../../src/type-registry.ts'
 import { STALENESS_NOTE } from '../../src/record-freshness.ts'
@@ -14,8 +15,10 @@ import { GUI_VIEW_DIR, GUI_VIEW_FILES, pendingViewSchema, type PendingView } fro
 import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
 import { defaultJiebaLoader } from '../../src/search/jieba-segmenter.ts'
 import { fsTrace } from '../helpers/fs-trace.ts'
-import { registerPluginCleanup, mockCtx, makeTmpRoot, sidecarAt } from '../helpers/plugin-host.ts'
-import { setup, globalView } from '../helpers/plugin-setup.ts'
+import { registerPluginCleanup, mockCtx, makeTmpRoot, seedProjectMemory, sidecarAt } from '../helpers/plugin-host.ts'
+import { RECONCILE_INTERVAL_MS } from '../../src/tools/dialogue-catchup.ts'
+import { messageFrom, readUserTurn } from '../helpers/session-log.ts'
+import { dialogueTimer, setup, globalView } from '../helpers/plugin-setup.ts'
 
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/fs-trace.ts')).tracePromises(await importOriginal()))
 vi.mock('node:fs', async importOriginal => (await import('../helpers/fs-trace.ts')).traceFs(await importOriginal()))
@@ -241,6 +244,38 @@ describe('配置热生效（loader/volatile-update）', () => {
     await t.update({ customTypes: { profile: { ...regulation, decayDays: 90 } } })
     expect(t.tool('memory_save')).toBe(saveDef)
     expect(t.tool('memory_search')).toBe(searchDef)
+  })
+
+  it('切到只查记忆并关闭附原话后，后台保留旧记录，停止收录新消息', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_700_000_000_000 })
+    try {
+      const { timer, step } = dialogueTimer()
+      const log = await readUserTurn()
+      const t = await setup({}, { timer, sessionQuery: {
+        listSessions: async () => [{ header: t.session.header, live: true }],
+        readSession: async () => ({ ...log, session: t.session.header }),
+      } })
+      await seedProjectMemory(t.memoryRoot, t.session.header.cwd!)
+      const dir = localStateDir(t.memoryRoot)
+      await step()
+      const db = new DatabaseSync(join(dir, DIALOGUE_RECORDS_FILE), { readOnly: true })
+      try {
+        const messages = () => db.prepare('SELECT text FROM segments ORDER BY seq').all()
+        expect(messages()).toEqual([{ text: '记一下' }])
+        await t.update({ search: { source: 'memory', memoryQuotes: false } })
+        log.events.push({ type: 'turn/start', seq: 2, time: 2 }, messageFrom('user', 3, '新消息'))
+        vi.advanceTimersByTime(RECONCILE_INTERVAL_MS)
+        await step()
+        expect(messages()).toEqual([{ text: '记一下' }])
+        await t.update({ search: { source: 'both', memoryQuotes: false } })
+        await step()
+        expect(messages()).toEqual([{ text: '记一下' }, { text: '新消息' }])
+      } finally {
+        db.close()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('关掉原话检索（检索来源只查记忆、记忆不带原话）：memory_save 重注册，参数和说明里都没有 messageRef', async () => {

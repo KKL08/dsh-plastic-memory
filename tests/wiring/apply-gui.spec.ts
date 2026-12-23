@@ -1,15 +1,20 @@
 import { mkdir, readFile, readdir, realpath, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it, vi } from 'vitest'
 import { apply, Config } from '../../src/index.ts'
+import { DIALOGUE_RECORDS_FILE, localStateDir } from '../../src/storage/paths.ts'
+import { vectorPath } from '../../src/vector/identity.ts'
+import { readUserTurn } from '../helpers/session-log.ts'
+import { equalEmbeddings } from '../helpers/vector.ts'
 import { encodeRecord } from '../../src/storage/frontmatter.ts'
 import { record } from '../helpers/record.ts'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_WORKSPACE_MAP_FILE, deletedViewSchema, libraryViewSchema, pendingViewSchema, workspaceMapViewSchema, type PendingView } from '../../src/gui/contract.ts'
 import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
 import { fsTrace } from '../helpers/fs-trace.ts'
-import { registerPluginCleanup, mockCtx, makeTmpRoot, sidecarAt, startupViewsWritten, workspaceMapWritten } from '../helpers/plugin-host.ts'
-import { setup, globalView, libraryIds } from '../helpers/plugin-setup.ts'
+import { registerPluginCleanup, mockCtx, makeTmpRoot, seedProjectMemory, sidecarAt, startupViewsWritten, workspaceMapWritten } from '../helpers/plugin-host.ts'
+import { dialogueTimer, setup, globalView, libraryIds } from '../helpers/plugin-setup.ts'
 
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/fs-trace.ts')).tracePromises(await importOriginal()))
 vi.mock('node:fs', async importOriginal => (await import('../helpers/fs-trace.ts')).traceFs(await importOriginal()))
@@ -50,6 +55,39 @@ describe('GUI 命令接线', () => {
   it('执行回调：delete-dialogue-records 在没建过对话记录库时也成功', async () => {
     const { exec } = await withCommands()
     expect((await exec('/memory delete-dialogue-records')).body).toEqual({ ok: true, cmd: 'delete-dialogue-records' })
+  })
+
+  it('删除对话记录后，已建的库文件和对话向量都消失', async () => {
+    const semantic = { enabled: true, baseUrl: 'https://embed.test', model: 'test' }
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(equalEmbeddings)
+    try {
+      vi.useFakeTimers({ toFake: ['Date'], now: 1_700_000_000_000 })
+      const { timer, step } = dialogueTimer()
+      const t = await setup({ search: { semantic } }, { timer, sessionQuery: {
+        listSessions: async () => [{ header: t.session.header, live: true }],
+        readSession: async () => ({ ...await readUserTurn(), session: t.session.header }),
+      } })
+      await seedProjectMemory(t.memoryRoot, t.session.header.cwd!)
+      const dir = localStateDir(t.memoryRoot)
+      // 建库和向量回填同拍启动，第二拍回填时才能确定原话已经入库。
+      await step()
+      await step()
+      const path = join(dir, DIALOGUE_RECORDS_FILE)
+      expect((await stat(path)).size).toBeGreaterThan(0)
+      const db = new DatabaseSync(vectorPath(dir, semantic), { readOnly: true })
+      try {
+        const count = () => db.prepare('SELECT count(*) AS n FROM segment_vectors').get()?.n
+        expect(count()).toBe(1)
+        expect((await t.command('/memory delete-dialogue-records')).body).toEqual({ ok: true, cmd: 'delete-dialogue-records' })
+        await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+        await vi.waitFor(() => expect(count()).toBe(0))
+      } finally {
+        db.close()
+      }
+    } finally {
+      fetcher.mockRestore()
+      vi.useRealTimers()
+    }
   })
 
   it('执行回调：refresh-views 写出视图文件；改记忆的子命令落盘后也重写视图', async () => {
