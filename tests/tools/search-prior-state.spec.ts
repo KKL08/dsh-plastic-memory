@@ -276,7 +276,7 @@ describe('正文形态和说明', () => {
     expect((await search(e, { query: 'k8s' })).hits[0]!.content).toBe('部署用 k8s')
     const r = await search(e, { query: 'Docker Compose' })
     expect(r.hits.map(h => h.id)).toEqual([old.id])
-    expect(r.hits[0]!.content).toBe('本会话前面已给过全文，内容未变；要再看，query 填这条的 id。')
+    expect(r.hits[0]!.content).toBe('本会话前面已给过全文，内容未变；要再看，query 填这条的 id、source 传 memory。')
     expect(lineOf(renderSearchResult(r), old.id)).toContain(PRIOR('部署用 Docker Compose'))
   })
 

@@ -213,6 +213,10 @@ export interface MemoryPage {
   hasAllHint: boolean
   /** 两者都查、翻到第二页及以后：只翻记忆。 */
   isMemoriesOnly?: boolean
+  /** 同上，且原话的连搜名额不够再劝人搜原话。 */
+  isShortOfDialogueCalls?: boolean
+  /** 要搜的是原话、这次退回只查记忆：翻页要换来源。 */
+  isDialogueFallback?: boolean
 }
 
 /** 执行器挂在结果上、只给收尾用的部分。 */
@@ -574,8 +578,8 @@ function budgetLine(o: DraftOutcome, st: FitState, budget: SearchBudget, hits: r
   ].filter(x => x !== undefined)
   const sentences = [
     parts.length > 0 ? `${parts.join('，')}。` : undefined,
-    canResumeDialogue && st.dialogueKept < fullDialogueSegments(o) ? '省略的原话用同样的查询再搜一次，会接着给。' : undefined,
-    excerpted + headOnly > 0 || st.headLevel > 0 ? '要某条的全文，query 填它的 id，或读头行末尾的路径。' : undefined,
+    canResumeDialogue && st.dialogueKept < fullDialogueSegments(o) ? '省略的原话，原样带上 query、不带 offset 再搜一次，会接着给。' : undefined,
+    excerpted + headOnly > 0 || st.headLevel > 0 ? '要某条的全文，query 填它的 id、source 传 memory，或读头行末尾的路径。' : undefined,
     st.isOver && pinned ? `按 id 查的这条全文照给，超出本次输出上限 ${budget.chars} 字${st.isOverThreshold ? '，DeepSeek Harness 压缩上下文时可能被裁掉中间部分' : ''}。` : undefined,
     st.isChanged && thresholdLimitedLow(budget) !== undefined ? '当前上限偏低，更多条目可能只给节选。' : undefined,
   ].filter(x => x !== undefined)

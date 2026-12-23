@@ -162,7 +162,7 @@ export function coverageNote(coveredUntil: number): string {
 /** 最终没有给出命中段的消息数。canContinue：这次给过的段再搜时会跳过，同样的查询接着给后面的。 */
 export function omittedNote(omitted: number, canContinue: boolean): string | undefined {
   if (omitted === 0) return undefined
-  return canContinue ? `另有 ${omitted} 条命中没有列出；用同样的查询再搜一次，会接着给后面的。` : `另有 ${omitted} 条命中没有列出，原话不翻页。`
+  return canContinue ? `另有 ${omitted} 条命中没有列出；要看后面的，原样带上 query、不带 offset 再搜一次，会接着给。` : `另有 ${omitted} 条命中没有列出，原话不翻页。`
 }
 
 const DIALOGUE_NOTES: Record<Exclude<DialogueNoteCode, 'dialogue-index-building'>, string> = {
@@ -170,7 +170,8 @@ const DIALOGUE_NOTES: Record<Exclude<DialogueNoteCode, 'dialogue-index-building'
   'dialogue-unavailable': '过往对话的原话暂时查不了，这次只查了记忆。',
   'dialogue-timeout': '过往对话的原话这次没在时限内查完，只查了记忆；需要原话时可以再搜一次。',
   'dialogue-tokenizer-basic': '分词组件没装上，原话按相邻两字匹配，长词可能匹配得偏宽。',
-  'dialogue-search-limit': '连续检索次数已用完，请根据已有结果回答，或先做别的再搜。',
+  // 点名的几个工具同 CALL_CAP_NEUTRAL_TOOLS：单独用它们不清零，run_code 里调了别的工具才清零
+  'dialogue-search-limit': '原话的连续检索次数已用完，请根据已有结果回答；查记忆不受限，source 传 memory。要再搜原话，先用一次别的工具；memory_search、memory_source 不算，run_code 里要用到别的工具才算。',
 }
 
 /** 说明码对应的文案。对话记录库还在建时带上已覆盖的会话数。 */
@@ -201,7 +202,7 @@ export function parseMessageRef(text: string): MessageRef | undefined {
 export const MESSAGE_REF_MARK = '【指定消息】'
 
 /** 原话检索需要文本关键词，类型和编号筛选留在记忆一路。 */
-export const DIALOGUE_QUERY_REQUIRED = '搜原话要给关键词。'
+export const DIALOGUE_QUERY_REQUIRED = '搜原话要在 query 里给关键词，接着上次的结果再搜也要原样带上；只按类型列记忆，source 传 memory。'
 /** 会话放行信息不完整时不对是否存在原话作判断。 */
 export const DIALOGUE_SESSIONS_UNAVAILABLE = '这次读不到会话信息，过往对话的原话没查。'
 /** 仅在索引与追赶都完整时使用。 */
@@ -220,8 +221,9 @@ export function dialogueSessionHeading(title: string | undefined, at: number | u
 export const DIALOGUE_OR_FALLBACK_NOTE = '没有一条消息含全部关键词，已放宽成找含部分关键词的消息。'
 /** 首段覆盖不到一半时提示调整查询，避免把弱结果当定论。 */
 export const DIALOGUE_RETRY_HINT = '命中弱，可以换同义词、换成另一种语言的写法、减少词数或换个角度再搜一次。'
-/** 只有覆盖不到一半才判弱，子串命中不套用此提示。 */
-export const DIALOGUE_LOW_COVERAGE_NOTE = `没有一条消息同时含全部关键词，排第一的对上的查询内容不到一半，以下按相关性排序。${DIALOGUE_RETRY_HINT}`
+/** 只有覆盖不到一半才判弱，子串命中不套用此提示。原话的连搜名额剩不到两个时单用这句，不劝再搜。 */
+export const DIALOGUE_LOW_COVERAGE = '没有一条消息同时含全部关键词，排第一的对上的查询内容不到一半，以下按相关性排序。'
+export const DIALOGUE_LOW_COVERAGE_NOTE = `${DIALOGUE_LOW_COVERAGE}${DIALOGUE_RETRY_HINT}`
 /** 所有词都出现但部分未按整词命中，仍保留命中事实。 */
 export const DIALOGUE_SUBSTRING_FALLBACK_NOTE = '关键词都出现了，但有的不是完整的词，以下按相关性排序。'
 /** 同一消息中遗漏的段用独占一行的标记隔开，避免把不连续原文拼成连续引文。 */

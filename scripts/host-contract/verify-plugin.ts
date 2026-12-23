@@ -2518,7 +2518,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         // 那条在每次检索里的形态：F 全文、E 节选、N 说明句、H 只剩头行、-（不在这一页）
         const forms: string[] = []
         const formOf = (hit: Hit | undefined) => hit === undefined ? '-' : hit.isHeadOnly ? 'H' : hit.isExcerpt ? 'E'
-          : hit.content === '本会话前面已给过全文，内容未变；要再看，query 填这条的 id。' ? 'N' : hit.content === firstFull?.content ? 'F' : '?'
+          : hit.content === '本会话前面已给过全文，内容未变；要再看，query 填这条的 id、source 传 memory。' ? 'N' : hit.content === firstFull?.content ? 'F' : '?'
         let isDirectFull = false
         for (const [i, args] of [{ query: '预算探针', limit: 15 }, { query: '预算探针 说明文字', limit: 15 }, { query: '', types: ['knowledge'], limit: 15 }].entries()) {
           const value = await call('memory_search', args, exec) as { hits: Hit[] }

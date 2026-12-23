@@ -136,7 +136,7 @@ describe('记忆和原话一起检索', () => {
     const { result, text } = await search({ query: '写锁', limit: 1, offset: 1 })
     expect(result.hits.map(h => h.id)).toEqual(['mem_w1'])
     expect(result.dialogueText).toBeUndefined()
-    expect(text).toContain('翻页只翻记忆条目，其他原话只在第一页给出。')
+    expect(text).toContain('翻页只翻记忆条目，其他原话只在不带 offset 时给出。')
     expect(text).not.toContain('丙丙丙')
   })
 })
@@ -223,12 +223,12 @@ describe('没给完时的说明，命中都并在记忆下面', () => {
   const source = anchored('long', [10, 11], { id: 'mem_src', name: '写锁出处', content: '写锁要在提交前拿', lastConfirmedAt: 1 })
   const lastLine = (text: string | undefined) => text!.split('\n').at(-1)
 
-  it('独立原话一段没有，并进记忆下面的给了几段：说明用同样的查询再搜', async () => {
+  it('独立原话一段没有，并进记忆下面的给了几段：说明原样带上 query 再搜', async () => {
     const { search } = await setup([source], ['long'], { threshold: 8192, ledger: true, logs: { long: logOf('long', events) } })
     const { result } = await search({ query: '写锁' })
     expect(result.hits[0]!.quote).toContain('刀'.repeat(480))
     expect(result.dialogueText).not.toContain('<past-dialogue>')
-    expect(lastLine(result.dialogueText)).toMatch(/^另有 [1-9]\d* 条命中没有列出；用同样的查询再搜一次，会接着给后面的。$/)
+    expect(lastLine(result.dialogueText)).toMatch(/^另有 [1-9]\d* 条命中没有列出；要看后面的，原样带上 query、不带 offset 再搜一次，会接着给。$/)
   })
 
   it('并进去的连同出处原话因长度省掉，一段都没给出：不说再搜', async () => {
@@ -241,7 +241,7 @@ describe('没给完时的说明，命中都并在记忆下面', () => {
 })
 
 describe('因字数上限省掉的原话段，也说明可以再搜', () => {
-  const HINT = '省略的原话用同样的查询再搜一次，会接着给。'
+  const HINT = '省略的原话，原样带上 query、不带 offset 再搜一次，会接着给。'
   // 两条消息各十二段命中，每段的字都不一样，合起来超过整次输出的上限：第二条只放得下前几段
   const distinct = logOf('distinct', [0, 1].flatMap(n => [turn(n * 10 + 10), user(n * 10 + 11, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(k => `写锁${String.fromCodePoint(0x5200 + n * 12 + k).repeat(450)}`).join('\n\n'))]))
   const segmentsIn = (text: string | undefined) => text!.match(/([\u5200-\u5217])\1{449}/g) ?? []
@@ -276,7 +276,7 @@ describe('因字数上限省掉的原话段，也说明可以再搜', () => {
   it('结尾已经写了再搜的那句：上限说明里不重复', async () => {
     const { search } = await setup([], ['wide', 'many'], { threshold: 8192, ledger: true })
     const { text } = await search({ query: '写锁' })
-    expect(text).toContain('用同样的查询再搜一次，会接着给后面的。')
+    expect(text).toContain('要看后面的，原样带上 query、不带 offset 再搜一次，会接着给。')
     expect(text).not.toContain(HINT)
   })
 
@@ -440,7 +440,7 @@ describe('会话说明句的原话', () => {
     expect(first.result.hits[0]!.content).toBe(SAME_TEXT)
     expect(first.text).toContain(SAME_AS_MEMORY_NOTE)
     const second = await search({ query: '写锁' })
-    expect(second.result.hits[0]!.content).toBe('本会话前面已给过全文，内容未变；要再看，query 填这条的 id。')
+    expect(second.result.hits[0]!.content).toBe('本会话前面已给过全文，内容未变；要再看，query 填这条的 id、source 传 memory。')
     const quote = quotes ? second.result.hits[0]!.quote : second.result.dialogueText
     expect(quote).toContain('卯'.repeat(440))
     expect(second.text).not.toContain(SAME_AS_MEMORY_NOTE)

@@ -6,7 +6,7 @@ import { createMessageRanker, createSegmentRanker, fuseMessages, messageKey, seg
 import type { DialogueSegment, DialogueMessageCandidate, DialogueQueryCandidate, FusedDialogueMessage, FusionLane } from '../search/dialogue-rank.ts'
 import { MESSAGE_INDEX_RULE } from '../search/segments.ts'
 import { isSameAsMemory, quoteTurnKey } from '../search/memory-quotes.ts'
-import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING, givenBeforeNote } from '../search/dialogue-format.ts'
+import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING, givenBeforeNote } from '../search/dialogue-format.ts'
 import { buildWindows, trimWindows, DIALOGUE_MAX_WINDOWS } from '../search/dialogue-windows.ts'
 import type { DialogueWindow, DialogueWindowMessage, DialogueWindowFill, MergeLimit } from '../search/dialogue-windows.ts'
 import { groupQueryTerms, judgeTopHit } from '../search/coverage.ts'
@@ -359,6 +359,8 @@ export interface DialogueFusionInput {
   wasGiven?: SegmentGiven
   /** 这次给出的段会登记，同样的查询再搜会接着给后面的。没传时按不能。 */
   canContinue?: boolean
+  /** 接着再搜原话还有没有名额，写说明时现问；没有时说明里不劝再搜。没传时按有。 */
+  canRetry?: () => boolean
 }
 
 /**
@@ -487,6 +489,7 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     const shown = [...hits, ...mergedHits]
     const first = shown.filter(m => !pure.has(messageKey(m))).sort((a, b) => a.rank - b.rank)[0]
     const notes = [...retrieval.notes]
+    const canRetry = input.canRetry?.() !== false
     const { relaxation, tokenizer, query } = retrieval
     const terms = [...new Set(dialogueTerms(query, tokenizer))]
     if (first !== undefined) {
@@ -496,7 +499,7 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
       if (!relaxation.isRelaxed && lead?.tier === 'substring') notes.push(DIALOGUE_SUBSTRING_FALLBACK_NOTE)
       if (relaxation.isRelaxed && messages.length > 0) {
         const weak = judgeTopHit(groupQueryTerms(query, terms, text => dialogueTerms(text, tokenizer)), terms, terms.map(term => first.originalMatched.includes(term))).weak
-        notes.push(weak ? DIALOGUE_LOW_COVERAGE_NOTE : DIALOGUE_OR_FALLBACK_NOTE)
+        notes.push(!weak ? DIALOGUE_OR_FALLBACK_NOTE : canRetry ? DIALOGUE_LOW_COVERAGE_NOTE : DIALOGUE_LOW_COVERAGE)
       }
     }
     // 找到过候选、补读后一路不剩：库里有过命中，不下「没有」的结论；全中那批最终一条原话都没给出（独立的和附在记忆下面的）时说明原因
@@ -523,7 +526,7 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     const droppedGiven = new Set(messages.filter(message => droppedMerged.has(JSON.stringify([message.sessionId, message.seq])) &&
       message.segments.every(segment => alreadyGiven.has(segmentKey(segment)))).map(message => JSON.stringify([message.sessionId, message.seq])))
     // 这次一段都没给出时没有新登记的段，再搜接不上
-    const canContinue = input.canContinue === true && (windows.length > 0 || hasQuoteInFull)
+    const canContinue = input.canContinue === true && canRetry && (windows.length > 0 || hasQuoteInFull)
     const omitted = omittedNote(trimmed.omitted + [...droppedMerged].filter(key => !trimmed.omittedMerged.has(key) && !droppedGiven.has(key)).length, canContinue)
     const givenKeys = new Set([...trimmed.givenBefore.map(row => JSON.stringify([row.sessionId, row.seq])), ...droppedGiven])
     const givenRefs = messages.filter(message => givenKeys.has(JSON.stringify([message.sessionId, message.seq]))).map(formatMessageRef)

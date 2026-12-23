@@ -382,7 +382,7 @@ describe('降级顺序', () => {
     // 旧规则：前 5 条全文、第 6 条起节选；收尾后第 6–12 条先全部只剩头行，第 5 条再降为节选就够了
     expect(shapes(result.hits)).toEqual([...times(4, 'full'), 'excerpt', ...times(7, 'head')])
     expect(points(text)).toBeLessThanOrEqual(7500)
-    expect(text).toContain('本次输出上限 7500 字：1 条改为节选，7 条只给头行。要某条的全文，query 填它的 id，或读头行末尾的路径。')
+    expect(text).toContain('本次输出上限 7500 字：1 条改为节选，7 条只给头行。要某条的全文，query 填它的 id、source 传 memory，或读头行末尾的路径。')
   })
 
   it('预算 3000：第 6 条起全部只剩头行之后，前 5 条也从后往前降，降到第 2 条为节选时放得下', async () => {

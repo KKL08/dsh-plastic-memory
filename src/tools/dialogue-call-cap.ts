@@ -53,6 +53,14 @@ export class DialogueCallCap {
   }
 
   /**
+   * 现在劝人再搜一次原话，照做会不会被拦：至少还剩两个名额才回 true。宿主把同一步里的几条检索一条跑完再跑下一条，
+   * 先跑的写说明时，后面那条还没占名额，要替它留一个。只看不占；拿不到会话、会话不计数时回 true。
+   */
+  hasCallsToSpare(session: object | undefined): boolean {
+    return session === undefined || DIALOGUE_CALL_LIMIT - (this.counts.get(session) ?? 0) >= 2
+  }
+
+  /**
    * 含原话的检索在调用开始、第一次 await 之前调：拿到名额回 true，这一段已用完回 false（不报错，用完不再往上记）。
    * 拿不到会话（undefined），或这个会话还没见过清零事件：回 true，不计数。
    */

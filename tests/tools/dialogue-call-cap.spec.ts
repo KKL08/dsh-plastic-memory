@@ -335,7 +335,7 @@ describe('memory_search 的连续调用上限', () => {
   it('缺关键词的原话检索不查原话，也不占名额', async () => {
     const { deps, cap } = await world()
     const session = openSession(cap)
-    for (let i = 0; i < 5; i++) expect(await text(start(deps, session, { query: '  ' }))).toBe('搜原话要给关键词。')
+    for (let i = 0; i < 5; i++) expect(await text(start(deps, session, { query: '  ' }))).toBe('搜原话要在 query 里给关键词，接着上次的结果再搜也要原样带上；只按类型列记忆，source 传 memory。')
     for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) expect(await text(start(deps, session))).toContain('部署前先跑一遍测试')
     expect(await text(start(deps, session))).toBe(LIMIT)
   })

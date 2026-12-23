@@ -70,7 +70,7 @@ describe('关键词检索和按类型列出翻页', () => {
   it('source: dialogue 配 offset：参数错误，原话不翻页', async () => {
     const { search } = setup(1)
     expect(await search({ query: '部署', source: 'dialogue', offset: 1 })).toMatchObject({
-      noteCode: 'invalid-args', note: '原话检索不翻页，请去掉 offset；要看更多原话，换更具体的关键词再搜。',
+      noteCode: 'invalid-args', note: '原话不翻页，请去掉 offset 再搜：上次结果写着会接着给的，原样带上 query；没写的，换更具体的关键词。翻记忆的话，source 传 memory。',
     })
   })
 

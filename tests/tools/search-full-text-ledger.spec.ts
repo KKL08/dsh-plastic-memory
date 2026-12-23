@@ -12,7 +12,7 @@ import { record } from '../helpers/record.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { FAKE_SECRET } from '../helpers/secrets.ts'
 
-const NOTE = '本会话前面已给过全文，内容未变；要再看，query 填这条的 id。'
+const NOTE = '本会话前面已给过全文，内容未变；要再看，query 填这条的 id、source 传 memory。'
 const registry = buildTypeRegistry({ template: 'coding', customTypes: {} })
 function setup() {
   const table = new InMemoryTable()

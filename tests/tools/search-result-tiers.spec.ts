@@ -292,7 +292,7 @@ describe('节选条目的渲染', () => {
 
   it('节选说明讲清取全文的两条路，以及整条更新前读全文、只改几处用 edits', () => {
     expect(EXCERPT_NOTE).toContain('节选')
-    expect(EXCERPT_NOTE).toContain('按 id 查')
+    expect(EXCERPT_NOTE).toContain('query 填它的 id')
     expect(EXCERPT_NOTE).toContain('读头行末尾路径指向的文件')
     expect(EXCERPT_NOTE).toContain('整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。')
   })
