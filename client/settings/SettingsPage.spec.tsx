@@ -539,7 +539,7 @@ function undescribed(panel: HTMLElement): { count: number; missing: string[] } {
   for (const item of panel.querySelectorAll<HTMLElement>('.pm-setting')) {
     // 上下排的项自己的说明画在最后（控件自带的说明、提示在它前面）；左右排的项说明画在左列第一段（状态行在它后面）
     const hint = (item.querySelector(':scope > .pm-setting-text > .pm-setting-hint') ?? [...item.querySelectorAll(':scope > .pm-setting-hint')].at(-1))?.textContent
-    // 说明句末的「i」长在说明里，自己不念说明（读屏说明不含它，另有测试）
+    // 名称后的「i」自己不念说明（读屏说明不含它，另有测试）
     const controls = [...item.querySelectorAll('input, select, textarea, button'), ...(item.matches('button') ? [item] : [])].filter(el => !el.classList.contains('pm-info-btn'))
     if (hint === undefined || hint === null || controls.length === 0) continue
     count++
@@ -1042,9 +1042,9 @@ describe('体检小节的「单次体检的 token 上限」', () => {
   const more = () => within(cap()).getByRole('button', { name: '多 5 万' })
   const capValue = (tokenCap: unknown) => section({ governance: { ...DEFAULT_SECTION.governance, scan: { tokenCap } } })
   const HINT = '单次体检发送给模型的 token 上限（估算值）。'
-  const INFO = ['记忆梦境里的体检也按它算。', '查不完的留到下一次体检接着查；调高能一次查更多，用量也更多。', '默认 200,000，可调 100,000–1,000,000。']
+  const INFO = ['记忆梦境里的体检也按它算。', '查不完的留到下一次体检接着查；调高能一次查更多，用量也更多。', '默认 200,000。']
 
-  it('缺省 200,000 token，说明写清是什么，「i」里写查不完怎么办、范围；加一次 250,000，保存确认写前后值，只写 governance.scan.tokenCap', async () => {
+  it('缺省 200,000 token，说明写清是什么，「i」里写查不完怎么办、缺省值；加一次 250,000，保存确认写前后值，只写 governance.scan.tokenCap', async () => {
     const { form } = setup()
     open('怎么管')
     expect(cap()).toHaveTextContent('200,000 token')
@@ -1111,7 +1111,7 @@ describe('体检小节的「单次体检的 token 上限」', () => {
     expect(enT('settings.scanTokenCap.hint')).toBe('The most tokens one checkup sends to the model (estimated).')
     expect(enT('settings.scanTokenCap.info.dreams')).toBe('Checkups inside Brewing Dreams use this limit too.')
     expect(enT('settings.scanTokenCap.info.rest')).toBe("Whatever doesn't fit continues in the next checkup. Raising it checks more at once and uses more tokens.")
-    expect(enT('settings.scanTokenCap.info.range')).toBe('Default 200,000; adjustable from 100,000 to 1,000,000.')
+    expect(enT('settings.scanTokenCap.info.range')).toBe('Default 200,000.')
   })
 })
 
@@ -1123,15 +1123,14 @@ describe('怎么用 › 检索：每次检索最多返回', () => {
   const searchValue = (outputCharBudget: unknown) => section({ search: { ...DEFAULT_SECTION.search, outputCharBudget } })
   const HINT = '单次检索返回给 Agent 的字符数上限。'
 
-  it('排在段数后面、语义检索前面，一直显示；缺省 8,000 字，加号置灰，减一次 7,000 字；说明只写单位，「i」里写默认和范围', () => {
+  it('排在段数后面、语义检索前面，一直显示；缺省 8,000 字，加号置灰，减一次 7,000 字；说明只写单位，没有「i」', () => {
     setup()
     open('怎么用')
     const labels = [...searchPart().querySelectorAll('.pm-setting-label')].map(el => el.textContent)
     expect(labels).toEqual(['检索策略', '每次检索最多几段原话', '每次检索最多返回', '语义检索'])
     expect(budget()).toHaveTextContent('8,000 字')
     expect(budget()).toHaveAccessibleDescription(HINT)
-    fireEvent.click(within(budget().closest('.pm-setting') as HTMLElement).getByRole('button', { name: '关于每次检索最多返回' }))
-    expect(within(searchPart()).getByText('默认 8,000，可调 3,000–8,000。')).toBeInTheDocument()
+    expect(within(searchPart()).queryByRole('button', { name: '关于每次检索最多返回' })).toBeNull()
     expect(more()).toBeDisabled()
     fireEvent.click(less())
     expect(budget()).toHaveTextContent('7,000 字')

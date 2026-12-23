@@ -2,7 +2,7 @@
  * 设置页用到的宿主控件对齐版（标记与 CSS 对齐宿主 0.2.1-rc.2 ui-primitives，技能禁止外部插件 require 它）：
  * 文本输入（settings-form/fields 的 .input / .invalid）、Dialog（Modal.tsx 的居中弹层）、开关（Switch）。
  * 步进（Stepper）宿主没有，借分段控件的轨道：两头各一个方按钮，中间是当前值。
- * 说明句末的「i」（InfoPopover）对齐宿主设置页操作卡片那一行的信息按钮（ghost 小按钮 + 点击钉住的说明气泡）。
+ * 项名后的「i」（InfoPopover）对齐宿主设置页操作卡片那一行的信息按钮（ghost 小按钮 + 点击钉住的说明气泡）。
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -94,14 +94,14 @@ const INFO_EDGE_PX = 8
 const INFO_VIEWPORT_PX = 12
 
 /**
- * 设置项说明句末的「i」：点开弹出一段背景说明，放在设置项的 info 里，
- * 不进控件的 aria-describedby。开合同宿主信息按钮的说明气泡：点击钉住、再点关；鼠标停 300ms 也打开，没钉住时移开就收；
+ * 设置项名称后的「i」：点开弹出一段背景说明，放在设置项的 info 里，
+ * 不进控件的名字和 aria-describedby。开合同宿主信息按钮的说明气泡：点击钉住、再点关；鼠标停 300ms 也打开，没钉住时移开就收；
  * 点外面、Esc、Tab 都关。Esc 关钉住的弹出时焦点回按钮；悬停打开时焦点本来不在这里，不抢。Tab 照常走到下一个控件。
- * 弹出在按钮正下方，左缘对齐按钮；出了所在设置卡（.pm-group-card，只用在设置卡里）就左右挪回卡里，不压住按钮，
+ * 弹出在这一项的说明下面（没有说明时在按钮正下方），左缘对齐按钮；出了所在设置卡（.pm-group-card，只用在设置卡里）就左右挪回卡里，不压住按钮，
  * 也不压住这一项的控件：往下开会压到控件（窄处控件折到说明下面）、或下方到窗口底边放不下时，整个设置项上方放得下就翻到这一项的上边之上，
  * 放不下照旧往下开（只能用在设置项 .pm-setting 里）。
  * @param label 按钮的读屏名（如「关于历史版本」）。
- * @param children 弹出的内容；分段时每段一个块级 span（弹出在说明的 p 里，不能放 p）。
+ * @param children 弹出的内容；分段时每段一个块级 span（弹出在 span 里，不能放 p）。
  */
 export function InfoPopover({ label, children }: { label: string; children: ReactNode }) {
   const [open, setOpen] = useState<false | 'hover' | 'pinned'>(false)
@@ -113,7 +113,7 @@ export function InfoPopover({ label, children }: { label: string; children: Reac
   const isOpen = open !== false
   useEffect(() => () => { clearTimeout(hoverTimer.current) }, [])
   useLayoutEffect(() => {
-    // 弹出每次打开都重新挂载，从 CSS 的默认位置（按钮正下方、左缘对齐）量起
+    // 弹出每次打开都重新挂载，从 CSS 的默认位置（按钮正下方、左缘对齐）量起；往下开时让出这一项的说明（drop）
     const el = pop.current
     if (!isOpen || el === null) return
     const card = el.closest('.pm-group-card')!.getBoundingClientRect()
@@ -122,12 +122,16 @@ export function InfoPopover({ label, children }: { label: string; children: Reac
       : rect.left < card.left + INFO_EDGE_PX ? card.left + INFO_EDGE_PX - rect.left : 0
     if (shift !== 0) el.style.left = `${el.offsetLeft + shift}px`
     const anchor = button.current!.getBoundingClientRect()
-    // 往上开时以整个设置项的上边为锚：项里「i」上面还有标签、控件（行右端的开关可能比「i」还高），只抬过按钮会盖住它们
+    // 往上开时以整个设置项的上边为锚：行右端的开关可能比「i」还高，只抬过按钮会盖住它
     const item = el.closest('.pm-setting')!
     const setting = item.getBoundingClientRect()
+    // 左右排的项，说明下面还可能有状态行，让出整列文字；上下排的项只有说明
+    const text = (item.querySelector('.pm-setting-text') ?? item.querySelector('.pm-setting-hint'))?.getBoundingClientRect()
+    const drop = text === undefined ? 0 : Math.max(0, text.bottom - anchor.bottom)
+    el.style.setProperty('--pm-info-drop', `${drop}px`)
     const control = item.querySelector('.pm-setting-control')?.getBoundingClientRect()
-    const isOverControl = control !== undefined && control.top < rect.bottom && control.bottom > rect.top && control.left < rect.right + shift && control.right > rect.left + shift
-    const isShortBelow = rect.bottom > window.innerHeight - INFO_VIEWPORT_PX
+    const isOverControl = control !== undefined && control.top < rect.bottom + drop && control.bottom > rect.top + drop && control.left < rect.right + shift && control.right > rect.left + shift
+    const isShortBelow = rect.bottom + drop > window.innerHeight - INFO_VIEWPORT_PX
     const fitsAbove = setting.top - (rect.top - anchor.bottom) - rect.height >= INFO_VIEWPORT_PX
     if ((isShortBelow || isOverControl) && fitsAbove) {
       el.dataset.side = 'top'
@@ -311,21 +315,18 @@ body[data-ds-dark-theme] .pm-input:read-only:not(:disabled) { background: var(--
 .pm-stepper--disabled .pm-stepper-value small { color: var(--pm-text-3); }
 @media (prefers-reduced-motion: reduce) { .pm-switch-thumb { transition: none; } }
 
-/* 说明句末的「i」：ghost 小按钮 20×20、图标 11px、caption 色（同宿主操作卡片那一行）；上下各收 2px，不把 18px 的说明行撑高。
-   左边距按句末标点分两种：全角标点自带右半边空白，往回收，和半角句号后看着一样远（见 SettingsHint 的 --fw-end）。
-   「i」用负边距占进说明右边留的空白（ui/Settings.tsx），自己不占行宽：文字刚好占满一行时「i」跟在末尾，不单独掉到下一行 */
-.pm-info { position: relative; display: inline-flex; vertical-align: middle; margin: -2px -22px -2px 2px; }
-.pm-hint-text--fw-end + .pm-info { margin-left: -4px; margin-right: -16px; }
+/* 项名后的「i」：ghost 小按钮 20×20、图标 11px、caption 色（同宿主操作卡片那一行）；上下各收 2px，不把项名那一行撑高 */
+.pm-info { position: relative; display: inline-flex; vertical-align: middle; margin: -2px 0 -2px 2px; }
 .pm-info-btn {
   display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 0;
   border-radius: var(--dsw-radius-sm, 8px); background: transparent; color: var(--pm-caption); cursor: pointer;
 }
 .pm-info-btn:hover, .pm-info-btn[aria-expanded='true'] { background: var(--pm-hover); }
-/* 弹出：按钮正下方 4px、左缘对齐按钮（出卡时由组件左右挪回；下方放不下时组件标 data-side=top，翻到整个设置项上边之上 4px，
+/* 弹出：这一项的说明下面 4px（--pm-info-drop 是按钮下边到说明下边的距离）、左缘对齐按钮（出卡时由组件左右挪回；下方放不下时组件标 data-side=top，翻到整个设置项上边之上 4px，
    --pm-info-lift 是按钮上边到设置项上边的距离），
    raised 底、宿主面板投影（同作用域下拉菜单） */
 .pm-info-pop {
-  position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; display: flex; flex-direction: column; gap: 6px;
+  position: absolute; top: calc(100% + 4px + var(--pm-info-drop, 0px)); left: 0; z-index: 20; display: flex; flex-direction: column; gap: 6px;
   width: 300px; padding: 10px 12px; border-radius: var(--dsw-radius-md, 12px); background: var(--pm-bg-raised); box-shadow: var(--dsw-elevation-panel);
   font-size: 12px; font-weight: 400; line-height: 1.5; color: var(--pm-text-2); text-align: left; white-space: normal; cursor: auto;
 }
