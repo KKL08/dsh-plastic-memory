@@ -65,6 +65,24 @@ function failureText(t: Translate, failure: SemanticFailure): string {
   return t(`settings.semantic.failure.${failure.kind}`, { code: failure.code ?? '' })
 }
 
+/** 请求失败后会不会自动重试：key、模型不对的要用户先改好，其余后台自己会再试。 */
+const retryText = (t: Translate, { kind }: SemanticFailure) => t(kind === 'auth' || kind === 'model' ? 'settings.semantic.retryAfterFix' : 'settings.semantic.retryAuto')
+
+/** 折叠行收着时的红字：上次失败是什么情况、会不会自动重试。 */
+function foldedFailure(t: Translate, failure: SemanticFailure): string {
+  return failure.kind === 'scan-timeout'
+    ? t('settings.semantic.moreSlow')
+    : t('settings.semantic.moreFailed', { reason: failureText(t, failure), retry: retryText(t, failure) })
+}
+
+/** 进度下面写的上次失败：比收着时多写时间，检索超时多写怎么办。暂停时什么时候再试由暂停那句说，这里不写（英文模板里剩的空格去掉）。 */
+function progressFailure(t: Translate, failure: NonNullable<SemanticState['failure']>, isPaused: boolean, now: number): string {
+  const time = formatDayTime(failure.at, now, t)
+  return failure.kind === 'scan-timeout'
+    ? t('settings.semantic.statusSlow', { time })
+    : t('settings.semantic.statusFailure', { time, reason: failureText(t, failure), retry: isPaused ? '' : retryText(t, failure) }).trimEnd()
+}
+
 /** 规模还没估算好、估算不出来时写的一句。 */
 const noScaleText = (t: Translate, estimate: SemanticLoad) => t(estimate.status === 'failed' ? 'settings.semantic.confirmScaleFailed' : 'settings.semantic.confirmScaleLoading')
 
@@ -241,7 +259,7 @@ export function SemanticItems({ id, fields: f, saved, edit, onToggle, isHeldOpen
           label={t('settings.semantic.more')}
           description={ready === undefined || ready.failure !== undefined ? modelText : `${modelText} · ${foldedProgress(t, ready)}`}
           openDescription={modelText}
-            problem={ready?.failure === undefined ? undefined : t('settings.semantic.moreFailed', { reason: failureText(t, ready.failure) })}
+          problem={ready?.failure === undefined ? undefined : foldedFailure(t, ready.failure)}
           edited={0}
           isOpen={isShown && isOpen}
           disabled={!isShown}
@@ -441,7 +459,7 @@ function ProgressLine({ progress, noSession, now }: { progress: SemanticLoad; no
   return (
     <div className="pm-semantic-progress" role="status">
       <p>{parts.join(t('settings.semantic.statusSep')) + t('settings.semantic.statusEnd')}</p>
-      {failure !== undefined ? <p className="pm-setting-note">{t('settings.semantic.statusFailure', { reason: failureText(t, failure), time: formatDayTime(failure.at, now, t) })}</p> : null}
+      {failure !== undefined ? <p className="pm-setting-note">{progressFailure(t, failure, isPaused, now)}</p> : null}
       {isPaused ? <p className="pm-setting-note">{t('settings.semantic.statusPaused')}</p> : null}
     </div>
   )
