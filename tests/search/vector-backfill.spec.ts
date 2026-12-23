@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { chmod, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { memberCopyKey } from '../../src/governance/checkup-plan.ts'
@@ -12,9 +12,12 @@ import type { RecallStats } from '../../src/storage/schema.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { VectorBackfill } from '../../src/vector/backfill.ts'
 import { memoryFingerprint } from '../../src/vector/embedding.ts'
+import { vectorPath } from '../../src/vector/identity.ts'
 import { VectorLayer } from '../../src/vector/lifecycle.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
+import { canDenyFileWrite } from '../helpers/platform.ts'
 import { record } from '../helpers/record.ts'
+import { secondConnection } from '../helpers/second-connection.ts'
 import { useVectorClock, writeMemoryFile } from '../helpers/vector.ts'
 import { FAKE_SECRET } from '../helpers/secrets.ts'
 
@@ -28,6 +31,7 @@ const start = 1_700_000_000_000
 const source = { enabled: true, model: 'test', baseUrl: 'https://embed.test' }
 const fetcher = vi.fn<typeof fetch>()
 const resolveKey = vi.fn<() => Promise<string | undefined>>()
+const warn = vi.fn()
 let root: string
 let store: MemoryStore
 let vectors: VectorLayer
@@ -45,7 +49,7 @@ beforeEach(async () => {
   vi.spyOn(Date, 'now').mockImplementation(() => time)
   const stats = new InMemoryBatchKvTable<RecallStats>()
   store = new MemoryStore(new FileTable({ root, stats, now: () => time }), undefined, stats)
-  vectors = new VectorLayer(join(root, '.state'), resolveKey.mockResolvedValue(undefined))
+  vectors = new VectorLayer(join(root, '.state'), resolveKey.mockResolvedValue(undefined), { warn })
   vectors.configure(source)
   backfill = new VectorBackfill(store, vectors, {
     store: new DialogueRecordStore({ path: join(root, 'records'), log: { info() {}, warn() {}, error() {} } }),
@@ -61,6 +65,7 @@ afterEach(async () => {
   vi.useRealTimers()
   fetcher.mockReset()
   resolveKey.mockReset()
+  warn.mockReset()
   await rm(root, { recursive: true, force: true })
 })
 
@@ -405,4 +410,207 @@ it('停止重试期间删掉的记忆，本地向量照常清掉', async () => {
   await store.put({ ...gone, status: 'deleted' })
   expect(await sendTimes(300)).toEqual([])
   expect(await missing(gone)).toEqual([copy(gone).copyKey])
+})
+
+describe('向量算好了却写不进本地库', () => {
+  // 宿主每五秒叫一次后台，五分钟是 60 拍
+  const FIVE_MINUTES = 295
+  const failure = () => vectors.status([], undefined)?.failure
+  const reject = async () => new Response(null, { status: 400 })
+
+  /** 库文件设成只读。已经打开的连接照样能写，所以先关掉重开。 */
+  async function makeReadOnly() {
+    vectors.status([], undefined)
+    vectors.close()
+    vectors.configure(source)
+    await chmod(vectorPath(join(root, '.state'), source), 0o444)
+  }
+
+  /** 别的连接占着写锁，交回放开它的函数。 */
+  function holdWriteLock() {
+    vectors.status([], undefined)
+    const db = secondConnection(vectorPath(join(root, '.state'), source))
+    db.exec('BEGIN IMMEDIATE')
+    return () => { db.exec('ROLLBACK'); db.close() }
+  }
+
+  /** 库里已有一条向量，还差一条没算。 */
+  async function seedOne() {
+    const old = record({ id: 'mem_old', name: '已有' })
+    await write(old)
+    await backfill.advance()
+    await write(record({ id: 'mem_new', name: '新建' }))
+    time += 300_000
+    fetcher.mockClear()
+    return old
+  }
+
+  it.skipIf(!canDenyFileWrite).each(['全新的库', '已有向量的库'])('一直写不进时只发三次请求就停：%s', async kind => {
+    if (kind === '全新的库') await write(record({ id: 'mem_new' }))
+    else await seedOne()
+    await makeReadOnly()
+    await sendTimes(FIVE_MINUTES)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
+  it.skipIf(!canDenyFileWrite)('接口拒收一条、又记不下这次跳过时，也不会每拍重新拆批', async () => {
+    await write(record({ id: 'mem_a', name: '甲' }))
+    await write(record({ id: 'mem_b', name: '乙' }))
+    fetcher.mockImplementation(reject)
+    await makeReadOnly()
+    expect(await sendTimes(FIVE_MINUTES)).toHaveLength(3)
+    expect(sent().map(batch => batch.length)).toEqual([2, 1, 2, 1, 2, 1])
+  })
+
+  it.skipIf(!canDenyFileWrite)('第一次写失败后隔五秒再发，第二次后隔十秒', async () => {
+    await write(record({ id: 'mem_new' }))
+    await makeReadOnly()
+    expect(await sendTimes(FIVE_MINUTES)).toEqual([0, 5, 15])
+  })
+
+  it('接口接连报错后恢复、向量却没写进库：再报错时间隔接着拉长，不从五秒重来', async () => {
+    await write(record({ id: 'mem_new' }))
+    const fail = async () => new Response(null, { status: 500 })
+    fetcher.mockImplementationOnce(fail).mockImplementationOnce(fail).mockImplementationOnce(fail)
+    expect(await sendTimes(30)).toEqual([0, 5, 15])
+    const release = holdWriteLock()
+    expect(await sendTimes(0)).toEqual([0])
+    release()
+    fetcher.mockImplementation(fail)
+    expect(await sendTimes(60)).toEqual([0, 40])
+  })
+
+  it('失败两次后写成功：接着算后面的，失败次数从头数，不再显示失败', async () => {
+    await write(record({ id: 'mem_first', name: '全局' }))
+    await write(record({ id: 'mem_project', name: '项目', scope: 'workspace', workspacePath: '/project' }))
+    let release = holdWriteLock()
+    expect(await sendTimes(5)).toEqual([0, 5])
+    expect(failure()?.kind).toBe('store-write')
+    release()
+    expect(await sendTimes(FIVE_MINUTES)).toEqual([5])
+    expect(sent().slice(2)).toEqual([['全局\n摘要\n内容'], ['项目\n摘要\n内容']])
+    expect(failure()).toBeUndefined()
+
+    await write(record({ id: 'mem_more', name: '新建' }))
+    time += 300_000
+    release = holdWriteLock()
+    expect(await sendTimes(30)).toHaveLength(3)
+    release()
+  })
+
+  it.skipIf(!canDenyFileWrite)('停下后检索照常能用，检索成功不会让后台再发', async () => {
+    const old = await seedOne()
+    await makeReadOnly()
+    await sendTimes(FIVE_MINUTES)
+    for (let i = 0; i < 3; i++) expect((await vectors.search('检索', { memories: [copy(old)] }, 1))?.memories).toEqual([memberCopyKey(old)])
+    fetcher.mockClear()
+    expect(await sendTimes(FIVE_MINUTES)).toEqual([])
+  })
+
+  it.skipIf(!canDenyFileWrite)('写失败一次后检索成功，下一次不提前', async () => {
+    const old = await seedOne()
+    await makeReadOnly()
+    await backfill.advance()
+    await vectors.search('检索', { memories: [copy(old)] }, 1)
+    fetcher.mockClear()
+    time += 1000
+    await backfill.advance()
+    expect(fetcher).not.toHaveBeenCalled()
+    time += 4000
+    await backfill.advance()
+    expect(fetcher).toHaveBeenCalledOnce()
+  })
+
+  it.skipIf(!canDenyFileWrite)('停下后换 key、接口改报 key 错误，都不会让后台再发', async () => {
+    const old = await seedOne()
+    await makeReadOnly()
+    await sendTimes(FIVE_MINUTES)
+    fetcher.mockImplementation(async () => new Response(null, { status: 401 }))
+    await vectors.search('检索', { memories: [copy(old)] }, 1)
+    resolveKey.mockResolvedValue('new')
+    fetcher.mockClear()
+    expect(await sendTimes(FIVE_MINUTES)).toEqual([])
+  })
+
+  it.skipIf(!canDenyFileWrite)('停下后用户看一次进度就再试，仍写不进时发满三次又停，失败一直显示', async () => {
+    await write(record({ id: 'mem_new' }))
+    await makeReadOnly()
+    await sendTimes(FIVE_MINUTES)
+    vectors.resume()
+    expect(failure()?.kind).toBe('store-write')
+    expect(await sendTimes(FIVE_MINUTES)).toEqual([0, 5, 15])
+  })
+
+  it.skipIf(!canDenyFileWrite).each([['模型', { model: 'next' }], ['维度', { dimensions: 2 }]])('停下后换%s，照常发，不再显示失败', async (_, patch) => {
+    const r = record({ id: 'mem_new' })
+    await write(r)
+    await makeReadOnly()
+    await sendTimes(FIVE_MINUTES)
+    vectors.configure({ ...source, ...patch })
+    expect(failure()).toBeUndefined()
+    expect(await sendTimes(0)).toEqual([0])
+    expect(await missing(r)).toEqual([])
+    expect(failure()).toBeUndefined()
+  })
+
+  it.skipIf(!canDenyFileWrite)('库里留着一次请求失败时，先显示写不进', async () => {
+    await write(record({ id: 'mem_new' }))
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }))
+    await backfill.advance()
+    expect(failure()?.kind).toBe('http')
+    await makeReadOnly()
+    await backfill.advance()
+    expect(failure()).toEqual({ kind: 'store-write', at: time })
+  })
+
+  it.skipIf(!canDenyFileWrite)('停下时写一条日志，带上库报的原因，之后不重复；恢复后再停下再写一条', async () => {
+    await write(record({ id: 'mem_new' }))
+    await makeReadOnly()
+    await sendTimes(5)
+    expect(warn).not.toHaveBeenCalled()
+    time += 5000
+    await sendTimes(FIVE_MINUTES)
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.stringContaining('readonly'))
+    vectors.resume()
+    await sendTimes(FIVE_MINUTES)
+    expect(warn).toHaveBeenCalledTimes(2)
+  })
+
+  it('请求发出前就写不进的不计数：不停、不显示失败，放开写锁后照常发', async () => {
+    const gone = record({ id: 'mem_gone' })
+    const file = await write(gone)
+    await backfill.advance()
+    await rm(file)
+    const added = record({ id: 'mem_new', name: '新建' })
+    await write(added)
+    time += 300_000
+    fetcher.mockClear()
+    const release = holdWriteLock()
+    expect(await sendTimes(55)).toEqual([])
+    expect(failure()).toBeUndefined()
+    release()
+    expect(await sendTimes(0)).toEqual([0])
+    expect(await missing(added)).toEqual([])
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('接口报错不算写不进：照旧拉长间隔，不停下', async () => {
+    await write(record({ id: 'mem_new' }))
+    fetcher.mockImplementation(async () => new Response(null, { status: 500 }))
+    expect(await sendTimes(FIVE_MINUTES)).toEqual([0, 5, 15, 35, 75, 155])
+    expect(failure()).toMatchObject({ kind: 'http', code: 500 })
+  })
+
+  it('只有一次写不进时多发一批，下一拍写进去后不再显示失败', async () => {
+    const r = record({ id: 'mem_new' })
+    await write(r)
+    const release = holdWriteLock()
+    await backfill.advance()
+    release()
+    time += 5000
+    expect(await sendTimes(FIVE_MINUTES)).toEqual([0])
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(await missing(r)).toEqual([])
+    expect(failure()).toBeUndefined()
+  })
 })

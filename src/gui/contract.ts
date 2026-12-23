@@ -1818,8 +1818,9 @@ export function isLoopbackHost(hostname: string): boolean {
  * 语义检索失败的种类：unreachable 连不上，timeout 请求超时（后台算向量、测试连接），auth key 不对（401、403），model 没有这个模型（404 或接口明确报模型不存在），
  * http 其他状态码（code），invalid-response 回的不是能用的向量，credential 宿主凭据库读不出，invalid-url 地址不合要求，other 认不出的原因。
  * scan-timeout 是检索没赶上时限：取查询向量超时，或拿到了却没在时限内和库里的向量比完，那次检索只用关键词。
+ * store-write 是后台把向量算回来了，却写不进本地库（只读、磁盘满、一直被占着）。
  */
-export const SEMANTIC_FAILURES = ['unreachable', 'timeout', 'auth', 'model', 'http', 'invalid-response', 'credential', 'invalid-url', 'scan-timeout', 'other'] as const
+export const SEMANTIC_FAILURES = ['unreachable', 'timeout', 'auth', 'model', 'http', 'invalid-response', 'credential', 'invalid-url', 'scan-timeout', 'store-write', 'other'] as const
 /** 测试连接和后台失败记录共用的类别与状态码。 */
 export const semanticFailureSchema = z.object({ kind: z.enum(SEMANTIC_FAILURES), code: z.number().int().optional() })
 export type SemanticFailure = z.infer<typeof semanticFailureSchema>
@@ -1836,8 +1837,8 @@ export const semanticStateSchema = z.object({
   tokens: z.number().int().nonnegative(),
   /** 被接口拒收、跳过的条数。 */
   skipped: z.number().int().nonnegative(),
-  /** 上次失败的原因和时刻。 */
-  failure: semanticFailureSchema.extend({ at: z.number() }).optional(),
+  /** 上次失败的原因和时刻。isStopped 只配 store-write：读这次状态之前，后台已经因为一直写不进而停下（读了就会再试）。 */
+  failure: semanticFailureSchema.extend({ at: z.number(), isStopped: z.boolean().optional() }).optional(),
   /** 接口连续出错，后台和查询都暂停着。 */
   isPaused: z.boolean(),
   /** 现在的向量文件实际是多少维，请求带没带维度参数。没启用、还没算过第一批时没有这一项。 */

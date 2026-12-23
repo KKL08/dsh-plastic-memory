@@ -395,7 +395,7 @@ export async function apply(ctx: Context, config: Config) {
     const credentials = ctx.get('credentials') as { resolve(ref: string): Promise<{ value: string } | undefined> } | undefined
     return (await credentials?.resolve(semantic.apiKeyRef.get()))?.value
   }
-  const vectors = new VectorLayer(localStateDir(memoryRoot), resolveEmbeddingKey)
+  const vectors = new VectorLayer(localStateDir(memoryRoot), resolveEmbeddingKey, ctx.logger)
   const configureVectors = () => vectors.configure({
     enabled: semantic.enabled.get(), baseUrl: semantic.baseUrl.get(), model: semantic.model.get(), dimensions: semantic.dimensions.get() ?? undefined,
   })

@@ -68,8 +68,9 @@ function failureText(t: Translate, failure: SemanticFailure): string {
 /** 请求失败后会不会自动重试：key、模型不对时后台停下，等用户改好，其余后台自己会再试。 */
 const retryText = (t: Translate, { kind }: SemanticFailure) => t(kind === 'auth' || kind === 'model' ? 'settings.semantic.retryStopped' : 'settings.semantic.retryAuto')
 
-/** 折叠行收着时的红字：上次失败是什么情况、会不会自动重试。 */
-function foldedFailure(t: Translate, failure: SemanticFailure): string {
+/** 折叠行收着时的红字：上次失败是什么情况、会不会自动重试。存不进本地库时写这一件事和后台停没停，怎么办点开再看。 */
+function foldedFailure(t: Translate, failure: NonNullable<SemanticState['failure']>): string {
+  if (failure.kind === 'store-write') return t(failure.isStopped ? 'settings.semantic.moreUnsavedStopped' : 'settings.semantic.moreUnsaved')
   return failure.kind === 'scan-timeout'
     ? t('settings.semantic.moreSlow')
     : t('settings.semantic.moreFailed', { reason: failureText(t, failure), retry: retryText(t, failure) })
@@ -78,6 +79,7 @@ function foldedFailure(t: Translate, failure: SemanticFailure): string {
 /** 进度下面写的上次失败：比收着时多写时间，检索超时多写怎么办。暂停时什么时候再试由暂停那句说，这里不写（英文模板里剩的空格去掉）。 */
 function progressFailure(t: Translate, failure: NonNullable<SemanticState['failure']>, isPaused: boolean, now: number): string {
   const time = formatDayTime(failure.at, now, t)
+  if (failure.kind === 'store-write') return t(failure.isStopped ? 'settings.semantic.statusUnsavedStopped' : 'settings.semantic.statusUnsaved', { time })
   return failure.kind === 'scan-timeout'
     ? t('settings.semantic.statusSlow', { time })
     : t('settings.semantic.statusFailure', { time, reason: failureText(t, failure), retry: isPaused ? '' : retryText(t, failure) }).trimEnd()
