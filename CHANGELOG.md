@@ -4,6 +4,43 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] - 2026-12-24
+
+Requires DeepSeek Harness v0.2.2-rc.1 or later, and supports v0.3.0-rc.5. The 0.4.0 alpha versions aren't supported yet.
+
+### Added
+
+- The model can now keep going when past-conversation matches don't fit in one result, searching them up to 6 times in a row (up from 3).
+- New Vector dimensions setting for semantic search. Use fewer dimensions to save disk space and speed up searches, or leave it blank for the model's default.
+- The edit form warns you when you change a number in a memory but its name still shows the old one, and links to the name field.
+
+### Changed
+
+- Max length per search now ranges from 3,000 to 20,000 characters in steps of 500. The default is 7,500, down from 8,000.
+- Removed the Past-conversation passages per search setting. Any limit you set earlier still applies until the next time you save the max length. Source quotes attached to memories make up at most about half of a result.
+- When the max length is set above 7,500, the plugin also raises DeepSeek Harness's own limit on tool results, so long results from other tools use more context too. If it can't, settings shows the actual limit in effect.
+- Searches now allow more time for slow steps: up to 3 seconds for semantic search (up from 1.2) and 6 seconds for past-conversation search (up from 2).
+- `memory_save` now has a shorter description and parameter list, and the built-in memory type descriptions have been trimmed (custom descriptions you've changed are kept). `memory_snapshot` loads on demand by default, so the model needs to call `memory_load_tools` before using it.
+- Semantic search options such as endpoint and model are now grouped in one row, Endpoint and model, under the switch. Info buttons sit next to each setting's name, and a few unhelpful ones are gone.
+- DeepSeek Harness 0.4.0 alpha isn't supported yet. A later release will add support for it.
+- More error logs include a stack trace; secrets are still masked.
+- A new vector library now uses the embedding model's own dimensions unless you set Vector dimensions. Earlier versions asked for 512. Existing vectors keep their dimensions.
+- For contributors: `pnpm test:suggest` lists the tests related to your changes, and `pnpm test:mutants` reports known mistakes the tests miss.
+- For contributors: backend tests are now in folders named after the part they check, such as `tests/storage/`, and new test files must end in `.spec.ts`.
+- For contributors: `pnpm host:contract` also checks changing settings while DeepSeek Harness runs, disabling and enabling the plugin, and starting with a custom memory folder and memory type.
+
+### Fixed
+
+- Brewing Dreams no longer uses earlier conversations to overwrite a memory you edited or confirmed as still valid.
+- Background tasks no longer retry every 5 seconds when vectors can't be saved or the embedding endpoint keeps failing. Settings shows a notice.
+- Semantic search settings now say whether a failed request will be retried, and when a search timed out and fell back to keywords.
+- Fixed searches returning too little content in some cases when run again in the same conversation.
+- Fixed saves being rejected when the model changed only a memory's start or end time, cleared `validFrom`, or left `messageRef` empty.
+- Fixed confidence not going up after you confirmed something the model had inferred.
+- Fixed some failure messages showing incorrectly in the English interface.
+- Fixed the checkup button and overview card saying "Checking…" while the topic index was being organized or a Brewing Dreams restore was running.
+- Fixed overdue automatic checkups waiting up to 10 more minutes after Brewing Dreams was turned off.
+
 ## [0.2.1] - 2026-12-22
 
 Stable release of 0.2.1. It includes every change from 0.2.1-beta.1 to
