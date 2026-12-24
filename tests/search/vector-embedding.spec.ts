@@ -205,11 +205,11 @@ function timeouts() {
   return timeout
 }
 
-it('查询时限为一千二百毫秒，超时不重试，调用方可提前取消', async () => {
+it('查询时限为三秒，超时不重试，调用方可提前取消', async () => {
   const client = setup()
   const timeout = timeouts()
   await expect(client.query('甲', native)).rejects.toThrow('超时')
-  expect(timeout.mock.calls).toEqual([[1200]])
+  expect(timeout.mock.calls).toEqual([[3_000]])
   expect(fetcher).toHaveBeenCalledTimes(1)
   const caller = new AbortController()
   fetcher.mockImplementationOnce(async (_, init) => {

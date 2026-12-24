@@ -12,7 +12,7 @@ import { executeSearch, renderSearchResult, type SearchContext, type SearchToolD
 import { Config } from '../../src/index.ts'
 import { NoReviewList } from '../../src/storage/no-review.ts'
 import { memberCopyKey } from '../../src/governance/checkup-plan.ts'
-import { memoryText } from '../../src/vector/embedding.ts'
+import { memoryText, QUERY_TIMEOUT_MS } from '../../src/vector/embedding.ts'
 import { VectorLayer } from '../../src/vector/lifecycle.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'
@@ -647,6 +647,9 @@ it.each(['memory', 'both'] as const)('来源 %s 的 partial 记忆不附原话',
   expect(partial.hits[0]!.quote).toBeUndefined()
 })
 
+/** 读上下文用掉四分之三的向量时限，请求只剩四分之一。 */
+const CONTEXT_READ_MS = QUERY_TIMEOUT_MS * 3 / 4
+
 it.each(['只查记忆', '合查翻页', '原话名额用完'])('%s 仍要附原话时，读取上下文的时间也计入向量时限', async kind => {
   const r = anchored('a', [10, 12], { id: 'mem_lock', content: '写锁' })
   const later = kind === '合查翻页'
@@ -664,7 +667,7 @@ it.each(['只查记忆', '合查翻页', '原话名额用完'])('%s 仍要附原
     await vectors.embed([{ kind: 'memory', copyKey: memberCopyKey(r), text: memoryText(r) }])
     timeout.mockClear()
     host.contextOf.mockImplementationOnce(async () => {
-      vi.advanceTimersByTime(900)
+      vi.advanceTimersByTime(CONTEXT_READ_MS)
       return { workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } }
     })
     fetcher.mockImplementationOnce(async (_, init) => {
@@ -676,7 +679,7 @@ it.each(['只查记忆', '合查翻页', '原话名额用完'])('%s 仍要附原
       fakeExec({ agent: { session } as never }), { ...deps, callCap, now: Date.now, vectors })
     expect(outcome.hits.map(hit => hit.id)).toEqual([r.id])
     expect(renderSearchResult(outcome)).toContain('写锁要在提交前拿')
-    expect(timeout.mock.calls).toEqual([[300]])
+    expect(timeout.mock.calls).toEqual([[QUERY_TIMEOUT_MS - CONTEXT_READ_MS]])
   } finally {
     vectors.close()
     vi.restoreAllMocks()
@@ -684,7 +687,7 @@ it.each(['只查记忆', '合查翻页', '原话名额用完'])('%s 仍要附原
   }
 })
 
-it('合查时上下文读了九百毫秒，向量超时仍保留记忆和原话的关键词结果', async () => {
+it('合查时上下文读掉大半时限，向量超时仍保留记忆和原话的关键词结果', async () => {
   const r = record({ id: 'mem_lock', content: '写锁' })
   const { deps, host } = await setup([r], { sessions: ['a'], quotes: false })
   const vectors = new VectorLayer(dir, async () => undefined)
@@ -694,25 +697,25 @@ it('合查时上下文读了九百毫秒，向量超时仍保留记忆和原话�
     vectors.configure({ enabled: true, model: 'test', baseUrl: 'https://embed.test' })
     await vectors.embed([{ kind: 'memory', copyKey: memberCopyKey(r), text: memoryText(r) }])
     host.contextOf.mockImplementationOnce(async () => {
-      vi.advanceTimersByTime(900)
+      vi.advanceTimersByTime(CONTEXT_READ_MS)
       return { workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } }
     })
     timeout.mockClear()
     let elapsed = 0
     fetcher.mockImplementationOnce(async (_, init) => {
-      // 请求和上下文读取并行，取到凭据时只剩三百毫秒。
+      // 请求和上下文读取并行，取到凭据时只剩四分之一时限。
       elapsed = Date.now() - SOURCE_TIME
-      vi.advanceTimersByTime(300)
+      vi.advanceTimersByTime(QUERY_TIMEOUT_MS - CONTEXT_READ_MS)
       init!.signal!.throwIfAborted()
       throw new Error('请求未按时取消')
     })
     const { result, text } = await run({ ...deps, now: Date.now, vectors })
     expect(result.hits.map(hit => hit.id)).toEqual([r.id])
     expect(text).toContain('写锁要在提交前拿')
-    expect(elapsed).toBe(900)
+    expect(elapsed).toBe(CONTEXT_READ_MS)
     expect(fetcher.mock.calls[1][1]!.signal!.aborted).toBe(true)
-    expect(timeout.mock.calls).toEqual([[1200]])
-    expect(Date.now() - SOURCE_TIME).toBe(1200)
+    expect(timeout.mock.calls).toEqual([[QUERY_TIMEOUT_MS]])
+    expect(Date.now() - SOURCE_TIME).toBe(QUERY_TIMEOUT_MS)
     expect(fetcher).toHaveBeenCalledTimes(2)
   } finally {
     vectors.close()

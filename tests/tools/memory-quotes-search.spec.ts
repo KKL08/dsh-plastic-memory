@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
+import { DIALOGUE_PATH_BUDGET_MS } from '../../src/tools/dialogue-search.ts'
 import { executeSearch, renderSearchResult, type SearchContext, type SearchToolDeps } from '../../src/tools/search.ts'
 import { executeSource, renderSourceResult } from '../../src/tools/source.ts'
 import { checkAnchor, quoteReadPolicy, type CheckedAnchor, type SessionTable } from '../../src/tools/session-access.ts'
@@ -441,16 +442,16 @@ describe('时限', () => {
     return { result, elapsed: t - started, tableCalls: host.listSessions.mock.calls.length }
   }
 
-  it('原话检索用掉大半时限：附原话用剩下的时间，总耗时不超过两秒，会话表只查一次', async () => {
-    const { result, elapsed, tableCalls } = await timedSearch(1500)
-    expect(elapsed).toBeLessThanOrEqual(2000)
+  it('原话检索用掉大半时限：附原话用剩下的时间，总耗时不超过六秒，会话表只查一次', async () => {
+    const { result, elapsed, tableCalls } = await timedSearch(DIALOGUE_PATH_BUDGET_MS * 3 / 4)
+    expect(elapsed).toBeLessThanOrEqual(DIALOGUE_PATH_BUDGET_MS)
     expect(tableCalls).toBe(1)
     expect(result.dialogueText).toContain(DIALOGUE_QUOTE_TAG)
     expect(quoteOf(result, 'mem_a')).toContain('助手：好的，写锁放在提交前，已经改好')
   })
 
-  it('原话检索超时退回只查记忆：不再另拿两秒取原话，只在原话段说明一次，会话表只查一次', async () => {
-    const { result, tableCalls } = await timedSearch(2100)
+  it('原话检索超时退回只查记忆：不再另拿六秒取原话，只在原话段说明一次，会话表只查一次', async () => {
+    const { result, tableCalls } = await timedSearch(DIALOGUE_PATH_BUDGET_MS + 100)
     expect(tableCalls).toBe(1)
     expect(result.quoteNote).toBeUndefined()
     expect(result.dialogueText).toBe(dialogueNote('dialogue-timeout'))
@@ -459,7 +460,7 @@ describe('时限', () => {
   })
 
   it('记忆一条都没命中、原话一路超时：照常说没有匹配的记忆，不说出处原话取不到', async () => {
-    const { result } = await timedSearch(2100, '完全对不上的词')
+    const { result } = await timedSearch(DIALOGUE_PATH_BUDGET_MS + 100, '完全对不上的词')
     const text = renderSearchResult(result)
     expect(result.hits).toEqual([])
     expect(text).toContain('没有匹配的记忆。'); expect(text).not.toContain(MEMORY_QUOTES_UNAVAILABLE)

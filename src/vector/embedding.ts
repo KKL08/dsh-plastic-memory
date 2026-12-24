@@ -7,7 +7,7 @@ import { tokenTenths } from '../snapshot-index.ts'
 import type { EmbeddingMode, VectorSource } from './identity.ts'
 
 /** 查询和扫描共用这段时间，给原话检索留出装填结果的时间。 */
-export const QUERY_TIMEOUT_MS = 1_200
+export const QUERY_TIMEOUT_MS = 3_000
 // 连续失败才暂停，避免一次网络抖动挡住后续请求。
 const FAILURE_LIMIT = 2
 const PAUSE_MS = 60_000

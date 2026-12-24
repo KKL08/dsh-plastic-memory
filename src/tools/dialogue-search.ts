@@ -18,8 +18,8 @@ import { CATCHUP_FOCUS_BUDGET_MS, CATCHUP_QUEUE_BUDGET_MS } from './dialogue-cat
 import type { DialogueCatchup, DialogueReadiness } from './dialogue-catchup.ts'
 import type { SegmentGiven } from '../search/full-text-ledger.ts'
 
-/** 原话检索和附原话合计最多占两秒，从检索开始算；到点丢弃结果，不拖累记忆一路。 */
-export const DIALOGUE_PATH_BUDGET_MS = 2000
+/** 原话检索和附原话合计最多占六秒，从检索开始算；到点丢弃结果，不拖累记忆一路。 */
+export const DIALOGUE_PATH_BUDGET_MS = 6000
 /** 原话执行器的边界，配置均在每次请求时读取。 */
 export interface DialogueSearchDeps {
   store: Pick<DialogueRecordStore, 'state' | 'search' | 'termHits' | 'countMessages' | 'countExcluded' | 'segmentsOf' | 'indexedSegmentsOf' | 'turnsOf' | 'session' | 'isQueued' | 'neighborsOf'>
