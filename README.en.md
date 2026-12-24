@@ -10,7 +10,7 @@
 
 [简体中文](README.md) · **English**
 
-![Version](https://img.shields.io/badge/version-0.2.1-blue)
+![Version](https://img.shields.io/badge/version-0.2.2-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-DeepSeek%20Harness%20v0.2.2--rc.1%20%E2%80%93%20v0.3.0--rc.5-4D6BFF)
 
@@ -20,7 +20,7 @@
 
 A long-term memory plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) that automatically saves and maintains the information that matters from your everyday conversations, and can search both the memories it distills and the original text of past conversations. What to remember, how to search, how memories are maintained and more can be configured and combined to suit your needs.
 
-## New in 0.2.1
+## Recently added
 
 - **Search past conversations**: memory files hold distilled information, while excerpts from past conversations keep fuller context, and in most cases the two work best together. In this release the memory search tool can also find excerpts from past conversations. By default it searches both, and you can turn on just one: memories only suits general, long-lived, reusable information and uses less context; past conversations only suits complex, fast-changing situations where the agent needs to search and reason on its own.
 - **Semantic search** (optional, off by default): beyond keywords, vector search finds memories and past conversations that mean something similar and ranks them together with keyword matches. Connect a cloud or locally deployed (Ollama) embedding model through an OpenAI-compatible endpoint.
@@ -110,7 +110,7 @@ Requires DeepSeek Harness v0.2.2-rc.1 or later, and supports v0.3.0-rc.5. The 0.
 
 **Command line**: replace `web` with the profile you want to install into, then restart.
 
-Stable (currently 0.2.1):
+Stable (currently 0.2.2):
 
 ```bash
 dsh plugin --profile web add dsh-plastic-memory
