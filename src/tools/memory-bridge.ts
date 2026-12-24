@@ -4,9 +4,10 @@ import { findMemoryCandidates, type MemoryCandidate, type MemoryCandidateDeps } 
 export const MEMORY_BRIDGE_LIMIT = 10
 /**
  * 只查原话时，语义桥最晚在检索开始后多少毫秒取完；到点没取完、或第一轮查完时已过这个点，就不要这一路。
- * 原话这一路一共两秒，留另一半给融合、装填和读标题，语义桥慢了只丢它自己，不拖垮原话。
+ * 要小于 QUERY_TIMEOUT_MS：语义桥慢了只丢它自己，已经取到的语义结果照常用。
+ * 原话这一路剩下的时间留给融合、装填和读标题。
  */
-export const MEMORY_BRIDGE_DEADLINE_MS = 1000
+export const MEMORY_BRIDGE_DEADLINE_MS = 2500
 
 /**
  * 只查原话时语义桥用的记忆候选：按记忆检索同一套关键词规则取，只取前 MEMORY_BRIDGE_LIMIT 条。

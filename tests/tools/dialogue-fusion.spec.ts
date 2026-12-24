@@ -23,6 +23,7 @@ import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { VectorBackfill } from '../../src/vector/backfill.ts'
+import { QUERY_TIMEOUT_MS } from '../../src/vector/embedding.ts'
 import { VectorLayer } from '../../src/vector/lifecycle.ts'
 import { equalEmbeddings, useVectorClock } from '../helpers/vector.ts'
 import { record } from '../helpers/record.ts'
@@ -443,7 +444,7 @@ describe('原话向量', () => {
     const { deps } = await indexed({ sessions: ['b', 'c'], source: 'dialogue' })
     const baseline = await run({ ...deps, vectors: undefined }, '部署')
     fetcher.mockImplementationOnce(async (_, init) => {
-      vi.advanceTimersByTime(1200)
+      vi.advanceTimersByTime(QUERY_TIMEOUT_MS)
       init!.signal!.throwIfAborted()
       throw new Error('应当已经超时')
     })
@@ -516,7 +517,7 @@ describe('原话向量', () => {
     probe.beforeExecute = ({ sql }) => {
       if (!sql.includes('ORDER BY segment LIMIT ?4') || ++reads !== 2) return
       if (fault === '抛错') throw new Error('读不到原话')
-      vi.advanceTimersByTime(1200)
+      vi.advanceTimersByTime(QUERY_TIMEOUT_MS)
     }
     const { text } = await run(deps, '限流')
     expect(reads).toBe(2)
@@ -528,7 +529,7 @@ describe('原话向量', () => {
     const { deps, host } = await indexed({ sessions: ['b', 'd'], source: 'dialogue' })
     removeBeforeRead('d')
     host.sessionTitleOf.mockImplementationOnce(async id => {
-      vi.advanceTimersByTime(1300)
+      vi.advanceTimersByTime(QUERY_TIMEOUT_MS + 100)
       return '会话' + id
     })
     const { text } = await run(deps, '限流')
@@ -536,6 +537,30 @@ describe('原话向量', () => {
     expect(text).toContain('部署脚本')
     expect(text).not.toContain(LIMIT_TEXT)
     expect(text).toContain(DIALOGUE_REREAD_EMPTY_NOTE)
+  })
+
+  it('只查原话时读记忆一直不返回：到点只丢语义桥，早已取到的向量命中照常给出', async () => {
+    const { deps, table } = await indexed({ sessions: ['b', 'd'], source: 'dialogue' })
+    let markReading!: () => void
+    const reading = new Promise<void>(resolve => { markReading = resolve })
+    table.readScope = () => { markReading(); return new Promise(() => {}) }
+    let markScanned!: () => void
+    const scanned = new Promise<void>(resolve => { markScanned = resolve })
+    const prepareQuery = vectors.prepareQuery.bind(vectors)
+    vi.spyOn(vectors, 'prepareQuery').mockImplementation(async (...args) => {
+      const search = await prepareQuery(...args)
+      return search && (async (...scope) => {
+        const hits = await search(...scope)
+        markScanned()
+        return hits
+      })
+    })
+    const pending = run({ ...deps, now: Date.now }, '部署')
+    await Promise.all([reading, scanned])
+    await vi.advanceTimersByTimeAsync(MEMORY_BRIDGE_DEADLINE_MS)
+    const { text } = await pending
+    expect(text).toContain('部署脚本')
+    expect(text).toContain(LIMIT_TEXT)
   })
 
   it('原话向量只取前五十条消息，记忆投影能抬高第五十条，带不进第五十一条', async () => {

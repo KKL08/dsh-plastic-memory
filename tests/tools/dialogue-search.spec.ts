@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
+import { DIALOGUE_PATH_BUDGET_MS } from '../../src/tools/dialogue-search.ts'
 import { executeSearch, renderSearchResult, type SearchToolDeps, type SearchContext } from '../../src/tools/search.ts'
 import { executeSource, renderSourceResult } from '../../src/tools/source.ts'
 import { createSearchTool } from '../../src/tools/search-tool.ts'
@@ -233,7 +234,7 @@ it.each(['加载失败', '查询失败', '任意异常', '超时'])('%s 丢弃�
     const readiness = await deps.dialogue!.catchup.beforeSearch({ sessionId: 's', cwd: '/proj', isSubagent: false }, 300, 0)
     expect(readiness.kind).toBe('unavailable')
   } else if (fault === '任意异常') host.sessionTitleOf.mockRejectedValue(new Error('宿主出错'))
-  else { let now = 1000; deps.now = () => now; host.sessionTitleOf.mockImplementation(async () => { now += 2001; return '标题' }) }
+  else { let now = 1000; deps.now = () => now; host.sessionTitleOf.mockImplementation(async () => { now += DIALOGUE_PATH_BUDGET_MS + 1; return '标题' }) }
   const text = await search(deps, 'dialogue')
   // 超时单独说明：这次查询没在时限内查完，和故障的「暂时查不了」不混用
   const [expected, absent] = fault === '超时' ? [/原话这次没在时限内查完/g, '暂时查不了'] : [/原话暂时查不了/g, '没在时限内查完']

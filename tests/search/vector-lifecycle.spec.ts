@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { QUERY_TIMEOUT_MS } from '../../src/vector/embedding.ts'
 import { VectorLayer } from '../../src/vector/lifecycle.ts'
 import { vectorPath } from '../../src/vector/identity.ts'
 import { VectorStore } from '../../src/vector/store.ts'
@@ -293,12 +294,12 @@ it('扫描按乘加次数让出，取向量和扫描共用查询时限，到点�
   const now = vi.spyOn(Date, 'now').mockReturnValue(0)
   try {
     fetcher.mockImplementationOnce(async () => {
-      now.mockReturnValue(800)
-      setImmediate(() => now.mockReturnValue(1200))
+      now.mockReturnValue(QUERY_TIMEOUT_MS * 2 / 3)
+      setImmediate(() => now.mockReturnValue(QUERY_TIMEOUT_MS))
       return response([...vector])
     })
     expect(await layer.search('查询', { dialogue }, 1)).toBeUndefined()
-    expect(layer.status([], undefined)?.failure).toEqual({ kind: 'scan-timeout', at: 1200 })
+    expect(layer.status([], undefined)?.failure).toEqual({ kind: 'scan-timeout', at: QUERY_TIMEOUT_MS })
   } finally { now.mockRestore() }
 })
 
@@ -308,15 +309,15 @@ it('比对没赶上时限的记录，取到查询向量、写进一批都不清�
   const failure = () => layer.status([], undefined)?.failure
   fetcher.mockImplementation(async () => response([1, 0]))
   const slow = async () => {
-    now.mockReturnValue(1200)
+    now.mockReturnValue(QUERY_TIMEOUT_MS)
     return { memories: copies }
   }
   try {
     expect(await layer.search('查询', slow, 1)).toBeUndefined()
-    expect(failure()).toEqual({ kind: 'scan-timeout', at: 1200 })
+    expect(failure()).toEqual({ kind: 'scan-timeout', at: QUERY_TIMEOUT_MS })
     await layer.embed([{ kind: 'segment', text: '原话' }])
     expect(failure()?.kind).toBe('scan-timeout')
-    const search = await layer.prepareQuery('查询', undefined, 2400)
+    const search = await layer.prepareQuery('查询', undefined, QUERY_TIMEOUT_MS * 2)
     expect(failure()?.kind).toBe('scan-timeout')
     expect((await search!({ memories: copies }, 1))?.memories).toEqual(['乙'])
     expect(failure()).toBeUndefined()
@@ -336,15 +337,15 @@ it.each(['请求被时限打断', '回包到得太晚'])('取查询向量没赶�
   const failure = () => layer.status([], undefined)?.failure
   const expire = requestTimer()
   fetcher.mockImplementationOnce(async () => {
-    now.mockReturnValue(1200)
+    now.mockReturnValue(QUERY_TIMEOUT_MS)
     if (cause === '请求被时限打断') expire()
     return response([1, 0])
   })
   try {
     expect(await layer.search('查询', { memories: copies }, 1)).toBeUndefined()
-    expect(failure()).toEqual({ kind: 'scan-timeout', at: 1200 })
+    expect(failure()).toEqual({ kind: 'scan-timeout', at: QUERY_TIMEOUT_MS })
     vi.mocked(AbortSignal.timeout).mockRestore()
-    now.mockReturnValue(1300)
+    now.mockReturnValue(QUERY_TIMEOUT_MS + 100)
     fetcher.mockImplementation(async () => response([1, 0]))
     await layer.embed([{ kind: 'segment', text: '原话' }])
     expect(failure()?.kind).toBe('scan-timeout')
@@ -373,7 +374,7 @@ it('取查询向量途中调用方取消，即使时限也过了，也不记检�
   const caller = new AbortController()
   const expire = requestTimer()
   fetcher.mockImplementationOnce(async () => {
-    now.mockReturnValue(1200)
+    now.mockReturnValue(QUERY_TIMEOUT_MS)
     caller.abort()
     expire()
     return response([1, 0])
@@ -389,7 +390,7 @@ it('同一次检索一路按时比完、另一路没赶上时限，记录还在'
   const now = vi.spyOn(Date, 'now').mockReturnValue(0)
   fetcher.mockResolvedValueOnce(response([1, 0]))
   try {
-    const search = (await layer.prepareQuery('查询', undefined, 1200))!
+    const search = (await layer.prepareQuery('查询', undefined, QUERY_TIMEOUT_MS))!
     let finish!: () => void
     const ready = new Promise<void>(done => { finish = done })
     const late = search(async () => {
@@ -397,7 +398,7 @@ it('同一次检索一路按时比完、另一路没赶上时限，记录还在'
       return { memories: copies }
     }, 1)
     expect((await search({ memories: copies }, 1))?.memories).toEqual(['乙'])
-    now.mockReturnValue(1200)
+    now.mockReturnValue(QUERY_TIMEOUT_MS)
     finish()
     expect(await late).toBeUndefined()
     expect(layer.status([], undefined)?.failure?.kind).toBe('scan-timeout')
@@ -411,7 +412,7 @@ it.each(['调用方取消', '换源', '停用', '换维度'])('比对途中%s，
   fetcher.mockResolvedValueOnce(response([1, 0]))
   try {
     expect(await layer.search('查询', async () => {
-      now.mockReturnValue(1200)
+      now.mockReturnValue(QUERY_TIMEOUT_MS)
       if (action === '调用方取消') caller.abort()
       if (action === '换源') layer.configure({ ...source, model: '其他' })
       if (action === '停用') layer.configure({ ...source, enabled: false })

@@ -11,7 +11,7 @@ import { MemoryStore } from '../../src/store.ts'
 import { executeSearch, renderSearchResult } from '../../src/tools/search.ts'
 import type { SearchArgs } from '../../src/tools/search.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'
-import { memoryText } from '../../src/vector/embedding.ts'
+import { memoryText, QUERY_TIMEOUT_MS } from '../../src/vector/embedding.ts'
 import { VectorLayer } from '../../src/vector/lifecycle.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
@@ -131,13 +131,13 @@ it('查询耗时到达上限或接口失败时，保留逐字相同的关键词�
   fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }))
   expect(renderSearchResult(await search(args))).toBe(baseline)
   fetcher.mockImplementationOnce(async () => {
-    vi.setSystemTime(now + 1200)
+    vi.setSystemTime(now + QUERY_TIMEOUT_MS)
     return response([[1, 0]])
   })
   const late = await search(args)
   expect(renderSearchResult(late)).toBe(baseline)
   expect(late.hits.map(hit => hit.id)).toEqual([r.id])
-  expect(timeout.mock.calls).toEqual([[1200], [1200]])
+  expect(timeout.mock.calls).toEqual([[QUERY_TIMEOUT_MS], [QUERY_TIMEOUT_MS]])
   expect(fetcher).toHaveBeenCalledTimes(2)
 })
 

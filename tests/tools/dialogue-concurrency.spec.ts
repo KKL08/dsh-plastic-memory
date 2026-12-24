@@ -47,7 +47,7 @@ async function setup() {
   return { deps, host, readScope }
 }
 
-it('原话等待宿主时记忆查询已启动，两秒后返回记忆和一句说明', async () => {
+it('原话等待宿主时记忆查询已启动，六秒后返回记忆和一句说明', async () => {
   const { deps, host, readScope } = await setup()
   let reached!: () => void
   const entered = new Promise<void>(resolve => { reached = resolve })
@@ -56,7 +56,12 @@ it('原话等待宿主时记忆查询已启动，两秒后返回记忆和一句�
   const pending = executeSearch({ query: 'needle', source: 'both' }, fakeExec(), deps)
   await entered
   expect(readScope).toHaveBeenCalledTimes(1)
-  await vi.advanceTimersByTimeAsync(2000)
+  let isSettled = false
+  void pending.finally(() => { isSettled = true })
+  await vi.advanceTimersByTimeAsync(5999)
+  expect(isSettled).toBe(false)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(isSettled).toBe(true)
   const text = renderSearchResult(await pending)
   expect(text).toContain('needle 记忆全文')
   expect(text.match(/没在时限内查完/g)).toHaveLength(1)
