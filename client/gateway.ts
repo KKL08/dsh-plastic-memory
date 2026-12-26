@@ -506,6 +506,15 @@ interface ReadState<V> { key: string; trigger: string; view: ViewState<V> }
  */
 const NOT_SERVED = /: HTTP 40[45]$/
 
+/**
+ * 借会话读一份文本文件，位置按宿主认得的写法传：查得到带冒号的服务名就传 `{ path }`，查不到就传路径字符串。
+ * 每次读取时现查，不用 `ctx.inject` 记下结果：它的回调晚于同步启动段，第一次读取会认错宿主。
+ */
+function readWorkspaceFile(ctx: HostContext, sessionId: string, path: string) {
+  const takesLocation = ctx.get('remote:workspaceFiles') !== undefined
+  return ctx.remote.workspaceFiles.read(sessionId, takesLocation ? { path } : path, {})
+}
+
 /** 网关绑定函数：插槽根组件用自己的标准 props 绑定一份网关。 */
 export type BindGateway = (props: RootStandardProps) => MemoryGateway
 
@@ -614,7 +623,7 @@ export function createHostGateway(ctx: HostContext): BindGateway {
   const readView = <N extends ViewName>(sessionId: string, path: string, trigger: string, name: N): Promise<ViewState<ViewMap[N]>> => {
     const cached = viewReads.get(path)
     if (cached?.trigger === trigger) return cached.result as Promise<ViewState<ViewMap[N]>>
-    const result = ctx.remote.workspaceFiles.read(sessionId, path, {}).then((r): ViewState<ViewMap[N]> => {
+    const result = readWorkspaceFile(ctx, sessionId, path).then((r): ViewState<ViewMap[N]> => {
       const view: ViewState<ViewMap[N]> = r.ok
         ? parseView(name, r.value.text)
         : r.error.code === 'workspace-file/not-found' ? { status: 'missing' } : { status: 'error', message: `${r.error.code}: ${r.error.message}` }
@@ -790,7 +799,7 @@ export function createHostGateway(ctx: HostContext): BindGateway {
       },
       async readFile(sessionId, path) {
         try {
-          const r = await ctx.remote.workspaceFiles.read(sessionId, path, {})
+          const r = await readWorkspaceFile(ctx, sessionId, path)
           return r.ok ? r.value.text : undefined
         } catch { return undefined }
       },

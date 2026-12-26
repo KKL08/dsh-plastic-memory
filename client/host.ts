@@ -173,6 +173,8 @@ export type ScopedContext<K extends string> = HostContext & Pick<OptionalService
 export interface HostContext extends Partial<OptionalServices> {
   /** cordis 可选依赖：服务全部就位后在子上下文里执行 fn，服务离开时子上下文连同其注册一起撤掉。 */
   inject<K extends string>(deps: K[], fn: (scope: ScopedContext<K>) => void): unknown
+  /** cordis：按名字取服务，没有就是 undefined，不用先申请。远程服务的名字到宿主 0.3.x 为止是 `remote.x`，0.4.0 起是 `remote:x`（旧写法照样取得到）。 */
+  get(name: string): unknown
   /** cordis：登记一个随（子）上下文卸载而撤销的副作用。 */
   effect(execute: () => () => void, label?: string): void
   slots: {
@@ -189,7 +191,8 @@ export interface HostContext extends Partial<OptionalServices> {
       execute(sessionId: string, line: string, attachments: readonly unknown[]): Promise<RemoteResult<CommandExecution | undefined>>
     }
     workspaceFiles: {
-      read(sessionId: string, path: string, range: { offset?: number; limit?: number }): Promise<RemoteResult<WorkspaceFileText>>
+      /** location 是文件的绝对路径：到宿主 0.3.x 为止只收字符串，0.4.0 起只收带 path 的对象。 */
+      read(sessionId: string, location: string | { path: string }, range: { offset?: number; limit?: number }): Promise<RemoteResult<WorkspaceFileText>>
     }
     /**
      * 不带会话，宿主核对路径后交给本机打开或在文件管理器里显示。DeepSeek Harness 0.2.x 是 session.openWorkspacePath，

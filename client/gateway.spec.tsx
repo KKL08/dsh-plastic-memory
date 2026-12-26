@@ -1542,6 +1542,61 @@ describe('createHostGateway', () => {
     expect(await gateway.readFile('s1', '/m/none.md')).toBeUndefined()
   })
 
+  describe('读文件时位置怎么传：宿主认哪种就传哪种', () => {
+    const notePath = '/m/a.md'
+    beforeEach(() => {
+      localStorage.setItem(MEMORY_ROOT_KEY, '/h/memories')
+      resources[fileAddress('s1', pendingPath)] = { status: 'live', value: { absolutePath: pendingPath, version: 'v1' }, failure: undefined }
+      files[pendingPath] = JSON.stringify(pending)
+      files[notePath] = '正文'
+    })
+    /** 服务名带点的宿主：第二个参数只收路径字符串。 */
+    function dotHost() {
+      const ctx = fakeCtx()
+      return { ctx, read: ctx.remote.workspaceFiles.read as ReturnType<typeof vi.fn> }
+    }
+    /** 服务名带冒号的宿主：带点的旧写法也查得到，第二个参数只收带 path 的对象。 */
+    function colonHost() {
+      const dot = dotHost()
+      const read = vi.fn((sessionId: string, location: { path: string }) => dot.read(sessionId, location.path))
+      const base = fakeCtx({ remote: { workspaceFiles: { read } } })
+      const ctx: HostContext = { ...base, get: name => base.get(name.replaceAll(':', '.')) }
+      return { ctx, read }
+    }
+
+    it('取得到 remote:workspaceFiles：读视图和读任意文件都传 { path }', async () => {
+      const { ctx, read } = colonHost()
+      const gateway = createHostGateway(ctx)(props)
+      const { result } = renderHook(() => gateway.useView(gateway.useSession(undefined), 'pending'))
+      await waitFor(() => { expect(result.current).toEqual({ status: 'ready', data: pending }) })
+      expect(await gateway.readFile('s1', notePath)).toBe('正文')
+      expect(read.mock.calls).toEqual([['s1', { path: pendingPath }, {}], ['s1', { path: notePath }, {}]])
+    })
+
+    it('取不到 remote:workspaceFiles：读视图和读任意文件都传路径字符串', async () => {
+      const { ctx, read } = dotHost()
+      const gateway = createHostGateway(ctx)(props)
+      const { result } = renderHook(() => gateway.useView(gateway.useSession(undefined), 'pending'))
+      await waitFor(() => { expect(result.current).toEqual({ status: 'ready', data: pending }) })
+      expect(await gateway.readFile('s1', notePath)).toBe('正文')
+      expect(read.mock.calls).toEqual([['s1', pendingPath, {}], ['s1', notePath, {}]])
+    })
+
+    it('服务注入的回调一个都还没来：第一次读取就传对', async () => {
+      for (const [host, location] of [[colonHost(), { path: notePath }], [dotHost(), notePath]] as const) {
+        const gateway = createHostGateway({ ...host.ctx, inject: vi.fn() })(props)
+        expect(await gateway.readFile('s1', notePath)).toBe('正文')
+        expect(host.read.mock.calls).toEqual([['s1', location, {}]])
+      }
+      for (const [host, location] of [[colonHost(), { path: pendingPath }], [dotHost(), pendingPath]] as const) {
+        const gateway = createHostGateway({ ...host.ctx, inject: vi.fn() })(props)
+        const { result } = renderHook(() => gateway.useView(gateway.useSession(undefined), 'pending'))
+        await waitFor(() => { expect(result.current).toEqual({ status: 'ready', data: pending }) })
+        expect(host.read.mock.calls).toEqual([['s1', location, {}]])
+      }
+    })
+  })
+
   it('宿主把打开动作放在 desktopFiles.open 时走它，参数相同；被拒时返回 false', async () => {
     const open = vi.fn(async () => ({ ok: true as const, value: { opened: true } }))
     const gateway = createHostGateway(fakeCtx({ remote: { session: {}, desktopFiles: { open } } }))(props)

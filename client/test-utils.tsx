@@ -67,6 +67,7 @@ export type FakeHost = HostContext & SidebarHost
 /**
  * 假的宿主插件上下文（注册类测试用）：每个服务都是 vi.fn 间谍，slots.inject 立即执行，effect 立即执行。
  * `inject` 照 cordis 语义：依赖的服务都在才执行回调（回调拿到的就是这个上下文）。
+ * `get` 只认带点的服务名，和宿主 0.3.x 一样；要测服务名带冒号的宿主，用例自己换掉它。
  * overrides 按顶层键替换；`remote` 按子服务合并，只改要断言的那一个。
  */
 export function fakeHostContext<E extends object = object>(
@@ -74,12 +75,13 @@ export function fakeHostContext<E extends object = object>(
 ): FakeHost & E {
   const { remote, ...rest } = overrides
   const t = createTranslator(zh) as (key: string) => string
+  // 服务名可以带点（remote.desktopFiles）：照 cordis 的子服务逐段取
+  const serviceOf = (ctx: unknown, name: string) => name.split('.').reduce<unknown>((at, key) => (at as Record<string, unknown> | undefined)?.[key], ctx)
   return {
     inject(deps: string[], fn: (scope: HostContext) => void) {
-      // 服务名可以带点（remote.desktopFiles）：照 cordis 的子服务逐段取
-      const has = (dep: string) => dep.split('.').reduce<unknown>((at, key) => (at as Record<string, unknown> | undefined)?.[key], this) !== undefined
-      if (deps.every(has)) fn(this)
+      if (deps.every(dep => serviceOf(this, dep) !== undefined)) fn(this)
     },
+    get(name: string) { return serviceOf(this, name) },
     effect: vi.fn((execute: () => () => void) => { execute() }),
     slots: {
       inject: (_name: string, fn: () => (() => void) | void) => { fn(); return () => {} },
