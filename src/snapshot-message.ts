@@ -9,7 +9,7 @@ export const SNAPSHOT_SOURCE_KIND = 'plastic-memory'
 /** 插件自有的 notice 形态消息用插件字段 notice 区分用途；change 是长期记忆的变化通知。 */
 export const CHANGE_NOTICE_KIND = 'change'
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     /**
      * 本插件的消息，两种形态：

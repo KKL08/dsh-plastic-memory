@@ -71,9 +71,17 @@ async function boot() {
     agent: { session: main }, turn: 1, step: 2, provider: 'deepseek', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'overflow' },
     retryPolicy: undefined, signal: new AbortController().signal,
   }, async () => ({ kind: 'retry' }))
+  /** 新宿主上的同一件事：请求结束，里层监听决定重试，宿主重发前调 beforeResend。 */
+  const finishAndResend = async () => {
+    const action = await listeners.get('agent/request-finish')!({
+      agent: { session: main }, turn: 1, step: 2, reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'overflow' } },
+      retryPolicy: undefined, signal: new AbortController().signal,
+    }, async () => ({ kind: 'retry' })) as { beforeResend(): Promise<void> }
+    await action.beforeResend()
+  }
   const compacted = () => listeners.get('session/event')!(main, { type: 'compaction/end', time: Date.now(), data: { compactionId: 'cmp', turn: 1 } })
   const messages = () => main.deriveMessages()
-  return { save, step, retry, compacted, messages }
+  return { save, step, retry, finishAndResend, compacted, messages }
 }
 
 const create = (name: string, summary: string, content: string) => ({
@@ -132,14 +140,14 @@ describe('发送点补发变化通知', () => {
     expect(decision.messages[1]).toBe(hello)
   })
 
-  it('溢出恢复的重试同样补发通知', async () => {
+  it.each([['agent/request-error', 'retry'], ['agent/request-finish', 'finishAndResend']] as const)('溢出恢复的重试同样补发通知（%s）', async (_event, send) => {
     const t = await boot()
     const id = (await t.save('sess-other', create('代码风格', '两格缩进', '统一两格缩进'))).record.id
     await t.step(2)
     const before = t.messages().length
     await t.save('sess-other', update(id, '代码风格', '四格缩进', '统一四格缩进'))
     const expected = shapeOf(expectedNotice([`- [${id}] 代码风格（四格缩进）`], '1 条记忆有变化'))
-    await t.retry()
+    await t[send]()
     expect(t.messages()).toHaveLength(before + 1)
     expect(shapeOf(t.messages().at(-1)!)).toEqual(expected)
   })

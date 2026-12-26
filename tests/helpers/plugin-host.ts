@@ -49,8 +49,10 @@ const liveCtxs: Array<() => Promise<void>> = []
  */
 export function mockCtx(opts: {
   storageDomain?: boolean; commands?: { register(def: unknown): () => void }
-  /** 宿主计时服务（ctx.inject(['timer'], …) 的 child 上的 timeout / interval）；缺省服务缺席。 */
+  /** 宿主计时服务（ctx.inject([服务名], …) 的 child 上的 timeout / interval）；缺省服务缺席。 */
   timer?: { timeout(callback: () => void, delayMs: number): () => void; interval(callback: () => void, delayMs: number): () => void }
+  /** 计时服务注册的名字：0.4.0 起的宿主是 std:timer，之前是 timer（缺省）。 */
+  timerName?: 'timer' | 'std:timer'
   /** 宿主默认模型选择（ctx.get('agentDefaultModel')）；缺省服务缺席。 */
   agentDefaultModel?: { currentSelection(): { provider: string; model: string } }
   /** 宿主会话查询（ctx.get('sessionQuery')）；缺省只有 readSession（每个会话都是用户本人开的一轮，保存照常能填用户明说）。 */
@@ -121,7 +123,8 @@ export function mockCtx(opts: {
     // 按依赖名分发，像 cordis 一样只在依赖的服务都在时才回调
     inject: (deps: string[], callback: (child: Record<string, unknown>) => unknown) => {
       if (deps.includes('commands') && opts.commands !== undefined) collect(callback({ commands: opts.commands }))
-      if (deps.includes('timer') && opts.timer !== undefined) collect(callback({ timeout: opts.timer.timeout, interval: opts.timer.interval }))
+      // 一个宿主只有一个计时服务名：把两个名字放进同一次注入，依赖永远凑不齐
+      if (opts.timer !== undefined && deps.every(name => name === (opts.timerName ?? 'timer'))) collect(callback({ timeout: opts.timer.timeout, interval: opts.timer.interval }))
       return () => {}
     },
     dispose,

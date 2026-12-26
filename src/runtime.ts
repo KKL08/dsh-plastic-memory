@@ -57,7 +57,7 @@ export async function prereadSnapshot(store: MemoryStore, workspacePath: string 
 
 /**
  * session 内冻结的 snapshot 缓存，按 session 隔离（WeakMap）。
- * 构建只发生在 assemble（index.ts 的发送点调用：pre-step、request-error 重试）：等 workspace 解析落定或超时 →
+ * 构建只发生在 assemble（index.ts 的发送点调用：pre-step、请求重试）：等 workspace 解析落定或超时 →
  * 缓存缺失或已过期则先做维护点（global + 当前 workspace，含整份核对主题索引；同一个冻结点最多一次）→
  * 预读可见记录和两层主题索引、组装、冻结 → 带入全文的 core 记忆计召回（每会话每条一次）。
  * 冷启动文案由组装在可见集合为空时产出。发送点只在需要时调 assemble，冻结即等于模型可见。
@@ -621,12 +621,13 @@ export async function resolveWorkspacePath(
     return undefined
   }
   const registry = ctx.get('workspaceRegistry') as
-    | { resolveByPath(path: string): Promise<{ path: string } | undefined> }
+    | { resolveByPath(path: string): Promise<{ path?: string } | undefined> }
     | undefined
   if (registry) {
     for (let dir = canonical; ; dir = dirname(dir)) {
       const workspace = await registry.resolveByPath(dir).catch(() => undefined)
-      if (workspace) return workspace.path
+      // 0.4.0 起宿主的工作区不带 path；它按工作区的主目录精确匹配，命中的 dir 就是主目录
+      if (workspace) return workspace.path ?? dir
       if (dirname(dir) === dir) break
     }
   }

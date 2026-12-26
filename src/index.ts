@@ -465,7 +465,7 @@ export async function apply(ctx: Context, config: Config) {
   const instructions = createInstructionReader(() => import('@deepseek-ai/dsh-agent-instructions'))
   // GUI 视图写入器：宿主有 commands 服务（GUI 半侧可用）时才有，见下方 ctx.inject(['commands'], …)
   let views: ViewWriter | undefined
-  // 自动体检调度器：宿主有计时服务时才有，见下方 ctx.inject(['timer'], …)
+  // 自动体检调度器：宿主有计时服务时才有，见下方 onTimerService
   let scheduler: AutoCheckupScheduler | undefined
   // 记忆梦境调度器：同上
   let dreamsScheduler: DreamsScheduler | undefined
@@ -770,8 +770,7 @@ export async function apply(ctx: Context, config: Config) {
 
   // 自动体检调度：宿主有计时服务时才有（可选注册，同 commands）。计时器挂在 child 上，插件卸载时宿主停掉它们；
   // disposer 再取消正在跑的体检并等它收尾。无会话，用体检选的模型（见 resolveBackgroundLlm）。
-  ctx.inject(['timer'], child => {
-    const timer = child as unknown as AutoCheckupTimer
+  onTimerService(ctx, timer => {
     const created = new AutoCheckupScheduler({
       dreams,
       scan: { store, registry, decisions, cache: scanCache, ignores, holds, instructions, ...incremental },
@@ -1015,13 +1014,53 @@ export async function apply(ctx: Context, config: Config) {
     for (const message of messages) appendSnapshot(agent.session, message)
     return decision
   }, { prepend: true })
-  // 溢出恢复：compaction-basic 压缩后返回 retry，同一步重试前不再经过 pre-step；只在重试时补发。
-  // 也要 prepend：compaction-basic 恢复时直接返回 retry、不调 next()，排在它里层就看不到这次重试。
-  ctx.on('agent/request-error', async ({ agent, signal }, next) => {
+  // 输入超限或回复被输出上限截断时，宿主压缩后在同一步里重发，不再经过 pre-step：压缩遮蔽掉的快照在这里补发。
+  beforeRetry(ctx, async (session, signal) => {
+    if (signal.aborted) return
+    for (const message of await snapshotMessages(session)) appendSnapshot(session, message)
+  })
+}
+
+/**
+ * 宿主的计时服务到位时调 start，返回的清理函数随插件卸载执行。服务名到 0.3.x 是 timer，0.4.0 起是 std:timer：
+ * 分两次注入，一个宿主只会给其中一个；放进同一次注入就永远凑不齐。
+ */
+function onTimerService(ctx: Context, start: (timer: AutoCheckupTimer) => () => Promise<void>): void {
+  for (const name of ['timer', 'std:timer']) ctx.inject([name], child => start(child as unknown as AutoCheckupTimer))
+}
+
+/** 宿主对一次请求的重试决定；beforeResend 只有 agent/request-finish 有，宿主重发前等它做完。 */
+type RetryAction = { kind: 'retry'; beforeResend?: () => Promise<void> } | undefined
+
+/**
+ * 宿主压缩后、重发同一次请求之前调 appendLatest，此时压缩已经做完；不重试就不调。取消由 appendLatest 自己看 signal。
+ * 宿主到 0.3.x 发 agent/request-error，0.4.0 起换成 agent/request-finish，两个都监听，宿主只会发其中一个。
+ * 都要 prepend：compaction-basic 恢复时直接返回 retry、不调 next()，排在它里层就看不到这次重试。
+ */
+function beforeRetry(ctx: Context, appendLatest: (session: Session, signal: AbortSignal) => Promise<void>): void {
+  // 两个事件在新旧宿主的 Events 里各缺一个，按最小结构签名订阅
+  const requests = ctx as unknown as {
+    on(
+      name: 'agent/request-error' | 'agent/request-finish',
+      fn: (payload: { agent: { session: Session }; signal: AbortSignal }, next: () => Promise<RetryAction>) => Promise<RetryAction>,
+      options: { prepend: true },
+    ): () => void
+  }
+  requests.on('agent/request-error', async ({ agent, signal }, next) => {
     const action = await next()
-    if (action?.kind === 'retry' && !signal.aborted) {
-      for (const message of await snapshotMessages(agent.session)) appendSnapshot(agent.session, message)
-    }
+    if (action?.kind === 'retry') await appendLatest(agent.session, signal)
     return action
+  }, { prepend: true })
+  // 回复被输出上限截断时，压缩放在下游的 beforeResend 里：要等它做完，才能按压缩后的可见历史判断发不发
+  requests.on('agent/request-finish', async ({ agent, signal }, next) => {
+    const action = await next()
+    if (action?.kind !== 'retry') return action
+    return {
+      ...action,
+      beforeResend: async () => {
+        await action.beforeResend?.()
+        await appendLatest(agent.session, signal)
+      },
+    }
   }, { prepend: true })
 }

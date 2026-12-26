@@ -731,6 +731,17 @@ describe('resolveWorkspacePath', () => {
     expect(await resolveWorkspacePath(ctx, join(tmpRoot, 'sub', 'deep'))).toBe(tmpReal)
   })
 
+  it('工作区没有 path 时归属命中的那个目录：在工作区根目录和子目录开的会话都一样', async () => {
+    const ctx = { get: () => ({ resolveByPath: async (p: string) => (p === tmpReal ? { id: 'ws-1' } : undefined) }) }
+    expect(await resolveWorkspacePath(ctx, tmpRoot)).toBe(tmpReal)
+    expect(await resolveWorkspacePath(ctx, join(tmpRoot, 'sub', 'deep'))).toBe(tmpReal)
+  })
+
+  it('工作区有 path 时以它为准，不用命中的目录代替', async () => {
+    const ctx = { get: () => ({ resolveByPath: async (p: string) => (p === tmpReal ? { path: '/registered/spelling' } : undefined) }) }
+    expect(await resolveWorkspacePath(ctx, join(tmpRoot, 'sub'))).toBe('/registered/spelling')
+  })
+
   it('resolveByPath 抛错时落到兜底的目录作用域而非 undefined', async () => {
     const ctx = { get: () => ({ resolveByPath: async () => { throw new Error('boom') } }) }
     expect(await resolveWorkspacePath(ctx, tmpRoot)).toBe(tmpReal)
