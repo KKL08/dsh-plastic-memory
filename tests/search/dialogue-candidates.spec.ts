@@ -98,6 +98,13 @@ it('工具段只在带上时参与', async () => {
   expect((await find('alpha beta', { includeTools: true })).messages.map(keyOf)).toContain('other#5')
 })
 
+it('按消息取段时，不带工具段就去掉工具段，总段数照实', () => {
+  const { evidence } = inputOf('')
+  const tool = { sessionId: 'other', seq: 5 }
+  expect(messageReader(evidence, false, () => false)(tool)).toEqual({ segments: [], segmentCount: 1 })
+  expect(messageReader(evidence, true, () => false)(tool).segments.map(s => s.text)).toEqual(['alpha beta 工具结果'])
+})
+
 it('检索项去重、保持先后；算命中项和分组的结果与直接用分词器一致', async () => {
   const query = 'alpha beta alpha 写锁'
   const found = await find(query)

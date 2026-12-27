@@ -361,6 +361,33 @@ it('等待会话表期间关闭原话时丢弃原话并回退记忆', async () =
   const text = await search(deps, 'dialogue')
   expect(text).not.toContain('<past-dialogue>'); expect(text).toContain('当前设置是只查记忆')
 })
+it('取会话表期间关闭原话：不再开库查候选', async () => {
+  const { deps, host } = await setup()
+  const { retrieveDialogue, createContextFilter } = await import('../../src/tools/dialogue-search.ts')
+  let isOn = true
+  host.listSessions.mockImplementation(async () => { isOn = false; return [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }] })
+  const queried = vi.spyOn(db, 'search')
+  const context = await host.contextOf()
+  expect(await retrieveDialogue({ query: '部署' }, context, { ...deps.dialogue!, isEnabled: () => isOn }, createContextFilter(context))).toEqual({ kind: 'off', notes: [], windows: [] })
+  expect(isOn).toBe(false)
+  expect(queried).not.toHaveBeenCalled()
+})
+it('取标题期间关闭原话：装好的原话不交回', async () => {
+  const { deps, host } = await setup()
+  const { searchDialogue } = await import('../../src/tools/dialogue-search.ts')
+  let isOn = true
+  host.sessionTitleOf.mockImplementation(async () => { isOn = false; return '标题' })
+  expect(await searchDialogue({ query: '部署' }, await host.contextOf(), { ...deps.dialogue!, isEnabled: () => isOn })).toEqual({ kind: 'off', notes: [], windows: [], merged: [] })
+  expect(isOn).toBe(false)
+})
+it('原话这一路出故障的同时关闭了原话：按关闭说明，不说暂时查不了', async () => {
+  const { deps, host } = await setup()
+  let source: 'both' | 'memory' = 'both'
+  deps.searchSource = () => source
+  host.sessionTitleOf.mockImplementation(async () => { source = 'memory'; throw new Error('宿主出错') })
+  const text = await search(deps, 'dialogue')
+  expect(text).toContain('当前设置是只查记忆'); expect(text).not.toContain('暂时查不了')
+})
 it('追赶接收宿主原始工作目录，放行仍按项目根', async () => {
   const { deps, host, noReview, tokenizer } = await setup()
   const workspaceOf = vi.fn(async () => '/proj')
