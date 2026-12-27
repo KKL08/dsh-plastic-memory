@@ -2,6 +2,7 @@ import { isCompleteRead } from '../storage/table.ts'
 import { restoreCounts, type RestorePlan } from '../governance/dream-snapshots.ts'
 import type { MemoryCommand, MemoryCommandResult } from './contract.ts'
 import { holdCheckups, processInterval } from './checkup-run.ts'
+import { errorLogLine, logLine } from '../secrets.ts'
 import { ledgerLabel, scopeKey, type Scope } from '../scope.ts'
 import { DREAMS_ALL_KEY } from '../governance/dreams-gate.ts'
 import { isAnyRunning } from '../governance/session-activity.ts'
@@ -162,7 +163,11 @@ export function dreamsCommands(context: CommandContext) {
       // 梦境开关还决定横向冲突卡上的梦境说明、健康视图各层的职责；这条命令不走命令后的全量重写，在这里补写这两份
       if (command.cmd === 'set-dreams') await deps.views.request(['pending', 'health'])
       deps.onDreamsChanged?.()
-      return { ok: true, cmd }
+      if (outcome === 'written') return { ok: true, cmd }
+      for (const { key, error } of outcome.failures) {
+        deps.log?.warn(`[plastic-memory] 记忆梦境的默认设置已经生效，${logLine(key)} 没能跟着更新，再提交一次补齐：${errorLogLine(error)}`)
+      }
+      return { ok: true, cmd, isPartial: true }
     },
 
     async markNoReview(command: CommandOf<'mark-no-review'>): Promise<MemoryCommandResult> {

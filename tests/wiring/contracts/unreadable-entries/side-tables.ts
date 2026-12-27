@@ -258,8 +258,8 @@ export const SIDE_TABLE_ENTRIES: UnreadableEntry[] = [
   },
   {
     entry: '改记忆梦境的默认开关，逐个项目推进开关代次', fault: '查过开关表读全之后，一个项目的记录读取失败',
-    async run() {
-      const e = env({ withDreams: true })
+    async run(logged) {
+      const e = env({ withDreams: true, log: console })
       const project = { kind: 'workspace', workspacePath: OTHER_WS } as const
       const setDefault = (enabled: boolean) => e.run({ cmd: 'set-dreams', scope: { kind: 'all' }, enabled })
       ok(await setDefault(true))
@@ -274,9 +274,12 @@ export const SIDE_TABLE_ENTRIES: UnreadableEntry[] = [
           await fault.restore()
           expect(await e.sidecar.dreams.get(OTHER_WS)).toEqual(before)
         },
-        expectReported: () => { expect(outcome.ok).toBe(false) },
+        expectReported: () => {
+          expect(ok(outcome).isPartial).toBe(true)
+          expectLogged(logged(), '默认设置已经生效')
+        },
         after: { redone: async () => {
-          ok(await setDefault(false))
+          expect(ok(await setDefault(false)).isPartial).toBeUndefined()
           expect((await e.sidecar.dreams.get(OTHER_WS))?.reviewEpoch).toMatchObject({ isOn: false, allRev: 2 })
         } },
       }
