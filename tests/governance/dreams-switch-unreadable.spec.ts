@@ -10,13 +10,29 @@ import { breakMidway, clearReadFaults, failRead, type FailingRead } from '../hel
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 
 // 写记忆梦境的开关时，开关表查过一遍是全的，之后有一次没读出某一条：不能照样答写下了。真实侧表，读取失败造在文件系统边界上。
-vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
+// gone 是此刻看不见的目录：列它、查它都报不存在，查过一次就回来（放它的盘短暂断开）。
+const gone = vi.hoisted(() => ({ dir: undefined as string | undefined }))
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  const missing = () => Object.assign(new Error('注入的不存在'), { code: 'ENOENT' })
+  const readdir = async (...args: Parameters<typeof actual.readdir>) => {
+    if (String(args[0]) === gone.dir) throw missing()
+    return actual.readdir(...args)
+  }
+  const lstat = async (...args: Parameters<typeof actual.lstat>) => {
+    if (String(args[0]) !== gone.dir) return actual.lstat(...args)
+    gone.dir = undefined
+    throw missing()
+  }
+  return (await import('../helpers/read-faults.ts')).withReadFaults({ ...actual, readdir, lstat })
+})
 
 const quiet = { info() {}, warn() {}, error() {} }
 const WS = { kind: 'workspace', workspacePath: '/proj/a' } as const
 const KEY = '/proj/a'
 const roots: string[] = []
 afterEach(async () => {
+  gone.dir = undefined
   await clearReadFaults()
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
@@ -36,7 +52,7 @@ async function world() {
   }
   const review = async () => resolveSessionReview(await store.read(), WS)
   const reviewOf = async (workspacePath: string) => resolveSessionReview(await store.read(), { kind: 'workspace', workspacePath })
-  return { sidecar, store, clock, failNth, review, reviewOf }
+  return { root, sidecar, store, clock, failNth, review, reviewOf }
 }
 
 it('改默认开关，逐个推进项目时有一个项目的记录没读出来：答有项目没完成；再写一次就对齐，关着的那段不算进开启期', async () => {
@@ -96,4 +112,19 @@ it('改默认开关时一个项目的记录没读出来：其他项目照常推�
   expect(await w.store.setEnabled('all', false)).toBe('written')
   for (const key of [first!, last!]) expect(await w.reviewOf(key)).toEqual({ isOn: true, gen: 1, since: 100 })
   expect(await w.reviewOf(middle!)).toEqual({ isOn: true, gen: 2, since: 300 })
+})
+
+it('列开关表时整张表短暂看不见，随后又读到了默认开关：答不知道，什么都没写；恢复后再写就生效', async () => {
+  const w = await world()
+  await w.store.setEnabled('all', true)
+  await w.store.setSessionReview(WS, true)
+  await w.store.setEnabled('all', false)
+  const before = await w.sidecar.dreams.list()
+  gone.dir = join(w.root, STATE_DIR, 'dreams')
+  w.clock.now = 200
+  expect(await w.store.setEnabled('all', true)).toBe('unknown')
+  expect(gone.dir).toBeUndefined()
+  expect(await w.sidecar.dreams.list()).toEqual(before)
+  expect(await w.store.setEnabled('all', true)).toBe('written')
+  expect(await w.review()).toEqual({ isOn: true, gen: 2, since: 200 })
 })

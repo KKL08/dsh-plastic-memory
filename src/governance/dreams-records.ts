@@ -153,6 +153,8 @@ export class DreamsStore {
       if (!isComplete) return 'unknown'
       const all = await this.records.getChecked(DREAMS_ALL_KEY)
       if (!all.isReadable) return 'unknown'
+      // 清单里没有默认值、单独读却读到了：列的那一刻整张表看不见（放它的盘短暂断开），清单里没有的项目也不能当成没有
+      if (all.value !== undefined && !entries.some(([k]) => k === DREAMS_ALL_KEY)) return 'unknown'
       const now = this.now()
       const allBefore = all.value
       if (key !== DREAMS_ALL_KEY) {
