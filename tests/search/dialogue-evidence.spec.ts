@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { DialogueRecordStore, DialogueStoreUnavailable, type DialogueSegmentInput } from '../../src/storage/dialogue-records.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 import { messageKey } from '../../src/search/message-identity.ts'
@@ -75,6 +75,19 @@ it('取一条消息的段只给进索引的开头部分，总段数照实；消�
   expect(read.segments.map(s => s.segment)).toEqual(Array.from({ length: Math.floor(MESSAGE_INDEX_MAX_TOKENS / estimateTokens(text)) }, (_, i) => i))
   expect(open().indexedSegments({ sessionId: 's', seq: 6 })).toEqual({ segments: [], segmentCount: 0 })
   expect(open().segmentsBetween({ sessionId: 's', seq: 5 }, 5, 5)).toHaveLength(total)
+})
+
+it('同一次读取里一条消息的段只查一次库；另开一次读取重新查', () => {
+  const gen = prepare()
+  write(gen, 's', [row(1), row(2)])
+  const indexedSegmentsOf = vi.spyOn(db, 'indexedSegmentsOf')
+  const read = open()
+  const first = read.indexedSegments({ sessionId: 's', seq: 1 })
+  expect(read.indexedSegments({ sessionId: 's', seq: 1 })).toEqual(first)
+  expect(read.indexedSegments({ sessionId: 's', seq: 2 }).segments.map(s => s.seq)).toEqual([2])
+  expect(indexedSegmentsOf.mock.calls.map(call => call[2])).toEqual([1, 2])
+  expect(open().indexedSegments({ sessionId: 's', seq: 1 })).toEqual(first)
+  expect(indexedSegmentsOf).toHaveBeenCalledTimes(3)
 })
 
 it('按序号范围取段和取轮次只看目标所在的会话，空轮也在', () => {

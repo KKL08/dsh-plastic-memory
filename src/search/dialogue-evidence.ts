@@ -26,7 +26,7 @@ export interface DialogueEvidenceRead {
   isCurrent(): boolean
   /** 这些会话里收过、没被移出的，按传入的先后。 */
   vectorScope(sessionIds: Iterable<string>): DialogueVectorScope
-  /** 一条消息进索引的开头各段和它的总段数；消息不在了给空段、总段数 0。 */
+  /** 一条消息进索引的开头各段和它的总段数；消息不在了给空段、总段数 0。同一次读取里每条消息只查一次库。 */
   indexedSegments(message: MessageIdentity): { segments: DialogueSegment[]; segmentCount: number }
   /** target 所在会话里序号在 [fromSeq, toSeq] 的全部段，按序号、段号排。凭锚读时 target 是锚终点那条。 */
   segmentsBetween(target: MessageIdentity, fromSeq: number, toSeq: number): DialogueSegment[]
@@ -44,31 +44,39 @@ type EvidenceStore = Pick<DialogueRecordStore, 'state' | 'session' | 'isQueued' 
 
 /** 由对话记录库实现的证据读取：库里会话序号不重用，读的时候只用身份里的会话和序号。 */
 export function createDialogueEvidence(store: EvidenceStore): DialogueEvidence {
-  const readAt = (status: DialogueEvidenceRead['status'], gen: number): DialogueEvidenceRead => ({
-    status, gen,
-    isCurrent: () => {
-      const current = store.state()
-      return current.status !== 'none' && current.read.gen === gen
-    },
-    vectorScope: sessionIds => ({
-      gen,
-      sessions: [...sessionIds].flatMap(sessionId => {
-        const session = store.session(gen, sessionId)
-        return session !== undefined && !session.isRemoved ? [{ sessionId, revision: session.revision }] : []
+  const readAt = (status: DialogueEvidenceRead['status'], gen: number): DialogueEvidenceRead => {
+    const indexed = new Map<string, ReturnType<DialogueEvidenceRead['indexedSegments']>>()
+    return {
+      status, gen,
+      isCurrent: () => {
+        const current = store.state()
+        return current.status !== 'none' && current.read.gen === gen
+      },
+      vectorScope: sessionIds => ({
+        gen,
+        sessions: [...sessionIds].flatMap(sessionId => {
+          const session = store.session(gen, sessionId)
+          return session !== undefined && !session.isRemoved ? [{ sessionId, revision: session.revision }] : []
+        }),
       }),
-    }),
-    indexedSegments: message => store.indexedSegmentsOf(gen, message.sessionId, message.seq, MESSAGE_INDEX_RULE),
-    segmentsBetween: (target, fromSeq, toSeq) => store.segmentsOf(gen, target.sessionId, fromSeq, toSeq),
-    neighbors: (targets, excludeMessages) => {
-      const rows = targets.map(({ sessionId, seq }) => ({ sessionId, seq }))
-      const found = store.neighborsOf(gen, rows, { excludeMessages })
-      // 库按会话和序号给键，换成目标的身份键
-      return new Map(targets.map((target, i) => [messageKey(target), found.get(messageKey(rows[i]!)) ?? {}]))
-    },
-    turns: target => store.turnsOf(gen, target.sessionId),
-    session: sessionId => store.session(gen, sessionId),
-    isQueued: sessionId => store.isQueued(gen, sessionId),
-  })
+      indexedSegments: message => {
+        const key = messageKey(message)
+        let read = indexed.get(key)
+        if (!read) indexed.set(key, read = store.indexedSegmentsOf(gen, message.sessionId, message.seq, MESSAGE_INDEX_RULE))
+        return read
+      },
+      segmentsBetween: (target, fromSeq, toSeq) => store.segmentsOf(gen, target.sessionId, fromSeq, toSeq),
+      neighbors: (targets, excludeMessages) => {
+        const rows = targets.map(({ sessionId, seq }) => ({ sessionId, seq }))
+        const found = store.neighborsOf(gen, rows, { excludeMessages })
+        // 库按会话和序号给键，换成目标的身份键
+        return new Map(targets.map((target, i) => [messageKey(target), found.get(messageKey(rows[i]!)) ?? {}]))
+      },
+      turns: target => store.turnsOf(gen, target.sessionId),
+      session: sessionId => store.session(gen, sessionId),
+      isQueued: sessionId => store.isQueued(gen, sessionId),
+    }
+  }
   return {
     open: () => {
       const state = store.state()

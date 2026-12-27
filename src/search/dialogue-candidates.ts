@@ -17,18 +17,11 @@ function isVisibleSegment(segment: DialogueSegment, includeTools: boolean): bool
 /** 一条消息进索引的可见段和总段数。 */
 export type MessageOf = (message: MessageIdentity) => { segments: DialogueSegment[]; segmentCount: number }
 
-/** 按会话和消息缓存进索引的可见段，每次检索新建读取器。 */
+/** 从一次证据读取里取进索引的可见段：不带工具段时去掉它们，仍在上下文里的也去掉。 */
 export function messageReader(evidence: Pick<DialogueEvidenceRead, 'indexedSegments'>, includeTools: boolean, isInContext: DialogueContextFilter['isInContext']): MessageOf {
-  const messages = new Map<string, ReturnType<MessageOf>>()
   return message => {
-    const key = messageKey(message)
-    let read = messages.get(key)
-    if (!read) {
-      const { segments, segmentCount } = evidence.indexedSegments(message)
-      read = { segments: segments.filter(s => isVisibleSegment(s, includeTools) && !isInContext(s)), segmentCount }
-      messages.set(key, read)
-    }
-    return read
+    const { segments, segmentCount } = evidence.indexedSegments(message)
+    return { segments: segments.filter(s => isVisibleSegment(s, includeTools) && !isInContext(s)), segmentCount }
   }
 }
 
