@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NoReviewList } from '../../src/storage/no-review.ts'
 import { STATE_DIR, workspaceDirName } from '../../src/storage/paths.ts'
@@ -448,7 +448,9 @@ describe('mark-no-review', () => {
   })
 
   it('界面命令里不另调清掉对话记录的入口', () => {
-    expect(readFileSync(new URL('../../src/gui/commands.ts', import.meta.url), 'utf8')).not.toContain('dropSession')
+    const dir = new URL('../../src/gui/', import.meta.url)
+    const sources = readdirSync(dir).filter(name => /^commands.*\.ts$/.test(name)).map(name => readFileSync(new URL(name, dir), 'utf8'))
+    expect(sources.join('\n')).not.toContain('dropSession')
   })
 
   it('一部分没改成：成功，没改成的列进 failed；都没改成回 failed', async () => {
