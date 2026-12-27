@@ -57,7 +57,7 @@ import { thresholdRaiseWarner } from '../tools/search-budget.ts'
 import type { SearchToolDeps } from '../tools/search.ts'
 import type { ReadEventFn } from '../tools/source.ts'
 import { goneCopies } from '../tools/workspace-gate.ts'
-import { buildTypeRegistry, type TypeRegistry } from '../type-registry.ts'
+import { buildTypeRegistry, type TypeRegistry, type TypeRegistryConfig } from '../type-registry.ts'
 import { VectorLayer } from '../vector/lifecycle.ts'
 import type { CoreSettings } from './settings.ts'
 
@@ -124,12 +124,15 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
 
   // 类型表随 template / customTypes / scenes / removedPresetTypes / builtinDecayDays / builtinTypeOverrides 热更新重建；各处拿到的是转发到当前表的同一个对象。
   // 场景配置写错只警告（按通用或截断运行），不让插件加载失败
+  let typeSettings: TypeRegistryConfig
   const buildRegistry = () => {
-    const built = buildTypeRegistry({
+    const from = {
       template: settings.template.get(), customTypes: settings.customTypes.get(), scenes: settings.scenes.get(),
       removedPresetTypes: settings.removedPresetTypes.get(), builtinDecayDays: settings.builtinDecayDays.get(),
       builtinTypeOverrides: settings.builtinTypeOverrides.get(),
-    })
+    }
+    const built = buildTypeRegistry(from)
+    typeSettings = from
     for (const warning of built.warnings) log.warn(`[plastic-memory] ${warning}`)
     return built
   }
@@ -381,5 +384,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
     /** 按创建顺序排，卸载时倒着跑。 */
     cleanups,
     settingChanges,
+    /** 当前类型表是用哪份设置建的：改坏的类型配置重建不成功，这里仍是原来那份。 */
+    typeSettings: () => typeSettings,
   }
 }

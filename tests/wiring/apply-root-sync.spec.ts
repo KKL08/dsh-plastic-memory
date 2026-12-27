@@ -1,0 +1,482 @@
+import { createHash } from 'node:crypto'
+import { access, chmod, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { RootSync } from '../../src/hosts/dsh/root-sync.ts'
+import { apply, Config } from '../../src/index.ts'
+import { readSharedSettings, sharedSetting } from '../../src/storage/root-contract.ts'
+import { fakeExec } from '../helpers/exec.ts'
+import { fsTrace } from '../helpers/fs-trace.ts'
+import { canDenyAccess } from '../helpers/platform.ts'
+import { setup } from '../helpers/plugin-setup.ts'
+import { makeTmpRoot, mockCtx, registerPluginCleanup, seedMemory } from '../helpers/plugin-host.ts'
+
+vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/fs-trace.ts')).tracePromises(await importOriginal()))
+vi.mock('node:fs', async importOriginal => (await import('../helpers/fs-trace.ts')).traceFs(await importOriginal()))
+
+// 例行同步：五秒一拍，把宿主自述、共享设置、路径指针写到位。每条用例的家目录和用户目录都是自己的临时目录。
+
+registerPluginCleanup()
+
+let home: string
+let userDir: string
+beforeEach(async () => {
+  home = await makeTmpRoot()
+  userDir = join(home, 'user-dir')
+  vi.stubEnv('HOME', home)
+  vi.stubEnv('USERPROFILE', home)
+  vi.stubEnv('PLASTIC_MEMORY_HOME', userDir)
+  if (homedir() !== home) throw new Error('家目录没指到临时目录')
+})
+
+const readJson = async (path: string) => JSON.parse(await readFile(path, 'utf8')) as unknown
+const exists = (path: string) => access(path).then(() => true, () => false)
+const pluginVersion = async () => (await readJson(join(import.meta.dirname, '../../package.json')) as { version: string }).version
+
+/** 宿主的五秒计时器：tick 触发一拍；step 触发一拍，并等这一拍的例行同步跑完。 */
+function syncTimer() {
+  let callback: (() => unknown) | undefined
+  const timer = {
+    timeout: () => () => {},
+    interval(fn: () => void, ms: number) {
+      if (ms !== 5000) return () => {}
+      callback = fn
+      return () => { callback = undefined }
+    },
+  }
+  const tick = () => { callback?.() }
+  const step = async () => {
+    const run = vi.spyOn(RootSync.prototype, 'run')
+    try {
+      tick()
+      expect(run).toHaveBeenCalledTimes(1)
+      await run.mock.results[0]!.value
+    } finally {
+      run.mockRestore()
+    }
+  }
+  return { timer, tick, step }
+}
+
+/** 装上插件，不开会话。日志按「级别 内容」记下。 */
+async function boot(raw: object = {}, services: Record<string, unknown> = {}) {
+  const clock = syncTimer()
+  const base = mockCtx({ timer: clock.timer })
+  const logs: string[] = []
+  type ToolDef = { name: string; execute(args: unknown, exec: unknown): Promise<unknown> }
+  const tools = new Map<string, ToolDef>()
+  const log = (message: unknown) => { logs.push(String(message)) }
+  const ctx = {
+    ...base,
+    get: (name: string) => (name in services ? services[name] : base.get(name)),
+    tools: { register: (def: ToolDef) => { tools.set(def.name, def); return () => { tools.delete(def.name) } } },
+    logger: { info: log, warn: log, error: log },
+  }
+  // 原话检索关掉：这里不看建库
+  await apply(ctx as never, new Config({ search: { source: 'memory', memoryQuotes: false }, ...raw } as never))
+  return { ...clock, syncLogs: () => logs.filter(line => line.includes('例行同步')), dispose: base.dispose, search: () => tools.get('memory_search')!.execute({ query: '内容' }, fakeExec()) }
+}
+
+const hostFile = (memoryRoot: string) => join(memoryRoot, '.state/hosts/dsh.json')
+const settingsFile = (memoryRoot: string) => join(memoryRoot, '.state/settings/root.json')
+const valuesIn = async (memoryRoot: string) => (await readJson(settingsFile(memoryRoot)) as { values: Record<string, unknown> }).values
+
+/** 跑 work 期间，给定目标文件各写了几次（整份替换先写同名的临时文件，按它数）。 */
+async function writesDuring(paths: string[], work: () => Promise<unknown>): Promise<number[]> {
+  fsTrace.calls = []
+  fsTrace.on = true
+  try {
+    await work()
+  } finally {
+    fsTrace.on = false
+  }
+  return paths.map(path => fsTrace.calls.filter(call => call.startsWith(`fs/promises.writeFile(${path}.tmp-`)).length)
+}
+
+/** 挂起共享设置的写盘；started 在写盘发起时兑现。 */
+function holdSettingsWrite(memoryRoot: string) {
+  let release!: () => void
+  let markStarted!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const started = new Promise<void>(resolve => { markStarted = resolve })
+  fsTrace.hold = call => {
+    if (!call.startsWith(`writeFile(${settingsFile(memoryRoot)}`)) return undefined
+    markStarted()
+    return gate
+  }
+  return { started, release }
+}
+
+/** 让排着的微任务和 I/O 回调跑完；轮数给足，卸载时别的几步收尾也在这里面跑完。 */
+const settle = async () => { for (let i = 0; i < 300; i++) await new Promise<void>(resolve => { setImmediate(resolve) }) }
+
+/**
+ * 把当前目录换到 dir，装上插件跑 work：插件算出相对路径时，写的东西落在这里。先卸载再换回去，卸载时也会写。
+ * cwd 是换过去之后系统报的写法。
+ */
+async function bootIn(dir: string, raw: object, work: (t: Awaited<ReturnType<typeof boot>>, cwd: string) => Promise<void>): Promise<void> {
+  const before = process.cwd()
+  process.chdir(dir)
+  try {
+    const t = await boot(raw)
+    try {
+      await work(t, process.cwd())
+    } finally {
+      await t.dispose()
+    }
+  } finally {
+    process.chdir(before)
+  }
+}
+
+describe('例行同步什么时候写、写什么', () => {
+  it('插件装上之后、第一拍之前什么都没写；第一拍写下宿主自述和共享设置', async () => {
+    vi.stubEnv('DSH_HOME', undefined)
+    const memoryRoot = await makeTmpRoot()
+    const regulation = { label: '规章', description: '办事的规矩', whenToSave: '说到规矩时', recall: 'core', decayDays: 90, governancePriority: 'high' }
+    const t = await boot({
+      memoryRoot, template: 'mine', customTypes: { regulation }, scenes: { mine: { label: '我的', types: ['regulation'] } },
+      removedPresetTypes: ['lesson'], builtinDecayDays: { profile: 30 }, builtinTypeOverrides: { project: { description: '各件事的进度' } },
+      retention: { days: 21 }, history: { cleanupOldVersions: true, keepAllDays: 45, mergeWindowMinutes: 10 },
+      governance: { enabled: false, relatedRecheck: true }, index: { maxTopics: 12 },
+    }, { profileContext: { name: 'desktop' } })
+    await settle()
+    expect(await readdir(memoryRoot)).toEqual([])
+    expect(await exists(userDir)).toBe(false)
+
+    await t.step()
+    expect(await readJson(join(memoryRoot, '.state/hosts/dsh.json'))).toEqual({ version: 1, host: 'dsh', pluginVersion: await pluginVersion() })
+    expect(await readJson(join(memoryRoot, '.state/settings/root.json'))).toEqual({
+      version: 1,
+      writtenBy: {
+        host: 'dsh', profile: 'desktop', pluginVersion: await pluginVersion(),
+        instance: createHash('sha256').update(join(home, '.dsh')).digest('hex').slice(0, 16),
+      },
+      values: {
+        template: 'mine', customTypes: { regulation }, scenes: { mine: { label: '我的', types: ['regulation'] } },
+        removedPresetTypes: ['lesson'], builtinDecayDays: { profile: 30 }, builtinTypeOverrides: { project: { description: '各件事的进度' } },
+        retention: { days: 21 }, history: { cleanupOldVersions: true, keepAllDays: 45, mergeWindowMinutes: 10 },
+        governance: { enabled: false, relatedRecheck: true }, index: { maxTopics: 12 },
+      },
+    })
+    expect(t.syncLogs()).toEqual([])
+  })
+
+  it('宿主没给 Profile 名：不写这一项，别的照写', async () => {
+    const memoryRoot = await makeTmpRoot()
+    const t = await boot({ memoryRoot })
+    await t.step()
+    expect(Object.keys((await readJson(settingsFile(memoryRoot)) as { writtenBy: object }).writtenBy).sort()).toEqual(['host', 'instance', 'pluginVersion'])
+  })
+
+  it('配置一项都没动过：同步的每个键都有明确的值，读的一方按键取都取得到', async () => {
+    const memoryRoot = await makeTmpRoot()
+    const t = await boot({ memoryRoot })
+    await t.step()
+    const read = await readSharedSettings(memoryRoot)
+    if (read.kind !== 'valid') throw new Error('共享设置读不出来')
+    const keys = [
+      'template', 'customTypes', 'scenes', 'removedPresetTypes', 'builtinDecayDays', 'builtinTypeOverrides', 'retention.days',
+      'history.cleanupOldVersions', 'history.keepAllDays', 'history.mergeWindowMinutes', 'governance.enabled', 'governance.relatedRecheck', 'index.maxTopics',
+    ]
+    expect(keys.filter(key => sharedSetting(read.value, key).kind !== 'valid')).toEqual([])
+  })
+
+  it('改一项同步的设置，下一拍跟着变；改一项不同步的，字节不变；内容没变就一次都不写', async () => {
+    const clock = syncTimer()
+    const t = await setup({}, { timer: clock.timer })
+    const files = [hostFile(t.memoryRoot), settingsFile(t.memoryRoot)]
+    expect(await writesDuring(files, clock.step)).toEqual([1, 1])
+    expect(await writesDuring(files, clock.step)).toEqual([0, 0])
+
+    await t.update({ retention: { days: 40 } })
+    expect(await writesDuring(files, clock.step)).toEqual([0, 1])
+    expect(await valuesIn(t.memoryRoot)).toMatchObject({ retention: { days: 40 } })
+
+    const before = await readFile(files[1]!, 'utf8')
+    await t.update({ retention: { days: 40 }, snapshotTokenBudget: 9000, brewingDreams: { tier: 'trust' } })
+    expect(await writesDuring(files, clock.step)).toEqual([0, 0])
+    expect(await readFile(files[1]!, 'utf8')).toBe(before)
+  })
+
+  it('自定义类型改成和内置类型重名：决定类型表的六项仍是原来那份，同一次改的别的设置照发', async () => {
+    const clock = syncTimer()
+    const regulation = { label: '规章', description: '办事的规矩', whenToSave: '说到规矩时', recall: 'core', decayDays: 90, governancePriority: 'high' }
+    const good = { template: 'mine', customTypes: { regulation }, scenes: { mine: { label: '我的', types: ['regulation'] } } }
+    const t = await setup(good, { timer: clock.timer })
+    await clock.step()
+    await t.update({ ...good, customTypes: { regulation, profile: regulation }, builtinDecayDays: { profile: 7 }, retention: { days: 40 } })
+    await clock.step()
+    expect(await valuesIn(t.memoryRoot)).toMatchObject({ ...good, builtinDecayDays: {}, retention: { days: 40 } })
+    expect((await valuesIn(t.memoryRoot)).customTypes).toEqual({ regulation })
+
+    // 改好之后发新的
+    await t.update({ ...good, builtinDecayDays: { profile: 7 }, retention: { days: 40 } })
+    await clock.step()
+    expect(await valuesIn(t.memoryRoot)).toMatchObject({ ...good, builtinDecayDays: { profile: 7 } })
+  })
+
+  it('格式版本变成这一版不认识的：这一拍什么都不写，日志只有一条；文件没了下一拍补上', async () => {
+    vi.stubEnv('DSH_HOME', undefined)
+    const memoryRoot = await makeTmpRoot()
+    const t = await boot({ memoryRoot })
+    const format = join(memoryRoot, '.state/format.json')
+    await mkdir(join(memoryRoot, '.state'))
+    await writeFile(format, JSON.stringify({ version: 1, read: 1, write: 2 }))
+    await t.step()
+    await t.step()
+    expect(await readdir(join(memoryRoot, '.state'))).toEqual(['format.json'])
+    expect(await exists(userDir)).toBe(false)
+    expect(t.syncLogs()).toHaveLength(1)
+
+    await rm(format)
+    await t.step()
+    expect(await Promise.all([hostFile(memoryRoot), settingsFile(memoryRoot), join(userDir, 'pointer.json')].map(exists))).toEqual([true, true, true])
+  })
+})
+
+describe('写不进的时候', () => {
+  it.skipIf(!canDenyAccess)('.state/ 写不进：同一种错各记一条，路径指针照写，搜索照常；恢复后补写，再坏重新记', async () => {
+    vi.stubEnv('DSH_HOME', undefined)
+    const memoryRoot = await makeTmpRoot()
+    const state = join(memoryRoot, '.state')
+    await mkdir(state)
+    const t = await boot({ memoryRoot })
+    await chmod(state, 0o555)
+    try {
+      await t.step()
+      await t.step()
+      expect(t.syncLogs()).toHaveLength(2)
+      expect(await readdir(state)).toEqual([])
+      expect(await exists(join(userDir, 'pointer.json'))).toBe(true)
+      await expect(t.search()).resolves.toMatchObject({ hits: [] })
+    } finally {
+      await chmod(state, 0o755)
+    }
+    await t.step()
+    expect(await exists(hostFile(memoryRoot))).toBe(true)
+    expect(await exists(settingsFile(memoryRoot))).toBe(true)
+    expect(t.syncLogs()).toHaveLength(2)
+  })
+
+  it('换到目标名上失败：每拍都换一个临时文件名，日志仍只有一条，目录里没有攒下临时文件；好了再坏重新记', async () => {
+    const clock = syncTimer()
+    const t = await setup({}, { timer: clock.timer })
+    const syncLogs = () => t.warnings.filter(line => line.includes('例行同步'))
+    const file = settingsFile(t.memoryRoot)
+    const occupy = async () => { await mkdir(join(file, '占住'), { recursive: true }) }
+    await occupy()
+    for (let i = 0; i < 3; i++) await clock.step()
+    expect(syncLogs()).toHaveLength(1)
+    expect(await readdir(join(t.memoryRoot, '.state/settings'))).toEqual(['root.json'])
+    expect(await exists(hostFile(t.memoryRoot))).toBe(true)
+
+    await rm(file, { recursive: true })
+    await clock.step()
+    expect(await valuesIn(t.memoryRoot)).toMatchObject({ retention: { days: 14 } })
+    await rm(file)
+    await occupy()
+    await t.update({ retention: { days: 40 } })
+    await clock.step()
+    expect(syncLogs()).toHaveLength(2)
+  })
+})
+
+describe('在途的写', () => {
+  it('上一拍还没写完，下一拍不另起一份', async () => {
+    const memoryRoot = await makeTmpRoot()
+    const t = await boot({ memoryRoot })
+    const held = holdSettingsWrite(memoryRoot)
+    const writes = await writesDuring([hostFile(memoryRoot), settingsFile(memoryRoot)], async () => {
+      const first = t.step()
+      await held.started
+      t.tick()
+      await settle()
+      held.release()
+      await first
+    })
+    expect(writes).toEqual([1, 1])
+  })
+
+  it('卸载等在途的那一次写完才返回，之后不再写；重载后的新实例写的不被旧实例盖掉', async () => {
+    const memoryRoot = await makeTmpRoot()
+    const old = await boot({ memoryRoot, retention: { days: 20 } })
+    const held = holdSettingsWrite(memoryRoot)
+    old.tick()
+    await held.started
+    let isDisposed = false
+    const disposing = old.dispose().then(() => { isDisposed = true })
+    await settle()
+    expect(isDisposed).toBe(false)
+    held.release()
+    await disposing
+    expect(await valuesIn(memoryRoot)).toMatchObject({ retention: { days: 20 } })
+
+    fsTrace.hold = undefined
+    const next = await boot({ memoryRoot, retention: { days: 60 } })
+    await next.step()
+    old.tick()
+    await settle()
+    expect(await valuesIn(memoryRoot)).toMatchObject({ retention: { days: 60 } })
+  })
+})
+
+describe('路径指针', () => {
+  const pointerFile = () => join(userDir, 'pointer.json')
+  const candidateFile = () => join(userDir, 'candidates/dsh.json')
+  const digestOf = (path: string) => createHash('sha256').update(path).digest('hex').slice(0, 16)
+  /** 数据目录在默认位置时，用这个记忆根的插件该写的那一份。 */
+  const pointerFor = (memoryRoot: string) => ({
+    version: 1, memoryRoot, localStateDir: join(home, '.dsh/plastic-memory', digestOf(memoryRoot)), writtenBy: 'dsh',
+  })
+  const defaultRoot = () => join(home, '.dsh/memories')
+  async function place(path: string, text: string): Promise<void> {
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, text)
+  }
+
+  it.each([
+    ['没设', () => undefined],
+    ['设成默认位置的绝对路径', () => join(home, '.dsh')],
+  ])('DSH_HOME %s、指针不在：写下插件实际打开的记忆根和本机状态目录', async (_label, dshHome) => {
+    vi.stubEnv('DSH_HOME', dshHome())
+    await seedMemory(defaultRoot())
+    const t = await boot()
+    await t.step()
+    const pointer = await readJson(pointerFile()) as { memoryRoot: string; localStateDir: string }
+    expect(pointer).toEqual(pointerFor(defaultRoot()))
+    expect(await exists(candidateFile())).toBe(false)
+    expect(t.syncLogs()).toEqual([])
+    // 真去查一次：读到的是指针里那个根的记忆，本机的库建在指针里那个目录下
+    await expect(t.search()).resolves.toMatchObject({ hits: [{ id: 'mem_seed' }] })
+    expect(await readdir(pointer.localStateDir)).not.toEqual([])
+  })
+
+  it('配置里的记忆根是相对路径：指针里写成绝对路径', async () => {
+    vi.stubEnv('DSH_HOME', undefined)
+    await bootIn(home, { memoryRoot: '记忆' }, async (t, cwd) => {
+      await t.step()
+      expect(await readJson(pointerFile())).toEqual(pointerFor(join(cwd, '记忆')))
+    })
+  })
+
+  it('数据目录不在默认位置：用户目录下什么都不写，也不记日志', async () => {
+    const t = await boot({ memoryRoot: await makeTmpRoot() })
+    await t.step()
+    expect(await exists(userDir)).toBe(false)
+    expect(t.syncLogs()).toEqual([])
+  })
+
+  it.each(['~/.dsh', '', '  '])('DSH_HOME 是 %j，宿主认成默认位置、插件的目录却是相对路径：不写指针也不写候选，记一条日志', async raw => {
+    vi.stubEnv('DSH_HOME', raw)
+    await bootIn(await makeTmpRoot(), {}, async t => {
+      await t.step()
+      await t.step()
+      expect(await exists(userDir)).toBe(false)
+      expect(t.syncLogs()).toHaveLength(1)
+      expect(t.syncLogs()[0]).toContain('DSH_HOME')
+    })
+  })
+
+  it.each([
+    ['~/.dsh', '.dsh/work'], ['', '.dsh/work'], ['  ', '.dsh/work'],
+    ['~/.dsh', '.dsh'], ['', '.dsh'], ['  ', '.dsh'],
+  ])('DSH_HOME 是 %j、当前目录是家目录下的 %s，插件的目录碰巧在默认数据目录里：照样不写', async (raw, folder) => {
+    // 当前目录是系统报的写法，家目录也用解析过软链接的，两边才对得上
+    const real = await realpath(home)
+    vi.stubEnv('HOME', real)
+    vi.stubEnv('USERPROFILE', real)
+    vi.stubEnv('DSH_HOME', raw)
+    const dir = join(real, folder)
+    await mkdir(dir, { recursive: true })
+    await bootIn(dir, {}, async (t, cwd) => {
+      expect(cwd).toBe(dir)
+      await t.step()
+      expect(await exists(userDir)).toBe(false)
+      expect(t.syncLogs()).toHaveLength(1)
+    })
+  })
+
+  it('指针在、和自己的一样：不动指针，删掉和自己一样的候选', async () => {
+    vi.stubEnv('DSH_HOME', undefined)
+    // 多带一个字段、换个写法：一个字节都不该变
+    const text = JSON.stringify({ ...pointerFor(defaultRoot()), writtenBy: 'x', later: 1 }, null, 2)
+    await place(pointerFile(), text)
+    await place(candidateFile(), JSON.stringify(pointerFor(defaultRoot())))
+    const t = await boot()
+    await t.step()
+    expect(await readFile(pointerFile(), 'utf8')).toBe(text)
+    expect(await readdir(dirname(candidateFile()))).toEqual([])
+  })
+
+  it.each([
+    ['记忆根不同', () => JSON.stringify({ ...pointerFor(defaultRoot()), memoryRoot: '/别处' })],
+    ['本机状态目录不同', () => JSON.stringify({ ...pointerFor(defaultRoot()), localStateDir: '/别处' })],
+    ['读不出来', () => '{ 坏的'],
+  ])('指针和自己的一样、候选%s：候选留着', async (_label, text) => {
+    vi.stubEnv('DSH_HOME', undefined)
+    await place(pointerFile(), JSON.stringify(pointerFor(defaultRoot())))
+    await place(candidateFile(), text())
+    const t = await boot()
+    await t.step()
+    expect(await readFile(candidateFile(), 'utf8')).toBe(text())
+  })
+
+  it.each([
+    ['记忆根不同', () => JSON.stringify({ ...pointerFor(defaultRoot()), memoryRoot: '/别处' })],
+    ['本机状态目录不同', () => JSON.stringify({ ...pointerFor(defaultRoot()), localStateDir: '/别处' })],
+    ['版本更高', () => JSON.stringify({ ...pointerFor(defaultRoot()), version: 2 })],
+    ['JSON 坏了', () => '{ 坏的'],
+  ])('指针%s：指针一个字节不动，自己这一份写成候选', async (_label, text) => {
+    vi.stubEnv('DSH_HOME', undefined)
+    await place(pointerFile(), text())
+    const t = await boot()
+    await t.step()
+    expect(await readFile(pointerFile(), 'utf8')).toBe(text())
+    expect(await readJson(candidateFile())).toEqual(pointerFor(defaultRoot()))
+  })
+
+  it('两个 Profile 用不同的记忆根：先来的写指针，后来的写候选，先来的重启后候选还在', async () => {
+    vi.stubEnv('DSH_HOME', undefined)
+    const other = await makeTmpRoot()
+    for (const memoryRoot of [defaultRoot(), other, defaultRoot()]) {
+      const t = await boot({ memoryRoot })
+      await t.step()
+      await t.dispose()
+    }
+    expect(await readJson(pointerFile())).toEqual(pointerFor(defaultRoot()))
+    expect(await readJson(candidateFile())).toEqual(pointerFor(other))
+  })
+
+  it('正要写指针时别的宿主抢先写了一份：不盖掉它，下一拍把自己这一份写成候选', async () => {
+    vi.stubEnv('DSH_HOME', undefined)
+    const theirs = JSON.stringify({ ...pointerFor(defaultRoot()), memoryRoot: '/别处', writtenBy: 'x' })
+    const t = await boot()
+    fsTrace.hold = call => {
+      if (!call.startsWith(`writeFile(${pointerFile()}.tmp-`)) return undefined
+      fsTrace.hold = undefined
+      return writeFile(pointerFile(), theirs)
+    }
+    await t.step()
+    expect(await readFile(pointerFile(), 'utf8')).toBe(theirs)
+    await t.step()
+    expect(await readFile(pointerFile(), 'utf8')).toBe(theirs)
+    expect(await readJson(candidateFile())).toEqual(pointerFor(defaultRoot()))
+  })
+
+  it('第一次写失败：记一条日志，下一拍补上；写成之后这个进程不再碰', async () => {
+    vi.stubEnv('DSH_HOME', undefined)
+    await writeFile(userDir, '用户目录的位置被一个文件占着')
+    const t = await boot()
+    await t.step()
+    await t.step()
+    expect(t.syncLogs()).toHaveLength(1)
+    await rm(userDir)
+    await t.step()
+    expect(await readJson(pointerFile())).toEqual(pointerFor(defaultRoot()))
+    await rm(userDir, { recursive: true })
+    await t.step()
+    expect(await exists(userDir)).toBe(false)
+  })
+})

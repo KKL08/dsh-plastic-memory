@@ -27,6 +27,7 @@ import type { WriteGateDeps } from '../../tool-defs/subagent-gate.ts'
 import { UNKNOWN_SESSION_ID } from '../../tools/host-session.ts'
 import { createCordisHostSession, DSH_USES_GLOBAL } from '../../cordis-host-session.ts'
 import { createDshAttributor } from './attribution.ts'
+import { RootSync } from './root-sync.ts'
 import type { Config } from './config.ts'
 import type { ProjectAttributor } from '../../capabilities/project-attribution.ts'
 import type { ReadEventFn } from '../../tools/source.ts'
@@ -402,10 +403,16 @@ export async function apply(ctx: Context, config: Config) {
     dreamsScheduler = dreamsCreated
     dreamsCreated.start()
     created.start()
-    // 两项工作共用宿主的五秒计时器，各自单飞。只查记忆也能回填，检索本身不触发回填。
+    // 把别的宿主要读的几样（宿主自述、共享设置、路径指针）写到位，第一次写在加载五秒后的第一拍
+    const rootSync = new RootSync({
+      memoryRoot, settings: config, typeSettings: core.typeSettings, log: ctx.logger,
+      profileName: () => (ctx.get('profileContext') as { name: string } | undefined)?.name,
+    })
+    // 三项工作共用宿主的五秒计时器，各自单飞。只查记忆也能回填，检索本身不触发回填。
     const backfill = new VectorBackfill(store, vectors, { store: dialogueStore, noReview, isEnabled: isDialogueEnabled })
     let isAdvancing = false
     const stopAdvancing = timer.interval(() => {
+      void rootSync.run()
       if (!isAdvancing && isDialogueEnabled()) {
         isAdvancing = true
         void dialogueCatchup.advance(CATCHUP_BACKGROUND_BUDGET_MS).finally(() => { isAdvancing = false })
@@ -420,6 +427,7 @@ export async function apply(ctx: Context, config: Config) {
       if (scheduler === created) scheduler = undefined
       if (dreamsScheduler === dreamsCreated) dreamsScheduler = undefined
       if (activityBoard === board) activityBoard = undefined
+      await rootSync.dispose()
       await created.dispose()
       await dreamsCreated.dispose()
       await board.dispose()
