@@ -1,5 +1,6 @@
 import type { DialogueMessageCounts, DialogueMessageHit, DialogueRecordStore, DialogueSearchOptions } from '../storage/dialogue-records.ts'
-import { createMessageRanker, dialogueTerms, type DialogueQueryCandidate, type DialogueSegment } from './dialogue-rank.ts'
+import { groupQueryTerms, type TermGroup } from './coverage.ts'
+import { createMessageRanker, createSegmentRanker, dialogueTerms, type DialogueMessageCandidate, type DialogueQueryCandidate, type DialogueSegment } from './dialogue-rank.ts'
 import type { DialogueEvidenceRead } from './dialogue-evidence.ts'
 import { DIALOGUE_BM25_WEIGHTS, type DialogueTokenizer } from './dialogue-tokenizer.ts'
 import { identityOf, messageKey, type MessageIdentity } from './message-identity.ts'
@@ -8,6 +9,57 @@ import { identityOf, messageKey, type MessageIdentity } from './message-identity
 export interface DialogueContextFilter {
   excludeMessages: DialogueSearchOptions['excludeMessages']
   isInContext(message: MessageIdentity): boolean
+}
+
+/**
+ * 消息候选：一次检索查出哪些消息、按什么名次。放行、追库、库状态和是否查全的判定、取邻居、分窗、排版都在调用方。
+ */
+export interface DialogueCandidateProvider {
+  /**
+   * 备好查询前要等的东西，交回查询。查询拿到的证据读取不能在等待中过期，所以先调它，再开证据读取、调查询。
+   */
+  prepare(): Promise<DialogueCandidateLookup>
+}
+
+/** 查一次候选。读库失败照原样抛。 */
+export type DialogueCandidateLookup = (input: DialogueCandidateInput) => Promise<DialogueCandidates>
+
+export interface DialogueCandidateInput {
+  query: string
+  /** 只在这些放行的会话里查。 */
+  sessionIds: string[]
+  /** 仍在当前上下文里的消息不参与。 */
+  contextFilter: DialogueContextFilter
+  /** 带不带工具段。 */
+  includeTools: boolean
+  /** 这次检索开的那次读取，挑段要读正文。 */
+  evidence: DialogueEvidenceRead
+}
+
+/** 一次查询里原话这一路自己的检索项，只管这一路的匹配。 */
+export interface DialogueQueryTerms {
+  /** 去重后的检索项，按查询先后。 */
+  terms: string[]
+  /** 这段文字命中了哪些检索项，按 terms 的先后。 */
+  matchedTerms(text: string): string[]
+  /** 判首条覆盖了查询的多少时用的分组，下标对着 terms。 */
+  termGroups(): TermGroup[]
+}
+
+export interface DialogueCandidates extends DialogueQueryTerms {
+  /** 按名次排好的候选，各带挑好的段。 */
+  messages: DialogueMessageCandidate[]
+  /** messages 最后这么多条是补位补进的缺词消息，前面的是首轮查询本身交回的（全中，或没有全中时放宽查到的）。 */
+  fillCount: number
+  /** 实际查的查询：超过长度上限时是截断后的。 */
+  query: string
+  /** 首轮查询本身（不含补位）找到过候选，补读之后一条都不剩（期间会话被移出或重收）。 */
+  isRereadEmpty: boolean
+  relaxation: DialogueRelaxation
+  /** 当前会话有多少条命中因为还在上下文里没列出。 */
+  excludedInContext: number
+  /** 分词器降级，只能按基本规则切词。 */
+  isTokenizerDegraded: boolean
 }
 
 function isVisibleSegment(segment: DialogueSegment, includeTools: boolean): boolean {
@@ -148,4 +200,34 @@ export function queryAndRank(
   if (relaxation.isRelaxed) relaxation.partialMessages = ranked.length
   const messages = [...ranked, ...fillMessages]
   return { messages, fillCount: fillMessages.length, relaxation, actualMatch, query, isRereadEmpty: candidates.length > 0 && ranked.length === 0 }
+}
+
+/** 一次查询的检索项。算命中项的匹配器到第一次用时才建，之后共用。 */
+export function queryTermsOf(query: string, tokenizer: DialogueTokenizer): DialogueQueryTerms {
+  const terms = [...new Set(dialogueTerms(query, tokenizer))]
+  let ranker: ReturnType<typeof createSegmentRanker> | undefined
+  return {
+    terms,
+    matchedTerms: text => {
+      ranker ??= createSegmentRanker(query, tokenizer)
+      const matches = ranker.termMatches(text)
+      return [...new Set(ranker.terms)].filter((_, i) => matches[i] !== 'none')
+    },
+    termGroups: () => groupQueryTerms(query, terms, text => dialogueTerms(text, tokenizer)),
+  }
+}
+
+/** 查对话记录库自己的全文索引得出候选。分词器在 prepare 里取好，查询从头到尾同步读库、中途不让出。 */
+export function createIndexedCandidates(deps: { store: DialogueCandidateStore; tokenizer(): Promise<DialogueTokenizer> }): DialogueCandidateProvider {
+  return {
+    prepare: async () => {
+      const tokenizer = await deps.tokenizer()
+      return async ({ query: asked, sessionIds, contextFilter: { excludeMessages, isInContext }, includeTools, evidence }) => {
+        const { actualMatch, query, ...ranked } = queryAndRank(asked, tokenizer, deps.store, evidence.gen, sessionIds, includeTools, excludeMessages, messageReader(evidence, includeTools, isInContext), true)
+        const excludedInContext = actualMatch !== undefined && excludeMessages !== undefined && sessionIds.includes(excludeMessages.sessionId)
+          ? deps.store.countExcluded(evidence.gen, actualMatch, { speakers: includeTools ? ['user', 'assistant', 'tool'] : ['user', 'assistant'], excludeMessages }) : 0
+        return { ...ranked, query, excludedInContext, isTokenizerDegraded: tokenizer.degraded, ...queryTermsOf(query, tokenizer) }
+      }
+    },
+  }
 }
