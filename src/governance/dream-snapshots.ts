@@ -4,7 +4,7 @@ import { basename, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { MemoryStore } from '../store.ts'
-import type { LocatedFile, MemoryLogger, UnreadPlace } from '../storage/table.ts'
+import type { LocatedFile, MemoryLogger, UnreadPlace, WriteOp } from '../storage/table.ts'
 import { ledgerLabel, scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { maskDiagnostic } from '../secrets.ts'
@@ -968,7 +968,7 @@ export class DreamSnapshots {
       if (packed === undefined || await isGone(id)) continue
       const after = record.afterRecalls?.[id]
       signal?.throwIfAborted()
-      await store.update({ id, workspacePath: packed.workspacePath }, current => withKept(packed, current, after !== undefined && fieldDigest(current, 'recall') !== after), scope)
+      await this.writeBack(scope, { id, workspacePath: packed.workspacePath }, current => withKept(packed, current, after !== undefined && fieldDigest(current, 'recall') !== after), STOPPED[mode])
     }
     const replaced = new Set(record.option === 'full' ? ids : [])
     for (const id of historyIds) {
@@ -1073,6 +1073,16 @@ export class DreamSnapshots {
     return found && this.opts.store.recordAt(found)
   }
 
+  /** 写回一条（同 store.update）：动手的那次定位读不出它时，说读不出。 */
+  private async writeBack(scope: Scope, target: Pick<MemoryRecord, 'id' | 'workspacePath'>, fn: (current: MemoryRecord) => MemoryRecord, stopped: Stopped, op?: WriteOp): Promise<MemoryRecord> {
+    const unread: UnreadPlace[] = []
+    try {
+      return await this.opts.store.update(target, fn, scope, op, unread)
+    } catch (error) {
+      throw unread.length > 0 ? unreadError(unread, stopped) : error
+    }
+  }
+
   /** 改前快照里这一条的样子：快照不在了、里面没有它或已经遮掉时为空，快照读不出时抛错。 */
   private async beforeOp(deps: RestoreDeps, snapshotId: string, id: string, stopped: Stopped): Promise<MemoryRecord | undefined> {
     const { value, isReadable } = await deps.snapshots.getChecked(snapshotId)
@@ -1105,7 +1115,9 @@ export class DreamSnapshots {
       const now = this.opts.now()
       // 先拍删除前快照：之后从最近删除单独恢复拿到的是最后的内容
       await deps.snapshots.capture({ operation: 'pre-forget', description: '还原记忆梦境的运行，移到最近删除前', records: [current] }, now)
-      await store.softDelete(current, { at: scope, now })
+      const unread: UnreadPlace[] = []
+      // 没移走又读得出，是这中间被彻底删掉了，不用再移
+      if (!(await store.softDelete(current, { at: scope, now, unread })) && unread.length > 0) throw unreadError(unread, STOPPED.apply)
     }
     guard()
     await store.maintain(scope)
@@ -1165,7 +1177,7 @@ export class DreamSnapshots {
         && topicsNamed(readIndex(topics).topics, item.place.topic).length > 0 ? item.place.topic : undefined
       const op = place === undefined ? undefined : store.newOp({ topic: { kind: 'choose', name: place, maxTopics: Infinity } })
       guard()
-      const written = await store.update({ id: item.memoryId, workspacePath: base.workspacePath }, current => withKept(base, current, item.isRecallKept === true), scope, op)
+      const written = await this.writeBack(scope, { id: item.memoryId, workspacePath: base.workspacePath }, current => withKept(base, current, item.isRecallKept === true), STOPPED.apply, op)
       if (op !== undefined) await store.finishOp(op, written)
     }
     for (const item of writing) {
@@ -1218,7 +1230,7 @@ export class DreamSnapshots {
         if (item === undefined) continue
         const base = entry.record
         guard()
-        await store.update({ id: base.id, workspacePath: base.workspacePath }, current => withKept(base, current, item.isRecallKept === true), scope)
+        await this.writeBack(scope, { id: base.id, workspacePath: base.workspacePath }, current => withKept(base, current, item.isRecallKept === true), STOPPED.apply)
         written.add(base.id)
       } else if (entry.kind === 'history') {
         const at = dirByName.get(entry.dirName)

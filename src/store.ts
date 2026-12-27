@@ -135,9 +135,10 @@ export class MemoryStore {
     return this.table.put(record, from, skipIf, op)
   }
   /** 读改写：锁内按调用方读到的那条记录定位（定位约定同 put），对磁盘上的当前内容套 fn；
-   *  调用方读到之后被别处改过的字段不丢。只改几个字段的写回都该走这里，整条替换才用 put。 */
-  update(record: Pick<MemoryRecord, 'id' | 'workspacePath'>, fn: (current: MemoryRecord) => MemoryRecord, from: LocateTarget = { workspacePath: record.workspacePath }, op?: WriteOp) {
-    return this.table.update(record.id, from, fn, op)
+   *  调用方读到之后被别处改过的字段不丢。只改几个字段的写回都该走这里，整条替换才用 put。
+   *  unread：给了、又没找到时，记进这次定位读不出的地方；还是空的才是确实没有。 */
+  update(record: Pick<MemoryRecord, 'id' | 'workspacePath'>, fn: (current: MemoryRecord) => MemoryRecord, from: LocateTarget = { workspacePath: record.workspacePath }, op?: WriteOp, unread?: UnreadPlace[]) {
+    return this.table.update(record.id, from, fn, op, undefined, unread)
   }
 
   /** 这次写入落没落盘：作用域里有没有提交标记等于 op 的那一份（见 MemoryTable.locateWrittenBy）。 */
@@ -204,10 +205,16 @@ export class MemoryStore {
 
   async softDelete(record: Pick<MemoryRecord, 'id' | 'workspacePath'>, opts: DeleteOptions = {}): Promise<boolean> {
     const target = deleteTarget(record, opts)
-    // 没找到要在锁内确认：调用方读到过它，锁外这一眼可能正夹在别的写入挪它的中间（见 LocateOptions）
-    if (!(await this.table.locate(record.id, target, { isMissRechecked: true }))) return false
+    // 没找到要在锁内确认：调用方读到过它，锁外这一眼可能正夹在别的写入挪它的中间（见 LocateOptions）。还没有再分是读不出还是确实没有
+    if (!(await this.table.locate(record.id, target, { isMissRechecked: true }))) {
+      const found = await this.table.locateChecked(record.id, target)
+      if (found.value === undefined) {
+        opts.unread?.push(...found.unread)
+        return false
+      }
+    }
     try {
-      await this.table.update(record.id, target, r => markDeleted(r, opts.now))
+      await this.table.update(record.id, target, r => markDeleted(r, opts.now), undefined, undefined, opts.unread)
     } catch (err) {
       if (err instanceof RecordNotFoundError) return false   // 定位之后被别处删掉
       throw err

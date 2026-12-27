@@ -266,6 +266,32 @@ describe('还原写回之后，做完之前', () => {
     expect([await stateOf(), (await e.store.get('mem_c', GLOBAL))?.status]).toEqual(['completed', 'deleted'])
   })
 
+  // 移走那一步自己要定位、再读一遍写回，每次读文件都可能碰上
+  it.each([1, 2, 3, 4])('把梦境新建的那条移进最近删除，途中从第 %i 次读它起读不出：没移走就不记成做完；读得出之后继续，移走', async (nth) => {
+    const e = env({ withDreams: true, dreamSnapshots: {}, log: quiet })
+    await e.store.create(record({ id: 'mem_a', createdAt: e.clock.now - 10, updatedAt: e.clock.now - 10 }))
+    await dreamWith(e, GLOBAL, async () => [{
+      id: 'create-c', kind: 'create', memoryId: 'mem_c', scopeKey: 'global', basis: [basisOf((await e.store.get('mem_a', GLOBAL))!)],
+      from: { memoryId: 'mem_a', scopeKey: 'global' }, draft: { name: 'mem_c', summary: '梦境新建的', content: '正文', tags: [] },
+    }])
+    const path = (await e.store.locate('mem_c', GLOBAL))!.filePath
+    const softDelete = e.store.softDelete.bind(e.store)
+    let isMoved: boolean | undefined
+    e.store.softDelete = async (...args) => {
+      e.store.softDelete = softDelete   // 只坏这一回，继续还原时照常
+      const midway = breakMidway({ read: path, nth }, () => failRead(path, Infinity))
+      isMoved = await softDelete(...args)
+      await midway.restore()
+      return isMoved
+    }
+    const result = await e.run({ cmd: 'restore-dreams-run', scope: GLOBAL, chain: 'run_1' })
+    expect(isMoved).toBeDefined()
+    if (nth === 1) expect(isMoved).toBe(false)
+    expect([result.ok, await stateOf(), (await e.store.get('mem_c', GLOBAL))?.status]).toEqual(isMoved ? [true, 'completed', 'deleted'] : [false, 'running', 'active'])
+    if (!isMoved) ok(await e.run({ cmd: 'resume-dreams-restore', scope: GLOBAL, choice: 'continue' }))
+    expect([await stateOf(), (await e.store.get('mem_c', GLOBAL))?.status]).toEqual(['completed', 'deleted'])
+  })
+
   it('刚写回的那条读不出：不记成做完（撤回要靠这一刻的样子判之后有没有改过）', async () => {
     const { e, pathOfA } = await seeded()
     // 写回之后文件名不变；第一次写成它就是写回
@@ -449,7 +475,7 @@ describe('项目目录是链接', () => {
   })
 })
 
-describe('动手之后每查一次记忆，那一次读不出、之后又好了：不漏过，更不记成做完', () => {
+describe('动手之后每查、每写一次记忆，那一次读不出、之后又好了：不漏过，更不记成做完', () => {
   const VERSION = '20260103T000000000Z'
   /** 梦境改了甲的摘要、新建了丙，给乙补回一版历史。 */
   const world = async () => {
@@ -466,19 +492,19 @@ describe('动手之后每查一次记忆，那一次读不出、之后又好了�
     })
     return e
   }
-  /** 还原记录写成之后，第 nth 次按 id 查一条记忆时它的文件读不出，只坏这一次；给出一共查了几次。 */
+  /** 还原记录写成之后，第 nth 次查、写回或移走一条记忆时它的文件读不出，只坏这一次；给出一共有几次。 */
   const breakLookup = (e: Env, nth: number) => {
     let isStarted = false
     let lookups = 0
     let failed = 0
     breakMidway(recordWritten(), async () => { isStarted = true; return { restore: async () => {} } })
     const { locate } = e.store
-    for (const method of ['locateChecked', 'get'] as const) {
+    for (const method of ['locateChecked', 'get', 'update', 'softDelete'] as const) {
       const original = e.store[method].bind(e.store) as (...args: unknown[]) => Promise<unknown>
-      Object.assign(e.store, { [method]: async (id: string, ...rest: unknown[]) => {
-        if (!isStarted || ++lookups !== nth) return original(id, ...rest)
-        const reads = failRead((await locate.call(e.store, id, GLOBAL))!.filePath, Infinity)
-        try { return await original(id, ...rest) } finally {
+      Object.assign(e.store, { [method]: async (target: string | { id: string }, ...rest: unknown[]) => {
+        if (!isStarted || ++lookups !== nth) return original(target, ...rest)
+        const reads = failRead((await locate.call(e.store, typeof target === 'string' ? target : target.id, GLOBAL))!.filePath, Infinity)
+        try { return await original(target, ...rest) } finally {
           failed += reads.failed
           await reads.restore()
         }
@@ -501,7 +527,7 @@ describe('动手之后每查一次记忆，那一次读不出、之后又好了�
     ['还原', { cmd: 'restore-dreams-run', scope: GLOBAL, chain: 'run_1' }, { cmd: 'resume-dreams-restore', scope: GLOBAL, choice: 'continue' }, RESTORED],
     ['撤回', { cmd: 'undo-dreams-restore', scope: GLOBAL }, { cmd: 'undo-dreams-restore', scope: GLOBAL }, BEFORE],
   ] as const)('%s', (what, command, again, done) => {
-    const MOST = 15
+    const MOST = 20
     const run = async (nth: number) => {
       const e = await world()
       if (what === '撤回') ok(await e.run({ cmd: 'restore-dreams-run', scope: GLOBAL, chain: 'run_1' }))
@@ -510,7 +536,7 @@ describe('动手之后每查一次记忆，那一次读不出、之后又好了�
       return { e, result, ...stop() }
     }
 
-    it('前提：每条记忆都查过，下面的次数够用', async () => {
+    it('前提：每条记忆都查过、写过，下面的次数够用', async () => {
       const { e, result, lookups } = await run(Infinity)
       ok(result)
       expect(lookups).toBeGreaterThan(3)
@@ -518,10 +544,11 @@ describe('动手之后每查一次记忆，那一次读不出、之后又好了�
       expect(await lookAt(e)).toEqual(done)
     })
 
-    it.each(Array.from({ length: MOST }, (_, i) => i + 1))('第 %i 次查：停下，之后接着做就做完；没有这么多次的照常做完', async (nth) => {
+    it.each(Array.from({ length: MOST }, (_, i) => i + 1))('第 %i 次：停下，之后接着做就做完；没有这么多次的照常做完', async (nth) => {
       const { e, result, lookups, failed } = await run(nth)
       if (lookups >= nth) {
-        expect([failed > 0, result.ok]).toEqual([true, false])
+        expect(failed).toBeGreaterThan(0)
+        expect(err(result).detail).toMatch(/^有记忆读不出（在 .+），(还原|撤回)先停下$/)
         expect(['running', 'undoing']).toContain(await stateOf())
         ok(await e.run(again))
       } else ok(result)
