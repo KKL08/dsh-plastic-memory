@@ -525,7 +525,8 @@ describe('索引里的文字跟着记忆走，彻底删除后不留', () => {
 })
 
 describe('写入读的文件数不随目录大小增长', () => {
-  async function filesReadPerWrite(n: number): Promise<string[]> {
+  /** 预热过派生库的 n 条的目录里做一次 act，读了哪些记忆文件。 */
+  async function filesReadBy(n: number, act: (t: FileTable, target: { workspacePath: string }) => Promise<unknown>): Promise<string[]> {
     const ws = `/tmp/proj-size-${n}`
     const dir = join(root, workspaceDirName(ws))
     await mkdir(dir, { recursive: true })
@@ -540,13 +541,14 @@ describe('写入读的文件数不随目录大小增长', () => {
     const t = new FileTable({ root, stats: new InMemoryKvTable<RecallStats>(), now: () => NOW, log: quietLog, index: newIndex() })
     const target = { workspacePath: ws }
     await t.update(`mem_${n}_0`, target, r => ({ ...r, content: '预热', updatedAt: NOW }))   // 第一次：逐个读一遍记提示
-    const read = await contentReads(async () => {
-      await t.update(`mem_${n}_1`, target, r => ({ ...r, content: '改一次', updatedAt: NOW }))
-      await t.create(record({ id: `mem_${n}_new`, name: '新条目', scope: 'workspace', workspacePath: ws }))
-    })
-    expect((await readdir(dir)).filter(f => f.endsWith('.md')).length).toBe(n + 1 + 1)
+    const read = await contentReads(() => act(t, target))
     return read.map(p => p.slice(p.indexOf('/') + 1))
   }
+  const filesReadPerWrite = (n: number) => filesReadBy(n, async (t, target) => {
+    await t.update(`mem_${n}_1`, target, r => ({ ...r, content: '改一次', updatedAt: NOW }))
+    await t.create(record({ id: `mem_${n}_new`, name: '新条目', scope: 'workspace', ...target }))
+    expect((await readdir(join(root, workspaceDirName(target.workspacePath)))).filter(f => f.endsWith('.md')).length).toBe(n + 1 + 1)
+  })
 
   it('300 条的目录里改一条加建一条，读的记忆文件和 30 条的目录一样，只有自己动到的', async () => {
     const small = await filesReadPerWrite(30)
@@ -555,5 +557,12 @@ describe('写入读的文件数不随目录大小增长', () => {
     expect(large).toEqual(small)
     // 改的那条先读一遍；写下的两条各回读一遍，链接反向索引按回读到的内容记
     expect(new Set(large)).toEqual(new Set(['m1.md', '新条目.md']))
+  })
+
+  it('软删一条：去掉它的索引行之前要确认没有漏读的副本，也只读自己动到的文件', async () => {
+    const forget = (n: number) => filesReadBy(n, (t, target) => t.update(`mem_${n}_1`, target, r => ({ ...r, status: 'deleted' })))
+    const large = await forget(300)
+    expect(large).toEqual(await forget(30))
+    expect(new Set(large)).toEqual(new Set(['m1.md', `${ARCHIVE_DIR}/条目-00001.md`]))
   })
 })

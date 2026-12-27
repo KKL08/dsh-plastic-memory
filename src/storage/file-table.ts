@@ -843,7 +843,7 @@ export class FileTable implements MemoryTable {
    *  - 提示指的文件对不上（不在了、id 变了）：那一层逐个读一遍。
    *  - 按提示哪一层都没找到：不算没有，这几层都逐个读一遍。找不到的情形（给错 id、彻底删除后的确认）开销和没有库时一样。
    * isExhaustive：不看提示，每一层都逐个读。要「这个 id 的全部副本」、漏一份就会做错决定的调用方用它（列副本所在的作用域、彻底删除时清副本）。
-   * unread：给了就记下逐个读过的那几层里读不出的地方（见 UnreadPlace）；只按提示看过的层不记。没找到时每一层都逐个读过，记的是全的。
+   * unread：给了就记下这几层里读不出的地方（见 UnreadPlace），找到了也记全：提示说得出 id 的文件不必再读，有说不出 id 的那一层逐个读一遍。
    * 按提示找到了就不再逐个读：同 id 的另一份副本若是原地改出来的（文件签名恰好没变），要等快照冻结时的维护点重记提示才看得到。
    */
   private async scanForId(id: string, dirs: readonly ScopeDir[], isExhaustive = false, unread?: UnreadPlace[]): Promise<Slot[]> {
@@ -874,7 +874,7 @@ export class FileTable implements MemoryTable {
     for (const { dir, loc } of dirs) {
       for (const level of [dir, join(dir, ARCHIVE_DIR)]) {
         const hinted = isExhaustive ? undefined : await this.hintedNames(level, id)
-        if (hinted === undefined) { found.push(...await rescan(level, dir, loc)); continue }
+        if (hinted === undefined || (unread !== undefined && this.index?.hasNameless(level) === true)) { found.push(...await rescan(level, dir, loc)); continue }
         const slots = await read(level, dir, loc, hinted)
         if (slots.length !== hinted.length) { found.push(...await rescan(level, dir, loc)); continue }
         found.push(...slots)
@@ -904,33 +904,28 @@ export class FileTable implements MemoryTable {
 
   async locateChecked(id: string, target: LocateTarget): Promise<CheckedLocate<LocatedFile>> {
     return this.locked(async () => {
-      let unread: UnreadPlace[] = []
-      let slot = await this.locateSlot(id, target, unread)
-      const isLive = slot !== undefined && byPosition(slot).status === 'active'
-      if (slot !== undefined && !isLive) {
-        // 只找到归档里的：在用的那份可能读不出，不看提示、逐个读一遍才知道
-        unread = []
-        slot = await this.locateSlot(id, target, unread, true)
-      }
-      const places: readonly UnreadPlace[] = isLive ? [] : unread
+      const unread: UnreadPlace[] = []
+      const slot = await this.locateSlot(id, target, unread)
+      // 找到的不在用：在用的那份可能就在读不出的地方，一并交出去
+      const places: readonly UnreadPlace[] = slot !== undefined && byPosition(slot).status === 'active' ? [] : unread
       if (slot !== undefined) return { value: this.toLocated(slot), isReadable: true, unread: places } as CheckedLocate<LocatedFile>
       return { value: undefined, isReadable: places.length === 0, unread: places } as CheckedLocate<LocatedFile>
     })
   }
 
   /** locate 的内部形态：带磁盘原文与读到的全部副本，写路径据此在写盘前复核。缺省目标即不带当前项目的会话视角。
-   *  unread：给了就记下这一轮读不出的地方；没找到、它又是空的，才是确实没有。isExhaustive 见 scanForId。 */
-  private async locateSlot(id: string, target: LocateTarget = {}, unread?: UnreadPlace[], isExhaustive = false): Promise<LocatedSlot | undefined> {
+   *  unread：给了就记下这一轮读不出的地方；没找到、它又是空的，才是确实没有。 */
+  private async locateSlot(id: string, target: LocateTarget = {}, unread?: UnreadPlace[]): Promise<LocatedSlot | undefined> {
     const global: ScopeDir = { dir: this.globalDir, loc: { scope: 'global' } }
     if (isScopeTarget(target)) {
       const own = target.kind === 'global' ? [global] : await this.ownDirs(target.workspacePath, unread)
-      const copies = await this.scanForId(id, own, isExhaustive, unread)
+      const copies = await this.scanForId(id, own, false, unread)
       return copies.length > 0 ? { ...pickLiveFirst(copies)!, copies } : undefined
     }
     // 先挑在用副本：别的作用域里更新的已删副本不遮住它，遗忘、刷新改的才是读路径上看得到的那份
     const pick = (copies: Slot[]) => copies.length > 0 ? { ...pickLiveFirst(copies, target)!, copies } : undefined
     const hinted = target.workspacePath === undefined ? [] : await this.ownDirs(target.workspacePath, unread)
-    const first = await this.scanForId(id, [global, ...hinted], isExhaustive, unread)
+    const first = await this.scanForId(id, [global, ...hinted], false, unread)
     if (first.length > 0) return pick(first)
     const scanned = new Set([this.globalDir, ...hinted.map(d => d.dir)])
     const dirListing = await this.listWorkspaceDirs()
@@ -938,7 +933,7 @@ export class FileTable implements MemoryTable {
     const rest = dirListing.entries
       .filter(e => !scanned.has(e.dir))
       .map(e => ({ dir: e.dir, loc: { scope: 'workspace', workspacePath: e.workspacePath } as FileLocation }))
-    return pick(await this.scanForId(id, rest, isExhaustive, unread))
+    return pick(await this.scanForId(id, rest, false, unread))
   }
 
   /** 物理删掉一份之后清它的召回统计行：按 id 一行、各作用域的同 id 副本共用，哪里都确认没有了才清。有地方读不出就留着，多留一行不碍事。 */
@@ -1819,12 +1814,11 @@ export class FileTable implements MemoryTable {
         }
         const scope: Scope = sd.loc.scope === 'global'
           ? { kind: 'global' } : { kind: 'workspace', workspacePath: sd.loc.workspacePath! }
-        const unread: UnreadPlace[] = []
-        const slot = await this.locateSlot(step.memoryId, scope, unread)
-        // 读不出不当成不在：去掉行就丢了它归的主题，留着这一步稍后再做。它搬出的那个目录里，认不出是谁的不算：文件已经搬走了，
-        // 不能因为一个无关的坏文件一直补做不成
-        if (slot === undefined && unread.some(u => position === 0 || u.reason !== 'unidentified')) throw new Error(`${dir} 里有读不出的，分不出这条记忆还在不在`)
+        const { value: slot, unread } = await this.locateChecked(step.memoryId, scope)
         const live = slot !== undefined && slot.dir === dir && this.hasIndexRow(slot)
+        // 读不出不当成不在，只找到归档里的也一样：去掉行就丢了它归的主题，留着这一步稍后再做。它搬出的那个目录里，认不出是谁的不算：
+        // 文件已经搬走了，不能因为一个无关的坏文件一直补做不成
+        if (!live && unread.some(u => position === 0 || u.reason !== 'unidentified')) throw new Error(`${dir} 里有读不出的，分不出这条记忆还在不在用`)
         let files = raw === undefined ? { entry: '# 记忆索引\n', pages: {} } : this.maskIndex(raw)
         if (files.entry.trim() === '') files = { ...files, entry: '# 记忆索引\n' }
         const target = intent?.kind === 'choose' ? resolveTopic(files, intent.name, intent.maxTopics)

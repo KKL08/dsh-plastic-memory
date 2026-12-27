@@ -126,6 +126,11 @@ export class DerivedIndex {
     return rows.map(r => r.name).sort()
   }
 
+  /** 这一层的提示里有没有 id 记为空的文件（记提示时读不出）。 */
+  hasNameless(level: string): boolean {
+    return this.exec(db => db.prepare('SELECT 1 FROM id_hints WHERE level = ? AND id IS NULL LIMIT 1').get(level) !== undefined) ?? false
+  }
+
   /** 这一层的提示里有没有这个文件名。 */
   hasName(level: string, name: string): boolean {
     level = this.paths.store(level)

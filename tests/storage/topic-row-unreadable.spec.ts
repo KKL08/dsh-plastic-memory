@@ -1,15 +1,16 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileTable } from '../../src/storage/file-table.ts'
+import { OpJournal } from '../../src/storage/op-journal.ts'
 import { GLOBAL_DIR } from '../../src/storage/paths.ts'
 import type { RecallStats } from '../../src/storage/schema.ts'
 import { UNSORTED_TITLE } from '../../src/topic-index.ts'
 import { InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { record } from '../helpers/record.ts'
-import { applied, placement } from '../helpers/topic-placement.ts'
-import { breakMidway, clearReadFaults, failRead, type FailingRead } from '../helpers/read-faults.ts'
+import { applied, expectedRow, placement, rowOf } from '../helpers/topic-placement.ts'
+import { breakMidway, clearReadFaults, corruptFile, failRead, type FailingRead } from '../helpers/read-faults.ts'
 
 // 改一条记忆之后要改它在主题索引里的那一行，这时刚写下的文件一时读不出：不能当它不在而把行去掉，去掉就丢了它归的主题。真实目录。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
@@ -77,5 +78,63 @@ describe('记忆换了作用域，搬出的目录里有一个读不出的文件'
     expect(fault.failed).toBeGreaterThan(0)
     expect(Object.keys(await placement(dir)).sort()).toEqual(['mem_b', 'mem_c'])
     expect(warned).toEqual([])
+  })
+})
+
+describe('软删一条记忆，同一个目录里另有读不出的文件', () => {
+  let root: string
+  let dir: string
+  let table: FileTable
+  let journal: OpJournal
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'pm-topic-archived-'))
+    dir = join(root, 'memories', GLOBAL_DIR)
+    journal = new OpJournal({ path: join(root, 'journal', 'op-journal.sqlite'), log: quiet })
+    table = new FileTable({ root: join(root, 'memories'), stats: new InMemoryKvTable<RecallStats>(), log: quiet, journal })
+    await table.create(record({ id: 'mem_a', name: '发版步骤' }))
+    await table.create(record({ id: 'mem_b', name: '打标签' }))
+    await table.maintain([dir])
+    await applied(table, dir, { kind: 'assign', memoryIds: ['mem_a', 'mem_b'], from: UNSORTED_TITLE, to: '发版' })
+  })
+  afterEach(async () => {
+    journal.close()
+    await clearReadFaults()
+    await rm(root, { recursive: true, force: true })
+  })
+  const forget = () => table.update('mem_a', GLOBAL, r => ({ ...r, status: 'deleted' }))
+  const touch = () => table.update('mem_b', GLOBAL, r => ({ ...r, summary: '改一下' }))
+
+  it('读不出的是它自己还在用的另一份：主题里的行留着、这一步留待补做，恢复后还在原来的主题里', async () => {
+    await table.create(record({ id: 'mem_a', name: '另一份' }))
+    const twin = join(dir, '另一份.md')
+    const fault = await corruptFile(twin, s => s.replace(/^type: .*$/m, 'type: ['))
+    await forget()
+    expect((await table.locateChecked('mem_a', GLOBAL))).toMatchObject({ value: { record: { status: 'deleted' } }, unread: [{ reason: 'same-id', path: twin }] })
+    expect((await placement(dir)).mem_a).toEqual(['发版'])
+    expect(journal.pending()).toHaveLength(1)
+    await fault.restore()
+    await touch()
+    expect((await placement(dir)).mem_a).toEqual(['发版'])
+    expect(await rowOf(dir, 'mem_a')).toBe(await expectedRow(table, 'mem_a', GLOBAL))
+    expect(journal.pending()).toEqual([])
+  })
+
+  it('坏文件的 id 行认得出是别的记忆：当场去掉它的行', async () => {
+    await corruptFile((await table.locate('mem_b', GLOBAL))!.filePath, s => s.replace(/^type: .*$/m, 'type: ['))
+    await forget()
+    expect((await placement(dir)).mem_a).toBeUndefined()
+    expect(journal.pending()).toEqual([])
+  })
+
+  it('有文件连内容都读不出、认不出是谁的：行先留着，恢复后补做时去掉', async () => {
+    await table.create(record({ id: 'mem_c', name: '旁观' }))
+    const fault = failRead((await table.locate('mem_c', GLOBAL))!.filePath, Infinity)
+    await forget()
+    expect(fault.failed).toBeGreaterThan(0)
+    expect((await placement(dir)).mem_a).toEqual(['发版'])
+    await fault.restore()
+    await touch()
+    expect((await placement(dir)).mem_a).toBeUndefined()
+    expect(journal.pending()).toEqual([])
   })
 })
