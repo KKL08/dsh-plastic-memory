@@ -96,6 +96,7 @@ class MeasuredStore extends DialogueRecordStore {
     return this.timed('turnsOf', () => super.turnsOf(...args))
   }
 }
+import { createDialogueEvidence } from '../src/search/dialogue-evidence.ts'
 
 /** 中位数和 p95，口径同会话档原有各项。 */
 function percentiles(samples: number[]) {
@@ -135,7 +136,7 @@ async function run(job: Job) {
     const newCatchup = () => new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer,
       knownWorkspaces: async () => [job.root], isEnabled: () => true, sessionStore: job.logs, log })
     let catchup = newCatchup()
-    const dialogue = { store: db, catchup, host, noReview, workspaceOf, tokenizer: async () => tokenizer, includeTools: () => true, hasBackgroundTimer: () => true }
+    const dialogue = { store: db, evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, tokenizer: async () => tokenizer, includeTools: () => true, hasBackgroundTimer: () => true }
     const ready = (r: Awaited<ReturnType<DialogueCatchup['advance']>>) => {
       if (r.kind === 'unavailable' && r.isBusy && job.mode === 'concurrent') return false
       assert.equal(r.kind, 'ready', '追赶应可用')

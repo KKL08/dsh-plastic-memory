@@ -17,6 +17,7 @@ import { sourceHost, sessionLog, user } from '../helpers/source-host.ts'
 import { fakeExec, sessionOf } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 // 给了 topic 的调用只走记忆这一路（source 定为 memory）：记忆带原话照设置走，按主题列出没有查询词、自然不带；
 // 两种都不进原话检索、不占原话的连续调用名额。记忆表是内存表（没有主题索引），记录都在「未整理」里。
@@ -55,7 +56,7 @@ async function world() {
   const deps: SearchToolDeps = {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => 'both', memoryQuotes: () => true, callCap,
-    dialogue: { store: db, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
+    dialogue: { store: db, evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
   }
   return { deps, catchup, callCap }
 }

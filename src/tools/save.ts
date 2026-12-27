@@ -42,10 +42,10 @@ export interface SaveToolDeps {
   registry: TypeRegistry
   /** listSessions 只在核对 messageRef 时用（现查会话表），缺了按这次读不到会话信息处理。 */
   host: { saveContextOf(call: CallHandle): Promise<SaveContext> } & Pick<SessionLogs, 'readSessionLog'> & Partial<Pick<SessionLogs, 'listSessions'>>
-  /** 核对 messageRef 用：「不回看」清单、会话目录到项目的解析、对话记录库、原话检索开关，和 memory_source 接的是同一组。 */
+  /** 核对 messageRef 用：「不回看」清单、会话目录到项目的解析、原话的读取、原话检索开关，和 memory_source 接的是同一组。 */
   noReview?: QuoteRefDeps['noReview']
   workspaceOf?: QuoteRefDeps['workspaceOf']
-  dialogueStore?: QuoteRefDeps['dialogueStore']
+  dialogueEvidence?: QuoteRefDeps['dialogueEvidence']
   isDialogueEnabled?: QuoteRefDeps['isDialogueEnabled']
   /** 记忆文件根目录：参数里提到它的工具调用（读记忆文件）不算工具证据。缺省时只排除本插件的工具。 */
   memoryRoot?: string
@@ -183,7 +183,7 @@ export async function executeSave(
   const isExcluded = excludesPluginEvidence({ toolNames: MEMORY_TOOL_NAMES, memoryRoot: deps.memoryRoot ?? '', homeDir: deps.homeDir })
   const turn = anchorFactsOf(await deps.host.readSessionLog(context.session.id), { turnStartSeq, lastSeq }, isExcluded)
   const quoteDeps: QuoteRefDeps = {
-    host: deps.host, noReview: deps.noReview, workspaceOf: deps.workspaceOf, dialogueStore: deps.dialogueStore, isDialogueEnabled: deps.isDialogueEnabled, isExcluded,
+    host: deps.host, noReview: deps.noReview, workspaceOf: deps.workspaceOf, dialogueEvidence: deps.dialogueEvidence, isDialogueEnabled: deps.isDialogueEnabled, isExcluded,
   }
   const result = await runSavePipeline(args, {
     store: deps.store,

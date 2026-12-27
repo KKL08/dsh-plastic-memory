@@ -192,7 +192,7 @@ export async function searchIn(library: Library, args: Record<string, unknown>, 
   const retrieval = await retrieveDialogue({ query }, env.context, dialogueDeps, createContextFilter(env.context))
   assert(retrieval.kind === 'ready', '重算排名时原话检索没有成功')
   // 照工具的融合输入：查两者时记忆一路照样传（库里没有记忆，是空的）；只查原话时没有记忆一路
-  const { lane } = memoryLane([], query, { store: dialogueDeps.store, gen: retrieval.gen, tokenizer: retrieval.tokenizer, allowed: retrieval.allowed })
+  const { lane } = memoryLane([], query, { evidence: retrieval.evidence, tokenizer: retrieval.tokenizer, allowed: retrieval.allowed })
   const baseInput: DialogueFusionInput = { wasGiven: given.wasGiven(prunerChars),
     ...(args.source === 'dialogue' ? {} : { memory: lane, attached: new Set(), given: new Set(), related: new Map() }) }
   const semantic = vectors === undefined ? undefined : await semanticOf(vectors, query, retrieval, dialogueDeps.store)

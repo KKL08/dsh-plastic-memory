@@ -28,6 +28,7 @@ import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { record } from '../helpers/record.ts'
 import { event, user } from '../helpers/source-host.ts'
 import { breakTopicIndex, writeTopicIndex } from '../helpers/topic-fixture.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 // memory_search 讲「接下来怎么搜」的每一句（结果里的提示和报错），在它出现的情形下照做都走得通。
 // 走真实的 executeSearch：对话记录库、追库、文件里的记忆都是真的，只在宿主边界（会话日志、会话清单、裁剪服务、时钟）替身。
@@ -84,7 +85,7 @@ async function library(texts: string[]) {
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000,
   })
   await catchup.advance(60_000)
-  return { host, tokenizer, dialogue: { store: db, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true } }
+  return { host, tokenizer, dialogue: { store: db, evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true } }
 }
 const libraryOf = shared({
   // 四十四条消息各一段：一次给不完

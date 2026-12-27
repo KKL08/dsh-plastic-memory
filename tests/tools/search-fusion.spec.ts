@@ -30,6 +30,7 @@ import { fakeExec, sessionOf } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { useVectorClock } from '../helpers/vector.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 // 检索来源是「两者」时记忆和原话在一次检索里融合：原话段按名次合并排序，同一轮只在一处输出，两份原话预算分开记账。
 
@@ -116,7 +117,7 @@ async function setup(records: MemoryRecord[], opts: SetupOptions = {}) {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => opts.source ?? 'both', memoryQuotes: () => opts.quotes ?? true,
     dialogue: {
-      store: library, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+      store: library, evidence: createDialogueEvidence(library), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
       ...(opts.budget === undefined ? {} : { budget: () => opts.budget! }),
     },
   }

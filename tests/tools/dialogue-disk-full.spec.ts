@@ -116,7 +116,7 @@ async function depsOf(r: ReturnType<typeof rig>, opts: { source: 'memory' | 'bot
   return {
     store: await memories(), registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host: r.host, now: () => 1_000,
     searchSource: () => opts.source, memoryQuotes: () => opts.quotes,
-    dialogue: { store: r.catchup.readStore, catchup: r.catchup, host: r.host, noReview: r.noReview, workspaceOf: r.workspaceOf, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
+    dialogue: { store: r.catchup.readStore, evidence: r.catchup.evidence, catchup: r.catchup, host: r.host, noReview: r.noReview, workspaceOf: r.workspaceOf, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
   }
 }
 

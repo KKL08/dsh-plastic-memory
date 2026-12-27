@@ -1,5 +1,6 @@
 import { DIALOGUE_INTAKE_VERSION, intakeOf, type DialogueRow, type DialogueTurn } from '../search/dialogue-intake.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
+import { createDialogueEvidence, type DialogueEvidence } from '../search/dialogue-evidence.ts'
 import { MESSAGE_INDEX_RULE, SEGMENT_RULE_VERSION, indexedSegmentCount } from '../search/segments.ts'
 import type { SessionLog } from '../session-log.ts'
 import { estimateTokens } from '../snapshot.ts'
@@ -167,13 +168,17 @@ export class DialogueCatchup {
    */
   private readonly hung = new Map<string, number>()
 
-  /** 共享同一个对话记录库，只向读取入口提供查询方法。 */
-  get readStore(): Pick<DialogueRecordStore, 'state' | 'probe' | 'search' | 'termHits' | 'countMessages' | 'countExcluded' | 'segmentsOf' | 'indexedSegmentsOf' | 'turnsOf' | 'queued' | 'isQueued' | 'session' | 'neighborsOf' | 'sessionIds' | 'messageSeqsAfter'> {
+  /** 同一个对话记录库的证据读取：按消息身份取正文、邻居、轮次和收录状态的都经它。 */
+  readonly evidence: DialogueEvidence
+
+  /** 共享同一个对话记录库，只提供查询方法：查候选，和设置页看库的状态、逐条统计。 */
+  get readStore(): Pick<DialogueRecordStore, 'state' | 'probe' | 'search' | 'termHits' | 'countMessages' | 'countExcluded' | 'indexedSegmentsOf' | 'queued' | 'session' | 'sessionIds' | 'messageSeqsAfter'> {
     return this.deps.store
   }
 
   constructor(deps: DialogueCatchupDeps) {
     this.deps = deps
+    this.evidence = createDialogueEvidence(deps.store)
     this.now = deps.now ?? Date.now
     this.pause = deps.pause ?? (() => new Promise(resolve => setImmediate(resolve)))
     this.batchMessages = deps.batchMessages ?? CATCHUP_BATCH_MESSAGES

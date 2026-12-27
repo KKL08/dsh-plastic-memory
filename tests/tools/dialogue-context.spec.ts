@@ -17,6 +17,8 @@ import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
 import { readsOf } from '../helpers/session-reads.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
+import { evidenceReadOf } from '../helpers/dialogue-evidence.ts'
 
 const LOG = { info() {}, warn() {}, error() {} }
 const NOTE = '这次没查当前会话更早的内容'
@@ -56,7 +58,7 @@ async function setup(handle: object = { surface: { nodes: [11, 21] } }, onRead =
   const noReview = new NoReviewList(dir)
   const workspaceOf = async (cwd: string | undefined) => cwd
   const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
-  const dialogue = { store: db, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer }
+  const dialogue = { store: db, evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer }
   class Table extends InMemoryTable {
     override async readScope(...args: Parameters<InMemoryTable['readScope']>) {
       onRead()
@@ -219,7 +221,7 @@ it('放宽后的排除计数只用保留词的 OR 查询，单独查候选不重
   expect(count.mock.calls[0]!.slice(0, 2)).toEqual([gen, ['alpha', 'beta'].map(term => tokenizer.match(term)!.all).join(' OR ')])
   const { queryAndRank, messageReader } = await import('../../src/tools/dialogue-search.ts')
   const filter = createContextFilter(context)
-  queryAndRank('beta absentword', tokenizer, db, gen, ['cur', 'other'], false, filter.excludeMessages, messageReader(db, gen, false, filter.isInContext), true)
+  queryAndRank('beta absentword', tokenizer, db, gen, ['cur', 'other'], false, filter.excludeMessages, messageReader(evidenceReadOf(db, gen), false, filter.isInContext), true)
   expect(count).toHaveBeenCalledTimes(1)
 })
 

@@ -21,6 +21,7 @@ import { fakeExec } from '../helpers/exec.ts'
 import { DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_SEGMENT_GAP, SAME_AS_MEMORY_NOTE } from '../../src/search/dialogue-format.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
 import { readsOf } from '../helpers/session-reads.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 const LOG = { info() {}, warn() {}, error() {} }
 let dir: string
@@ -75,7 +76,7 @@ async function setup(rows: Row[], degraded = false) {
   const noReview = new NoReviewList(dir)
   const workspaceOf = async (cwd: string | undefined) => cwd
   const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
-  const dialogue: DialogueSearchDeps = { store: db, host, noReview, workspaceOf, catchup, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true, budget: () => 15000 }
+  const dialogue: DialogueSearchDeps = { store: db, evidence: createDialogueEvidence(db), host, noReview, workspaceOf, catchup, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true, budget: () => 15000 }
   const context: SearchContext = { workspacePath: '/proj', session: { id: 's', lastSeq: 10000, ...readsOf({ surface: { nodes: [] } }) } }
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   const deps: SearchToolDeps = { store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host: { ...host, contextOf: async () => context }, dialogue, now: () => 1000, searchSource: () => 'both' }
@@ -278,7 +279,7 @@ it('记忆只抬高同轮排序最前的消息，未命中轮不进入独立原�
   if (retrieval.kind !== 'ready') throw new Error('未就绪')
   const { memoryLane } = await import('../../src/tools/memory-quotes.ts')
   const { memoryBridgeCandidates } = await import('../../src/tools/memory-bridge.ts')
-  const { lane } = memoryLane(await memoryBridgeCandidates({ query: 'alpha beta' }, '/proj', deps), 'alpha beta', { store: db, gen: retrieval.gen, tokenizer: retrieval.tokenizer, allowed: retrieval.allowed })
+  const { lane } = memoryLane(await memoryBridgeCandidates({ query: 'alpha beta' }, '/proj', deps), 'alpha beta', { evidence: retrieval.evidence, tokenizer: retrieval.tokenizer, allowed: retrieval.allowed })
   expect(lane.items).toHaveLength(2)
   const fused = await finishDialogue(retrieval, deps.dialogue!, { memory: lane })
   expect(fused.fill!.units.filter(unit => unit.isHit)[0]).toMatchObject({ sessionId: 'linked', seq: 1 })

@@ -22,6 +22,8 @@ import { fuseMessages, termMatchesOf, type DialogueMessageCandidate } from '../.
 import { DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_NO_HIT, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_REREAD_EMPTY_NOTE, omittedNote } from '../../src/search/dialogue-format.ts'
 import { resetJieba } from '../../src/search/jieba-segmenter.ts'
 import { readsOf } from '../helpers/session-reads.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
+import { evidenceReadOf } from '../helpers/dialogue-evidence.ts'
 
 // 全文索引一条消息一行：存储层用真 node:sqlite、临时目录，三列索引词手写（空格分开的词），分词器另测。
 
@@ -469,7 +471,7 @@ const pending = (store: DialogueRecordStore) => { const s = store.state(); retur
 function rank(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, sessionIds: string[], query: string, opts: { includeTools?: boolean; fill?: boolean } = {}) {
   const includeTools = opts.includeTools ?? false
   const filter = createContextFilter(ELSEWHERE)
-  return queryAndRank(query, t, store, gen, sessionIds, includeTools, filter.excludeMessages, messageReader(store, gen, includeTools, filter.isInContext), opts.fill ?? false)
+  return queryAndRank(query, t, store, gen, sessionIds, includeTools, filter.excludeMessages, messageReader(evidenceReadOf(store, gen), includeTools, filter.isInContext), opts.fill ?? false)
 }
 const ELSEWHERE = { workspacePath: '/w/app', session: { id: 'elsewhere', lastSeq: 0, ...readsOf({ surface: { nodes: [] } }) } }
 
@@ -1038,10 +1040,11 @@ describe('检索', () => {
 /** 把首轮查询的结果当作一次检索。 */
 function retrievalOf(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, sessionIds: string[], ranked: ReturnType<typeof rank>): DialogueRetrieval {
   const contextFilter = createContextFilter(ELSEWHERE)
+  const evidence = evidenceReadOf(store, gen)
   return {
-    kind: 'ready', query: ranked.query, tokenizer: t, gen, notes: [], isComplete: true, contextFilter, allowed: new Set(sessionIds),
+    kind: 'ready', query: ranked.query, tokenizer: t, gen, evidence, notes: [], isComplete: true, contextFilter, allowed: new Set(sessionIds),
     messages: ranked.messages, fillCount: ranked.fillCount, isRereadEmpty: ranked.isRereadEmpty, includesCurrent: false, relaxation: ranked.relaxation,
-    messageOf: messageReader(store, gen, false, contextFilter.isInContext),
+    messageOf: messageReader(evidence, false, contextFilter.isInContext),
   }
 }
 
@@ -1050,7 +1053,7 @@ function finish(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, s
   const retrieval = retrievalOf(store, gen, t, sessionIds, ranked)
   const unused = async () => { throw new Error('融合和装填不该调到这里') }
   const deps: DialogueSearchDeps = {
-    store, catchup: { beforeSearch: unused, isOutOfScope: () => false }, host: { listSessions: unused, sessionTitleOf: async () => undefined },
+    store, evidence: createDialogueEvidence(store), catchup: { beforeSearch: unused, isOutOfScope: () => false }, host: { listSessions: unused, sessionTitleOf: async () => undefined },
     noReview: { sessionIds: unused }, workspaceOf: unused, tokenizer: async () => t, budget: () => 15000,
   }
   return finishDialogue(retrieval, deps, input)

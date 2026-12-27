@@ -18,6 +18,7 @@ import { sqliteProbe, type SqliteProbe } from '../helpers/sqlite-probe.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
 import { DIALOGUE_MAX_WINDOWS } from '../../src/search/dialogue-windows.ts'
 import { readsOf } from '../helpers/session-reads.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 const LOG = { info() {}, warn() {}, error() {} }
 let dir: string
 let db: DialogueRecordStore
@@ -42,7 +43,7 @@ async function setup(rows: Row[], query = 'alpha beta', nodes: number[] = [], in
   const noReview = { sessionIds: async () => new Set<string>(), isMarkedNoReview: async () => false }
   const workspaceOf = async (cwd: string | undefined) => cwd
   const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
-  const deps: DialogueSearchDeps = { store: db, host, noReview, workspaceOf, catchup, tokenizer: async () => tokenizer, includeTools: () => includeTools, hasBackgroundTimer: () => true }
+  const deps: DialogueSearchDeps = { store: db, evidence: createDialogueEvidence(db), host, noReview, workspaceOf, catchup, tokenizer: async () => tokenizer, includeTools: () => includeTools, hasBackgroundTimer: () => true }
   const context: SearchContext = { workspacePath: '/proj', session: { id: 's', lastSeq: 10000, ...readsOf({ surface: { nodes } }) } }
   const retrieve = (q = query) => retrieveDialogue({ query: q }, context, deps, createContextFilter(context))
   const retrieval = await retrieve()

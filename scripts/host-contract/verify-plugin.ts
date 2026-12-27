@@ -72,6 +72,7 @@ import { MESSAGE_INDEX_RULE } from '../../src/search/segments.ts'
 import type { TestModelState } from './test-model.ts'
 import { FIXED_SUGGESTION, fixedAssignments, fixedFinding, httpFixture } from './http-fixture.ts'
 import { CheckupDiagnostics } from './checkup-diagnostics.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 export const name = 'dsh-plastic-memory-host-contract'
 export const inject = ['tools', 'sessions']
@@ -2101,11 +2102,11 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const searchSession = createSession({ cwd })
         const result = await executeSearch({ query: 'dialoguereferenceprobe', source: 'dialogue' }, { agent: { session: searchSession, options: {} }, signal: new AbortController().signal } as unknown as Parameters<typeof executeSearch>[1], {
           store: memoryStore, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host: probeHost, searchSource: () => 'dialogue',
-          dialogue: { store: records, catchup, host: probeHost, noReview, workspaceOf: async dir => dir, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
+          dialogue: { store: records, evidence: createDialogueEvidence(records), catchup, host: probeHost, noReview, workspaceOf: async dir => dir, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
         })
         const ref = result.dialogueText?.match(/〔引用 ([^〕]+)〕/)?.[1]
         const source = ref === undefined ? undefined : await executeSource({ messageRef: ref }, { workspacePath: cwd, session: { id: pid } }, {
-          store: memoryStore, host: probeHost, noReview, workspaceOf: async dir => dir, dialogueStore: records, isDialogueEnabled: () => true,
+          store: memoryStore, host: probeHost, noReview, workspaceOf: async dir => dir, dialogueEvidence: createDialogueEvidence(records), isDialogueEnabled: () => true,
         })
         const installed = await call('memory_search', { query: '用户本人', source: 'dialogue' }, mkExec(cwd)) as { dialogueText?: string; pathNote?: string }
         const chineseHit = installed.dialogueText?.includes('H22 用户本人发的消息 dialoguereferenceprobe') === true

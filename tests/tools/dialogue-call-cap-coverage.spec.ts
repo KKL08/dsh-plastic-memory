@@ -21,6 +21,7 @@ import type { SearchArgs, SearchContext, SearchToolDeps } from '../../src/tools/
 import { apply, Config } from '../../src/index.ts'
 import { hostSession } from '../helpers/host-session.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 const LIMIT = dialogueNote('dialogue-search-limit')
 const LOG = { info() {}, warn() {}, error() {} }
@@ -59,7 +60,7 @@ async function world(opts: { source?: SearchSource } = {}) {
   const deps: SearchToolDeps = {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => configured, memoryQuotes: () => false, callCap: cap,
-    dialogue: { store: library, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
+    dialogue: { store: library, evidence: createDialogueEvidence(library), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
   }
   return { deps, cap, store }
 }

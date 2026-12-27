@@ -709,7 +709,7 @@ function shownOf(top: readonly MemoryCandidate[], hits: readonly SearchHit[]): A
 /** 取原话要用的边界：会话表和原话检索共用这次检索查到的那一份，「给过」的判定和原话检索同一个。 */
 function quoteDepsOf(dialogue: DialogueSearchDeps, run: SearchRun): MemoryQuoteDeps {
   const sessionTable = async () => (await (dialogue.sessions?.() ?? listSessionTable(dialogue))).table
-  return { store: dialogue.store, tokenizer: dialogue.tokenizer, sessionTable, isOutOfScope: (id: string) => dialogue.catchup.isOutOfScope(id),
+  return { evidence: dialogue.evidence, tokenizer: dialogue.tokenizer, sessionTable, isOutOfScope: (id: string) => dialogue.catchup.isOutOfScope(id),
     wasGiven: run.wasGiven!, ...(run.outputChars === undefined ? {} : { outputChars: run.outputChars }) }
 }
 
@@ -851,7 +851,7 @@ async function searchSources(args: SearchArgs, exec: CallHandle, deps: SearchToo
           // 取记忆时可能删库或切代，投影读库前先复核。
           const current = dialogue.store.state()
           if (current.status === 'none' || current.read.gen !== retrieval.gen) return undefined
-          const { lane } = memoryLane(top, query, { store: dialogue.store, gen: retrieval.gen, tokenizer, allowed: retrieval.allowed })
+          const { lane } = memoryLane(top, query, { evidence: retrieval.evidence, tokenizer, allowed: retrieval.allowed })
           return lane
         }, remainingMs, now) : undefined
       const candidates = await semantic
@@ -869,7 +869,7 @@ async function searchSources(args: SearchArgs, exec: CallHandle, deps: SearchToo
     const quotes = wantsQuotes && top.length > 0 ? await quoteMemories(shown, query, ctx, quoteDepsOf(dialogue, run), retrieval.contextFilter, retrieval.gen) : undefined
     if (quotes?.note !== undefined && retrieval.notes.includes(quotes.note)) delete quotes.note
     const blocks = quotes?.quotes ?? []
-    const { lane, related } = memoryLane(top, query, { store: dialogue.store, gen: retrieval.gen, tokenizer, allowed: retrieval.allowed })
+    const { lane, related } = memoryLane(top, query, { evidence: retrieval.evidence, tokenizer, allowed: retrieval.allowed })
     // 已附在记忆下面的轮对应附它的那条记忆
     for (const [i, block] of blocks.entries()) for (const t of block?.turns ?? []) related.set(t.key, top[i]!.record)
     const input: DialogueFusionInput = {

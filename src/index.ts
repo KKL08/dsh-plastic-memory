@@ -576,7 +576,7 @@ export async function apply(ctx: Context, config: Config) {
       saveHintsIn, tokenizer: { userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger },
       mergeWindowMinutes: () => config.history.mergeWindowMinutes.get(),
       // 核对 messageRef：和 memory_source 按引用读接同一组
-      noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd), dialogueStore: dialogueCatchup.readStore, isDialogueEnabled,
+      noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd), dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled,
     }, { allowSubagent: allowSubagentSave(), allowMessageRef: isDialogueEnabled() }),
     allowSubagentSave,
   )
@@ -592,7 +592,7 @@ export async function apply(ctx: Context, config: Config) {
     memoryQuotes: () => config.search.memoryQuotes.get(),
     outputBudget: () => config.search.outputCharBudget.get(), onRaiseFailed,
     dialogue: {
-      store: dialogueCatchup.readStore, catchup: dialogueCatchup, host, noReview,
+      store: dialogueCatchup.readStore, evidence: dialogueCatchup.evidence, catchup: dialogueCatchup, host, noReview,
       workspaceOf: cwd => resolveWorkspacePath(ctx, cwd),
       tokenizer: () => dialogueTokenizer({ userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger }),
       hasBackgroundTimer: () => scheduler !== undefined,
@@ -619,7 +619,7 @@ export async function apply(ctx: Context, config: Config) {
     isRelatedRecheckEnabled: () => config.governance.relatedRecheck.get(),
   }
   ctx.tools.register(createSourceTool({ store, host, noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd),
-    dialogueStore: dialogueCatchup.readStore, isDialogueEnabled, dialogueToolResults: () => config.search.dialogueToolResults.get() }))
+    dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled, dialogueToolResults: () => config.search.dialogueToolResults.get() }))
   const snapshotTool = () => wrapWrite(createSnapshotTool({ store, snapshots, host }))
   // 快照、体检、健康分、提升四个工具：全加载时注册在插件作用域，按需时经 memory_load_tools 注册进调用方 agent 的作用域，两条路共用这份定义。
   // 灵敏度与提升目标不必重注册：工具执行时经 getter 现读配置。

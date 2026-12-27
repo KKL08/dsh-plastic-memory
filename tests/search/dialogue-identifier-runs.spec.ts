@@ -25,6 +25,7 @@ import { record } from '../helpers/record.ts'
 import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
 import type { RawEvent, SessionLog } from '../../src/session-log.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 // 不含空格的一串代码里有好几个标识符时，每个标识符各自的拼合和拆开形式追加在 w、b 两列末尾，每组前面放一个分隔 token。
 
@@ -318,7 +319,7 @@ async function world({ loader, isDegraded }: IntakeMode, logs: Record<string, Se
   const deps: SearchToolDeps = {
     store: memories, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }),
     host, now: () => 1000, searchSource: () => source, memoryQuotes: () => source === 'memory',
-    dialogue: { store, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
+    dialogue: { store, evidence: createDialogueEvidence(store), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
   }
   return deps
 }

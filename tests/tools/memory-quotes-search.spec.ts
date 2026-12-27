@@ -26,6 +26,7 @@ import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { readsOf } from '../helpers/session-reads.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 const LOG = { info() {}, warn() {}, error() {} }
 const at = (seq: number) => SOURCE_TIME + seq
@@ -102,7 +103,7 @@ async function setup(records: MemoryRecord[], opts: { context?: Partial<SearchCo
   const deps: SearchToolDeps = {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => opts.source ?? 'memory', memoryQuotes: () => opts.quotes ?? true,
-    dialogue: { store: library, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => opts.hasTimer ?? true, tokenizer: async () => tokenizer },
+    dialogue: { store: library, evidence: createDialogueEvidence(library), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => opts.hasTimer ?? true, tokenizer: async () => tokenizer },
   }
   host.readSessionLog.mockClear(); host.listSessions.mockClear()
   return { deps, host, noReview, catchup, store, clock }
@@ -234,7 +235,7 @@ describe('长消息和引用', () => {
     expect(block).not.toContain('第1段')
     expect(block).toContain('助手：写锁的长消息看过了〔引用 s1#42〕')
     const full = await executeSource({ messageRef: 's1#41' }, { workspacePath: '/proj', session: { id: 's1' } },
-      { store: deps.store, host, noReview, workspaceOf: async cwd => cwd, dialogueStore: db, isDialogueEnabled: () => true })
+      { store: deps.store, host, noReview, workspaceOf: async cwd => cwd, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
     const shown = renderSourceResult(full)
     expect(shown).toContain('第1段'); expect(shown).toContain('最后一段讲写锁')
   })

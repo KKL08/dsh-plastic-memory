@@ -13,6 +13,7 @@ import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog, user, assistant, event, SOURCE_TIME } from '../helpers/source-host.ts'
 import { intakeOf } from '../../src/search/dialogue-intake.ts'
 import { record } from '../helpers/record.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 let dir: string
 let db: DialogueRecordStore
@@ -34,7 +35,7 @@ async function setup() {
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   await store.put(record({ id: 'mem_a', scope: 'workspace', workspacePath: '/proj', source: { sessionId: 's', eventRange: [0, 2], sourceMode: 'user-explicit' } }))
   const host = { ...sourceHost({ s: sessionLog([user(1, '记忆出处')]) }, { s: '标题' }), listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj/sub', isSubagent: false, isLive: false }]) }
-  return { store, host, dialogueStore: db, isDialogueEnabled: () => true, dialogueToolResults: () => false, noReview: new NoReviewList(dir), workspaceOf: async () => '/proj' }
+  return { store, host, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true, dialogueToolResults: () => false, noReview: new NoReviewList(dir), workspaceOf: async () => '/proj' }
 }
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'source-ref-'))

@@ -16,6 +16,7 @@ import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
 import { readsOf } from '../helpers/session-reads.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 let dir: string
 let db: DialogueRecordStore
@@ -44,7 +45,7 @@ async function setup() {
   await store.put(record({ id: 'mem_a', content: 'needle 记忆全文', summary: 'needle', scope: 'workspace', workspacePath: '/proj' }))
   const readScope = vi.spyOn(table, 'readScope')
   const deps: SearchToolDeps = { store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000, searchSource: () => 'both',
-    dialogue: { store: db, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer } }
+    dialogue: { store: db, evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer } }
   return { deps, host, readScope }
 }
 

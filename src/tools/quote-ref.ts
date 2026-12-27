@@ -1,7 +1,9 @@
 import type { MessageRefCheck } from '../pipeline.ts'
 import { parseMessageRef } from '../search/dialogue-format.ts'
 import { anchorFactsOf, anchorRangeOf, isRealUserMessage, toolCallOf, type SessionLog, type ToolCallInfo } from '../session-log.ts'
-import { DialogueStoreUnavailable, SKIPPED_WATERMARK, type DialogueRecordStore, type DialogueSegmentRecord } from '../storage/dialogue-records.ts'
+import { DialogueStoreUnavailable, SKIPPED_WATERMARK } from '../storage/dialogue-records.ts'
+import type { DialogueEvidence } from '../search/dialogue-evidence.ts'
+import type { DialogueSegment } from '../search/dialogue-rank.ts'
 import type { SessionLogs } from '../capabilities/session-logs.ts'
 import { sessionReadPolicy, sessionTable } from './session-access.ts'
 import { dialogueRowOf } from './source.ts'
@@ -11,7 +13,7 @@ export interface QuoteRefDeps {
   host: Pick<SessionLogs, 'readSessionLog'> & Partial<Pick<SessionLogs, 'listSessions'>>
   noReview?: { sessionIds(): Promise<Set<string>> }
   workspaceOf?: (cwd: string | undefined) => Promise<string | undefined>
-  dialogueStore?: Pick<DialogueRecordStore, 'state' | 'segmentsOf' | 'isQueued' | 'session'>
+  dialogueEvidence?: DialogueEvidence
   /** 原话检索开关：和 memory_source 用同一个判断；不给按关着。 */
   isDialogueEnabled?: () => boolean
   /** 不算工具证据的调用（本插件的工具、读记忆根的），和保存时算写入处锚的证据用同一个。 */
@@ -62,18 +64,17 @@ export async function checkMessageRef(messageRef: string, context: QuoteRefConte
     return otherRef('这个会话不在能引用的范围里（别的项目、已删除或标了不回看）')
   }
 
-  const store = deps.dialogueStore
-  if (store === undefined) return unavailable('原话暂不可用，稍后重发')
-  let row: DialogueSegmentRecord
+  if (deps.dialogueEvidence === undefined) return unavailable('原话暂不可用，稍后重发')
+  let row: DialogueSegment
   try {
-    const state = store.state()
-    if (state.status === 'none') return unavailable('原话暂不可用，稍后重发')
-    const found = dialogueRowOf(store, state.read, ref)
+    const evidence = deps.dialogueEvidence.open()
+    if (evidence.status === 'none') return unavailable('原话暂不可用，稍后重发')
+    const found = dialogueRowOf(evidence, ref)
     if (found.kind === 'pending') return unavailable(ORGANIZING)
     if (found.kind === 'missing') {
       // 保存这一路比按引用读多看一步收录水位：引用的序号在那个会话已收到的位置之后（会话还在写、库还没追上，或还一条没收），
       // 是还在整理。归属分不清整段不收的会话（水位记成不收）和水位之内查不到的才是对不上
-      const session = store.session(state.read.gen, ref.sessionId)
+      const session = evidence.session(ref.sessionId)
       // 移出库的会话水位已写回 -1（removeSession），不用另看 isRemoved
       const watermark = session?.watermark ?? -1
       if (watermark !== SKIPPED_WATERMARK && ref.seq > watermark) return unavailable(ORGANIZING)
@@ -114,7 +115,7 @@ export async function checkMessageRef(messageRef: string, context: QuoteRefConte
 }
 
 /** 现读的日志和库里那行说的是同一条：引用那条的类型和说话方同收录规则、库记的那一轮起点在日志里仍是一轮起点。 */
-function isSameAsLog(log: SessionLog, row: DialogueSegmentRecord, seq: number): boolean {
+function isSameAsLog(log: SessionLog, row: DialogueSegment, seq: number): boolean {
   const event = log.events.find(e => e.seq === seq)
   const start = log.events.find(e => e.seq === row.turnSeq)
   if (event === undefined || start?.type !== 'turn/start' || event.type !== SPEAKER_EVENT[row.speaker]) return false

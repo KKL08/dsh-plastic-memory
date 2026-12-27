@@ -55,6 +55,7 @@ import { DIALOGUE_SHAPE_QUERIES as shapeQueries, DIALOGUE_SHAPE_SESSIONS as shap
 import { InMemoryKvTable, InMemoryBatchKvTable } from '../tests/helpers/in-memory-kv.ts'
 import { record } from '../tests/helpers/record.ts'
 import { readsOf } from '../tests/helpers/session-reads.ts'
+import { createDialogueEvidence } from '../src/search/dialogue-evidence.ts'
 
 type Source = 'dialogue' | 'both'
 type Weights = readonly [number, number, number]
@@ -130,7 +131,7 @@ export async function setup(root: string, fixture: { sessions: readonly EvalSess
   }))
   const deps: SearchToolDeps = { store, host, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }),
     tokenizer: { log }, searchSource: () => 'both', memoryQuotes: () => true,
-    dialogue: { store: db, catchup, host, noReview, workspaceOf, tokenizer: async () => tokenizer, includeTools: () => false, hasBackgroundTimer: () => true } }
+    dialogue: { store: db, evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, tokenizer: async () => tokenizer, includeTools: () => false, hasBackgroundTimer: () => true } }
   return { db, deps, context, host, noReview, workspaceOf, tokenizer }
 }
 
@@ -140,9 +141,7 @@ export function variant(deps: SearchToolDeps, weights: Weights, budget?: number)
   const d = deps.dialogue!
   const store = d.store
   return { ...deps, dialogue: { ...d, budget: () => budget, store: {
-    countMessages: store.countMessages.bind(store), countExcluded: store.countExcluded.bind(store), state: store.state.bind(store), session: store.session.bind(store), isQueued: store.isQueued.bind(store),
-    segmentsOf: store.segmentsOf.bind(store), turnsOf: store.turnsOf.bind(store), neighborsOf: store.neighborsOf.bind(store),
-    termHits: store.termHits.bind(store), indexedSegmentsOf: store.indexedSegmentsOf.bind(store),
+    countMessages: store.countMessages.bind(store), countExcluded: store.countExcluded.bind(store), state: store.state.bind(store), session: store.session.bind(store), termHits: store.termHits.bind(store),
     search: (gen, match, opts) => store.search(gen, match, { ...opts, weights }),
   } } }
 }
@@ -152,9 +151,7 @@ async function queryDeps(q: EvalQuery, deps: SearchToolDeps): Promise<SearchTool
   const store = d.store
   const all = (await d.tokenizer()).match(q.query)?.all
   return { ...deps, dialogue: { ...d, includeTools: () => includesTools(q), store: allOnly ? {
-    countMessages: store.countMessages.bind(store), countExcluded: store.countExcluded.bind(store), state: store.state.bind(store), session: store.session.bind(store), isQueued: store.isQueued.bind(store),
-    segmentsOf: store.segmentsOf.bind(store), turnsOf: store.turnsOf.bind(store), neighborsOf: store.neighborsOf.bind(store),
-    termHits: store.termHits.bind(store), indexedSegmentsOf: store.indexedSegmentsOf.bind(store),
+    countMessages: store.countMessages.bind(store), countExcluded: store.countExcluded.bind(store), state: store.state.bind(store), session: store.session.bind(store), termHits: store.termHits.bind(store),
     search: (gen, match, opts) => match === all ? store.search(gen, match, opts) : [],
   } : store } }
 }
@@ -179,7 +176,7 @@ export async function runOne(q: EvalQuery, source: Source, base: SearchToolDeps)
   let top: readonly MemoryCandidate[]
   if (source === 'dialogue') {
     top = await memoryBridgeCandidates({ query: q.query }, context.workspacePath, deps)
-    const { lane } = memoryLane(top, q.query, { store: d.store, gen: retrieval.gen, tokenizer, allowed: retrieval.allowed })
+    const { lane } = memoryLane(top, q.query, { evidence: retrieval.evidence, tokenizer, allowed: retrieval.allowed })
     if (lane.items.length > 0) input = { memory: lane }
   } else {
     const found = await findMemoryCandidates({ query: q.query, scope: { kind: 'visible', workspacePath: context.workspacePath } }, deps)
@@ -191,10 +188,10 @@ export async function runOne(q: EvalQuery, source: Source, base: SearchToolDeps)
     const display = top.map((candidate, i) => ({ ...candidate, tier: found.isDirectHit && i === 0 ? 'all' as const : candidate.tier, isExcerpt: result.hits[i]!.isExcerpt === true }))
     shown = display
     quotes = await quoteMemories(display, q.query, context, {
-      store: d.store, tokenizer: d.tokenizer, sessionTable: async () => (await listSessionTable(d)).table, isOutOfScope: id => d.catchup.isOutOfScope(id),
+      evidence: d.evidence, tokenizer: d.tokenizer, sessionTable: async () => (await listSessionTable(d)).table, isOutOfScope: id => d.catchup.isOutOfScope(id),
     }, retrieval.contextFilter, retrieval.gen)
     const blocks = quotes.quotes
-    const { lane, related } = memoryLane(top, q.query, { store: d.store, gen: retrieval.gen, tokenizer, allowed: retrieval.allowed })
+    const { lane, related } = memoryLane(top, q.query, { evidence: retrieval.evidence, tokenizer, allowed: retrieval.allowed })
     for (const [i, block] of blocks.entries()) for (const turn of block?.turns ?? []) related.set(turn.key, top[i]!.record)
     input = {
       memory: lane, attached: new Set(blocks.flatMap(block => block?.turns.map(turn => turn.key) ?? [])),
@@ -447,7 +444,7 @@ async function main() {
           const messages = result.windows.flatMap(window => window.messages.map(message => ({ ...message, text: message.segments.map(segment => segment.text).join('') })))
           if (q.category !== 'paraphrase' && q.answers.some(a => messages.some(m => m.matched.length > 0 && key(a) === key(m) && m.text.includes(messageText(sessions.find(s => s.log.header.id === a.sessionId)!.log.events.find(e => e.seq === a.seq)!)!.text.split('\n').at(-1)!)))) evidence++
           for (const m of messages) {
-            const out = await executeSource({ messageRef: formatMessageRef(m) }, context, { store: deps.store, host, noReview, workspaceOf, dialogueStore: db, isDialogueEnabled: () => true, dialogueToolResults: () => includesTools(q) })
+            const out = await executeSource({ messageRef: formatMessageRef(m) }, context, { store: deps.store, host, noReview, workspaceOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true, dialogueToolResults: () => includesTools(q) })
             assert.equal(out.kind, 'ok')
             if (out.kind === 'ok') {
               const original = messageText(sessions.find(s => s.log.header.id === m.sessionId)!.log.events.find(e => e.seq === m.seq)!)!.text
