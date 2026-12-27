@@ -37,7 +37,7 @@ export function confirmDefinition(deps: ConfirmToolBindingDeps) {
       '- keep-both 两边都留；not-conflict 确实不冲突；exception 记成例外；dismiss 忽略这条发现。',
       '- as-versions：两条记忆之间，用 current 那条替换另一条，另一条进最近删除、可撤销。',
       '- adopt：采纳记忆梦境给的方案。',
-      '选错会误删记忆，拿不准先用 memory_source 回查记忆的出处，和指令文件矛盾的再读指令文件现在的内容；含高危密钥的记忆删掉后不能恢复。',
+      '选错会误删记忆，拿不准先用 memory_source 回查记忆的出处，和指令文件矛盾的再读指令文件现在的内容；含高危密钥的记忆会立即物理删除，不能撤销。',
     ].join('\n'),
     parameters: {
       action: { type: 'string', enum: ['refresh', 'resolve', 'accept-subagent'], required: true },

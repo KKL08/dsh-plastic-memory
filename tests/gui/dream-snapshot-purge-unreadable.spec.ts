@@ -130,7 +130,7 @@ describe('裁决冲突，物理删掉含密钥的败方', () => {
     const { result } = await resolved({})
     expect(result).toMatchObject({ isHardDeleted: true })
     expect(result).not.toHaveProperty('isPartial')
-    expect(result.message).toContain('快照里的副本已脱敏')
+    expect(result.message).toContain('不可恢复，快照里的副本已脱敏')
   })
 
   it('一份快照读不出、运行前包也没清成：不说已脱敏，两处各说一句，带「只做成一部分」', async () => {
@@ -138,6 +138,7 @@ describe('裁决冲突，物理删掉含密钥的败方', () => {
     expect(result).toMatchObject({ isHardDeleted: true, isPartial: true })
     expect(result.message).not.toContain('已脱敏')
     expect(result.actions.join()).not.toContain('已脱敏')
+    expect(result.message).not.toContain('不可恢复')
     expect(result.message).toContain('请轮换泄漏的凭证')
     expect(sentences).toContainEqual(aboutSnapshot)
     expect(sentences).toContainEqual(aboutPack)
@@ -154,7 +155,7 @@ describe('裁决冲突，物理删掉含密钥的败方', () => {
   it('只有运行前包没清成', async () => {
     const { result, sentences } = await resolved({ hasPack: true })
     expect(result).toMatchObject({ isPartial: true })
-    expect(result.message).not.toContain('已脱敏')
+    expect(result.message).not.toMatch(/已脱敏|不可恢复/)
     expect(sentences).toContainEqual(aboutPack)
   })
 })

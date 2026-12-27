@@ -170,7 +170,7 @@ export interface ConfirmOptions {
 /**
  * otherWorkspaces：带参数放行、属于其他项目的记录；error 带 code 时 rejected 列出被拒记录。
  * isUnrecorded：两边都留，但条目没有指纹、也现算不出（垂直冲突取不到或没有这条记忆对应的指令文件），结论没记下，条目已移出账本。
- * isHardDeleted：败方含高危密钥，已物理删除、不可恢复，条目已移出账本，没有撤销。
+ * isHardDeleted：败方含高危密钥，已物理删除，条目已移出账本，没有撤销。
  * isPartial：只和 isHardDeleted 一起出现，有快照、副本、历史版本或记忆梦境的快照没处理到，里面可能还有原文，在哪里写在 message 里。
  */
 export type ConfirmResult =
@@ -771,7 +771,7 @@ async function resolveEntry(
       purged.copies.push(...forgot.hardDeletedCopies)
       purged.leftovers.push(...forgot.leftovers)
       await deps.decisions.remove(entry.id)
-      actions.push(`败方记忆 ${toDelete.id} 含高危密钥，已物理删除，${hardDeletionOutcome(forgot.leftovers)}`)
+      actions.push(`败方记忆 ${toDelete.id} 含高危密钥，${hardDeletionOutcome(forgot.leftovers)}`)
     } else {
       actions.push(`已删除败方记忆 ${toDelete.id}（快照 ${forgot.snapshotId}）`)
       // 条目标 settled 留在账本里并记下快照 id，供撤销（撤销 = 去掉 settled、按快照恢复败方）

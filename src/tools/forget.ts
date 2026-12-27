@@ -57,7 +57,7 @@ export interface ForgetResult {
   message: string
   /** 全部遗忘的 id（软删 + 硬删）。 */
   forgotten: string[]
-  /** 其中含密钥、已物理删除的 id：不进 .archive/、不可恢复，快照里的副本已脱敏，没处理到的在 leftovers。 */
+  /** 其中含密钥、已物理删除的 id：不进 .archive/，快照里的副本已脱敏；没处理到的在 leftovers，为空才不可恢复。 */
   hardDeleted: string[]
   /** 物理删掉的每一份和它所在的范围：删的那一份，加上存储报告连带删掉的同 id 副本（清记忆梦境快照包用，见 purgeDreamPacks）。 */
   hardDeletedCopies: DeletedCopy[]
@@ -226,7 +226,7 @@ export async function executeForget(
   const missingNote = missing.length > 0 ? `；未找到：${missing.join('、')}` : ''
   const skippedNote = skipped.length > 0 ? `${skipped.length} 条读到之后被别处改过、搬走或删掉（${skipped.join('、')}），未删除，重新读取后再决定。` : ''
   const hardNote = hardDeleted.length > 0
-    ? `其中 ${hardDeleted.length} 条含密钥（${hardDeleted.join('、')}），已物理删除，${hardDeletionOutcome(leftovers)}。`
+    ? `其中 ${hardDeleted.length} 条含密钥（${hardDeleted.join('、')}），${hardDeletionOutcome(leftovers)}。`
     : ''
   const restoreNote = hardDeleted.length < forgotten.length ? `已自动快照（${snapshot.id}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复（工具列表里没有它时先调 memory_load_tools）。` : ''
   return {
@@ -235,10 +235,14 @@ export async function executeForget(
   }
 }
 
-/** 物理删除含密钥的记忆之后怎么说（接在「已物理删除，」后面，句末不带标点）：有没处理到的就不说副本已脱敏，逐类说在哪里。遗忘和裁决冲突共用。 */
+/**
+ * 物理删除含密钥的记忆之后怎么说（句末不带标点），遗忘和裁决冲突共用。有没处理到的地方时只确认记忆文件删掉了，逐类说在哪里：
+ * 没脱敏的快照在保留期内还能把它恢复回来，不能说不可恢复。
+ */
 export function hardDeletionOutcome(leftovers: readonly Leftover[]): string {
   const left = leftoverSentences(leftovers)
-  return [`不进最近删除、不可恢复${left.length === 0 ? '，快照里的副本已脱敏' : ''}；请轮换泄漏的凭证`, ...left].join('。')
+  if (left.length === 0) return '已物理删除，不进最近删除、不可恢复，快照里的副本已脱敏；请轮换泄漏的凭证'
+  return ['已删除记忆文件，不进最近删除。还有地方没能处理，请轮换泄漏的凭证', ...left].join('。')
 }
 
 /** 锁内看到的当前内容与预读的那份内容不同，或换了位置（同 id 的另一层副本、被提升）。 */
