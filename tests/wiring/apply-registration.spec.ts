@@ -74,13 +74,13 @@ describe('apply', () => {
     expect(ran).toEqual(Array.from({ length: registered }, (_, i) => registered - 1 - i))
   })
 
-  it('监听 session/created、session/disposed（这一轮的归属不再按 id 找得到）、session/event、loader/volatile-update（配置热生效）、agent/pre-step、agent/request-error 与 agent/request-finish（快照的发送点）与 agent/disposed（按需加载的记账） 与 workspace/session-deleted（删会话时清原话）', async () => {
+  it('监听 session/created、session/disposed（这一轮的归属不再按 id 找得到）、session/event、loader/volatile-update（配置热生效）、agent/pre-step、agent/request-error 与 agent/request-finish（快照的发送点）、agent/disposed（按需加载的记账）、tools/result（官方会话工具给过的原话记账）与 workspace/session-deleted（删会话时清原话）', async () => {
     const ctx = mockCtx()
     const memoryRoot = await makeTmpRoot()
     await apply(ctx as never, new Config({ memoryRoot } as never))
     expect([...ctx.listeners.keys()].sort()).toEqual([
       'agent/disposed', 'agent/pre-step', 'agent/request-error', 'agent/request-finish', 'loader/volatile-update', 'session/created', 'session/disposed', 'session/event',
-      'workspace/session-deleted',
+      'tools/result', 'workspace/session-deleted',
     ])
     // 三个监听都排在最外层：next() 返回时里层的压缩已经做完，或者放进了返回的 beforeResend；compaction-basic 恢复时返回 retry 不调 next()，里层看不到
     expect(ctx.listenerOptions.get('agent/pre-step')).toEqual({ prepend: true })

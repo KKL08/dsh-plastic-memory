@@ -42,6 +42,17 @@ export function readPrunerThreshold(read: () => unknown): PrunerThreshold {
   return typeof chars === 'number' && Number.isInteger(chars) && chars > 0 ? { kind: 'known', chars } : { kind: 'unknown' }
 }
 
+/** 这么长的输出超过已知阈值，会被宿主裁掉；没有裁剪服务、阈值读不出时为假。 */
+const isOverPruner = (threshold: PrunerThreshold | undefined, outputChars: number) => threshold?.kind === 'known' && outputChars > threshold.chars
+
+/**
+ * 一次输出里给了全文的原话段登不登记进账本，memory_search 自己的输出和旁听到的宿主会话工具的结果都按它判。
+ * 超过已知阈值的不登记：会被宿主裁掉，不能等阈值调高后再当成完整给过。阈值读不出的也不登记：
+ * 账本只存了那次输出的长度，阈值之后变大会把当时被裁掉的内容当成给过。
+ */
+export const canRecordSegments = (threshold: PrunerThreshold, outputChars: number): boolean =>
+  threshold.kind !== 'unknown' && !isOverPruner(threshold, outputChars)
+
 /**
  * 配置里检索输出上限的规范值：不是有限数按默认 7500；有限数向下取整，低于下限按下限，高于默认照用。
  * 值来自用户可手改的配置文件，schema 收下 NaN、±Infinity，所以在这里规范化；设置页显示的也是这个值。
@@ -312,7 +323,7 @@ export function finalizeSearch<T extends DraftOutcome>(outcome: T, budget: Searc
   if (onFullText !== undefined) {
     const outputChars = codePointLength(render(result))
     // 超过已知阈值的全文会被宿主裁掉；不能等阈值调高后再当成完整给过。
-    if (budget?.threshold.kind !== 'known' || outputChars <= budget.threshold.chars) {
+    if (!isOverPruner(budget?.threshold, outputChars)) {
       const full = outcome.hits.slice(0, state.shown).flatMap((h, i) => h.draft !== undefined && state.forms[i] === 'full' ? [h.draft.record] : [])
       // 从略的附原话段（和记忆正文相同、本会话已给过）这次没给正文，不算给了全文
       const fullSegments = [...dialogue?.fullSegments ?? [], ...quotes.flatMap(quoteSegments).filter(segment => !segment.isSameAsMemory && !segment.isGivenBefore).map(({ key, text }) => ({ key, text }))]

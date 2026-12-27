@@ -35,6 +35,7 @@ import { createListedAttribution } from './listed-attribution.ts'
 import { createSessionAttribution } from './session-attribution.ts'
 import { createWorkspaceBindings } from './workspace-bindings.ts'
 import { createDshDialogueRouting, createDshSessionSearch } from './session-search.ts'
+import { recordSessionToolDialogue } from './session-tools.ts'
 import { createDshWorkspaces } from './workspaces.ts'
 import type { Config } from './config.ts'
 import type { ProjectAttribution, ProjectAttributor, SessionFacts } from '../../capabilities/project-attribution.ts'
@@ -560,6 +561,8 @@ export async function apply(ctx: Context, config: Config) {
   // 宿主 0.4.0 起才有这个事件，更早的宿主由追库对账移出
   const deletions = ctx as unknown as { on(name: 'workspace/session-deleted', fn: (request: { sessionIds: readonly string[] }) => void): () => void }
   deletions.on('workspace/session-deleted', ({ sessionIds }) => { for (const id of sessionIds) dialogueCatchup.dropSession(id) })
+  // 用户自己装了宿主的官方会话工具时，它给过模型的整条原话也算本会话给过。只旁听定稿后的结果，不改它
+  ctx.on('tools/result', (exec, result) => { recordSessionToolDialogue(exec, result, { ledger: fullTextLedger, evidence: dialogueCatchup.evidence, host }) })
   // 快照走本插件自己的 user 消息（source 为 plastic-memory 的 snapshot 形态），不经宿主的运行时上下文：
   // 那里各插件的段落拼成一条消息，任何一段变了就整条再发一次，本插件没变的快照也跟着多一份；极简模式还会把它整段压掉。
   // 发送点只有下面两处，组装（冻结、计召回、会话视图）也只在这里发生，所以冻结即模型可见。

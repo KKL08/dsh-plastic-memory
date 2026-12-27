@@ -32,7 +32,7 @@ import { executeHistorySearch, GLOBAL_NOT_USED_NOTE, UNVERIFIED_VERSION_NOTE, ty
 import { findTopicCandidates, type TopicScope } from '../search/topic-context.ts'
 import { usableMembers, topicDisplayName, topicDisplayAbout } from '../topic-members.ts'
 import { ALL_TOPICS, WEAK_SEARCH_NOTE_CODES } from '../contract-codes.ts'
-import { finalizeSearch, prepareSearchBudget, type BrowseRowDraft, type HitDraft, type MemoryPage, type PrunerThreshold, type SearchDraft } from './search-budget.ts'
+import { canRecordSegments, finalizeSearch, prepareSearchBudget, type BrowseRowDraft, type HitDraft, type MemoryPage, type PrunerThreshold, type SearchDraft } from './search-budget.ts'
 
 /** memory_search 运行时需要的会话上下文，由宿主会话适配器的 contextOf 提供。 */
 export interface SearchContext {
@@ -748,8 +748,7 @@ export async function executeSearch(args: SearchArgs, exec: CallHandle, deps: Se
   return finalizeSearch(outcome, budget, renderSearchResult,
     ledger === undefined || handle === undefined ? undefined : (records, outputChars, fullSegments) => {
       ledger.record(handle, records, outputChars)
-      // 阈值未知时原话段不登记：只存了那次输出的长度，阈值之后变大会把当时被裁掉的内容当成给过
-      if (run.threshold.kind !== 'unknown') ledger.recordSegments(handle, fullSegments, outputChars)
+      if (canRecordSegments(run.threshold, outputChars)) ledger.recordSegments(handle, fullSegments, outputChars)
     })
 }
 
