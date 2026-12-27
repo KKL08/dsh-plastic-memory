@@ -5,6 +5,7 @@ import { retentionDays } from '../retention.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { maskSecretSurface } from '../secrets.ts'
 import { crossWorkspaceNote, gateRecords, isVisible, type CrossWorkspaceRejection, type GovernanceContext, type OtherWorkspaceMark } from './workspace-gate.ts'
+import { leftoverSentences } from './leftovers.ts'
 import { withdrawVersion } from './undo.ts'
 
 export interface SnapshotToolDeps {
@@ -127,7 +128,7 @@ export async function executeSnapshotTool(
   }
 
   // restore
-  const { restored, skipped, redacted, unreadable = [], isSettled = true } = await deps.snapshots.restore(snap, [...allowedIds], deps.store, {
+  const { restored, skipped, redacted, unreadable = [], isSettled = true, unprocessed = [] } = await deps.snapshots.restore(snap, [...allowedIds], deps.store, {
     target: 'hint',
     session,
     overwrite: args.overwriteChanged ?? false,
@@ -143,11 +144,11 @@ export async function executeSnapshotTool(
     ? `；${changedCount} 条因快照后被修改而跳过（确认覆盖请带 overwriteChanged: true）`
     : ''
   const redactedNote = redacted.length > 0
-    ? `；${redacted.length} 条因含密钥已物理删除而跳过（${redacted.join('、')}），快照里只剩脱敏副本，不可恢复`
+    ? `；${redacted.length} 条因含密钥已物理删除而跳过（${redacted.join('、')}），快照里只剩脱敏副本${unprocessed.length === 0 ? '，不可恢复' : ''}`
     : ''
   const unreadableNote = unreadable.length > 0 ? `；${unreadable.length} 条现在的文件或所在目录读不出（${unreadable.join('、')}），没有恢复` : ''
   return {
     kind: 'restored', restored, skipped, redacted, rejected, otherWorkspaces,
-    message: `已恢复 ${restored.length} 条记忆（${restored.join('、')}）${skippedNote}${redactedNote}${unreadableNote}。${wsNote}`,
+    message: `已恢复 ${restored.length} 条记忆（${restored.join('、')}）${skippedNote}${redactedNote}${unreadableNote}。${leftoverSentences(unprocessed).map(s => `${s}。`).join('')}${wsNote}`,
   }
 }

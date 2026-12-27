@@ -368,6 +368,7 @@ export class SnapshotStore {
    * 中途某条写入抛错时，已写入的照样复核完再抛。盘上快照只读这两次，条数多也不逐条重读。
    * 收尾时整份快照都不在了：已过保留窗口的是被清扫掉的，刚写回的留着；还在窗口内的只可能是彻底删除抹空后整份删掉，照样撤回。
    * 收尾那次读不出不等于不在了：说不准有没有被彻底删除，刚写回的都留着，记日志，返回 isSettled 为假；调用方这时也不撤和这份快照关联的历史版本。
+   * 撤回时没处理到、可能还有原文的地方列在 unprocessed，没有就不给。
    * 盘上已有同 id 的一份却解析不了、或要写进去的目录列不出的不写（写了会多出一份）：计入 skipped，单列在 unreadable，一条都没有时不给。
    * 内容都读不出、认不出是谁的文件不挡，原样留着。
    * now 在收尾读完快照之后取，别处清扫用的时刻不会比它晚。
@@ -377,7 +378,7 @@ export class SnapshotStore {
     ids: string[] | undefined,
     store: Pick<MemoryStore, 'get' | 'put' | 'newOp' | 'finishOp' | 'hardDelete' | 'writeSection' | 'locateChecked'>,
     { target, session, overwrite, asWritten, now = Date.now }: RestoreOptions,
-  ): Promise<{ restored: string[]; skipped: string[]; redacted: string[]; unreadable?: string[]; isSettled?: false }> {
+  ): Promise<{ restored: string[]; skipped: string[]; redacted: string[]; unreadable?: string[]; isSettled?: false; unprocessed?: UnprocessedPlace[] }> {
     const targets = ids ? snapshot.data.filter(r => ids.includes(r.id)) : snapshot.data
     const blocks = (cur: MemoryRecord | undefined, rec: MemoryRecord) => (typeof overwrite === 'function'
       ? !overwrite(cur)
@@ -402,6 +403,7 @@ export class SnapshotStore {
       return seen.records
     }
     let isSettled = true
+    const unprocessed: UnprocessedPlace[] = []
     try {
       for (const [i, rec] of targets.entries()) {
         // 一条一段：快照里这一条的现状在写入段里再确认一次，确认到写回之间别的写入插不进来。开头那次读到的可能已过时：
@@ -453,9 +455,10 @@ export class SnapshotStore {
           // 已被对方删掉的照样按撤回计；写回之后被改过的不是这次写的，留着
           const fingerprint = editFingerprint(put)
           let isChanged = false
-          const unprocessed: UnprocessedPlace[] = []
-          await store.hardDelete(put, { at: scopeAt(put.workspacePath), unprocessed }, cur => (isChanged = editFingerprint(cur) !== fingerprint))
-          if (unprocessed.length > 0) this.log.warn(`[plastic-memory] 撤回刚写回的记忆 ${put.id} 时有 ${unprocessed.length} 处没处理：${[...new Set(unprocessed.map(u => u.dir))].map(logLine).join('、')}`)
+          const missed: UnprocessedPlace[] = []
+          await store.hardDelete(put, { at: scopeAt(put.workspacePath), unprocessed: missed }, cur => (isChanged = editFingerprint(cur) !== fingerprint))
+          unprocessed.push(...missed)
+          if (missed.length > 0) this.log.warn(`[plastic-memory] 撤回刚写回的记忆 ${put.id} 时有 ${missed.length} 处没处理：${[...new Set(missed.map(u => u.dir))].map(logLine).join('、')}`)
           if (isChanged) continue
           outcomes[i] = settled === undefined ? 'skipped' : 'redacted'
         }
@@ -465,7 +468,7 @@ export class SnapshotStore {
     const unreadable = idsWhere(o => o === 'unreadable')
     return {
       restored: idsWhere(o => o === 'restored'), skipped: idsWhere(o => o !== 'restored'), redacted: idsWhere(o => o === 'redacted'),
-      ...(unreadable.length > 0 ? { unreadable } : {}), ...(isSettled ? {} : { isSettled }),
+      ...(unreadable.length > 0 ? { unreadable } : {}), ...(isSettled ? {} : { isSettled }), ...(unprocessed.length > 0 ? { unprocessed } : {}),
     }
   }
 }

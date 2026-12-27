@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { commitChange } from '../../src/commit-change.ts'
 import { SnapshotStore } from '../../src/governance/snapshots.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
@@ -113,4 +113,32 @@ describe('用快照工具恢复一次状态变化之前的快照', () => {
   it('收尾读不出快照：正文回到改前，历史版本留着', async () => {
     expect(await restoredBy(true)).toEqual({ content: '第一版', versions: ['第一版'] })
   })
+})
+
+it('恢复途中这条被彻底删除，收尾撤回刚写回的那份时有一个文件读不出：结果说有 1 处没处理、在哪个目录', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pm-restore-withdraw-'))
+  try {
+    const sidecar = new SidecarStore({ root, schemas: sidecarSchemas, log: quiet, now: () => T0 })
+    const store = new MemoryStore(new FileTable({ root, stats: sidecar.recallStats, log: quiet, now: () => T0 }), quiet, sidecar.recallStats)
+    const snapshots = new SnapshotStore(sidecar.snapshots, { findGone: goneCopies(store), log: quiet })
+    for (const id of ['mem_a', 'mem_b']) await store.create(record({ id, name: id }))
+    const [target, other] = [(await store.locate('mem_a'))!, (await store.locate('mem_b'))!]
+    const snapshot = await snapshots.capture({ operation: 'manual', description: '拍过的', records: [target.record] }, T0)
+    await store.hardDelete(target.record)
+    const midway = breakMidway({ written: path => path === target.filePath }, async () => {
+      await snapshots.redact(new Set(['mem_a']))
+      return failRead(other.filePath, Infinity)
+    })
+    const result = await executeSnapshotTool({ action: 'restore', snapshotId: snapshot.id }, { workspacePath: undefined }, { store, snapshots, now: () => T0 })
+    expect(midway.isBroken()).toBe(true)
+    expect(result).toMatchObject({ kind: 'restored', restored: [], redacted: ['mem_a'] })
+    expect(await store.get('mem_a')).toBeUndefined()
+    expect(result.message.split('。')).toContainEqual(expect.stringMatching(/^有 1 处.*可能还有同 id 的副本/))
+    expect(result.message).toContain(join(root, GLOBAL_DIR))
+    expect(result.message).not.toContain('不可恢复')
+    expect(result.message).not.toContain(basename(other.filePath))
+  } finally {
+    await clearReadFaults()
+    await rm(root, { recursive: true, force: true })
+  }
 })
