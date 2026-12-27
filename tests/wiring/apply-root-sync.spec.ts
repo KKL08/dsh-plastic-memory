@@ -3,6 +3,7 @@ import { access, chmod, mkdir, readFile, readdir, realpath, rm, writeFile } from
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { RegistryManifest } from '../../src/hosts/dsh/registry-manifest.ts'
 import { RootSync } from '../../src/hosts/dsh/root-sync.ts'
 import { apply, Config } from '../../src/index.ts'
 import { listHosts, readSharedSettings, sharedSetting } from '../../src/storage/root-contract.ts'
@@ -11,6 +12,7 @@ import { fsTrace } from '../helpers/fs-trace.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
 import { setup } from '../helpers/plugin-setup.ts'
 import { makeTmpRoot, mockCtx, registerPluginCleanup, seedMemory } from '../helpers/plugin-host.ts'
+import { fakeWorkspaceHost } from '../helpers/workspace-host.ts'
 
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/fs-trace.ts')).tracePromises(await importOriginal()))
 vi.mock('node:fs', async importOriginal => (await import('../helpers/fs-trace.ts')).traceFs(await importOriginal()))
@@ -346,6 +348,116 @@ describe('在途的写', () => {
     old.tick()
     await settle()
     expect(await valuesIn(memoryRoot)).toMatchObject({ retention: { days: 60 } })
+  })
+})
+
+describe('登记清单', () => {
+  const registriesDir = (memoryRoot: string) => join(memoryRoot, '.state/registries')
+  /** 目录里唯一的那份清单。 */
+  async function manifestIn(memoryRoot: string) {
+    const names = await readdir(registriesDir(memoryRoot))
+    expect(names).toHaveLength(1)
+    return await readJson(join(registriesDir(memoryRoot), names[0]!)) as { localStateDir: string; workspaces: { mainFolder: string }[] }
+  }
+  function workspaceHost() {
+    const host = fakeWorkspaceHost('0.4.0')
+    host.createWorkspace('/work/app')
+    return { host, services: { workspaceRegistry: host.ctx.get('workspaceRegistry') } }
+  }
+
+  it('第一拍写出，之后登记变了下一拍跟着变；记的本机状态目录就是插件建库的那个', async () => {
+    const { host, services } = workspaceHost()
+    const memoryRoot = await seedMemory(await makeTmpRoot())
+    const t = await boot({ memoryRoot }, services)
+    await settle()
+    expect(await exists(registriesDir(memoryRoot))).toBe(false)
+    await t.step()
+    const manifest = await manifestIn(memoryRoot)
+    expect(manifest.workspaces.map(w => w.mainFolder)).toEqual(['/work/app'])
+    await expect(t.search()).resolves.toMatchObject({ hits: [{ id: 'mem_seed' }] })
+    expect((await readdir(manifest.localStateDir)).filter(name => name.endsWith('.sqlite'))).not.toEqual([])
+
+    host.createWorkspace('/work/site')
+    await t.step()
+    expect((await manifestIn(memoryRoot)).workspaces.map(w => w.mainFolder)).toEqual(['/work/site', '/work/app'])
+    expect(t.syncLogs()).toEqual([])
+  })
+
+  it('入口没挂登记表：不写清单，别的照写，也不记日志', async () => {
+    const memoryRoot = await makeTmpRoot()
+    const t = await boot({ memoryRoot })
+    await t.step()
+    expect((await readdir(join(memoryRoot, '.state'))).sort()).toEqual(['hosts', 'settings'])
+    expect(t.syncLogs()).toEqual([])
+  })
+
+  it('读登记表一直抛错：只记一条日志，不写清单，别的照写；好了补上，再坏重新记', async () => {
+    const { host, services } = workspaceHost()
+    const list = vi.spyOn(services.workspaceRegistry as { list(): unknown }, 'list').mockImplementation(() => { throw new Error('登记表没打开') })
+    const memoryRoot = await makeTmpRoot()
+    const t = await boot({ memoryRoot }, services)
+    for (let i = 0; i < 3; i++) await t.step()
+    expect(t.syncLogs()).toEqual([expect.stringContaining('写登记清单')])
+    expect((await readdir(join(memoryRoot, '.state'))).sort()).toEqual(['hosts', 'settings'])
+
+    list.mockRestore()
+    await t.step()
+    expect((await manifestIn(memoryRoot)).workspaces.map(w => w.mainFolder)).toEqual(['/work/app'])
+    expect(t.syncLogs()).toHaveLength(1)
+    host.createWorkspace('/work/site')
+    vi.spyOn(services.workspaceRegistry as { list(): unknown }, 'list').mockImplementation(() => { throw new Error('登记表没打开') })
+    await t.step()
+    expect(t.syncLogs()).toHaveLength(2)
+    expect((await manifestIn(memoryRoot)).workspaces).toHaveLength(1)
+  })
+
+  it('清单写不进：只记一条日志，宿主自述、共享设置、路径指针照写；写得进了下一拍补上', async () => {
+    vi.stubEnv('DSH_HOME', undefined)
+    const memoryRoot = await makeTmpRoot()
+    await mkdir(join(memoryRoot, '.state'))
+    await writeFile(registriesDir(memoryRoot), '清单目录的位置被一个文件占着')
+    const t = await boot({ memoryRoot }, workspaceHost().services)
+    await t.step()
+    await t.step()
+    expect(t.syncLogs()).toHaveLength(1)
+    expect(await Promise.all([hostFile(memoryRoot), settingsFile(memoryRoot), join(userDir, 'pointer.json')].map(exists))).toEqual([true, true, true])
+    await rm(registriesDir(memoryRoot))
+    await t.step()
+    expect((await manifestIn(memoryRoot)).workspaces).toHaveLength(1)
+  })
+
+  it('例行同步之外调起的那一次还在写：卸载等它写完才返回', async () => {
+    const { host, services } = workspaceHost()
+    const memoryRoot = await makeTmpRoot()
+    const t = await boot({ memoryRoot }, services)
+    const sync = vi.spyOn(RegistryManifest.prototype, 'sync')
+    let manifest: RegistryManifest
+    try {
+      await t.step()
+      manifest = sync.mock.contexts[0] as RegistryManifest
+    } finally {
+      sync.mockRestore()
+    }
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const started = new Promise<void>(resolve => {
+      fsTrace.hold = call => {
+        if (!call.startsWith(`writeFile(${registriesDir(memoryRoot)}`)) return undefined
+        resolve()
+        return gate
+      }
+    })
+    host.createWorkspace('/work/site')
+    const running = manifest.sync()
+    await started
+    let isDisposed = false
+    const disposing = t.dispose().then(() => { isDisposed = true })
+    await settle()
+    expect(isDisposed).toBe(false)
+    release()
+    await disposing
+    expect((await manifestIn(memoryRoot)).workspaces).toHaveLength(2)
+    await running
   })
 })
 

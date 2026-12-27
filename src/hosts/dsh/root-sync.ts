@@ -10,6 +10,7 @@ import {
 import type { TypeRegistryConfig } from '../../type-registry.ts'
 import { defaultDshDataDir, dshDataDir } from './data-dir.ts'
 import { readPluginVersion } from './plugin-version.ts'
+import type { RegistryManifest } from './registry-manifest.ts'
 
 export interface RootSyncDeps {
   memoryRoot: string
@@ -18,6 +19,8 @@ export interface RootSyncDeps {
   typeSettings(): TypeRegistryConfig
   /** 宿主的 Profile 名；宿主没给时不写这一项。 */
   profileName(): string | undefined
+  /** 登记清单由它自己写，这里每一拍调一次；卸载时由接线等它。 */
+  registryManifest: Pick<RegistryManifest, 'sync' | 'readError'>
   log: MemoryLogger
 }
 
@@ -61,6 +64,7 @@ export class RootSync {
     if (!await this.attempt('看格式版本', () => { assertFormatSupported(this.deps.memoryRoot) })) return
     await this.attempt('写宿主自述', () => this.syncHostDescription())
     await this.attempt('写共享设置', () => this.syncSettings())
+    await this.attempt('写登记清单', () => this.syncRegistryManifest())
     if (!this.isPointerSettled) await this.attempt('写路径指针', async () => { this.isPointerSettled = await this.settlePointer() })
   }
 
@@ -97,6 +101,13 @@ export class RootSync {
   /** 每次启动第一拍写一次，不和盘上的比。内容在一个进程里不变，写成之后不再写。 */
   private async syncHostDescription(): Promise<void> {
     await this.writeChanged('host', { version: 1 as const, host: DSH_HOST, pluginVersion: await this.versionOnce() }, value => writeHostDescription(this.deps.memoryRoot, DSH_HOST, value))
+  }
+
+  /** 读登记表抛错时 sync 不抛，在这里抛出去，好记进日志。 */
+  private async syncRegistryManifest(): Promise<void> {
+    const { registryManifest } = this.deps
+    await registryManifest.sync()
+    if (registryManifest.readError !== undefined) throw registryManifest.readError
   }
 
   /** 只发别的宿主存记忆、做带入时决定落盘内容或清理范围的几组。写插件读到的原值，不规整。 */

@@ -27,7 +27,9 @@ import type { WriteGateDeps } from '../../tool-defs/subagent-gate.ts'
 import { UNKNOWN_SESSION_ID } from '../../tools/host-session.ts'
 import { createCordisHostSession, DSH_USES_GLOBAL } from '../../cordis-host-session.ts'
 import { createDshAttributor } from './attribution.ts'
+import { RegistryManifest } from './registry-manifest.ts'
 import { RootSync } from './root-sync.ts'
+import { createDshWorkspaces } from './workspaces.ts'
 import type { Config } from './config.ts'
 import type { ProjectAttributor } from '../../capabilities/project-attribution.ts'
 import type { ReadEventFn } from '../../tools/source.ts'
@@ -403,9 +405,10 @@ export async function apply(ctx: Context, config: Config) {
     dreamsScheduler = dreamsCreated
     dreamsCreated.start()
     created.start()
-    // 把别的宿主要读的几样（宿主自述、共享设置、路径指针）写到位，第一次写在加载五秒后的第一拍
+    // 把别的宿主要读的几样（宿主自述、共享设置、登记清单、路径指针）写到位，第一次写在加载五秒后的第一拍
+    const registryManifest = new RegistryManifest({ memoryRoot, workspaces: createDshWorkspaces(ctx) })
     const rootSync = new RootSync({
-      memoryRoot, settings: config, typeSettings: core.typeSettings, log: ctx.logger,
+      memoryRoot, settings: config, typeSettings: core.typeSettings, registryManifest, log: ctx.logger,
       profileName: () => (ctx.get('profileContext') as { name: string } | undefined)?.name,
     })
     // 三项工作共用宿主的五秒计时器，各自单飞。只查记忆也能回填，检索本身不触发回填。
@@ -428,6 +431,7 @@ export async function apply(ctx: Context, config: Config) {
       if (dreamsScheduler === dreamsCreated) dreamsScheduler = undefined
       if (activityBoard === board) activityBoard = undefined
       await rootSync.dispose()
+      await registryManifest.dispose()
       await created.dispose()
       await dreamsCreated.dispose()
       await board.dispose()
