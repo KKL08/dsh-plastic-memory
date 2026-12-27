@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { breakStaleLock, isStaleLock } from '../../src/storage/state-files.ts'
+import { atomicWrite, breakStaleLock, createExclusive, isStaleLock } from '../../src/storage/state-files.ts'
 
 // .state/ 锁文件的残留判定与清理：真实临时目录，时间由参数给定，不依赖真实时钟。
 // 持有者用本进程的 pid，保证「进程还活着」这一前提确定成立。
@@ -60,5 +60,23 @@ describe('breakStaleLock：清残留前核对锁有没有换主', () => {
   it('别人已经先清掉了：直接返回、不报错，目录里什么都不多', async () => {
     await expect(breakStaleLock(lockPath, held)).resolves.toBeUndefined()
     expect(await readdir(dir)).toEqual([])
+  })
+})
+
+describe('写不成时不留临时文件', () => {
+  it.each([
+    ['整份替换', atomicWrite],
+    ['只创建不覆盖', createExclusive],
+  ])('%s：写到一半出错，抛原来的错，临时文件删掉', async (_label, write) => {
+    // 迭代到一半才抛错：临时文件这时已经建出来了
+    const failing = { async *[Symbol.asyncIterator]() { yield '半截'; throw new Error('盘满了') } }
+    await expect(write(join(dir, 'target.json'), failing as unknown as string)).rejects.toThrow('盘满了')
+    expect(await readdir(dir)).toEqual([])
+  })
+
+  it('整份替换时改名失败（目标位置是个目录）：抛错，临时文件删掉', async () => {
+    await mkdir(join(dir, 'target.json'))
+    await expect(atomicWrite(join(dir, 'target.json'), '{}')).rejects.toThrow()
+    expect(await readdir(dir)).toEqual(['target.json'])
   })
 })

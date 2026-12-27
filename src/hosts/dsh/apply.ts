@@ -5,6 +5,7 @@ import { assembleCore } from '../../assembly/core.ts'
 import { memoryDomainSpec } from '../../domain-spec.ts'
 import type { LegacyKvTables } from '../../storage/legacy-kv-import.ts'
 import { resolveMemoryRoot } from '../../storage/paths.ts'
+import { assertFormatSupported } from '../../storage/root-contract.ts'
 import { VectorBackfill } from '../../vector/backfill.ts'
 import { createSemanticSettings } from '../../gui/semantic-settings.ts'
 import { CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_BACKGROUND_INTERVAL_MS } from '../../tools/dialogue-catchup.ts'
@@ -26,6 +27,9 @@ import type { WriteGateDeps } from '../../tool-defs/subagent-gate.ts'
 import { UNKNOWN_SESSION_ID } from '../../tools/host-session.ts'
 import { createCordisHostSession, DSH_USES_GLOBAL } from '../../cordis-host-session.ts'
 import { createDshAttributor } from './attribution.ts'
+import { RegistryManifest } from './registry-manifest.ts'
+import { RootSync } from './root-sync.ts'
+import { createDshWorkspaces } from './workspaces.ts'
 import type { Config } from './config.ts'
 import type { ProjectAttributor } from '../../capabilities/project-attribution.ts'
 import type { ReadEventFn } from '../../tools/source.ts'
@@ -103,6 +107,8 @@ export async function apply(ctx: Context, config: Config) {
 
   // 核心装配不认识宿主：DSH 上的位置和服务在这里换成它要的环境和能力。它同步跑完，返回时补做步骤的处理器都已登记
   const memoryRoot = resolveMemoryRoot(config.memoryRoot)
+  // 早于核心装配：格式不认识时抛错停用插件，盘上什么都不动
+  assertFormatSupported(memoryRoot)
   const homeDir = homedir()
   const core = assembleCore({
     environment: {
@@ -399,10 +405,17 @@ export async function apply(ctx: Context, config: Config) {
     dreamsScheduler = dreamsCreated
     dreamsCreated.start()
     created.start()
-    // 两项工作共用宿主的五秒计时器，各自单飞。只查记忆也能回填，检索本身不触发回填。
+    // 把别的宿主要读的几样（宿主自述、共享设置、登记清单、路径指针）写到位，第一次写在加载五秒后的第一拍
+    const registryManifest = new RegistryManifest({ memoryRoot, workspaces: createDshWorkspaces(ctx) })
+    const rootSync = new RootSync({
+      memoryRoot, settings: config, typeSettings: core.typeSettings, registryManifest, log: ctx.logger,
+      profileName: () => (ctx.get('profileContext') as { name: string } | undefined)?.name,
+    })
+    // 三项工作共用宿主的五秒计时器，各自单飞。只查记忆也能回填，检索本身不触发回填。
     const backfill = new VectorBackfill(store, vectors, { store: dialogueStore, noReview, isEnabled: isDialogueEnabled })
     let isAdvancing = false
     const stopAdvancing = timer.interval(() => {
+      void rootSync.run()
       if (!isAdvancing && isDialogueEnabled()) {
         isAdvancing = true
         void dialogueCatchup.advance(CATCHUP_BACKGROUND_BUDGET_MS).finally(() => { isAdvancing = false })
@@ -417,6 +430,8 @@ export async function apply(ctx: Context, config: Config) {
       if (scheduler === created) scheduler = undefined
       if (dreamsScheduler === dreamsCreated) dreamsScheduler = undefined
       if (activityBoard === board) activityBoard = undefined
+      await rootSync.dispose()
+      await registryManifest.dispose()
       await created.dispose()
       await dreamsCreated.dispose()
       await board.dispose()

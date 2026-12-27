@@ -57,6 +57,7 @@ describe('启动前门禁', () => {
       XDG_DATA_HOME: process.env.XDG_DATA_HOME,
       XDG_STATE_HOME: process.env.XDG_STATE_HOME,
       DSH_AGENTS_HOME: process.env.DSH_AGENTS_HOME,
+      PLASTIC_MEMORY_HOME: process.env.PLASTIC_MEMORY_HOME,
     }).toEqual({
       HOME: home,
       USERPROFILE: home,
@@ -66,6 +67,7 @@ describe('启动前门禁', () => {
       XDG_DATA_HOME: join(home, '.local', 'share'),
       XDG_STATE_HOME: join(home, '.local', 'state'),
       DSH_AGENTS_HOME: join(root, 'agents'),
+      PLASTIC_MEMORY_HOME: join(root, 'plastic-memory'),
     })
     // node 项目的 dsh-home.setup.ts 给每个测试文件在根里另开一个 DSH_HOME
     expect(process.env.DSH_HOME!.startsWith(join(root, 'dsh-'))).toBe(true)
@@ -113,6 +115,23 @@ it('漏设 DSH_HOME 后装配插件、写一条记忆', async () => {
     expect(await readdir(run.probeHome)).toEqual([])
     expect(existsSync(join(process.env.HOME!, '.dsh'))).toBe(false)
     expect(existsSync(join(process.env.HOME!, '.agents'))).toBe(false)
+  }, 60_000)
+
+  it('漏设 PLASTIC_MEMORY_HOME 的用例写路径指针，写进假家目录：这一轮非零退出、列出 .lightcone 下的路径', async () => {
+    const dir = await scratch()
+    const probe = `
+import { it } from 'vitest'
+import { createPointer } from ${JSON.stringify(join(REPO, 'src', 'storage', 'user-pointer.ts'))}
+it('漏设 PLASTIC_MEMORY_HOME 后写指针', async () => {
+  delete process.env.PLASTIC_MEMORY_HOME
+  await createPointer({ version: 1, memoryRoot: '/a', localStateDir: '/b' })
+})
+`
+    const run = await nestedRun(dir, `{ test: { include: ['*.spec.ts'], globalSetup: [${JSON.stringify(GLOBAL_SETUP)}], setupFiles: [${JSON.stringify(GUARD_SETUP)}], sequence: { setupFiles: 'list' } } }`, { 'probe.spec.ts': probe })
+    expect(run.status, run.output).not.toBe(0)
+    expect(run.output).toContain('1 passed')
+    expect(run.output).toContain(join('home', '.lightcone', 'plastic-memory', 'pointer.json'))
+    expect(await readdir(run.probeHome)).toEqual([])
   }, 60_000)
 })
 

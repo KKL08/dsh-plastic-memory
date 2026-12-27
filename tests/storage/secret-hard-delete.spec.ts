@@ -221,13 +221,8 @@ describe('密钥硬删', () => {
       expect(await readFile(snapPath)).toEqual(oldBytes)
       expect((await h.store.get('mem_z', { workspacePath: WS }))?.status).toBe('active')
     }
-    // 两次失败各留下一个临时文件（写到一半的、没能改名的），都不当成快照；里面是脱敏后的新版，不含明文
-    const halfWritten = (await readdir(snapDir())).filter(n => n.includes('.tmp-'))
-    expect(halfWritten).toHaveLength(2)
-    for (const name of halfWritten) {
-      expect(name.startsWith(`${manual.snapshotId}.json.tmp-`)).toBe(true)
-      expect(await readFile(join(snapDir(), name), 'utf8')).not.toContain(SUSPECTED_TEXT)
-    }
+    // 两次失败都不留临时文件（写失败时当场删掉），快照目录里只有完整的旧版
+    expect((await readdir(snapDir())).filter(n => n.includes('.tmp-'))).toEqual([])
     expect((await h.snapshots.list()).find(s => s.id === manual.snapshotId)?.data.map(r => r.id)).toEqual(['mem_x', 'mem_y', 'mem_z'])
 
     let forgot: Awaited<ReturnType<typeof h.forget>> | undefined
@@ -249,7 +244,7 @@ describe('密钥硬删', () => {
     expect(await rawRecordJson(manual.snapshotId, 'mem_y')).toBe(yBefore)
     expect(memorySnapshotSchema.safeParse((await rawSnapshot(manual.snapshotId)).json).success).toBe(true)
     expect((await stat(join(snapDir(), `${manual.snapshotId}.json`))).ino).not.toBe(inoBefore)
-    expect((await readdir(snapDir())).filter(n => n.includes('.tmp-'))).toEqual(halfWritten)
+    expect((await readdir(snapDir())).filter(n => n.includes('.tmp-'))).toEqual([])
 
     // show / diff 正常
     const shown = await h.snapshot({ action: 'show', snapshotId: manual.snapshotId })

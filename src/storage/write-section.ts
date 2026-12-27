@@ -18,6 +18,8 @@ interface Section {
  *   段里发起、没等的再进也做完，这一段才算走完、才放锁。
  * - 「还在这一段里」按异步上下文认（AsyncLocalStorage）。段走完之后，段里留下的回调（定时器、没等的 Promise）再进，
  *   这一段已经不在跑了，算在还在跑的最近一层外层段里；外层也都走完了，就按新来的排总队。
+ * - 顶层的段进入前先做检查（precheck，由建锁的地方给）。它抛错时进入钩子和 fn 都不跑，锁照常放，错原样抛给调用方；
+ *   不能做成进入钩子：钩子的错不往外抛。
  * - 段里等一个段外发起、又要进写入段的操作会互相等。会被段内等待的初始化屏障走 runUnqueued，不排队。
  * - 没有关闭状态，插件卸载时也照常放行。卸载收尾靠这一点：体检放认领（侧表 claimRefreshable 的 release）、自动体检和梦境
  *   等在跑的运行收尾时的记账，都要进写入段拿锁。将来要加关闭，必须排在这些收尾都走完之后；关早了，认领放不掉，
@@ -32,9 +34,12 @@ export class WriteSection implements SectionLock {
   private lastTimeout: unknown
   /** 顶层的段开始执行前先跑的钩子（见 RootLock.onEnter）。 */
   private readonly enterHooks: Array<() => Promise<void>> = []
+  /** 进入前的检查：拿到跨进程锁之后、跑进入钩子之前调一次，抛错就是这一段不许写。 */
+  private readonly precheck: (() => Promise<void>) | undefined
 
-  constructor(crossProcess: RootLock) {
+  constructor(crossProcess: RootLock, precheck?: () => Promise<void>) {
     this.crossProcess = crossProcess
+    this.precheck = precheck
   }
 
   run<T>(fn: () => Promise<T>): Promise<T> {
@@ -48,7 +53,10 @@ export class WriteSection implements SectionLock {
       section.isActive = true
       try {
         return await this.current.run(section, async () => {
-          if (owner === this.top) await this.runEnterHooks()
+          if (owner === this.top) {
+            await this.precheck?.()
+            await this.runEnterHooks()
+          }
           return fn()
         })
       } finally {
@@ -103,7 +111,7 @@ export class WriteSection implements SectionLock {
     }
   }
 
-  /** 只拿跨进程锁、不排进程内的队：给会被段内等待的初始化屏障用（侧表的旧 KV 导入）。可以和在跑的段同时执行。 */
+  /** 只拿跨进程锁、不排进程内的队，也不做进入前的检查：给会被段内等待的初始化屏障用（侧表的旧 KV 导入）。可以和在跑的段同时执行。 */
   runUnqueued<T>(fn: () => Promise<T>): Promise<T> {
     return this.crossProcess.run(fn)
   }

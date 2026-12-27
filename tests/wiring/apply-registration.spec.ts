@@ -197,7 +197,9 @@ describe('apply', () => {
     } finally {
       fsTrace.on = false
     }
-    expect(fsTrace.calls).toEqual([])
+    // 唯一的例外：装配之前认一次格式版本。文件不在，多看一眼那个位置上是不是断掉的软链接
+    const format = join(memoryRoot, STATE_DIR, 'format.json')
+    expect(fsTrace.calls).toEqual([`fs.readFileSync(${format})`, `fs.lstatSync(${format})`])
 
     // 观察本身是灵的：第一次工具调用就读到了记忆目录
     fsTrace.on = true
