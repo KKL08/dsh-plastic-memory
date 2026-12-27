@@ -918,7 +918,7 @@ describe('executeScan 提升候选入账', () => {
     await scanSingle({ layers: 'rule' }, deps)
     const [entry] = await candidates(deps)
 
-    // 语义层调用期间：条目 settled 为 promoted、记忆变 global（commands.ts 的 promote 做的事）
+    // 语义层调用期间：条目 settled 为 promoted、记忆变 global（commands-pending.ts 的 promote 做的事）
     const promoteMidScan: SemanticLlm = {
       complete: async () => {
         await deps.decisions.settle(entry!.id, 'promoted', 9500, { snapshotId: 'snap_x' })

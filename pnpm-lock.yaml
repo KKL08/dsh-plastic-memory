@@ -81,6 +81,9 @@ importers:
       dsh-plastic-memory-0.2.0:
         specifier: npm:dsh-plastic-memory@0.2.0
         version: dsh-plastic-memory@0.2.0(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-agent-instructions@0.4.0-rc.1(a8fb6e5b8ce702804ddbcf9aa27214d5))(@deepseek-ai/dsh-llm@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-error@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)))(@deepseek-ai/dsh-storage-domain@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-storage@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)))(@deepseek-ai/dsh-tools@0.4.0-rc.1(4cab0d0d8a286cc358b450eb0ba566dd))(@deepseek-ai/schemastery@3.21.0)
+      dsh-plastic-memory-0.2.2:
+        specifier: npm:dsh-plastic-memory@0.2.2
+        version: dsh-plastic-memory@0.2.2(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-agent-instructions@0.4.0-rc.1(a8fb6e5b8ce702804ddbcf9aa27214d5))(@deepseek-ai/dsh-llm@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-error@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)))(@deepseek-ai/dsh-storage-domain@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-storage@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)))(@deepseek-ai/dsh-tools@0.4.0-rc.1(4cab0d0d8a286cc358b450eb0ba566dd))(@deepseek-ai/schemastery@3.21.0)
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
@@ -1166,6 +1169,17 @@ packages:
       '@deepseek-ai/dsh-llm': '>=0.2.2-rc.1'
       '@deepseek-ai/dsh-storage-domain': '>=0.2.2-rc.1'
       '@deepseek-ai/dsh-tools': '>=0.2.2-rc.1'
+      '@deepseek-ai/schemastery': '*'
+
+  dsh-plastic-memory@0.2.2:
+    resolution: {integrity: sha512-9NLF0l1tJ7vHW9Lf7sIcvvB61aicTeXYRtTT7pW1v3kCAIuS1g9oTI1Kt6umVKgtm4fp+5Tui9MVsn8QuHmptA==}
+    engines: {node: '>=24.9.0'}
+    peerDependencies:
+      '@deepseek-ai/cordis': '*'
+      '@deepseek-ai/dsh-agent-instructions': '>=0.2.2-rc.1 <0.4.0-0'
+      '@deepseek-ai/dsh-llm': '>=0.2.2-rc.1 <0.4.0-0'
+      '@deepseek-ai/dsh-storage-domain': '>=0.2.2-rc.1 <0.4.0-0'
+      '@deepseek-ai/dsh-tools': '>=0.2.2-rc.1 <0.4.0-0'
       '@deepseek-ai/schemastery': '*'
 
   eastasianwidth@0.2.0:
@@ -2477,6 +2491,19 @@ snapshots:
   dom-accessibility-api@0.6.3: {}
 
   dsh-plastic-memory@0.2.0(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-agent-instructions@0.4.0-rc.1(a8fb6e5b8ce702804ddbcf9aa27214d5))(@deepseek-ai/dsh-llm@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-error@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)))(@deepseek-ai/dsh-storage-domain@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-storage@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)))(@deepseek-ai/dsh-tools@0.4.0-rc.1(4cab0d0d8a286cc358b450eb0ba566dd))(@deepseek-ai/schemastery@3.21.0):
+    dependencies:
+      '@deepseek-ai/cordis': 4.3.0
+      '@deepseek-ai/dsh-agent-instructions': 0.4.0-rc.1(a8fb6e5b8ce702804ddbcf9aa27214d5)
+      '@deepseek-ai/dsh-llm': 0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-error@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0))
+      '@deepseek-ai/dsh-storage-domain': 0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-storage@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0))
+      '@deepseek-ai/dsh-tools': 0.4.0-rc.1(4cab0d0d8a286cc358b450eb0ba566dd)
+      '@deepseek-ai/schemastery': 3.21.0
+      yaml: 2.9.0
+      zod: 4.6.6
+    optionalDependencies:
+      '@node-rs/jieba': 2.0.4
+
+  dsh-plastic-memory@0.2.2(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-agent-instructions@0.4.0-rc.1(a8fb6e5b8ce702804ddbcf9aa27214d5))(@deepseek-ai/dsh-llm@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-error@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)))(@deepseek-ai/dsh-storage-domain@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-storage@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)))(@deepseek-ai/dsh-tools@0.4.0-rc.1(4cab0d0d8a286cc358b450eb0ba566dd))(@deepseek-ai/schemastery@3.21.0):
     dependencies:
       '@deepseek-ai/cordis': 4.3.0
       '@deepseek-ai/dsh-agent-instructions': 0.4.0-rc.1(a8fb6e5b8ce702804ddbcf9aa27214d5)

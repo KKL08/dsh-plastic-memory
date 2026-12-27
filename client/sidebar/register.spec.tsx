@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import type { ComponentType } from 'react'
-import { createHostGateway } from '../gateway.ts'
+import { createHostGateway } from '../gateway-dsh.ts'
 import type { SessionStandardProps, SidebarTabDefinition } from '../host.ts'
 import { createTranslator } from '../i18n.tsx'
 import { zh } from '../locales.ts'

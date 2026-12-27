@@ -6,7 +6,8 @@ import {
   MEMORY_RPC_PING, parseMemoryCommand, type MemoryCard, type MemoryCommand, type MemoryCommandResult,
 } from '../src/gui/contract.ts'
 import { createFakeGateway, type FakeGateway } from './gateway.fake.ts'
-import { createHostGateway, MEMORY_ROOT_KEY, viewPath, type MemoryGateway, type ViewName } from './gateway.ts'
+import { viewPath, type MemoryGateway, type ViewName } from './gateway.ts'
+import { createHostGateway, MEMORY_ROOT_KEY } from './gateway-dsh.ts'
 import type { HostContext, RemoteResult, SessionListState, SidebarHost } from './host.ts'
 import { createTranslator } from './i18n.tsx'
 import { zh } from './locales.ts'

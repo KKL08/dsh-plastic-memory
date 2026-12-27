@@ -6,7 +6,8 @@ import {
   type AutoCheckupFrequency, type CheckupResult, type CheckupView, type HealthView, type LibraryView, type MemoryCommandResult, type PendingView, type Scope,
 } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
-import { PROBE_INCOMPLETE, type MemoryGateway } from '../gateway.ts'
+import type { MemoryGateway } from '../gateway.ts'
+import { PROBE_INCOMPLETE } from '../gateway-dsh.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
