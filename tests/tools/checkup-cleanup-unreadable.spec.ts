@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { CROSS_WS_ROUND } from '../../src/governance/checkup-plan.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
 import { scopeCacheKey, type Scope } from '../../src/scope.ts'
-import { checkupEnv, stubModel, type CheckupEnv } from '../helpers/checkup-env.ts'
+import { checkupEnv, findingKeys, stubModel, type CheckupEnv, type StubFinding } from '../helpers/checkup-env.ts'
+import { instructionsOf } from '../helpers/instructions.ts'
 import { linkProjectOutside } from '../helpers/linked-project.ts'
 import { record } from '../helpers/record.ts'
 import { breakDirectory, clearReadFaults, corruptFile, failRead } from '../helpers/read-faults.ts'
@@ -18,8 +19,8 @@ afterEach(async () => {
   await clearReadFaults()
   for (const e of envs.splice(0)) await e.close()
 })
-async function env(): Promise<CheckupEnv> {
-  const e = await checkupEnv()
+async function env(opts: Parameters<typeof checkupEnv>[0] = {}): Promise<CheckupEnv> {
+  const e = await checkupEnv(opts)
   envs.push(e)
   return e
 }
@@ -102,6 +103,77 @@ describe('一个范围里有一条记忆解析不了时体检这个范围', () =
   })
 })
 
+describe('两条一起查过，其中一条解析不了时单查了另一条，恢复之后再体检', () => {
+  const MISPLACED: StubFinding = { type: 'misplaced', ids: ['mem_a'] }
+  const RULE: StubFinding = { type: 'conflict', ids: ['mem_a'], baselineRef: 'AGENTS.md', rule: 'R1' }
+  /** 三轮：两条一起查，模型报 together；mem_b 解析不了，只查 mem_a，模型报 alone；恢复后内容和当初一样，连着体检两次。 */
+  async function recovered(together: StubFinding[], alone: StubFinding[]) {
+    const e = await env({ instructions: instructionsOf({ global: () => '规则一' }) })
+    await e.store.put(record({ id: 'mem_a', name: '甲' }))
+    await e.store.put(record({ id: 'mem_b', name: '乙' }))
+    const m = stubModel({ findings: together })
+    const views: string[][] = []
+    const cards: number[] = []
+    const scan = async () => {
+      e.clock.now += 1000
+      await e.scan({ llm: m })
+      views.push(findingKeys(await e.view(GLOBAL)))
+      cards.push((await e.decisions.list()).length)
+    }
+    await scan()
+    const fault = await corrupt(e, 'mem_b', GLOBAL)
+    m.findings = alone
+    await scan()
+    await fault.restore()
+    // 之后命中库里的结论，不该再问模型
+    m.findings = []
+    await scan()
+    await scan()
+    return { views, cards, calls: m.calls.map(ids => [...ids].sort()) }
+  }
+  const CALLS = [['mem_a', 'mem_b'], ['mem_a']]
+
+  it('单查时已经没有的建议不再出现', async () => {
+    expect(await recovered([MISPLACED], [])).toMatchObject({ views: [['misplaced:mem_a'], [], [], []], calls: CALLS })
+  })
+
+  it('单查时新报的建议还在', async () => {
+    expect(await recovered([], [MISPLACED])).toMatchObject({ views: [[], ['misplaced:mem_a'], ['misplaced:mem_a'], ['misplaced:mem_a']], calls: CALLS })
+  })
+
+  it('两条之间的冲突单查时比不了：恢复后还在', async () => {
+    const r = await recovered([{ type: 'conflict', ids: ['mem_a', 'mem_b'] }], [])
+    expect(r.views.slice(2)).toEqual([['conflict:mem_a+mem_b'], ['conflict:mem_a+mem_b']])
+    expect(r.calls).toEqual(CALLS)
+  })
+
+  it('和规则条的冲突同样按单查的结果：没有了的不再出现，新报的还在、待处理的卡也留着', async () => {
+    expect(await recovered([RULE], [])).toMatchObject({ views: [['conflict:mem_a'], [], [], []], calls: CALLS })
+    const conflict = ['conflict:mem_a']
+    expect(await recovered([], [RULE])).toMatchObject({ views: [[], conflict, conflict, conflict], cards: [0, 1, 1, 1], calls: CALLS })
+  })
+})
+
+it('解析不了的那条后来删掉了：命中单查的结论，更早一起查过的那份清掉', async () => {
+  const e = await env()
+  await e.store.put(record({ id: 'mem_a', name: '甲' }))
+  await e.store.put(record({ id: 'mem_b', name: '乙' }))
+  const m = stubModel()
+  const scan = async () => {
+    e.clock.now += 1000
+    await e.scan({ llm: m })
+    return keysOf(e, 'global')
+  }
+  const [together] = await scan()
+  const { filePath } = (await e.store.locate('mem_b', GLOBAL))!
+  await corrupt(e, 'mem_b', GLOBAL)
+  const kept = await scan()
+  expect(kept).toHaveLength(2)
+  await rm(filePath)
+  expect(await scan()).toEqual(kept.filter(key => key !== together))
+  expect(m.calls).toHaveLength(2)
+})
+
 const P1 = '/work/one'
 const P2 = '/work/two'
 const DUPLICATE = JSON.stringify({ duplicates: [{ topic: '包管理器', workspaces: [P1, P2], suggestion: '提一条全局', memoryIds: ['mem_p1', 'mem_p2'], promote: 'mem_p1' }] })
@@ -162,4 +234,27 @@ describe('跨项目重复的卡还没处理，成员的文件读不出', () => {
   it('连内容都读不出：卡留着', async () => {
     expect((await crossRescanned(async e => failRead((await e.store.locate('mem_p1', projectOf(P1)))!.filePath, Infinity))).after.cards).toEqual([['mem_p1', 'mem_p2']])
   })
+})
+
+it('比过跨项目重复，一个项目里有一条解析不了时又比过一次：恢复之后重新比，不拿最早那次的结论', async () => {
+  const e = await env()
+  await e.store.put(inProject(P1, { id: 'mem_p1', name: '一的包管理', summary: '用 pnpm' }))
+  await e.store.put(inProject(P2, { id: 'mem_p2', name: '二的包管理', summary: '用 pnpm' }))
+  await e.store.put(inProject(P1, { id: 'mem_other', name: '另一条', summary: '别的事' }))
+  const m = stubModel()
+  const scan = async () => {
+    e.clock.now += 1000
+    const r = await e.scan({ llm: m, target: { kind: 'checkup' } })
+    return r.kind === 'checkup' ? r.duplicates.items.map(d => d.topic) : r
+  }
+  m.crossReply = DUPLICATE
+  expect(await scan()).toEqual(['包管理器'])
+  const fault = await corrupt(e, 'mem_other', projectOf(P1))
+  m.crossReply = '{"duplicates":[]}'
+  expect(await scan()).toEqual([])
+  await fault.restore()
+  expect(await scan()).toEqual([])
+  expect(m.crossCalls).toBe(3)
+  expect(await scan()).toEqual([])
+  expect(m.crossCalls).toBe(3)
 })

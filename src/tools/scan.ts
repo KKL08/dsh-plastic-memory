@@ -28,7 +28,7 @@ import {
 } from '../governance/checkup-plan.ts'
 import { fitsCheckupBatch, packCheckupRound, planCheckupRun, type CheckupBatch } from '../governance/checkup-batches.ts'
 import { checkupCandidates, prepareCheckupPairs, type CandidateInput, type CheckupCandidate } from '../governance/checkup-candidates.ts'
-import { currentRuleDigests, evidenceOf, ruleKey, rulesToCarry, type Evidence, type EvidenceInput } from '../governance/checkup-evidence.ts'
+import { currentRuleDigests, evidenceOf, hitResults, ruleKey, rulesToCarry, type Evidence, type EvidenceInput } from '../governance/checkup-evidence.ts'
 import { compatRules, hasMissedRules, prepareRoundRules, rulePrompt, type BatchRules } from '../governance/rule-routing.ts'
 import type { CheckupCache, RuleExceptionRow } from '../storage/checkup-cache.ts'
 import { exceptionRows, exceptionSourceOf, ruleState } from '../governance/rule-exceptions.ts'
@@ -584,7 +584,9 @@ function prepareCrossWs(
   const prompt = buildCrossWsPrompt(admitted, global)
   const read = resultsDb?.readRound(CROSS_WS_ROUND)
   const recheckBefore = Math.max(read?.recheckBefore ?? 0, recheckAt)
-  const row = crossWsRows(read?.rows ?? []).find(r => r.key === key)
+  const rows = crossWsRows(read?.rows ?? [])
+  // 只认最近比过的那一行：有读不出的文件时旧行不清，恢复之后键又对上的可能是较早的结论。行里分不出是哪条记忆的结论，不能像普通轮那样逐条取新的
+  const row = rows.find(r => r.key === key && !rows.some(newer => newer.checkedAt > r.checkedAt))
   return {
     byWorkspace: admitted, global, members, key,
     cost: estimateTokens(prompt.system) + estimateTokens(prompt.user),
@@ -613,15 +615,22 @@ function baselineOf(round: SemanticRound, checked: Evidence | undefined): Checku
   return 'read'
 }
 
-// 整轮一批只认整批命中。多批轮把这次成功的行和历史行一起核对，写库失败也用内存中的结论。
+// 整轮一批只认整批命中，命中的行之后又单独查过的记忆以更新的为准。多批轮把这次成功的行和历史行一起核对，写库失败也用内存中的结论。
 function roundResults(round: SemanticRound) {
   const { batches, related } = round
   if (!related) {
     const keys = new Set(batches.map(b => b.key))
     const missingSelf = new Map(batches.filter(b => !isBatchValid(b)).flatMap(b => b.members))
     const used = batches.flatMap(b => b.hit && !b.written ? [b.hit] : [])
-    const valid = batches.filter(isBatchValid).map(b => (b.written ?? b.hit)!.result.findings)
-    return { missingSelf, unresolved: new Set(missingSelf.keys()), used, valid, keys, keep: keys }
+    const { history = [], current, recheckBefore } = round
+    const keep = new Set(keys)
+    const valid = batches.filter(isBatchValid).map((b) => {
+      if (b.written) return b.written.result.findings
+      const known = hitResults({ hit: b.hit!, rows: history, current, recheckBefore, rules: currentRuleDigests(round.files) })
+      for (const key of known.keep) keep.add(key)
+      return known.findings
+    })
+    return { missingSelf, unresolved: new Set(missingSelf.keys()), used, valid, keys, keep }
   }
   const written = batches.flatMap(b => b.written ? [b.written] : [])
   // 同键写入会覆盖旧行，内存里的证据也只取新行。

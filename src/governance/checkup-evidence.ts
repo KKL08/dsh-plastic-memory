@@ -132,6 +132,21 @@ export interface Evidence {
   checkedTogether(copy: string, target: RuleRef, isReliable: (row: FindingsRow) => boolean): FindingsRow | undefined
 }
 
+/**
+ * 整轮一批命中了库里的一行：这一轮现在的发现，和清库时要留下的行（键）。
+ * 平时只有命中的这一行。范围里有读不出的文件时旧行不清，恢复之后会再命中较早的一行；这期间单独查过其中几条记忆的行更新，
+ * 关于那几条的发现以更新的为准（同 Evidence.findings 的取代口径）。更新的行这时还不能清：清掉之后，下次命中的又是那条较早的结论。
+ */
+export function hitResults(input: Omit<EvidenceInput, 'model' | 'carry'> & { hit: FindingsRow }): { findings: Finding[]; keep: Set<string> } {
+  const { hit, rows } = input
+  const newer = rows.filter(row => row.result.scanStartedAt > hit.result.scanStartedAt && isValidRow(row, hit.result.model, input.recheckBefore)
+    && row.members.some(([copy, fp]) => input.current.get(copy) === fp))
+  const keep = new Set([hit, ...newer].map(row => row.key))
+  if (newer.length === 0) return { findings: hit.result.findings, keep }
+  // 只取发现，用不到各条应带的规则
+  return { findings: evidenceOf({ ...input, rows: [hit, ...newer], model: hit.result.model, carry: new Map() }).findings(), keep }
+}
+
 export function evidenceOf(input: EvidenceInput): Evidence {
   const valid = input.rows.filter(row => isValidRow(row, input.model, input.recheckBefore))
     .sort((a, b) => b.checkedAt - a.checkedAt || (a.key < b.key ? 1 : a.key > b.key ? -1 : 0))
