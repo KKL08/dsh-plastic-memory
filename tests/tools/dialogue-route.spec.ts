@@ -40,18 +40,23 @@ interface WorldOptions {
   source?: 'dialogue' | 'both'
   quotes?: boolean
   semantic?: boolean
+  /** 宿主登记为已归档的会话；null 是读不到，给函数就照它读。 */
+  archived?: string[] | null | (() => Promise<ReadonlySet<string> | null>)
+  titles?: Record<string, string>
   search?: (corpus: CorpusMessage[]) => SessionSearch
 }
 
 /** talks 是各会话从 11 号起的用户消息，宿主的索引里也是这些；当前会话是 cur，里面没有要查的内容。 */
-function world(talks: Record<string, string[]>, { route, source = 'both', quotes = false, semantic = false, search = corpus => new CorpusSearch(corpus) }: WorldOptions = {}) {
+function world(talks: Record<string, string[]>, { route, source = 'both', quotes = false, semantic = false, archived = [], titles, search = corpus => new CorpusSearch(corpus) }: WorldOptions = {}) {
   const all = { [CURRENT]: ['别的'], ...talks }
   const events = (texts: string[]): RawEvent[] => [event(10, 'turn/start'), ...texts.map((text, i) => user(i + 11, text))]
   const logs = Object.fromEntries(Object.entries(all).map(([id, texts]) => [id, { header: { id, isSeeded: false }, inheritedEventCount: 0, events: events(texts) }]))
   const inputs = coreInputs(dir)
   const { capabilities, settings } = inputs
   const context = async () => ({ workspacePath: '/proj', usesGlobal: true, delegationDepth: 0, session: { id: CURRENT, lastSeq: 100, turnStartSeq: undefined, ...readsOf({ surface: { nodes: [] }, header: { cwd: '/proj' } }) } })
-  Object.assign(capabilities.host, sourceHost(logs), {
+  const archivedSessionIds = vi.fn(typeof archived === 'function' ? archived : async () => archived && new Set(archived))
+  Object.assign(capabilities.host, sourceHost(logs, titles), {
+    archivedSessionIds,
     contextOf: context, listSessions: async () => Object.keys(all).map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })),
   })
   capabilities.attribution.ofListed = ownDirectory
@@ -71,7 +76,7 @@ function world(talks: Record<string, string[]>, { route, source = 'both', quotes
     await core.dialogueCatchup.beforeSearch({ sessionId: CURRENT, workspacePath: '/proj', isSubagent: false }, 60_000, 60_000)
     await new VectorBackfill(core.store, core.vectors, { store: core.dialogueStore, noReview: core.noReview, isEnabled: () => true }).advance()
   }
-  return { core, run, state, backfill, stateDir: inputs.environment.localStateDir }
+  return { core, run, state, backfill, archivedSessionIds, stateDir: inputs.environment.localStateDir }
 }
 
 /** 记录库里存了几段正文、几行全文索引。 */
@@ -233,4 +238,67 @@ it('宿主可用、语义检索开着：两路候选按名次融合', async () =
     expect(text.indexOf('a#11')).toBeGreaterThan(-1)
     expect(text.lastIndexOf('〔引用 far#11〕')).toBeGreaterThan(text.lastIndexOf('〔引用 a#11〕'))
   } finally { vi.unstubAllGlobals() }
+})
+
+describe('已归档的会话', () => {
+  /** 原话段里各条消息的引用，按输出的先后。 */
+  const refsOf = (text: string) => [...text.matchAll(/〔引用 (\S+)〕/g)].map(m => m[1])
+  const TALKS = { old1: ['部署脚本放在 ops 目录'], a: ['部署脚本换了位置'], old2: ['部署脚本要先评审'], b: ['部署脚本由值班的人跑'] }
+  const ARCHIVED = ['old1', 'old2']
+
+  it.each(['both', 'dialogue'] as const)('走宿主（来源 %s）：排在未归档的之后，两边各自保持原来的先后', async source => {
+    const plain = refsOf((await world(TALKS, { route: 'host', source }).run('部署')).text)
+    expect(plain).toHaveLength(4)
+    const isOld = (ref: string | undefined) => ref!.startsWith('old')
+    // 不排时已归档的混在前面，这条用例才看得出排序
+    expect(plain.findIndex(isOld)).toBeLessThan(plain.findLastIndex(ref => !isOld(ref)))
+    const { text } = await world(TALKS, { route: 'host', source, archived: ARCHIVED }).run('部署')
+    expect(refsOf(text)).toEqual([...plain.filter(ref => !isOld(ref)), ...plain.filter(isOld)])
+  })
+
+  it('走宿主：标题后标「已归档」，没有标题时标在日期前；未归档的不标', async () => {
+    const { text } = await world(TALKS, { route: 'host', archived: ARCHIVED, titles: { old1: '搬家计划', a: '值班' } }).run('部署')
+    expect(text).toMatch(/^搬家计划 · 已归档 · \d{4}-\d{2}-\d{2}$/m)
+    expect(text).toMatch(/^已归档 · \d{4}-\d{2}-\d{2}$/m)
+    expect(text).toMatch(/^值班 · \d{4}-\d{2}-\d{2}$/m)
+    expect(text.match(/已归档/g)).toHaveLength(2)
+  })
+
+  it('走宿主：已归档会话里全部词都中的，排在未归档会话里只中一部分的之前；只中一部分的那批也是未归档的在前', async () => {
+    const talks = { oldPart: ['部署脚本换了位置'], livePart: ['部署脚本由值班的人跑'], oldFull: ['部署之后核对限流阈值'], liveFull: ['部署之前核对限流阈值'], ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`x${i}`, ['闲聊']])) }
+    const run = async (archived: string[]) => refsOf((await world(talks, { route: 'host', source: 'dialogue', archived }).run('部署 限流')).text)
+    expect(await run([])).toEqual(['oldFull#11', 'liveFull#11', 'oldPart#11', 'livePart#11'])
+    expect(await run(['oldPart', 'oldFull'])).toEqual(['liveFull#11', 'oldFull#11', 'livePart#11', 'oldPart#11'])
+  })
+
+  it.each([['返回空值', null], ['抛错', async () => { throw new Error('读不出') }]] as const)('走宿主、归档状态%s：不排也不标', async (_, archived) => {
+    const { text } = await world(TALKS, { route: 'host', archived }).run('部署')
+    expect(text).toBe((await world(TALKS, { route: 'host' }).run('部署')).text)
+  })
+
+  it.each([undefined, 'self-built'] as const)('走自建（判定 %s）：不读归档状态，输出和没有已归档会话时逐字相同', async route => {
+    const w = world(TALKS, { route, archived: ARCHIVED })
+    const { text } = await w.run('部署')
+    expect(refsOf(text)).toHaveLength(4)
+    expect(text).toBe((await world(TALKS, { route }).run('部署')).text)
+    expect(w.archivedSessionIds).not.toHaveBeenCalled()
+  })
+
+  it('走宿主、两条记忆的出处分别在已归档和未归档会话、出处那一轮很长：记忆下面附的原话和不排时逐字相同，独立的原话照样排', async () => {
+    const long = (name: string) => Array.from({ length: 8 }, (_, i) => `部署 ${name}${i} ${'字'.repeat(500)}`)
+    const run = async (archived: string[]) => {
+      const w = world({ old: long('旧'), live: long('新'), oldShort: ['部署脚本换了位置'], liveShort: ['部署脚本放在 ops 目录'] }, { route: 'host', quotes: true, archived })
+      for (const id of ['old', 'live']) await w.core.store.put(anchored(id, { id: `mem_${id}`, name: `部署${id}`, content: `部署 ${id}`, lastConfirmedAt: id === 'old' ? 100 : 99 }))
+      const { result, text } = await w.run('部署')
+      return { quotes: result.hits.map(h => h.quote), others: refsOf(text.slice(text.indexOf('【其他原话】'))) }
+    }
+    const plain = await run([])
+    expect(plain.quotes).toHaveLength(2)
+    // 出处原话之外还并进了命中的段，而且没有全装下：给谁多少要看先后
+    expect(plain.quotes.map(quote => quote!.match(/部署 [旧新]\d/g)!.length)).toEqual([5, 1])
+    expect(plain.others).toEqual(['oldShort#11', 'liveShort#11'])
+    const sorted = await run(['old', 'oldShort'])
+    expect(sorted.quotes).toEqual(plain.quotes)
+    expect(sorted.others).toEqual(['liveShort#11', 'oldShort#11'])
+  })
 })

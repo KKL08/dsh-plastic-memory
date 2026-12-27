@@ -67,6 +67,7 @@ async function setup(records: MemoryRecord[], sessions: string[], opts: { thresh
   const base = {
     readSessionLog: async (id: string) => all[id] ?? null,
     sessionTitleOf: async (id: string) => `会话${id}`,
+    archivedSessionIds: async () => null,
     listSessions: async () => sessions.map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })),
     contextOf: async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 0, handle } }),
   }

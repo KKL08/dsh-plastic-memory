@@ -108,6 +108,7 @@ async function setup(opts: SetupOptions) {
   const host = {
     readSessionLog: vi.fn(async (id: string) => all[id] ?? null),
     sessionTitleOf: vi.fn(async (id: string) => `会话${id}`),
+    archivedSessionIds: async () => null,
     listSessions: vi.fn(async () => {
       if (state.isListBroken) throw new Error('会话清单读不出')
       return listed.map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: id === 'cur' }))

@@ -222,9 +222,9 @@ export const DIALOGUE_INCOMPLETE_NOTES: Record<Exclude<HostIncompleteReason, 'no
 export const DIALOGUE_TOOL_OUTPUT_UNINDEXED = '这次没有搜工具输出：宿主没给它建索引。要搜的话，请用户在 DeepSeek Harness 的配置里打开 session-search-sqlite 的 indexToolResults。'
 /** 整条消息的引用标注。节选标注自带同样的引用，两者在一行里只出一个。 */
 export function messageReferenceNote(ref: string): string { return `〔引用 ${ref}〕` }
-/** 会话头只写宿主给的标题与真实日期。 */
-export function dialogueSessionHeading(title: string | undefined, at: number | undefined): string {
-  return [title, at === undefined ? undefined : formatValidity(at).slice(0, 10)].filter(x => x !== undefined).join(' · ')
+/** 会话头写宿主给的标题与真实日期；已归档的会话在标题后标出来。 */
+export function dialogueSessionHeading(title: string | undefined, at: number | undefined, isArchived = false): string {
+  return [title, isArchived ? '已归档' : undefined, at === undefined ? undefined : formatValidity(at).slice(0, 10)].filter(x => x !== undefined).join(' · ')
 }
 /** 部分命中时只陈述覆盖情况，是否重搜由调用方判断。 */
 export const DIALOGUE_OR_FALLBACK_NOTE = '没有一条消息含全部关键词，已放宽成找含部分关键词的消息。'

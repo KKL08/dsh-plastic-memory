@@ -83,6 +83,7 @@ async function setup(records: MemoryRecord[], opts: { context?: Partial<SearchCo
   const host = {
     readSessionLog: vi.fn(async (id: string): Promise<SessionLog | null> => all[id] ?? null),
     sessionTitleOf: vi.fn(async () => undefined),
+    archivedSessionIds: async () => null,
     listSessions: vi.fn(async () => listed.map(entry)),
     contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 's1', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) }, ...opts.context })),
   }

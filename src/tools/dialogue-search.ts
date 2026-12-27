@@ -14,7 +14,7 @@ import { estimateTokens } from '../snapshot.ts'
 import type { SearchContext } from './search.ts'
 import type { ProjectAttributor } from '../capabilities/project-attribution.ts'
 import type { HostSessionEntry, SessionLogs } from '../capabilities/session-logs.ts'
-import type { DialogueRouting } from '../capabilities/session-search.ts'
+import type { DialogueRoute, DialogueRouting } from '../capabilities/session-search.ts'
 import { sessionTable, sessionReadPolicy, type SessionTable } from './session-access.ts'
 import { CATCHUP_FOCUS_BUDGET_MS, CATCHUP_QUEUE_BUDGET_MS } from './dialogue-catchup.ts'
 import type { DialogueCatchup, DialogueReadiness } from './dialogue-catchup.ts'
@@ -33,7 +33,7 @@ export interface DialogueSearchDeps {
   /** 读正文、邻居、轮次和收录状态。 */
   evidence: DialogueEvidence
   catchup: Pick<DialogueCatchup, 'beforeSearch' | 'isOutOfScope'>
-  host: Pick<SessionLogs, 'listSessions' | 'sessionTitleOf'>
+  host: Pick<SessionLogs, 'listSessions' | 'sessionTitleOf' | 'archivedSessionIds'>
   noReview: { sessionIds(): Promise<Set<string>> }
   workspacesOf: ProjectAttributor['ofListed']
   /** 记忆记到出处轮、附原话时给记忆正文重新打分用；查候选用的由提供方自己取。 */
@@ -52,6 +52,8 @@ export interface ListedSessions { table: SessionTable; entries: HostSessionEntry
 /** 渲染用窗口保留装填信息，标题与对应记忆由执行器补齐。 */
 export interface DialogueSearchWindow extends Omit<DialogueWindow, 'messages'> {
   title?: string
+  /** 会话已归档；只在走宿主搜索时标。 */
+  isArchived?: true
   messages: Array<DialogueWindowMessage & { relatedMemory?: string }>
 }
 /** 原话窗口与说明分开保存，收尾按结构重新计算。 */
@@ -144,6 +146,8 @@ export type DialogueUnready = DialogueSearchResult & { kind: 'off' | 'unavailabl
 /** 查库、排好分档的一次原话检索：融合和装填之前的那一半，候选、检索项和正文都出自同一次读取。 */
 export interface DialogueRetrieval extends DialogueCandidates {
   kind: 'ready'
+  /** 候选是走哪条路找到的；已归档的会话只在走宿主时排后并标注。 */
+  route: Exclude<DialogueRoute, 'host-unavailable'>
   /** 这次读取：之后补读、取邻居、核修订号、问换没换代都用它。 */
   evidence: DialogueEvidenceRead
   notes: string[]
@@ -193,7 +197,7 @@ export async function retrieveDialogue(args: DialogueQueryArgs, context: SearchC
   if (isContextUnknown) notes.push(DIALOGUE_CONTEXT_UNAVAILABLE)
   if (found.query !== args.query) notes.push('检索词超过 2048 字符，原话只按前 2048 字符查。')
   if (found.excludedInContext > 0) notes.push(excludedMessagesNote(found.excludedInContext, found.isExcludedAtLeast))
-  return { ...found, kind: 'ready', evidence, notes, isComplete, contextFilter, allowed: new Set(sessionIds), includesCurrent: sessionIds.includes(context.session.id), messageOf: messageReader(evidence, includeTools, contextFilter.isInContext) }
+  return { ...found, kind: 'ready', route, evidence, notes, isComplete, contextFilter, allowed: new Set(sessionIds), includesCurrent: sessionIds.includes(context.session.id), messageOf: messageReader(evidence, includeTools, contextFilter.isInContext) }
 }
 
 /** 融合和装填时别的路带来的东西；只查原话时都没有。 */
@@ -307,23 +311,39 @@ function fusedOrder(retrieval: DialogueRetrieval, input: DialogueFusionInput) {
   return fuse([])
 }
 
+/**
+ * 把已归档会话的消息稳定地排到未归档的之后，按新顺序重编名次（开窗按名次排）。
+ * attached 那些轮的消息留在原位：并到记忆下面的段按先后分字数，挪动会改变记忆下面附出哪些原话。
+ */
+function archivedLast(messages: readonly FusedDialogueMessage[], archived: ReadonlySet<string>, attached: ReadonlySet<string>): FusedDialogueMessage[] {
+  const isMovable = (message: FusedDialogueMessage) => !attached.has(turnKey(message))
+  const movable = messages.filter(isMovable)
+  const sorted = [...movable.filter(m => !archived.has(m.sessionId)), ...movable.filter(m => archived.has(m.sessionId))].values()
+  return messages.map((message, rank) => isMovable(message) ? { ...sorted.next().value!, rank } : message)
+}
+
 /** 按消息融合、一次取邻居，再分窗装填；取邻居失败只舍弃邻居。 */
 export async function finishDialogue(retrieval: DialogueRetrieval, deps: DialogueSearchDeps, input: DialogueFusionInput = {}): Promise<FinishedDialogue> {
   const related = input.related ?? new Map<string, RelatedMemory>()
-  const { messages, fillKeys } = fusedOrder(retrieval, input)
-  const pure = new Map(messages.filter(m => m.isPureSemantic).map(m => [messageKey(m), m]))
-  const hasKeywords = messages.length > pure.size
+  const { messages: fused, fillKeys } = fusedOrder(retrieval, input)
+  const pure = new Map(fused.filter(m => m.isPureSemantic).map(m => [messageKey(m), m]))
+  const hasKeywords = fused.length > pure.size
   let neighbors: ReturnType<DialogueEvidenceRead['neighbors']> = new Map()
   try {
-    neighbors = retrieval.evidence.neighbors(messages.map(identityOf), retrieval.contextFilter.excludeMessages)
+    neighbors = retrieval.evidence.neighbors(fused.map(identityOf), retrieval.contextFilter.excludeMessages)
   } catch { /* 邻居不可读时仍给出命中消息。 */ }
+  const attached = input.attached ?? new Set<string>()
+  // 读归档状态会让出，放在补读和取邻居之后；读不到就不排、不标
+  const archived = retrieval.route === 'host' ? await deps.host.archivedSessionIds().catch(() => null) : null
+  const messages = archived === null ? fused : archivedLast(fused, archived, attached)
   // 命中段和邻居里本会话给过全文的：在分窗之前筛掉，不进窗口、不占名额
   const wasGiven = input.wasGiven ?? (() => false)
   const alreadyGiven = new Set([...messages.flatMap(message => message.segments), ...[...neighbors.values()].flatMap(n => [n.before, n.after])]
     .flatMap(segment => segment !== undefined && wasGiven(segment) ? [segmentKey(segment)] : []))
   const isFill = (message: FusedDialogueMessage) => fillKeys.has(messageKey(message))
+  // 主批和补位批在这里分开装，上面排过的先后在两批里各自成立
   const fill = buildWindows({ messages: messages.filter(message => !isFill(message)), fillMessages: messages.filter(isFill), neighbors, budgetTokens: dialogueBudgetOf(deps.budget?.()),
-    attachedTurns: input.attached ?? new Set(), given: input.given ?? new Set(), alreadyGiven,
+    attachedTurns: attached, given: input.given ?? new Set(), alreadyGiven,
     costOf: segment => isSameAsRelated(segment, related) ? 0 : estimateTokens(segment.text), maxWindows: DIALOGUE_MAX_WINDOWS,
     ...(input.mergeLimit === undefined ? {} : { mergeLimit: input.mergeLimit }) })
   const titles = new Map(await Promise.all([...new Set(fill.windows.map(window => window.sessionId))].map(async id => [id, await deps.host.sessionTitleOf(id)] as const)))
@@ -333,7 +353,7 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     const finalRelated = new Map([...related].map(([turn, memory]) => [turn, memory.memory === undefined ? memory : {
       label: memory.label, content: isShownInFull(memory.memory) ? memory.memory.content : undefined,
     }]))
-    const windows = trimmed.windows.map(window => ({ ...window, title: titles.get(window.sessionId), messages: window.messages.map(message => ({
+    const windows = trimmed.windows.map(window => ({ ...window, title: titles.get(window.sessionId), ...archived?.has(window.sessionId) && { isArchived: true as const }, messages: window.messages.map(message => ({
       ...message,
       relatedMemory: finalRelated.get(turnKey(message))?.label,
       segments: message.segments.map(segment => ({ ...segment, text: isSameAsRelated(segment, finalRelated) ? SAME_AS_MEMORY_NOTE : segment.text })),
@@ -406,7 +426,7 @@ export async function searchDialogue(args: DialogueQueryArgs, context: SearchCon
 /** 窗口按融合名次排列，紧邻同会话窗口共用标题，间断处明确标记。 */
 export function renderDialogueSearch(result: DialogueSearchResult): string {
   const body = result.windows.map((window, i) => {
-    const heading = result.windows[i - 1]?.sessionId === window.sessionId ? DIALOGUE_SEGMENT_GAP : dialogueSessionHeading(window.title, window.messages[0]?.at)
+    const heading = result.windows[i - 1]?.sessionId === window.sessionId ? DIALOGUE_SEGMENT_GAP : dialogueSessionHeading(window.title, window.messages[0]?.at, window.isArchived)
     const lines = window.messages.map(message => {
       const text = message.segments.map(segment => (segment.gapBefore ? DIALOGUE_SEGMENT_GAP : '') + segment.text).join('')
       const ref = formatMessageRef(message)
