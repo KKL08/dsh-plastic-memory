@@ -132,6 +132,15 @@ describe('工作区用哪个项目键', () => {
     expect(await w.table.get(id)).toMatchObject({ projectKey: B, mainFolder: B })
   })
 
+  it('手里的工作区刚从宿主里删掉：照手里这份的主文件夹定', async () => {
+    const w = world()
+    const id = w.host.createWorkspace(A)
+    const [deleted] = createDshWorkspaces(w.host.ctx).list()!
+    w.host.deleteWorkspace(id)
+    expect(await w.bindings.keyOf(deleted!)).toBe(A)
+    expect(await w.table.get(id)).toMatchObject({ projectKey: A, mainFolder: A })
+  })
+
   it('被别处的工作区接用过的键，换回自己的之后仍算用过', async () => {
     const w = world()
     await w.remember(A)
@@ -401,6 +410,24 @@ describe('对照写不进、读不出', () => {
     await vi.waitFor(async () => { expect(await w.table.get(id)).toMatchObject({ projectKey: forked(A, id) }) })
   })
 
+  it('手里的工作区是换主文件夹之前查的，写锁又被占住：先返回的键也按现在的主文件夹算', async () => {
+    const waitTimers = manualTimers()
+    const w = world(fakeWorkspaceHost('0.4.0'), { waitTimers })
+    const id = w.host.createWorkspace(A)
+    const [stale] = createDshWorkspaces(w.host.ctx).list()!
+    w.host.moveMainDirectory(id, B)
+    expect((await w.open(A)).key).toBe(A)
+    const release = await holdLock()
+    while (waitTimers.pending > 0) waitTimers.fire()
+    const key = w.bindings.keyOf(stale!)
+    await waitTimers.scheduled()
+    waitTimers.fire()
+    expect(await key).toBe(B)
+    expect(await w.table.get(id)).toBeUndefined()
+    await release()
+    await vi.waitFor(async () => { expect(await w.table.get(id)).toMatchObject({ projectKey: B, mainFolder: B }) })
+  })
+
   it('核对时写锁被占住：同样先返回对照里的键', async () => {
     const waitTimers = manualTimers()
     const w = world(fakeWorkspaceHost('0.4.0'), { waitTimers })
@@ -413,6 +440,20 @@ describe('对照写不进、读不出', () => {
     expect(await key).toBe(A)
     await release()
     await vi.waitFor(async () => { expect(await w.table.get(id)).toMatchObject({ mainFolder: B }) })
+  })
+
+  it('核对时等着写锁，主文件夹又换了一次：写下的是最后那个', async () => {
+    const waitTimers = manualTimers()
+    const w = world(fakeWorkspaceHost('0.4.0'), { waitTimers })
+    const { id } = await w.open(A)
+    const release = await holdLock()
+    while (waitTimers.pending > 0) waitTimers.fire()
+    const key = w.move(id, B)
+    await waitTimers.scheduled()
+    w.host.moveMainDirectory(id, C)
+    await release()
+    expect(await key).toBe(A)
+    expect(await w.table.get(id)).toMatchObject({ mainFolder: C, usage: [{ mainFolder: A }, { mainFolder: C }] })
   })
 
   it('等写锁等到上限仍写不进：返回算出来的键，只记日志，下次解析再写', async () => {
@@ -438,6 +479,83 @@ describe('对照写不进、读不出', () => {
     expect(await bindingFiles()).toEqual(before)
     expect(await readdir(root)).toEqual(['.state'])
     expect(w.warnings[0]).toContain(fileOf(id))
+  })
+})
+
+describe('项目现在的文件夹', () => {
+  it('恰好一个登记着的工作区在用：是它现在的主文件夹，不等对照跟上', async () => {
+    const w = world()
+    const { id } = await w.open(A)
+    expect(await w.bindings.folderOf(A)).toBe(A)
+    w.host.moveMainDirectory(id, B)
+    expect(await w.bindings.folderOf(A)).toBe(B)
+  })
+
+  it('用着另起的键的工作区：也是它现在的主文件夹', async () => {
+    const w = world()
+    w.host.deleteWorkspace((await w.open(A)).id)
+    const { id, key } = await w.open(A)
+    expect(key).toBe(forked(A, id))
+    expect(await w.bindings.folderOf(key!)).toBe(A)
+    await w.move(id, B)
+    expect(await w.bindings.folderOf(key!)).toBe(B)
+  })
+
+  it('几个登记着的工作区共用：主文件夹一样就是它，不一样没有答案', async () => {
+    const w = world()
+    const first = await w.open(A)
+    const second = w.host.createWorkspace(B)
+    w.host.moveMainDirectory(second, A)
+    expect(await w.keyOf(second)).toBe(A)
+    expect(await w.bindings.folderOf(A)).toBe(A)
+    w.host.moveMainDirectory(first.id, C)
+    expect(await w.bindings.folderOf(A)).toBeUndefined()
+  })
+
+  it('没有登记着的工作区在用：真实路径的键是它自己，另起的键没有答案', async () => {
+    const w = world()
+    w.host.deleteWorkspace((await w.open(A)).id)
+    const second = await w.open(A)
+    w.host.deleteWorkspace(second.id)
+    expect(await w.bindings.folderOf(second.key!)).toBeUndefined()
+    expect(await w.bindings.folderOf(A)).toBe(A)
+    expect(await w.bindings.folderOf(C)).toBe(C)
+  })
+
+  it('没有登记着的工作区在用、这个路径现在归用别的键的工作区：没有答案', async () => {
+    const w = world()
+    w.host.deleteWorkspace((await w.open(A)).id)
+    await w.open(A)
+    expect(await w.bindings.folderOf(A)).toBeUndefined()
+  })
+
+  it('登记着的工作区还没建对照：按它会用的键算，只查不写', async () => {
+    const w = world()
+    w.host.deleteWorkspace((await w.open(A)).id)
+    const [reused, fresh] = [w.host.createWorkspace(A), w.host.createWorkspace(B)]
+    expect(await writesDuring(async () => {
+      expect(await w.bindings.folderOf(A)).toBeUndefined()
+      expect(await w.bindings.folderOf(forked(A, reused))).toBe(A)
+      expect(await w.bindings.folderOf(B)).toBe(B)
+    })).toEqual([])
+    expect(await w.table.get(fresh)).toBeUndefined()
+  })
+
+  it.each(['legacy', 'unmounted'] as const)('宿主不建对照（%s）：真实路径的键是它自己，另起的键没有答案', async shape => {
+    const w = world(fakeWorkspaceHost(shape))
+    // 共用记忆根的另一个宿主给同一个工作区记过另起的键：这个宿主上的对话按路径认，不用它
+    const id = w.host.createWorkspace(A)
+    const pair = { projectKey: forked(A, id), mainFolder: A }
+    await w.table.update(id, () => ({ id, ...pair, usage: [pair], sessions: [], updatedAt: 1 }))
+    expect(await w.bindings.folderOf(A)).toBe(A)
+    expect(await w.bindings.folderOf(B)).toBe(B)
+    expect(await w.bindings.folderOf(pair.projectKey)).toBeUndefined()
+  })
+
+  it('列工作区抛错：没有答案，记日志', async () => {
+    const w = world(undefined, { ctx: { get: () => ({ resolveBySession: () => undefined, list: () => { throw new Error('boom') } }) } })
+    expect(await w.bindings.folderOf(A)).toBeUndefined()
+    expect(w.warnings).toHaveLength(1)
   })
 })
 

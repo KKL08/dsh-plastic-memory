@@ -38,12 +38,14 @@ export interface SessionFacts {
   delegationDepth: number
 }
 
-/** 项目归属：认项目都经这里。只回答归哪个项目，不往任何地方记。 */
+/** 项目归属：认项目、问项目在哪都经这里。只回答，不往任何地方记。 */
 export interface ProjectAttributor {
   /** 一场对话归哪个项目。 */
   ofSession(facts: SessionFacts): Promise<ProjectAttribution>
   /** 一个目录归哪个项目；没有目录为没有项目。 */
   ofDirectory(dir: string | undefined): Promise<ProjectAttribution>
+  /** 一个项目键现在对应哪个文件夹：项目换过文件夹，键不跟着变。答不出为 undefined，调用方不能拿键当目录，也不能当成项目的文件已不在。 */
+  folderOf(projectKey: string): Promise<string | undefined>
 }
 
 /** 手里只有不透明的会话对象时按它要项目键：会话适配器取出会话事实，再问 ofSession。 */

@@ -125,7 +125,8 @@ export async function apply(ctx: Context, config: Config) {
     capabilities: {
       host,
       // 不给 recordedAttribution：建库、回看列到的会话不该进会话归属对照
-      attribution: attributor,
+      // 对照要用核心建出的存储，在装配之后才建；装配期间不读指令文件，问不到这里
+      attribution: { ...attributor, folderOf: projectKey => bindings.folderOf(projectKey) },
       resolveCredential: async ref => {
         const credentials = ctx.get('credentials') as { resolve(ref: string): Promise<{ value: string } | undefined> } | undefined
         return (await credentials?.resolve(ref))?.value
@@ -165,6 +166,8 @@ export async function apply(ctx: Context, config: Config) {
     dreams, dreamsConfig, selections, instructions, agentsMd, vectors, resolveEmbeddingKey, retentionMs, historyRetention,
     workspaceOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental, isProjectGone, toolDeps, settingChanges,
   } = core
+  // 工作区对照：每个工作区用哪份项目记忆，项目现在在哪个文件夹
+  const bindings = createWorkspaceBindings({ workspaces: createDshWorkspaces(ctx), table: sidecar.workspaceBindings, store, lock: rootLock, log: ctx.logger })
 
   // 工具从定义投影；定义上写着要过写入门的一并套上：子 agent 会话（delegationDepth ≥ 1）调用即拒，定义带放行条件的才放行。
   // 门内的执行结束后请求重写全局视图：模型改了记忆或账本，记忆页跟着变。
@@ -439,9 +442,8 @@ export async function apply(ctx: Context, config: Config) {
     }
   })
 
-  // 工作区对照：登记表挂上（宿主读完登记才算挂上，可能晚于本插件）就给全部工作区建好，不等有对话。用户之后先换主文件夹、再开第一个对话，
+  // 登记表挂上（宿主读完登记才算挂上，可能晚于本插件）就给全部工作区建好对照，不等有对话。用户之后先换主文件夹、再开第一个对话，
   // 也还认得出原来那份记忆。没有登记表的入口（命令行、ACP）不触发
-  const bindings = createWorkspaceBindings({ workspaces: createDshWorkspaces(ctx), table: sidecar.workspaceBindings, store, lock: rootLock, log: ctx.logger })
   ctx.inject(['workspaceRegistry'], () => { void bindings.bindAll() })
 
   // 配置热生效：宿主只在 volatile 字段变化时发本事件（载荷是变化路径，如 [['governance', 'enabled']]），已提交的新值经 .get() 读到。

@@ -42,7 +42,7 @@ export const emptyCapabilities = (): CoreCapabilities => {
       llmOf: () => null, defaultLlm: () => null, llmForRoute: () => null, modelCatalog: () => undefined,
       toolResultPrunerOf: () => undefined, workspaceOf: async () => undefined,
     },
-    attribution: { ofSession: noProject, ofDirectory: noProject },
+    attribution: { ofSession: noProject, ofDirectory: noProject, folderOf: async () => undefined },
     resolveCredential: async () => undefined,
     loadInstructions: async () => { throw new Error('没有指令文件包') },
     getReadEvent: () => null,

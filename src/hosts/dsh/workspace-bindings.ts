@@ -29,6 +29,12 @@ export interface WorkspaceBindings {
   keyOf(workspace: DshWorkspace): Promise<string | undefined>
   /** 给宿主登记的全部工作区建好、核对对照，并补记它们账上的对话。宿主不能按对话查工作区时什么都不做。不抛错。 */
   bindAll(): Promise<void>
+  /**
+   * 一个项目键现在对应哪个文件夹；答不出为 undefined，列不出工作区也是。只查不写，还没有对照的工作区按它会用的键算。
+   * 看登记着的工作区谁在用这个键：主文件夹只有一个就是它，不一样没有答案。没有谁在用时，真实路径的键就是它自己，
+   * 除非那个路径现在是用着别的键的工作区的主文件夹，那里的文件属于后来的项目；另起的键不是真实路径，没有答案。
+   */
+  folderOf(projectKey: string): Promise<string | undefined>
 }
 
 /** 主文件夹的路径已被别的工作区用过时另起的键：路径后面接 `#` 和工作区 id 的前 8 位。 */
@@ -49,19 +55,24 @@ function reconcile(bound: WorkspaceBinding, { mainDirectory, sessionIds }: DshWo
   }
 }
 
+/** 给没有对照的工作区选键。登记着的工作区一律看宿主现在的主文件夹：对照里记的可能还没跟上。 */
+function chooseKey(id: string, mainFolder: string, rows: readonly WorkspaceBinding[], registered: readonly DshWorkspace[]) {
+  const isShared = rows.some(row => row.projectKey === mainFolder && registered.some(w => w.id === row.id && w.mainDirectory === mainFolder))
+  const isUsed = rows.some(row => [row, ...row.usage].some(({ projectKey }) => projectKey === mainFolder))
+  return { isShared, projectKey: isShared || !isUsed ? mainFolder : forkedKey(mainFolder, id) }
+}
+
 export function createWorkspaceBindings({ workspaces, table, store, lock, log, now = Date.now, timers = { setTimeout: (fn, ms) => setTimeout(fn, ms).unref() } }: WorkspaceBindingsDeps): WorkspaceBindings {
-  /** 给没有对照的工作区定一条，只算不写。 */
-  async function plan({ id, mainDirectory: mainFolder, sessionIds }: DshWorkspace): Promise<WorkspaceBinding | undefined> {
-    if (mainFolder === undefined) return undefined
+  /** 给没有对照的工作区定一条，只算不写。按宿主此刻的登记算：手里这份可能是换主文件夹之前查的。已经删掉的按手里这份。 */
+  async function plan(workspace: DshWorkspace): Promise<WorkspaceBinding | undefined> {
     const rows = (await table.list()).map(([, row]) => row)
-    // 登记着的工作区一律看宿主现在的主文件夹：对照里记的可能还没跟上
-    const mainFolders = new Map((workspaces.list() ?? []).map(w => [w.id, w.mainDirectory]))
-    const isShared = rows.some(row => row.projectKey === mainFolder && mainFolders.get(row.id) === mainFolder)
-    const isUsed = rows.some(row => [row, ...row.usage].some(({ projectKey }) => projectKey === mainFolder))
-    const projectKey = isShared || !isUsed ? mainFolder : forkedKey(mainFolder, id)
+    const registered = workspaces.list() ?? []
+    const { id, mainDirectory: mainFolder, sessionIds } = registered.find(w => w.id === workspace.id) ?? workspace
+    if (mainFolder === undefined) return undefined
+    const { projectKey, isShared } = chooseKey(id, mainFolder, rows, registered)
     /** 有没有属于这个文件夹、留着记忆、现在没有登记着的工作区在用的旧项目：有就要问用户接不接。只看键：搬来这里用过、键是别的文件夹的不算。 */
     const hasFormerProject = async () => {
-      const inUse = new Set([projectKey, ...rows.filter(row => mainFolders.has(row.id)).map(row => row.projectKey)])
+      const inUse = new Set([projectKey, ...rows.filter(row => registered.some(w => w.id === row.id)).map(row => row.projectKey)])
       return (await store.listWorkspaceDirs()).entries.some(({ workspacePath: key, hasActiveTopLevel }) =>
         hasActiveTopLevel && !inUse.has(key) && (key === mainFolder || isForkedFrom(mainFolder, key)))
     }
@@ -77,14 +88,14 @@ export function createWorkspaceBindings({ workspaces, table, store, lock, log, n
   async function save(workspace: DshWorkspace): Promise<string | undefined> {
     try {
       return await lock.run(async () => {
-        // 等锁期间主文件夹可能又换过；已经删掉的按手里这份
-        const current = workspaces.list()?.find(w => w.id === workspace.id) ?? workspace
         const { value: bound } = await table.getChecked(workspace.id)
         if (bound !== undefined) {
+          // 等锁期间主文件夹可能又换过；已经删掉的按手里这份
+          const current = workspaces.list()?.find(w => w.id === workspace.id) ?? workspace
           await table.update(workspace.id, row => row && reconcile(row, current, now()))
           return bound.projectKey
         }
-        const row = await plan(current)
+        const row = await plan(workspace)
         if (row === undefined) return undefined
         // 共用记忆根的 0.2.x 不认对照：没有目录、路径又不存在的项目它当成已删除，会清掉体检设置，所以目录和标记先建好
         if (row.projectKey !== row.mainFolder) await store.ensureWorkspaceDir(row.projectKey)
@@ -125,6 +136,26 @@ export function createWorkspaceBindings({ workspaces, table, store, lock, log, n
         return
       }
       await Promise.all(registered.map(async workspace => { if ((await check(workspace)).needsWrite) await save(workspace) }))
+    },
+    async folderOf(projectKey) {
+      let registered: DshWorkspace[]
+      try {
+        registered = workspaces.list() ?? []
+      } catch (err) {
+        log.warn('[plastic-memory] 列不出宿主的工作区，这次答不出项目现在的文件夹', err)
+        return undefined
+      }
+      // 不建对照的宿主上，对话都按路径认：工作区用的键就是它的路径，别的宿主留下的对照不算
+      const rows = workspaces.tracksSessions() ? (await table.list()).map(([, row]) => row) : []
+      const keyNow = ({ id, mainDirectory }: DshWorkspace) => rows.find(row => row.id === id)?.projectKey
+        ?? (mainDirectory === undefined ? undefined : chooseKey(id, mainDirectory, rows, registered).projectKey)
+      const users = registered.filter(workspace => keyNow(workspace) === projectKey)
+      if (users.length > 0) {
+        const folders = new Set(users.map(w => w.mainDirectory))
+        return folders.size === 1 ? users[0]!.mainDirectory : undefined
+      }
+      const isForked = isForkedFrom(projectKey.slice(0, projectKey.lastIndexOf('#')), projectKey)
+      return isForked || registered.some(w => w.mainDirectory === projectKey) ? undefined : projectKey
     },
   }
 }
