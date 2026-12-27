@@ -57,6 +57,7 @@ describe('启动前门禁', () => {
       XDG_DATA_HOME: process.env.XDG_DATA_HOME,
       XDG_STATE_HOME: process.env.XDG_STATE_HOME,
       DSH_AGENTS_HOME: process.env.DSH_AGENTS_HOME,
+      PLASTIC_MEMORY_HOME: process.env.PLASTIC_MEMORY_HOME,
     }).toEqual({
       HOME: home,
       USERPROFILE: home,
@@ -66,6 +67,7 @@ describe('启动前门禁', () => {
       XDG_DATA_HOME: join(home, '.local', 'share'),
       XDG_STATE_HOME: join(home, '.local', 'state'),
       DSH_AGENTS_HOME: join(root, 'agents'),
+      PLASTIC_MEMORY_HOME: join(root, 'plastic-memory'),
     })
     // node 项目的 dsh-home.setup.ts 给每个测试文件在根里另开一个 DSH_HOME
     expect(process.env.DSH_HOME!.startsWith(join(root, 'dsh-'))).toBe(true)

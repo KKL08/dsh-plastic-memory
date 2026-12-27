@@ -9,13 +9,14 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 /** 本轮隔离根所在的环境变量：globalSetup 建根后写进去，worker 继承，守卫和 dsh-home.setup.ts 从它取根。 */
 export const ISOLATION_ROOT_ENV = 'PM_TEST_ISOLATION_ROOT'
 
-/** 守卫核对的家目录变量：dsh 和插件、宿主、包管理器找家目录时读的几项。USERPROFILE 是 Windows 上 os.homedir() 看的那一项。 */
+/** 守卫核对的家目录变量：dsh 和插件、宿主、包管理器找家目录时读的几项，加上插件自己的用户目录 PLASTIC_MEMORY_HOME。USERPROFILE 是 Windows 上 os.homedir() 看的那一项。 */
 export const HOME_VARS = [
   'HOME', 'USERPROFILE', 'CFFIXED_USER_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'DSH_AGENTS_HOME', 'DSH_HOME',
+  'PLASTIC_MEMORY_HOME',
 ] as const
 
 /**
- * 隔离根里的布局：HOME 在 `<根>/home`，XDG_* 按惯例在它下面；DSH_HOME、DSH_AGENTS_HOME 在根下另开目录，
+ * 隔离根里的布局：HOME 在 `<根>/home`，XDG_* 按惯例在它下面；DSH_HOME、DSH_AGENTS_HOME、PLASTIC_MEMORY_HOME 在根下另开目录，
  * 合法写入都不落在 `HOME/.dsh`、`HOME/.agents` 下，结束检查只要那两处有东西就是漏设了变量。
  */
 export function isolatedEnv(root: string): Record<(typeof HOME_VARS)[number], string> {
@@ -30,6 +31,7 @@ export function isolatedEnv(root: string): Record<(typeof HOME_VARS)[number], st
     XDG_STATE_HOME: join(home, '.local', 'state'),
     DSH_AGENTS_HOME: join(root, 'agents'),
     DSH_HOME: join(root, 'dsh'),
+    PLASTIC_MEMORY_HOME: join(root, 'plastic-memory'),
   }
 }
 
