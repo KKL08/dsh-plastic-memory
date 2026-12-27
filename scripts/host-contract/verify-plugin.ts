@@ -29,6 +29,8 @@
  * 第十趟（HOST_CONTRACT_PHASE=workspaces）用自己的 DSH_HOME，查项目记忆跟着工作区走（workspaces.ts，无 key）；只跑这一趟用 HOST_CONTRACT_ONLY=workspaces。
  * 第十一、十二趟（HOST_CONTRACT_PHASE=relocation、relocation-restart）用自己的假家目录、不设 DSH_HOME，查老用户的记忆库搬到用户目录（relocation.ts，无 key）；
  * 只跑这两趟用 HOST_CONTRACT_ONLY=relocation。
+ * 第十三到十五趟（HOST_CONTRACT_PHASE=host-search、host-search-off、host-search-partial）共用另一个 DSH_HOME，查原话检索走宿主搜索还是自建索引（host-search.ts，无 key），
+ * 后两趟只在 0.4.0 起的宿主上跑；第十六趟（HOST_CONTRACT_PHASE=session-tools）装上宿主官方的会话工具（session-tools.ts，无 key）。只跑这几趟用 HOST_CONTRACT_ONLY=host-search。
  * run.sh 始终用合成凭据起第三趟（HOST_CONTRACT_PHASE=bad-key），仅替换 HTTP 响应：
  * 验证无会话的默认模型自动体检落盘、带出处的处理建议（H20b：先核对请求里两段出处，再回固定建议）、认证错误脱敏、普通 550 记失败，
  * 550 带认证类型时仍归 AUTH，选了别的体检模型时按所选模型发请求，以及工具结果经宿主派发后原样进入下一次请求。
@@ -79,11 +81,14 @@ import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 import { runRelocationCases } from './relocation.ts'
 import { runWorkspaceCases } from './workspaces.ts'
+import { HOST_SEARCH_PHASES, runHostSearchCases, type HostSearchPhase } from './host-search.ts'
+import { runSessionToolCases, type SessionToolsDeps } from './session-tools.ts'
 
 export const name = 'dsh-plastic-memory-host-contract'
 export const inject = ['tools', 'sessions']
 
-interface Outcome { id: string; ok: boolean; skipped?: boolean; detail: string }
+/** isObserved：只把看到的情况写出来，不算通过也不算失败。 */
+interface Outcome { id: string; ok: boolean; skipped?: boolean; isObserved?: boolean; detail: string }
 type ModelOpts = { provider?: string; model?: string }
 export type Exec = { agent: { session: unknown; options: ModelOpts }; signal: AbortSignal }
 type ToolDef = { execute(args: unknown, exec: unknown): Promise<unknown> }
@@ -582,6 +587,19 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
           return JSON.parse(result.text ?? '')
         },
       }, process.env.HOST_CONTRACT_PHASE === 'relocation-restart')
+      finish()
+      return
+    }
+    const phase = process.env.HOST_CONTRACT_PHASE ?? ''
+    const isHostSearch = (HOST_SEARCH_PHASES as readonly string[]).includes(phase)
+    if (isHostSearch || phase === 'session-tools') {
+      const deps = {
+        ctx: ctx as unknown as SessionToolsDeps['ctx'], call, renderedOf, attempt, mkFolder: mkWs, loader: ctx.get('loader') as SessionToolsDeps['loader'],
+        observe: (id: string, detail: string) => push({ id, ok: true, isObserved: true, detail }),
+        hostVersion: process.env.HOST_CONTRACT_HOST_VERSION ?? '', dataHome: home,
+      }
+      if (isHostSearch) await runHostSearchCases({ ...deps, phase: phase as HostSearchPhase, handoffPath: handoffPath! })
+      else await runSessionToolCases(deps)
       finish()
       return
     }

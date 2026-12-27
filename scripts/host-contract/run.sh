@@ -35,6 +35,9 @@
 #                                             workspace); one boot, no model
 #   HOST_CONTRACT_ONLY=relocation ...         run only the relocation cases (an existing memory library
 #                                             moves out of ~/.dsh at startup); two boots, no model
+#   HOST_CONTRACT_ONLY=host-search ...        run only the cases about searching past messages through the
+#                                             host's own session search and session tools; four boots on
+#                                             hosts from 0.4.0, two on older ones, no model
 #   HOST_ISOLATION_STRICT=1 ...               changes under the real ~/.dsh fail the run locally too
 #                                             (the default on CI); quit dsh first
 set -euo pipefail
@@ -45,8 +48,8 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 CREDENTIALS_SCHEMA_VERSION="${CREDENTIALS_SCHEMA_VERSION:-1}"
 HOST_TAG="host-contract"
 case "${HOST_CONTRACT_ONLY:-}" in
-  '' | workspaces | relocation) ;;
-  *) echo "$HOST_TAG: HOST_CONTRACT_ONLY must be unset, 'workspaces' or 'relocation' (got '$HOST_CONTRACT_ONLY')" >&2; exit 1 ;;
+  '' | workspaces | relocation | host-search) ;;
+  *) echo "$HOST_TAG: HOST_CONTRACT_ONLY must be unset, 'workspaces', 'relocation' or 'host-search' (got '$HOST_CONTRACT_ONLY')" >&2; exit 1 ;;
 esac
 . "$REPO/scripts/host-common.sh"
 
@@ -141,6 +144,82 @@ relocation_isolated() {
   echo "$HOST_TAG: step relocation-isolation ok (only .dsh and .lightcone in the relocation home)"
 }
 
+# Thirteenth to sixteenth boots: past messages searched through the host's own
+# session search, and its session tools (scripts/host-contract/host-search.ts,
+# session-tools.ts). No model and no key. The first three share one DSH_HOME, so
+# the same library is read with the search service on, off and half indexed; the
+# last one has its own, since it changes what the plugin records.
+# Hosts before 0.4.0 have no search service and skip the off and partial boots.
+HOST_SEARCH_CASES=()
+HOST_SEARCH_EXITS=()
+case "$PINNED" in 0.[0-3].*) HAS_HOST_SEARCH=0 ;; *) HAS_HOST_SEARCH=1 ;; esac
+boot_search_phase() {
+  local phase="$1" home="$2" exit_code=0
+  local results="$TMP/results-$phase.json" seen="$TMP/home-seen-$phase.txt"
+  shift 2
+  STEP="$phase"
+  env -u DEEPSEEK_API_KEY -u TEST_LLM_API_KEY "${HOST_ISOLATION_ENV[@]}" DSH_HOME="$home" HOST_CONTRACT_HOME_OUT="$seen" HOST_CONTRACT_OUT="$results" \
+    HOST_CONTRACT_HANDOFF="$TMP/handoff-host-search.json" HOST_CONTRACT_PHASE="$phase" HOST_CONTRACT_HOST_VERSION="$PINNED" \
+    "$DSH" --profile host --patch "$PATCH" "$@" >"$LOGS/$phase.log" 2>&1 || exit_code=$?
+  if [ ! -f "$results" ]; then
+    echo "$HOST_TAG: $phase host exited ($exit_code) without results; $phase.log errors:" >&2
+    grep -iE "error|fatal" "$LOGS/$phase.log" | head -n 10 >&2 || true
+    exit 1
+  fi
+  host_assert_home_seen "$seen"
+  HOST_SEARCH_CASES+=("$phase=$results")
+  HOST_SEARCH_EXITS+=("$phase:$exit_code")
+}
+boot_host_search() {
+  local home="$TMP/host-search" tools_home="$TMP/session-tools" patch="$TMP/host-search" no_key=(env -u DEEPSEEK_API_KEY -u TEST_LLM_API_KEY)
+  host_run host-search-add "${no_key[@]}" "${HOST_ISOLATION_ENV[@]}" DSH_HOME="$home" "$DSH" plugin --profile host add "$TGZ"
+  boot_search_phase host-search "$home"
+  if [ "$HAS_HOST_SEARCH" = 1 ]; then
+    printf -- '- id: session-search-sqlite\n  disabled: true\n' > "$patch-off.yml"
+    boot_search_phase host-search-off "$home" --patch "$patch-off.yml"
+    # What the host logged about running without its search service; read this
+    # when a case of that boot fails.
+    echo "$HOST_TAG: host-search-off.log lines about errors or session search (at most 20):"
+    grep -iE "error|fatal|warn|session.?search" "$LOGS/host-search-off.log" | grep -vE '"id":|"detail":' | head -n 20 | cut -c 1-300 | sed 's/^/  /' || true
+    # An empty index filled one event per query slice never catches up in one search.
+    cat > "$patch-partial.yml" <<EOF
+- id: session-search-sqlite
+  config:
+    warmup: false
+    indexPath: $(node -p 'JSON.stringify(process.argv[1])' "$TMP/host-search-partial.sqlite")
+    buildSessions: 1
+    buildSliceMs: 0
+    backgroundPauseMs: 60000
+    maxWarmupPauseMs: 60000
+    queryWaitMs: 10000
+EOF
+    boot_search_phase host-search-partial "$home" --patch "$patch-partial.yml"
+  fi
+  # The host's patch replaces a plugin's whole config, so the plugin's base keys
+  # from verify.cordis.patch.yml are repeated here; keep the two in step.
+  cat > "$patch-tools.yml" <<EOF
+- id: plastic-memory
+  config:
+    writeMode: proactive
+    template: coding
+    governance:
+      toolLoading: eager
+    search:
+      dialogueToolResults: true
+- insert:
+    - id: host-session-tools
+      name: '@deepseek-ai/dsh-tool-session-query'
+EOF
+  if [ "$HAS_HOST_SEARCH" = 1 ]; then
+    printf -- '- id: session-search-sqlite\n  config:\n    warmup: false\n    indexToolResults: true\n' >> "$patch-tools.yml"
+  else
+    # Older hosts search inside the query service, which ships switched off.
+    printf -- "- id: session-query-sqlite\n  config:\n    path: ':memory:'\n    openAt: first-search\n" >> "$patch-tools.yml"
+  fi
+  host_run session-tools-add "${no_key[@]}" "${HOST_ISOLATION_ENV[@]}" DSH_HOME="$tools_home" "$DSH" plugin --profile host add "$TGZ"
+  boot_search_phase session-tools "$tools_home" --patch "$patch-tools.yml"
+}
+
 # Each results file comes from one boot; a failed case is reported against the
 # boot that ran it, with that boot's log tail, not against the last boot started.
 # H17 在第三趟计入通过或失败，不再算作第一趟无 key 时的跳过；H18 同趟计数。
@@ -154,9 +233,9 @@ const fs = require("fs");
 const [out, ...pairs] = process.argv.slice(1);
 const runs = pairs.map(p => p.split(/=(.*)/s)).filter(([, f]) => fs.existsSync(f));
 const r = runs.flatMap(([step, f]) => JSON.parse(fs.readFileSync(f, "utf8")).map(o => ({ ...o, step })));
-for (const o of r) console.log(`${o.ok ? (o.skipped ? "SKIP" : "PASS") : "FAIL"}  ${o.id}  ${o.detail}`);
-const fails = r.filter(o => !o.ok).length, skips = r.filter(o => o.skipped).length;
-console.log(`host-contract: ${r.length - fails - skips} passed, ${skips} skipped, ${fails} failed`);
+for (const o of r) console.log(`${o.isObserved ? "INFO" : o.ok ? (o.skipped ? "SKIP" : "PASS") : "FAIL"}  ${o.id}  ${o.detail}`);
+const fails = r.filter(o => !o.ok).length, skips = r.filter(o => o.skipped).length, observed = r.filter(o => o.isObserved).length;
+console.log(`host-contract: ${r.length - fails - skips - observed} passed, ${skips} skipped, ${fails} failed`);
 fs.writeFileSync(out, [...new Set(r.filter(o => !o.ok).map(o => o.step))].map(s => `${s}\n`).join(""));
 process.exit(fails ? 1 : 0);
 ' "$FAILED_STEPS" "$@"
@@ -197,6 +276,19 @@ if [ "${HOST_CONTRACT_ONLY:-}" = relocation ]; then
   relocation_isolated
   host_assert_isolated
   echo "$HOST_TAG: PASS (relocation cases only) in ${SECONDS}s — host @$PINNED, $ISOLATION_NOTE"
+  exit 0
+fi
+if [ "${HOST_CONTRACT_ONLY:-}" = host-search ]; then
+  boot_host_search
+  report_cases "${HOST_SEARCH_CASES[@]}"
+  for exited in "${HOST_SEARCH_EXITS[@]}"; do
+    [ "${exited#*:}" -ne 0 ] || continue
+    STEP="${exited%:*}"
+    echo "$HOST_TAG: $STEP host exited (${exited#*:}) after writing results" >&2
+    exit 1
+  done
+  host_assert_isolated
+  echo "$HOST_TAG: PASS (host search cases only) in ${SECONDS}s — host @$PINNED, $ISOLATION_NOTE"
   exit 0
 fi
 
@@ -374,13 +466,15 @@ if [ ! -f "$RESULTS9" ]; then
 fi
 boot_workspaces
 boot_relocation
-report_cases "boot=$RESULTS" "restart=$RESULTS2" "bad-key=$RESULTS3" "search-floor=$RESULTS4" "search-no-pruner=$RESULTS5" "on-demand=$RESULTS6" "custom=$RESULTS7" "panel=$RESULTS8" "search-raise=$RESULTS9" "workspaces=$RESULTS10" "relocation=$RESULTS11" "relocation-restart=$RESULTS12"
+boot_host_search
+report_cases "boot=$RESULTS" "restart=$RESULTS2" "bad-key=$RESULTS3" "search-floor=$RESULTS4" "search-no-pruner=$RESULTS5" "on-demand=$RESULTS6" "custom=$RESULTS7" "panel=$RESULTS8" "search-raise=$RESULTS9" "workspaces=$RESULTS10" "relocation=$RESULTS11" "relocation-restart=$RESULTS12" "${HOST_SEARCH_CASES[@]}"
 # The verify plugin exits the host with 0 only when every case passed; a host that
 # wrote the results and then died on shutdown must not be reported as PASS.
-if [ "$code" -ne 0 ] || [ "$code2" -ne 0 ] || [ "$code3" -ne 0 ] || [ "$code4" -ne 0 ] || [ "$code5" -ne 0 ] || [ "$code6" -ne 0 ] || [ "$code7" -ne 0 ] || [ "$code8" -ne 0 ] || [ "$code9" -ne 0 ] || [ "$code10" -ne 0 ] || [ "$code11" -ne 0 ] || [ "$code12" -ne 0 ]; then
+search_exits="$(printf '%s\n' "${HOST_SEARCH_EXITS[@]}" | grep -v ':0$' || true)"
+if [ -n "$search_exits" ] || [ "$code" -ne 0 ] || [ "$code2" -ne 0 ] || [ "$code3" -ne 0 ] || [ "$code4" -ne 0 ] || [ "$code5" -ne 0 ] || [ "$code6" -ne 0 ] || [ "$code7" -ne 0 ] || [ "$code8" -ne 0 ] || [ "$code9" -ne 0 ] || [ "$code10" -ne 0 ] || [ "$code11" -ne 0 ] || [ "$code12" -ne 0 ]; then
   STEP=host-exit
-  echo "$HOST_TAG: host exited (first=$code restart=$code2 bad-key=$code3 search-floor=$code4 search-no-pruner=$code5 on-demand=$code6 custom=$code7 panel=$code8 search-raise=$code9 workspaces=$code10 relocation=$code11 relocation-restart=$code12) after writing results; log tails:" >&2
-  for exited in boot:$code restart:$code2 bad-key:$code3 search-floor:$code4 search-no-pruner:$code5 on-demand:$code6 custom:$code7 panel:$code8 search-raise:$code9 workspaces:$code10 relocation:$code11 relocation-restart:$code12; do
+  echo "$HOST_TAG: host exited (first=$code restart=$code2 bad-key=$code3 search-floor=$code4 search-no-pruner=$code5 on-demand=$code6 custom=$code7 panel=$code8 search-raise=$code9 workspaces=$code10 relocation=$code11 relocation-restart=$code12 ${HOST_SEARCH_EXITS[*]}) after writing results; log tails:" >&2
+  for exited in boot:$code restart:$code2 bad-key:$code3 search-floor:$code4 search-no-pruner:$code5 on-demand:$code6 custom:$code7 panel:$code8 search-raise:$code9 workspaces:$code10 relocation:$code11 relocation-restart:$code12 "${HOST_SEARCH_EXITS[@]}"; do
     [ "${exited#*:}" -ne 0 ] || continue
     echo "----- ${exited%:*}.log (tail) -----" >&2
     tail -n 20 "$LOGS/${exited%:*}.log" >&2
