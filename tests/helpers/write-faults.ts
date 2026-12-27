@@ -1,4 +1,5 @@
 import type { Stats } from 'node:fs'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
 
 /**
  * 让插件的某一次写盘失败，或在它之前插一件事。测试文件里要自己挂上，不挂不起作用：
@@ -43,4 +44,19 @@ export function faultyWrites(actual: Record<string, unknown>) {
       return call(args)
     }]
   }))
+}
+
+/**
+ * 换掉 Node 自己的 fs/promises：不经 vitest 转换的模块（已发布的旧版本包）里的写盘也归 writeFaults 管，当前代码的同样管。
+ * 只管 fs/promises，同步的不管。返回还原的函数。用它的测试文件不要再挂上面那两行 mock，会拦两遍。
+ */
+export function installWriteFaults(): () => void {
+  const fsPromises = createRequire(import.meta.url)('node:fs/promises') as Record<string, unknown>
+  const original = { ...fsPromises }
+  const replace = (functions: Record<string, unknown>) => {
+    for (const [key, value] of Object.entries(functions)) if (typeof value === 'function') fsPromises[key] = value
+    syncBuiltinESMExports()
+  }
+  replace(faultyWrites(original))
+  return () => { replace(original) }
 }
