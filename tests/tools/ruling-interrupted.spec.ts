@@ -9,6 +9,7 @@ import type { PendingDecision } from '../../src/governance/schema.ts'
 import { executeConfirm } from '../../src/tools/confirm.ts'
 import { receiptsAfterOpenGroups, settleOpenGroups } from '../../src/tools/changeset.ts'
 import { executeUndo } from '../../src/tools/undo.ts'
+import { RETENTION_MS } from '../../src/retention.ts'
 import { T0, ledgerProcess } from '../helpers/ledger-process.ts'
 import { breakMidway, clearReadFaults, failRead, type FailingRead } from '../helpers/read-faults.ts'
 import { record } from '../helpers/record.ts'
@@ -47,25 +48,31 @@ const RULINGS = [
 ] as const
 type Ruling = (typeof RULINGS)[number]
 
-/** 一对全局记忆和等着处理的一张卡：采纳的带梦境留下的方案，用新的替换旧的是体检报的「漏记的变化」。 */
-async function seeded({ change }: Ruling) {
-  const p = start()
-  for (const [id, content, createdAt] of [['mem_old', BEFORE.older[0]!, T0 - 9], ['mem_new', BEFORE.newer[0]!, T0 - 5]] as const) {
-    await p.store.create(record({ id, name: id, content, createdAt, updatedAt: createdAt, lastConfirmedAt: createdAt }))
-  }
+/** 等着处理的一张卡：采纳的带梦境留下的方案，用新的替换旧的是体检报的冲突。 */
+async function cardOf(p: Process, { change }: Ruling): Promise<PendingDecision> {
   const [older, newer] = [(await p.store.get('mem_old'))!, (await p.store.get('mem_new'))!]
   const pair = { id: CARD, memoryIds: [older.id, newer.id], workspaces: ['global', 'global'], summary: '端口前后说法不同', fingerprint: conflictFingerprint([older, newer]), firstSeenAt: T0 }
-  const card: PendingDecision = change === undefined ? { ...pair, kind: 'missed-change' } : {
+  return change === undefined ? { ...pair, kind: 'conflict' } : {
     ...pair, kind: 'important-pending', change,
     dreamsHold: {
       runId: 'run_1', at: T0, cause: 'important', fromKind: 'conflict', conclusion: 'c1',
       proposal: { ops: tierPlan({ runId: 'run_1', conclusion: 'c1', change, newer, older, draft: { content: '监听 8200，8100 是写错的' } })!, newer: newer.id, reason: '后一条是之后记下的', excerpts: [] },
     },
   }
-  await p.putEntry(card)
+}
+/** 一对全局记忆和它们的那张卡。 */
+async function seeded(ruling: Ruling) {
+  const p = start()
+  for (const [id, content, createdAt] of [['mem_old', BEFORE.older[0]!, T0 - 9], ['mem_new', BEFORE.newer[0]!, T0 - 5]] as const) {
+    await p.store.create(record({ id, name: id, content, createdAt, updatedAt: createdAt, lastConfirmedAt: createdAt }))
+  }
+  await p.putEntry(await cardOf(p, ruling))
   return p
 }
 const resolve = (p: Process, { args }: Ruling) => executeConfirm({ action: 'resolve', decisionId: CARD, ...args }, ctx, p.deps)
+const rule = (p: Process, verdict: 'keep-left' | 'keep-right' | 'not-conflict') => executeConfirm({ action: 'resolve', decisionId: CARD, verdict }, ctx, p.deps)
+/** 卡上左边是 mem_old、右边是 mem_new：留一方，另一方删掉。 */
+const KEEPS = [['保留左边', 'keep-left', 'newer'], ['保留右边', 'keep-right', 'older']] as const
 const state = async (p: Process) => ({ older: await p.content('mem_old'), newer: await p.content('mem_new') })
 const card = (p: Process) => p.decisions.getIncludingSettled(CARD)
 const onDisk = (p: Process) => JSON.parse(readFileSync(p.entryPath(CARD), 'utf8')) as PendingDecision
@@ -119,15 +126,30 @@ describe.each(RULINGS.map(r => [r.what, r] as const))('%s', (_what, ruling) => {
       const next = await exited()
       await collect(next)
       expect(await state(next)).toEqual(BEFORE)
-      expect(await card(next)).toMatchObject({ id: CARD, changes: [] })
-      expect((await card(next))?.settled).toBeUndefined()
-      expect((await card(next))?.openGroups).toBeUndefined()
+      // 和没处理过时一模一样：空的回执清单、标记都不留
+      expect(await card(next)).toEqual(await cardOf(next, ruling))
     })
 
     it('直接在卡上再处理一次：照样做成，只有这一次的回执，能撤销', async () => {
       const next = await exited()
       expect(await resolve(next, ruling)).toMatchObject({ kind: 'resolved' })
       await expectUndoable(next)
+    })
+
+    it.each(KEEPS)('改选%s：删掉的那一方撤销时恢复', async (_keep, verdict, deleted) => {
+      const next = await exited()
+      expect(await rule(next, verdict)).toMatchObject({ kind: 'resolved' })
+      expect(await state(next)).toEqual({ ...BEFORE, [deleted]: [BEFORE[deleted][0], 'deleted'] })
+      expect(await executeUndo({ decisionId: CARD }, ctx, next.deps)).toMatchObject({ kind: 'undone', restored: [deleted === 'older' ? 'mem_old' : 'mem_new'] })
+      expect(await state(next)).toEqual(BEFORE)
+    })
+
+    it('改选不算冲突：过了保留期清扫账本，结论还在', async () => {
+      const next = await exited()
+      expect(await rule(next, 'not-conflict')).toMatchObject({ kind: 'resolved' })
+      await next.decisions.sweep(T0 + 2 * RETENTION_MS)
+      expect(await card(next)).toMatchObject({ settled: { verdict: 'not-conflict' } })
+      expect(await state(next)).toMatchObject(BEFORE)
     })
   })
 
@@ -161,7 +183,7 @@ describe.each(RULINGS.map(r => [r.what, r] as const))('%s', (_what, ruling) => {
     expect(result).toMatchObject({ kind: 'error', message: expect.stringContaining('处理结果没有记上') })
     await collect(p)
     expect(await state(p)).toEqual(BEFORE)
-    expect((await card(p))?.settled).toBeUndefined()
+    expect(await card(p)).toEqual(await cardOf(p, ruling))
   })
 
   it('上次的改动这一刻撤不回：这次不处理，卡和标记留着；撤得回之后再处理就成了', async () => {

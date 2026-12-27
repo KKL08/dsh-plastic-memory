@@ -1660,11 +1660,17 @@ export class PendingDecisionsStore {
     return 'dismissed'
   }
 
-  /** 一条回执对应的操作撤掉了：拿掉这条回执。读不出时报错。在写入段里调用。 */
+  /**
+   * 一条回执对应的操作撤掉了：拿掉这条回执。读不出时报错。在写入段里调用。
+   * 未决条目撤掉最后一条时整个字段去掉，回到没处理过的样子：留着空的，之后改选的裁决会被当成按回执撤销的（见 undo-rules.ts 的 undoRuleOf）。
+   * 已结清的留着空的：改动撤完了、只差账本收尾的，靠它认出来。
+   */
   async dropChange(id: string, op: string): Promise<void> {
     const entry = await this.readForWrite(id)
     if (entry?.changes === undefined || !entry.changes.some(r => r.op === op)) return
-    await this.table.put(id, { ...entry, changes: entry.changes.filter(r => r.op !== op) })
+    const { changes, ...rest } = entry
+    const left = changes.filter(r => r.op !== op)
+    await this.table.put(id, left.length === 0 && entry.settled === undefined ? rest : { ...entry, changes: left })
   }
 
   /** 一个组开始做之前记上（重复记不多一条）。条目已不在返回 false，读不出时报错。在写入段里调用。 */
