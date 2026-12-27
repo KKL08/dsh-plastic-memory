@@ -1,5 +1,6 @@
 import { readdir, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, relative, sep } from 'node:path'
+import { INDEX_DIR } from './index-store.ts'
 import { NoReviewList } from './no-review.ts'
 import { ARCHIVE_DIR, GLOBAL_DIR, WORKSPACE_MARKER, isMemoryFileName, isWorkspaceDirName } from './paths.ts'
 import { classifyRootEntries } from './root-entries.ts'
@@ -12,6 +13,16 @@ import { errnoCode } from './state-files.ts'
  */
 export async function hasUserContent(memoryRoot: string): Promise<boolean> {
   return await hasMemories(memoryRoot) || await new NoReviewList(memoryRoot).hasAny()
+}
+
+/**
+ * 要把整个记忆根挪走之前问，比 hasUserContent 保守：哪一层有记忆文件名的文件都算有，不看所在的目录认不认得出是项目
+ * （备份工具会漏掉项目目录里的标记文件）。主题索引的页是自动生成的，不算。
+ */
+export async function mayHoldUserContent(memoryRoot: string): Promise<boolean> {
+  if (await hasUserContent(memoryRoot)) return true
+  const entries = await readdir(memoryRoot, { recursive: true, withFileTypes: true })
+  return entries.some(entry => !entry.isDirectory() && isMemoryFileName(entry.name) && !relative(memoryRoot, entry.parentPath).split(sep).includes(INDEX_DIR))
 }
 
 /** 全局层、各项目层或它们的归档里有没有记忆正文。只看文件名，找到一个就停；哪些目录算项目，和列项目目录时一样。 */

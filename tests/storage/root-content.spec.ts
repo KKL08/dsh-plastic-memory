@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { FileTable } from '../../src/storage/file-table.ts'
 import { NoReviewList } from '../../src/storage/no-review.ts'
 import { ARCHIVE_DIR, WORKSPACE_MARKER, workspaceDirName } from '../../src/storage/paths.ts'
-import { hasUserContent } from '../../src/storage/root-content.ts'
+import { hasUserContent, mayHoldUserContent } from '../../src/storage/root-content.ts'
 import { InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
 import { record } from '../helpers/record.ts'
@@ -90,5 +90,35 @@ describe('有没有用户内容', () => {
     } finally {
       await chmod(join(root, dir), 0o700)
     }
+  })
+})
+
+describe('挪走之前更保守的那一问', () => {
+  it('空的、只有自动生成的索引页：没有', async () => {
+    expect(await mayHoldUserContent(root)).toBe(false)
+    const memories = [record({ scope: 'global' }), record({ scope: 'workspace', workspacePath: project })]
+    for (const memory of memories) await table().create(memory)
+    await table().maintain([join(root, 'global'), join(root, workspaceDirName(project))])
+    await table().delete(memories[0]!.id, { kind: 'global' })
+    await table().delete(memories[1]!.id, { kind: 'workspace', workspacePath: project })
+    await table().maintain([join(root, 'global'), join(root, workspaceDirName(project))])
+    expect(await mayHoldUserContent(root)).toBe(false)
+  })
+
+  it.each([
+    ['项目目录里没有标记文件', workspaceDirName(project)],
+    ['没有标记文件的项目目录的归档', join(workspaceDirName(project), ARCHIVE_DIR)],
+    ['记忆根顶层', '.'],
+    ['更深的目录', join('挪过来的', '旧的', 'global')],
+  ])('%s有记忆文件：有', async (_label, dir) => {
+    await mkdir(join(root, dir), { recursive: true })
+    await writeFile(join(root, dir, '部署方式.md'), '正文')
+    expect(await hasUserContent(root)).toBe(false)
+    expect(await mayHoldUserContent(root)).toBe(true)
+  })
+
+  it('只有「不回看」的会话：有', async () => {
+    await new NoReviewList(root).mark('s1', 100)
+    expect(await mayHoldUserContent(root)).toBe(true)
   })
 })
