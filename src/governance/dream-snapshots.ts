@@ -7,7 +7,7 @@ import type { MemoryStore } from '../store.ts'
 import type { LocatedFile, MemoryLogger, UnreadPlace, WriteOp } from '../storage/table.ts'
 import { ledgerLabel, scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
 import type { MemoryRecord } from '../record-schema.ts'
-import { maskDiagnostic } from '../secrets.ts'
+import { errorLogLine, logLine, maskDiagnostic } from '../secrets.ts'
 import type { HistoryLayer } from '../storage/history.ts'
 import type { FileLocation } from '../storage/frontmatter.ts'
 import type { DreamsRecord } from '../storage/schema.ts'
@@ -483,7 +483,7 @@ export class DreamSnapshots {
     try {
       record = await this.readRecordIn(dir)
     } catch (error) {
-      this.opts.log.warn(`[plastic-memory] 还原记录读不出，这个范围的运行前包这次不清：${join(dir, RESTORE_FILE)}`, error)
+      this.opts.log.warn(`[plastic-memory] 还原记录读不出，这个范围的运行前包这次不清：${logLine(join(dir, RESTORE_FILE))}`, errorLogLine(error))
       return
     }
     if (record?.state === 'completed' && record.startedAt + this.opts.retentionMs() < now) {
@@ -518,7 +518,7 @@ export class DreamSnapshots {
         else if (isUnknown && (await namesIn(dir)).some(isPackName)) unknown.push(dir)
       } catch (error) {
         if (isUnknown) unknown.push(dir)
-        this.opts.log.warn(`[plastic-memory] 认不出这个快照目录属于哪个范围，里面的快照包这次不清：${dir}`, error)
+        this.opts.log.warn(`[plastic-memory] 认不出这个快照目录属于哪个范围，里面的快照包这次不清：${logLine(dir)}`, errorLogLine(error))
       }
     }
     return { scopes, unknown }
@@ -541,17 +541,17 @@ export class DreamSnapshots {
         const { isComplete } = await this.opts.store.purgePack(scope, path, ids)
         if (isComplete) continue
         left.push(path)
-        this.opts.log.warn(`[plastic-memory] 彻底删除已经做完，这份快照包里有解析不了的文件，分不清是不是要删的，原样留着：${path}`)
+        this.opts.log.warn(`[plastic-memory] 彻底删除已经做完，这份快照包里有解析不了的文件，分不清是不是要删的，原样留着：${logLine(path)}`)
       } catch (error) {
         left.push(path)
-        this.opts.log.warn(`[plastic-memory] 彻底删除已经做完，这份快照包里的原文这次没清成：${path}`, error)
+        this.opts.log.warn(`[plastic-memory] 彻底删除已经做完，这份快照包里的原文这次没清成：${logLine(path)}`, errorLogLine(error))
       }
     }
     try {
       await this.inSection(() => this.purgeRecord(dir, ids))
     } catch (error) {
       left.push(join(dir, RESTORE_FILE))
-      this.opts.log.warn(`[plastic-memory] 彻底删除已经做完，还原记录里的原文这次没清成：${join(dir, RESTORE_FILE)}`, error)
+      this.opts.log.warn(`[plastic-memory] 彻底删除已经做完，还原记录里的原文这次没清成：${logLine(join(dir, RESTORE_FILE))}`, errorLogLine(error))
     }
     return left
   }
@@ -1429,7 +1429,7 @@ export class DreamSnapshots {
   }
 
   private warnBroken(broken: readonly BrokenNote[]): void {
-    for (const b of broken) this.opts.log.warn(`[plastic-memory] 运行前快照的说明文件读不出，跳过：${b.path}`, b.error)
+    for (const b of broken) this.opts.log.warn(`[plastic-memory] 运行前快照的说明文件读不出，跳过：${logLine(b.path)}`, errorLogLine(b.error))
   }
 
   private writeNote(scope: Scope, chainId: string, note: DreamSnapshotNote): Promise<void> {

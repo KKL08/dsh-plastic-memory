@@ -12,7 +12,7 @@ import { RESTORE_FILE } from '../../src/governance/dream-snapshots.ts'
 import { scopeKey, type Scope } from '../../src/scope.ts'
 import { DREAM_SNAPSHOTS_DIR, SNAPSHOTS_DIR, STATE_DIR } from '../../src/storage/paths.ts'
 import { fakeExec } from '../helpers/exec.ts'
-import { env, NOW, ok, OTHER_WS, root, SESSION_WS } from '../helpers/gui-command-env.ts'
+import { env, NOW, ok, OTHER_WS, root, SESSION_WS, setRoot } from '../helpers/gui-command-env.ts'
 import { noInstructions } from '../helpers/instructions.ts'
 import { breakDirectory, corruptFile } from '../helpers/read-faults.ts'
 import { record } from '../helpers/record.ts'
@@ -300,5 +300,60 @@ describe('彻底删除含密钥的记忆，运行前包里有解析不了的同 
   it('那个文件是系统自己放的，里面没有这条：不算没清成', async () => {
     const { result } = await removed(() => '\0\u0005\u0016\u0007 Mac OS X')
     expect(result).not.toHaveProperty('isPartial')
+  })
+})
+
+describe('记忆根的目录名里带着密钥：残留报告和日志里都遮掉', () => {
+  /** 模型调用 memory_forget 硬删含密钥的一条，动手之前先用 damage 造残留；给出工具结果和全部日志。 */
+  async function forgotten(damage: (e: ReturnType<typeof env>) => Promise<void>) {
+    const base = root
+    setRoot(join(base, FAKE_SECRET.github))
+    try {
+      await mkdir(root)
+      const logged: unknown[][] = []
+      const log = { info(...args: unknown[]) { logged.push(args) }, warn(...args: unknown[]) { logged.push(args) }, error(...args: unknown[]) { logged.push(args) } }
+      const e = env({ withDreams: true, dreamSnapshots: {}, log })
+      await e.store.create(record({ id: 'mem_a', name: '甲', content: FAKE_SECRET.sk }))
+      const { filePath } = (await e.store.locate('mem_a', GLOBAL))!
+      const companion = join(dirname(filePath), `._${basename(filePath)}`)
+      await writeFile(companion, (await readFile(filePath, 'utf8')).replace(/^type: .*$/m, 'type: ['))
+      const snaps = e.dreamSnapshots!
+      await e.store.writeSection(() => snaps.begin(GLOBAL, 'run_1', 'run_1'))
+      await snaps.take(GLOBAL, 'run_1')
+      await rm(companion)
+      await damage(e)
+      const tool = createForgetTool({
+        store: e.store, snapshots: e.snapshots, decisions: e.decisions, dreamSnapshots: snaps, now: () => e.clock.now, log,
+        host: { contextOf: async () => ({ workspacePath: SESSION_WS }) },
+      })
+      const result = await tool.execute({ ids: ['mem_a'], reason: '含密钥' }, fakeExec()) as unknown as ForgetResult
+      const text = logged.map(args => args.map(a => (a instanceof Error ? `${a.message}\n${a.stack}` : String(a))).join(' ')).join('\n')
+      return { result, text }
+    } finally {
+      fault.path = undefined
+      setRoot(base)
+    }
+  }
+
+  it.each([
+    ['包里有解析不了的同 id 副本', async () => {}, '分不清是不是要删的'],
+    ['包读不出', async () => { fault.path = packPath() }, '这份快照包里的原文这次没清成'],
+    ['还原记录是个目录，读不出', async () => { await mkdir(join(packDir(GLOBAL), RESTORE_FILE)) }, '还原记录里的原文这次没清成'],
+    ['另一个范围的说明解析不了', async () => {
+      await mkdir(packDir(OTHER), { recursive: true })
+      await writeFile(join(packDir(OTHER), 'run_2.tgz'), '')
+      await writeFile(join(packDir(OTHER), 'run_2.json'), '{ 解析不了')
+    }, '运行前快照的说明文件读不出'],
+    ['另一个范围只剩解析不了的还原记录', async () => {
+      await mkdir(packDir(OTHER), { recursive: true })
+      await writeFile(join(packDir(OTHER), RESTORE_FILE), '{ 解析不了')
+    }, '认不出这个快照目录属于哪个范围'],
+  ])('%s', async (_what, damage, warned) => {
+    const { result, text } = await forgotten(damage)
+    expect(result.hardDeleted).toEqual(['mem_a'])
+    expect(result.message).toMatch(/记忆梦境.*在 .*dream-snapshots/)
+    expect(result.message).not.toContain(FAKE_SECRET.github)
+    expect(text).toContain(warned)
+    expect(text).not.toContain(FAKE_SECRET.github)
   })
 })
