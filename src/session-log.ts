@@ -2,6 +2,7 @@
  * 读宿主会话日志的一层：纯函数，只吃数据。事件归属、是不是用户本人、取文本、所属轮、按时间找回，
  * 保存、下钻、回看补记、原话检索都用这里的同一套判断。宿主读取经适配器（SessionLogs.readSessionLog），这里不碰宿主。
  */
+import { memoryRootAliases } from './storage/paths.ts'
 
 /** 宿主日志里的一条事件（只取插件读的字段）。 */
 export interface RawEvent {
@@ -322,27 +323,25 @@ const normalizeWindowsPaths = (args: string) => normalizePaths(args.replace(/\\[
  * 出现在路径边界处（行首、空白、引号、=、/ 之后）也算，所以别的目录下同名的 .dsh/memories 同样排除，不加区分。
  * 路径后面只要不是名字里能有的字符（字母数字、下划线、点、连字符）就算到头，同名前缀的别的目录（memories-backup）照常算。
  * 记忆根或家目录写成反斜杠的（Windows）：两边的分隔符都换成 / 再比，不分大小写。POSIX 上反斜杠是转义符，不换。
- * 认不了的：符号链接、cwd 在记忆根里面时的相对路径、shell 里拼出来的路径。这里只做字符串比对，不碰文件系统。
+ * 记忆根是两个缺省位置之一时，两处的路径都认：换了位置之后，旧会话里用老路径读到的还是记忆（见 storage/paths.ts memoryRootAliases）。
+ * 认不了的：别的符号链接、cwd 在记忆根里面时的相对路径、shell 里拼出来的路径。这里只做字符串比对，不碰文件系统。
  */
 export function excludesPluginEvidence(opts: { toolNames: readonly string[]; memoryRoot: string; homeDir?: string }): (call: ToolCallInfo) => boolean {
   const isWindows = [opts.memoryRoot, opts.homeDir].some(path => path?.includes('\\'))
   const cleaned = (path: string) => (isWindows ? path.replace(/[\\/]+/g, '/') : path).replace(/\/+$/, '')
-  const root = cleaned(opts.memoryRoot)
-  const forms = [escapeRegExp(root)]
-  if (opts.homeDir !== undefined) {
-    const home = cleaned(opts.homeDir)
+  const home = opts.homeDir === undefined ? '' : cleaned(opts.homeDir)
+  const roots = memoryRootAliases(opts.memoryRoot).map(cleaned).filter(root => root !== '')
+  const forms = roots.flatMap((root) => {
     const isUnderHome = isWindows ? root.toLowerCase().startsWith(`${home}/`.toLowerCase()) : root.startsWith(`${home}/`)
-    if (home !== '' && isUnderHome) {
-      const rel = escapeRegExp(root.slice(home.length + 1))
-      forms.push(`(?:~|\\$HOME|\\$\\{HOME\\})/${rel}`)
-      // 参数是 JSON 字符串，命令里的换行落成 \n 两个字符，也当行首
-      forms.push(`(?:^|(?<=[\\s"'=/])|(?<=\\\\[nrt]))${rel}`)
-    }
-  }
+    if (home === '' || !isUnderHome) return [escapeRegExp(root)]
+    const rel = escapeRegExp(root.slice(home.length + 1))
+    // 参数是 JSON 字符串，命令里的换行落成 \n 两个字符，也当行首
+    return [escapeRegExp(root), `(?:~|\\$HOME|\\$\\{HOME\\})/${rel}`, `(?:^|(?<=[\\s"'=/])|(?<=\\\\[nrt]))${rel}`]
+  })
   const mentionsRoot = new RegExp(`(?:${forms.join('|')})(?![\\w.-])`, isWindows ? 'im' : 'm')
   const normalize = isWindows ? normalizeWindowsPaths : normalizePaths
   const names = new Set(opts.toolNames)
-  return call => names.has(call.name) || (root !== '' && mentionsRoot.test(normalize(call.arguments)))
+  return call => names.has(call.name) || (roots.length > 0 && mentionsRoot.test(normalize(call.arguments)))
 }
 
 /** 保存时记进锚的事实。initiator、evidence 读不到日志时缺省；startTime 是锚起点事件的时间。 */

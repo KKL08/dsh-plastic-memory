@@ -50,6 +50,12 @@ export function legacyMemoryRoot(): string {
   return join(homedir(), '.dsh', 'memories')
 }
 
+/** 会话里可能用哪几个路径读到这个记忆根：它是两个缺省位置之一时两处都算（老位置可能是指向新位置的链接），不读盘；别的根只有它自己。 */
+export function memoryRootAliases(memoryRoot: string): string[] {
+  const known = [userMemoryRoot(), legacyMemoryRoot()]
+  return memoryRoot !== '' && known.includes(resolve(memoryRoot)) ? [...new Set([memoryRoot, ...known])] : [memoryRoot]
+}
+
 /** 记忆根下的绝对路径在落盘数据里怎么写。 */
 export interface PersistedPaths {
   /** 路径 → 落盘写法。不在记忆根下的原样。 */
