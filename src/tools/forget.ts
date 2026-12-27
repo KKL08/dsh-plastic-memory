@@ -1,6 +1,7 @@
 import type { MemoryStore, MemoryLogger } from '../store.ts'
 import type { SnapshotStore } from '../governance/snapshots.ts'
 import { retentionDays } from '../retention.ts'
+import { isScopeTarget } from '../storage/table.ts'
 import type { CopyRef, PendingDecisionsStore } from '../governance/decisions.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { MemorySnapshot } from '../governance/schema.ts'
@@ -130,13 +131,24 @@ export async function executeForget(
     description: `遗忘 ${found.length} 条记忆前（原因：${reason}）`,
     records: found.map(r => (secretIds.has(r.id) ? redactRecord(r) : r)),
   }, now)
-  // 指明了副本：快照里只脱敏确定是它的历史（含搬层之前的）。别层还在的同 id 副本的历史不动；
+  // 指明了副本：删的时候也只认那个作用域，与定位同口径；没指明的按定位到的那条算
+  const targetOf = (record: MemoryRecord) => options.target ?? writeTargetOf(record, sessionScopeOf(context))
+  // 只删一份的（指明了副本，或会话不用全局记忆）：快照里只脱敏确定是它的历史（含搬层之前的）。别层还在的同 id 副本的历史不动；
   // 那个作用域没读全时，说不准是谁的历史，也不动
-  const target = options.target
-  const historyOf = async (ids: ReadonlySet<string>) => (target === undefined
-    ? () => true
-    : await copyHistory(deps.store, (await deps.snapshots.list()).flatMap(s => s.data), ids, target))
-  if (secretIds.size > 0) await deps.snapshots.redact(secretIds, await historyOf(secretIds))
+  const redactHistory = async (records: readonly MemoryRecord[]) => {
+    const groups = new Map<string, { scope: Scope | undefined; ids: Set<string> }>()
+    for (const record of records) {
+      const target = targetOf(record)
+      const scope = isScopeTarget(target) ? target : undefined
+      const key = scope === undefined ? '' : scopeKey(scope)
+      const group = groups.get(key) ?? { scope, ids: new Set() }
+      groups.set(key, { scope, ids: group.ids.add(record.id) })
+    }
+    for (const { scope, ids } of groups.values()) {
+      await deps.snapshots.redact(ids, scope === undefined ? () => true : await copyHistory(deps.store, (await deps.snapshots.list()).flatMap(s => s.data), ids, scope))
+    }
+  }
+  if (secretIds.size > 0) await redactHistory(found.filter(r => secretIds.has(r.id)))
 
   const forgotten: string[] = []
   // 存储删这一份时连带物理删掉的同 id 副本（不指明副本时按会话删除会清掉全局那份，见 LocateTarget）：取自每次删除的实际结果
@@ -144,8 +156,6 @@ export async function executeForget(
   const removedOf = (record: MemoryRecord, scopes: readonly Scope[]) => scopes.map(scope => ({ scopeKey: ledgerLabel(scope), memoryId: record.id }))
   const hardDeleted: string[] = []
   const hardDeletedCopies: DeletedCopy[] = []
-  // 指明了副本：删的时候也只认那个作用域，与定位同口径；没指明的按定位到的那条算
-  const targetOf = (record: MemoryRecord) => options.target ?? writeTargetOf(record, sessionScopeOf(context))
   const skipped: string[] = []
   const purge = async (record: MemoryRecord) => {
     const removedCopies: Scope[] = []
@@ -181,15 +191,11 @@ export async function executeForget(
   }
   if (lateSecrets.length > 0) {
     // 改走硬删，同样先脱敏所有快照（含本次这份）再物理删除
-    const lateIds = new Set(lateSecrets.map(r => r.id))
-    await deps.snapshots.redact(lateIds, await historyOf(lateIds))
+    await redactHistory(lateSecrets)
     for (const record of lateSecrets) await purge(record)
   }
   // 删完再扫一遍：别的会话读完记录、在上面脱敏之后才落盘的快照，它落盘后复核时文件还在，两边都没脱敏到（见 SnapshotStore.capture）
-  if (hardDeleted.length > 0) {
-    const purged = new Set(hardDeleted)
-    await deps.snapshots.redact(purged, await historyOf(purged))
-  }
+  if (hardDeleted.length > 0) await redactHistory(found.filter(r => hardDeleted.includes(r.id)))
   // 清账按实际删掉的副本：删掉的那一份，加上存储报告连带删掉的；别的作用域里同 id 那一份的条目留着。
   // 软删的（进了最近删除）留下已结清的撤销记录；硬删的和连带物理删掉的整条清
   const clear = (deleted: CopyRef[], isSoftDelete: boolean) => deps.decisions.removeByCopies(deleted, {
