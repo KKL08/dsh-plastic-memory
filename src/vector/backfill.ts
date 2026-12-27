@@ -2,8 +2,9 @@ import { memberCopyKey } from '../governance/checkup-plan.ts'
 import { parseCopyKey } from '../governance/changeset.ts'
 import { isSemanticAdmitted } from '../governance/semantic-scan.ts'
 import { GLOBAL_SCOPE_KEY, scopeOfLedger } from '../scope.ts'
-import { isCompleteRead, isIncompleteNote, resolveLiveFirst } from '../storage/table.ts'
-import type { MemoryStore } from '../store.ts'
+import { isCompleteRead, resolveLiveFirst } from '../storage/table.ts'
+import { isRootSeen } from '../storage/root-seen.ts'
+import type { MemoryLogger, MemoryStore } from '../store.ts'
 import { MESSAGE_INDEX_RULE } from '../search/segments.ts'
 import { DialogueStoreUnavailable } from '../storage/dialogue-records.ts'
 import type { DialogueRecordStore } from '../storage/dialogue-records.ts'
@@ -28,14 +29,18 @@ export class VectorBackfill {
   private readonly store: MemoryStore
   private readonly vectors: VectorLayer
   private readonly dialogue: DialogueSource
+  private readonly log?: Pick<MemoryLogger, 'warn'>
+  // 每五分钟对账一次，链接长期断着、向量一直留着时只记一条日志，恢复之后又断才再记。
+  private isHoldLogged = false
   private nextCheckAt = 0
   private source?: AbortSignal
   private isAdvancing = false
   // 跨拍只留副本键，发送前重新读当前文本。
   private readonly queue = new Map<string, Set<string>>()
 
-  constructor(store: MemoryStore, vectors: VectorLayer, dialogue: DialogueSource) {
+  constructor(store: MemoryStore, vectors: VectorLayer, dialogue: DialogueSource, log?: Pick<MemoryLogger, 'warn'>) {
     this.dialogue = dialogue
+    this.log = log
     this.store = store
     this.vectors = vectors
   }
@@ -157,7 +162,7 @@ export class VectorBackfill {
   private async readScope(key: string) {
     const read = await this.store.readRaw(scopeOfLedger(key))
     const records = new Map(resolveLiveFirst(read.records).map(l => [memberCopyKey(l.record), l.record]))
-    return { records, complete: isCompleteRead(read) }
+    return { records, complete: isCompleteRead(read), listedCount: read.listedCount }
   }
 
   private async sendScope(key: string, pending: Set<string>, signal: AbortSignal, deadline: number) {
@@ -194,10 +199,17 @@ export class VectorBackfill {
       if (!stored.has(scopeKey)) stored.set(scopeKey, new Map())
       stored.get(scopeKey)!.set(copyKey, fingerprint)
     }
-    // 整个项目目录可能已经移除。清单不全时，不能据此判定没列出来的项目已经不存在。
-    if (!listing.directoryNotes.some(isIncompleteNote)) for (const key of stored.keys()) scopes.add(key)
+    // 整个项目目录可能已经移除。根目录没看全时，不能据此判定没列出来的项目已经不存在。
+    const unlisted = [...stored.keys()].filter(key => !scopes.has(key))
+    const isSeen = unlisted.length === 0 || await isRootSeen(this.store, listing)
+    if (signal.aborted) return
+    if (isSeen) for (const key of unlisted) scopes.add(key)
+    else if (!this.isHoldLogged) this.log?.warn(`[plastic-memory] 记忆根下有核实不了的目录或链接，清单里没有的 ${unlisted.length} 个项目的向量先留着`)
+    this.isHoldLogged = !isSeen
+    // 清单里顶层有记忆的项目，按项目读时另认一次目录，那一次没认出来会读成空的
+    const hasMemories = new Set(listing.entries.filter(e => e.hasActiveTopLevel).map(e => e.workspacePath))
     for (const key of scopes) {
-      const { records, complete } = await this.readScope(key)
+      const { records, complete, listedCount } = await this.readScope(key)
       if (signal.aborted) return
       const existing = stored.get(key)
       const pending = new Set<string>()
@@ -208,7 +220,7 @@ export class VectorBackfill {
         }
         existing?.delete(copyKey)
       }
-      if (existing && complete) db.removeMemories([...existing.keys()])
+      if (existing && complete && (listedCount > 0 || !hasMemories.has(key))) db.removeMemories([...existing.keys()])
       if (pending.size) this.queue.set(key, pending)
     }
   }

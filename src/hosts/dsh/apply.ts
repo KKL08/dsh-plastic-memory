@@ -436,7 +436,7 @@ export async function apply(ctx: Context, config: Config) {
       profileName: () => (ctx.get('profileContext') as { name: string } | undefined)?.name,
     })
     // 三项工作共用宿主的五秒计时器，各自单飞。只查记忆也能回填，检索本身不触发回填。
-    const backfill = new VectorBackfill(store, vectors, { store: dialogueStore, noReview, isEnabled: isDialogueEnabled })
+    const backfill = new VectorBackfill(store, vectors, { store: dialogueStore, noReview, isEnabled: isDialogueEnabled }, ctx.logger)
     let isAdvancing = false
     const stopAdvancing = timer.interval(() => {
       void rootSync.run()

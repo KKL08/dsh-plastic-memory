@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { memberCopyKey } from '../../src/governance/checkup-plan.ts'
 import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import { FileTable } from '../../src/storage/file-table.ts'
+import { WORKSPACE_MARKER } from '../../src/storage/paths.ts'
 import { NoReviewList } from '../../src/storage/no-review.ts'
 import type { RecallStats } from '../../src/storage/schema.ts'
 import { MemoryStore } from '../../src/store.ts'
@@ -14,11 +15,12 @@ import { VectorLayer } from '../../src/vector/lifecycle.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { linkProjectOutside } from '../helpers/linked-project.ts'
 import { record } from '../helpers/record.ts'
-import { breakDirectory, clearReadFaults } from '../helpers/read-faults.ts'
+import { breakDirectory, breakMidway, clearReadFaults, failRead, type FailingRead } from '../helpers/read-faults.ts'
 import { equalEmbeddings, useVectorClock, writeMemoryFile } from '../helpers/vector.ts'
 
+vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
+
 // 向量对账时，项目的记忆目录是断掉的链接：读不到它的记忆不等于记忆没了，已经算好的向量不能删。真实目录、真实向量库，只替换网络和时钟。
-// it.fails 的那条断言的是该有的行为，现在还做不到；做到之后它会变红，改成普通用例。
 
 const START = 1_700_000_000_000
 const RECONCILE_MS = 300_000
@@ -41,28 +43,37 @@ afterEach(async () => {
   await rm(base, { recursive: true, force: true })
 })
 
-/** 链接好着时对一次账、算好向量，再按 state 动过链接之后对一次。返回还缺向量的条数。 */
-async function reconciled(state: 'broken' | 'removed', linkName?: string) {
+/** 项目的记忆目录是链接，对过一次账、算好了向量。 */
+async function linked(linkName?: string) {
   const root = join(base, 'memory')
+  const warnings: string[] = []
   const stats = new InMemoryBatchKvTable<RecallStats>()
   const store = new MemoryStore(new FileTable({ root, stats, log: quiet }), quiet, stats)
   vectors = new VectorLayer(join(root, '.state'), async () => undefined, quiet)
   vectors.configure({ enabled: true, model: 'test', baseUrl: 'https://embed.test' })
   const backfill = new VectorBackfill(store, vectors, {
     store: new DialogueRecordStore({ path: join(base, 'records'), log: quiet }), noReview: new NoReviewList(root), isEnabled: () => false,
-  })
+  }, { warn: message => { warnings.push(message) } })
   const own = record({ id: 'mem_p', scope: 'workspace', workspacePath: PROJECT })
   await writeMemoryFile(root, own)
   const link = await linkProjectOutside(root, join(base, 'volume'), PROJECT, linkName)
   const missing = async () => (await vectors.neighbors([{ copyKey: memberCopyKey(own), fingerprint: memoryFingerprint(own) }], 1))?.missing.length
   await backfill.advance()
+  return { store, link, missing, warnings, reconcile: async () => {
+    vi.setSystemTime(Date.now() + RECONCILE_MS)
+    await backfill.advance()
+  } }
+}
+
+/** 链接好着时对一次账、算好向量，再按 state 动过链接之后对一次。返回还缺向量的条数。 */
+async function reconciled(state: 'broken' | 'removed', linkName?: string) {
+  const { store, link, missing, reconcile } = await linked(linkName)
   const before = await missing()
   if (state === 'broken') await breakDirectory(link)
   else await rm(link)
   const listing = await store.listWorkspaceDirs()
   const read = await store.readRaw({ kind: 'workspace', workspacePath: PROJECT })
-  vi.setSystemTime(START + RECONCILE_MS)
-  await backfill.advance()
+  await reconcile()
   return { before, listed: listing.entries.length, listingNotes: listing.directoryNotes.length, readNotes: read.directoryNotes.map(n => n.code), unverified: (await store.census())!.unverified.length, after: await missing() }
 }
 
@@ -80,7 +91,35 @@ describe('链接是自己起的名字，断了', () => {
     expect(await reconciled('broken', 'my-project')).toMatchObject({ before: 0, listed: 0, listingNotes: 0, readNotes: [], unverified: 1 })
   })
 
-  it.fails('向量留着', async () => {
+  it('向量留着', async () => {
     expect((await reconciled('broken', 'my-project')).after).toBe(0)
   })
+})
+
+describe('链接是自己起的名字，对账途中读它的标记只失败一次', () => {
+  // 对账先取一次清单，再按项目读一次，两次各自认一遍目录
+  it.each([['取清单时', 1], ['按项目读时', 2]])('%s：向量留着', async (_when, nth) => {
+    const { link, missing, reconcile } = await linked('my-project')
+    let fault: FailingRead | undefined
+    const marker = join(link, WORKSPACE_MARKER)
+    breakMidway({ read: marker, nth }, () => (fault = failRead(marker)))
+    await reconcile()
+    expect(fault?.failed).toBe(1)
+    expect(await missing()).toBe(0)
+  })
+})
+
+it('链接一直断着：每次对账都留着向量，日志只记一条；接好又断了再记', async () => {
+  const { link, missing, warnings, reconcile } = await linked('my-project')
+  const fault = await breakDirectory(link)
+  await reconcile()
+  await reconcile()
+  expect(await missing()).toBe(0)
+  expect(warnings).toEqual([expect.stringContaining('清单里没有的 1 个项目的向量先留着')])
+  await fault.restore()
+  await reconcile()
+  await breakDirectory(link)
+  await reconcile()
+  expect(warnings).toHaveLength(2)
+  expect(await missing()).toBe(0)
 })
