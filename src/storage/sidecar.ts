@@ -20,6 +20,10 @@ import { defaultRootLock } from './root-lock.ts'
 /** 目录项在不在（不跟随链接，悬空链接也算在）；查不出的也当在。 */
 const hasEntry = (path: string): Promise<boolean> => lstat(path).then(() => true, err => errnoCode(err) !== 'ENOENT')
 
+/** 目录里的这个文件还在不在：目录本身是断掉的链接时，里面的文件也报不存在，这种看不到里面，当还在。 */
+const hasEntryIn = async (dir: string, path: string): Promise<boolean> =>
+  await hasEntry(path) || (await hasEntry(dir) && await stat(dir).then(() => false, err => errnoCode(err) === 'ENOENT'))
+
 /**
  * 侧表文件存储：快照、待决账本、扫描缓存、
  * 召回统计住 `<memoryRoot>/.state/`，跨进程可见。
@@ -99,7 +103,7 @@ interface TableEnv {
   now: () => number
 }
 
-/** 读一个条目文件的结果；reason 是没读到的缘由，文件不存在也算在 read-failed 里，要不要当成「没有」由 hasEntry 定。 */
+/** 读一个条目文件的结果；reason 是没读到的缘由，文件不存在也算在 read-failed 里，要不要当成「没有」由 hasEntryIn 定。 */
 type EntryRead<T> = { value: T; reason?: undefined } | { value: undefined; reason: 'read-failed' | 'corrupt' }
 
 /** 每条一个 JSON 文件的表。键从文件内容的 id 还原，所以 put 要求键等于值的 id。 */
@@ -154,8 +158,8 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
     const path = this.pathOf(key)
     if (path === undefined) return { value: undefined, isReadable: true } as CheckedGet<T>
     const { value, reason } = await this.read(path)
-    // 读不出的：目录项还在（含指向不存在目标的链接）、或连有没有都查不出（同 listChecked）；读完之后刚被删掉的算没有
-    if (reason !== undefined && await hasEntry(path)) return { value: undefined, isReadable: false, reason } as CheckedGet<T>
+    // 读不出的：目录项还在（含指向不存在目标的链接）、表目录是断链、或连有没有都查不出（同 listChecked）；读完之后刚被删掉的算没有
+    if (reason !== undefined && await hasEntryIn(this.dir, path)) return { value: undefined, isReadable: false, reason } as CheckedGet<T>
     return { value, isReadable: true } as CheckedGet<T>
   }
 
@@ -199,7 +203,7 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
         if (name !== `${this.fileNameOf(value.id)}.json`) hasMisnamed = true
       }
       // 读不出的：文件刚好被删掉的不算（列目录之后才删）；目录项还在的（含悬空链接）、连有没有都查不出的，都是读不出的条目
-      else if (await hasEntry(path)) unread.push(name)
+      else if (await hasEntryIn(this.dir, path)) unread.push(name)
     }
     return { entries, isComplete: unread.length === 0, unread, ...(hasMisnamed ? { hasMisnamed: true as const } : {}) } as CheckedList<T>
   }
@@ -257,7 +261,7 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
     await this.env.ready()
     return this.env.locked(async () => {
       const { value: current, reason } = await this.read(path)
-      if ((reason === 'read-failed' || (reason === 'corrupt' && this.keepsUnreadable)) && await hasEntry(path)) throw new UnreadableEntryError(path)
+      if ((reason === 'read-failed' || (reason === 'corrupt' && this.keepsUnreadable)) && await hasEntryIn(this.dir, path)) throw new UnreadableEntryError(path)
       const next = fn(current)
       if (next === undefined) return false
       if (next.id !== key) throw new Error(`侧表键必须等于值的 id：key=${key} id=${next.id}`)

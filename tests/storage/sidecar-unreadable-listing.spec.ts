@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,10 +10,11 @@ import { SnapshotStore } from '../../src/governance/snapshots.ts'
 import { InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { record } from '../helpers/record.ts'
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
-import { breakDirectory, clearReadFaults, corruptFile } from '../helpers/read-faults.ts'
+import { breakDirectory, breakMidway, clearReadFaults, corruptFile } from '../helpers/read-faults.ts'
 
 // 侧表列条目时，有东西没读到就要答没读全：目录是断链、旧数据还没导进来都算。真实目录。
 // it.fails 的那条断言的是该有的行为，现在还做不到；做到之后它会变红，改成普通用例。
+vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
 const quiet = { info() {}, warn() {}, error() {} }
 
@@ -69,6 +70,18 @@ it('有条目读不出：给出它们的文件名，读得出的照常列', asyn
   const listed = await snapshots.listChecked()
   expect(listed.snapshots.map(s => s.id)).toEqual([b.id])
   expect({ isComplete: listed.isComplete, unread: listed.unread }).toEqual({ isComplete: false, unread: [`${a.id}.json`, `${c.id}.json`].sort() })
+})
+
+it('列出文件名之后、逐个读之前，目录变成断掉的链接：给出没读到的文件名，不当成都删掉了', async () => {
+  const root = await newRoot()
+  const snapshots = snapshotsOf(open(root))
+  const { id } = await capture(snapshots)
+  const dir = join(root, STATE_DIR, SNAPSHOTS_DIR)
+  const fault = breakMidway({ read: join(dir, `${id}.json`), nth: 1 }, () => breakDirectory(dir))
+  const listed = await snapshots.listChecked()
+  expect(fault.isBroken()).toBe(true)
+  await fault.restore()
+  expect({ isComplete: listed.isComplete, unread: listed.unread }).toEqual({ isComplete: false, unread: [`${id}.json`] })
 })
 
 describe('旧数据导入失败', () => {
