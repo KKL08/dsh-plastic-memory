@@ -118,14 +118,14 @@ const recordIdentity = (r: SnapshotRecord) => JSON.stringify([r.id, r.scope, r.w
 const recordsById = (snapshot: MemorySnapshot) => new Map(snapshot.data.map(r => [r.id, r]))
 
 /**
- * 写回这条之前：盘上有没有同 id、却解析不了的一份，要写进去的作用域是不是有目录列不出。
- * 按会话视角定位没找到时会把所有项目找一遍，别的项目的目录列不出不算，只看这条自己的作用域。
+ * 写回这条之前：要写进去的作用域里有没有同 id、却解析不了的一份，或有目录列不出。单独看这个作用域：
+ * 按会话视角定位时，在别的作用域找到一份在用的就不报读不出的地方了。会话视角里别处的同 id 坏文件也算（可能是搬过去的这一条），
+ * 别的项目的目录列不出不算。
  */
 async function isTargetUnreadable(store: Pick<MemoryStore, 'locateChecked'>, rec: SnapshotRecord, from: LocateTarget): Promise<boolean> {
-  const { unread } = await store.locateChecked(rec.id, from)
-  if (unread.some(u => u.reason === 'same-id')) return true
-  if (!unread.some(u => u.reason === 'unlisted')) return false
-  return isScopeTarget(from) || (await store.locateChecked(rec.id, scopeAt(rec.workspacePath))).unread.some(u => u.reason === 'unlisted')
+  const own = scopeAt(rec.workspacePath)
+  if ((await store.locateChecked(rec.id, own)).unread.some(u => u.reason !== 'unidentified')) return true
+  return !isScopeTarget(from) && (await store.locateChecked(rec.id, from)).unread.some(u => u.reason === 'same-id')
 }
 
 /**

@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { SnapshotStore } from '../../src/governance/snapshots.ts'
 import { FileTable } from '../../src/storage/file-table.ts'
 import { ARCHIVE_DIR, GLOBAL_DIR, WORKSPACE_MARKER, workspaceDirName } from '../../src/storage/paths.ts'
@@ -103,4 +103,45 @@ describe('按快照恢复一条已经不在的项目记忆，有一个项目的�
     expect(result).toMatchObject({ kind: 'restored', restored: ['mem_a'], skipped: [] })
     expect(isBack).toBe(true)
   })
+})
+
+it('项目里那份解析不了，全局另有一份同 id、读得出的：不写进项目，两份原文件都不动', async () => {
+  const WS = '/projects/demo'
+  const root = await mkdtemp(join(tmpdir(), 'pm-restore-twin-'))
+  roots.push(root)
+  const sidecar = new SidecarStore({ root, schemas: sidecarSchemas, log: quiet, now: () => T0 })
+  const table = new FileTable({ root, stats: sidecar.recallStats, log: quiet, now: () => T0 })
+  const store = new MemoryStore(table, quiet, sidecar.recallStats)
+  const snapshots = new SnapshotStore(sidecar.snapshots)
+  const at = { kind: 'workspace', workspacePath: WS } as const
+  await table.create(record({ id: 'mem_a', name: '原来的名字', content: '拍快照时的正文' }))
+  await table.create(record({ id: 'mem_a', name: '原来的名字', content: '拍快照时的正文', scope: 'workspace', workspacePath: WS }))
+  const { id: snapshotId } = await snapshots.capture({ operation: 'manual', description: '改之前', records: [(await store.get('mem_a', at))!] }, T0)
+  await store.update({ id: 'mem_a' }, r => ({ ...r, name: '改过的名字', content: '之后改的正文' }), at)
+  const own = (await store.locate('mem_a', at))!.filePath
+  const twin = (await store.locate('mem_a', { kind: 'global' }))!.filePath
+  await corruptFile(own, s => s.replace(/^type: .*$/m, 'type: ['))
+  const before = await Promise.all([own, twin].map(f => readFile(f, 'utf8')))
+
+  const result = await executeSnapshotTool({ action: 'restore', snapshotId }, { workspacePath: WS }, { store, snapshots, now: () => T0 })
+
+  expect(result).toMatchObject({ kind: 'restored', restored: [], skipped: ['mem_a'], message: expect.stringContaining('读不出（mem_a），没有恢复') })
+  expect((await readdir(dirname(own))).filter(n => n.endsWith('.md'))).toEqual([basename(own)])
+  expect(await Promise.all([own, twin].map(f => readFile(f, 'utf8')))).toEqual(before)
+})
+
+it('项目记忆提升到全局之后，全局那份解析不了：在项目会话里恢复提升前的快照，不写回项目', async () => {
+  const WS = '/projects/demo'
+  const root = await mkdtemp(join(tmpdir(), 'pm-restore-moved-'))
+  roots.push(root)
+  const sidecar = new SidecarStore({ root, schemas: sidecarSchemas, log: quiet, now: () => T0 })
+  const store = new MemoryStore(new FileTable({ root, stats: sidecar.recallStats, log: quiet, now: () => T0 }), quiet, sidecar.recallStats)
+  const snapshots = new SnapshotStore(sidecar.snapshots)
+  const at = { kind: 'workspace', workspacePath: WS } as const
+  for (const id of ['mem_a', 'mem_b']) await store.create(record({ id, name: id, scope: 'workspace', workspacePath: WS }))
+  const { id: snapshotId } = await snapshots.capture({ operation: 'manual', description: '提升之前', records: [(await store.get('mem_a', at))!] }, T0)
+  await store.update({ id: 'mem_a' }, ({ workspacePath: _workspacePath, ...r }) => ({ ...r, scope: 'global' }), at)
+  await corruptFile((await store.locate('mem_a', { kind: 'global' }))!.filePath, s => s.replace(/^type: .*$/m, 'type: ['))
+  expect(await executeSnapshotTool({ action: 'restore', snapshotId, overwriteChanged: true }, { workspacePath: WS }, { store, snapshots, now: () => T0 })).toMatchObject({ restored: [], skipped: ['mem_a'] })
+  expect(await store.get('mem_a', at)).toBeUndefined()
 })
