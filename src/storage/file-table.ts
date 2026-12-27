@@ -571,8 +571,9 @@ export class FileTable implements MemoryTable {
   }
 
   async listWorkspaceDirs(): Promise<WorkspaceDirListing> {
-    const { unverified: _unverified, ...listing } = await this.listRoot()
-    return listing
+    const { unverified, ...listing } = await this.listRoot()
+    const doubtful = unverified.filter(e => isWorkspaceDirName(e.name) && e.reason !== 'not-a-folder').map(e => e.path)
+    return { ...listing, ...(doubtful.length > 0 ? { unverifiedDirs: doubtful } : {}) }
   }
 
   private async listRoot(): Promise<RootListing> {

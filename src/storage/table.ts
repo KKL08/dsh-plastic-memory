@@ -287,6 +287,11 @@ export interface WorkspaceDirListing {
    * 体检把它们算进清单、按没读全查（见 tools/scope-preread.ts checkupScanWorkspaces）。缺省没有。
    */
   unreadable?: Array<{ workspacePath: string; dir: string }>
+  /**
+   * 根下核实不了、可能就是项目目录的条目的路径：断掉的链接、打不开的、链接指向的文件夹缺标记。清单不收它们，也没有说明；
+   * 要说清这一次漏没漏项目的调用方看它。指向普通文件的链接不算。缺省没有。
+   */
+  unverifiedDirs?: string[]
 }
 
 /**

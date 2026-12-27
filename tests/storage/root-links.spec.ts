@@ -213,15 +213,17 @@ describe('根下核实不了的条目', () => {
       if (r.kind !== 'single') throw new Error(r.kind)
       return r
     }
+    // 核实不了的条目另外列出，不算在别的项目的清单里
+    const { unverifiedDirs: _unverified, ...listing } = await w.table.listWorkspaceDirs()
     return {
-      listing: await w.table.listWorkspaceDirs(), notes: (await w.store.readRaw(undefined)).directoryNotes,
+      listing, notes: (await w.store.readRaw(undefined)).directoryNotes,
       injectQ: await w.inject(Q), injectR: await w.inject(R),
       marksQ: await readDreamMarks(w.store, scopeAt(Q)), marksR: await readDreamMarks(w.store, scopeAt(R)),
       healthQ: await single(Q), healthR: await single(R), rows: await w.healthRows(),
     }
   }
 
-  const expectIsolated = async (_name: string, make: Make) => {
+  const expectIsolated = async (name: string, make: Make) => {
     const w = world()
     await w.store.create(projectMemory(Q, 'Q 的约定'))
     const before = await othersOf(w)
@@ -229,6 +231,8 @@ describe('根下核实不了的条目', () => {
 
     expect((await w.table.listWorkspaceDirs()).entries.map(e => e.workspacePath)).toEqual([Q])
     expect(await unverifiedOf(w)).toEqual([path])
+    // 清单另外列出可能是项目目录的；普通文件、管道不会是
+    expect((await w.table.listWorkspaceDirs()).unverifiedDirs).toEqual(['链接指向普通文件', '命名管道'].includes(name) ? undefined : [path])
     expect(await othersOf(w)).toEqual(before)
     expect(before.injectQ.split('\n')).not.toContain(PARTIAL_MEMORY_TEXT)
     expect(before.injectR).toContain(COLD_START_TEXT)

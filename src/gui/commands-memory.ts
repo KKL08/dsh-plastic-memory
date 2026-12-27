@@ -1,12 +1,12 @@
 import { isPendingDelegated, type MemoryRecord } from '../record-schema.ts'
 import { RecordNotFoundError } from '../errors.ts'
-import { detectSecrets, hasCriticalSecret, hasSecret } from '../secrets.ts'
+import { detectSecrets, hasCriticalSecret, hasSecret, maskDiagnostic } from '../secrets.ts'
 import { editFingerprint } from '../governance/snapshots.ts'
 import { kindOf, type SnapshotRecord } from '../governance/schema.ts'
 import { executeConfirm } from '../tools/confirm.ts'
 import { executeForget, purgeDreamPacks, type DeletedCopy } from '../tools/forget.ts'
 import { snapshotLeftovers, undecidedSnapshots, type Leftover } from '../tools/leftovers.ts'
-import type { UnprocessedPlace } from '../storage/table.ts'
+import { unreadPlacesOf, type UnprocessedPlace } from '../storage/table.ts'
 import { executeUndo, restoreDeleted, type UndoOutcome } from '../tools/undo.ts'
 import { scopeKeyOf } from '../governance/changeset.ts'
 import { copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, locateCopy, workspaceLabel } from '../tools/workspace-gate.ts'
@@ -452,9 +452,13 @@ export function memoryCommands(context: CommandContext, afterSection: AfterSecti
       let migrated = 0
       let skippedSecrets = 0
       const failures: string[] = []
+      // 没读到的地方可能还有这一类的，和没改成的一起报；文件名里可能有密钥，只说目录
+      const unread = [...unreadPlacesOf({ ...listing, quarantined: [] }), ...(listing.unverifiedDirs ?? []).map(path => ({ path, dir: path }))]
       for (const scope of scopes) {
         const workspacePath = scope.kind === 'workspace' ? scope.workspacePath : undefined
-        const read = await deps.store.readRaw(scope, { includeArchive: true })
+        // 移到最近删除只管在用的，最近删除里的读不出不挡
+        const read = await deps.store.readRaw(scope, { includeArchive: command.action === 'retype' })
+        unread.push(...unreadPlacesOf(read))
         const matched = read.records.map(l => l.record).filter(r => r.type === command.from)
         if (command.action === 'retype') {
           for (const r of matched) {
@@ -484,6 +488,13 @@ export function memoryCommands(context: CommandContext, afterSection: AfterSecti
         migrated += r.forgotten.length
         skippedSecrets += r.skippedSecrets?.length ?? 0
         if (!r.ok && r.forgotten.length === 0 && (r.skippedSecrets?.length ?? 0) === 0) failures.push(r.message)
+        // 列出来之后才读不出（或没了）的
+        else if (r.unlocated.length > 0) failures.push(`没有找到 ${r.unlocated.join('、')}`)
+      }
+      const places = [...new Map(unread.map(p => [p.path, p])).values()]
+      for (const dir of new Set(places.map(p => p.dir))) {
+        const own = places.filter(p => p.dir === dir)
+        failures.push(own.some(p => p.path === dir) ? `${maskDiagnostic(dir)} 读不出` : `${maskDiagnostic(dir)} 里有 ${own.length} 个文件读不出`)
       }
       if (failures.length > 0) {
         // 已经改了的照样重写视图（成功时由 run 统一重写）
