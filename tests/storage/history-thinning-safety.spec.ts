@@ -842,3 +842,92 @@ describe('核对途中有一次没认出一个项目，名单快照前后都认�
     expect(warns).toEqual([])
   })
 })
+
+describe('放侧表的盘在读快照表那一刻短暂断开，名单快照前后都看得见', () => {
+  /** 把一个目录换成指向根外的链接；hide、show 让链接指向的目录消失、回来，链接本身不动（inode 和 ctime 不变）。 */
+  async function linkedAway(dir: string) {
+    const target = join(outside, 'mounted')
+    await rename(dir, target)
+    await symlink(target, dir, 'dir')
+    return { hide: () => rename(target, `${target}-away`), show: () => rename(`${target}-away`, target) }
+  }
+  const stateDir = () => join(root, STATE_DIR)
+  const shotsDir = () => join(stateDir(), 'snapshots')
+  const missing = () => Object.assign(new Error('注入的不存在'), { code: 'ENOENT' })
+
+  /** 旧版只被一份快照里的决定引用着；另有一条没有引用的记忆也要清。reading：读快照表那一刻做的事，返回读完之后的恢复。 */
+  async function thinWhile(reading: () => Promise<() => Promise<void>>) {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withChain(e, 'mem_free')
+    const shot = await e.snapshots.capture({ operation: 'manual', description: '决定', records: [decisionOf(citedPremise())] }, NOW)
+    const begin = await reading()
+    const listChecked = async () => {
+      await begin()
+      try {
+        return await e.snapshots.listChecked()
+      } finally {
+        fault.afterList = undefined
+        await finish?.()
+        finish = undefined
+      }
+    }
+    const outcome = await thinHistory({ ...e.deps, snapshots: { listChecked } }, GLOBAL, CLEANUP, NOW, log)
+    return { e, shot, outcome }
+  }
+  /** 读完快照表之后要做的恢复，由故障自己登记。 */
+  let finish: (() => Promise<void>) | undefined
+
+  it.each<[string, () => Promise<() => Promise<void>>]>([
+    ['快照目录列一次报不存在，查它本身还在', async () => async () => {
+      fault.afterList = async path => { if (path === shotsDir()) throw missing() }
+    }],
+    ['侧表目录是链接，列快照目录前它指向的目录不见了', async () => {
+      const { hide, show } = await linkedAway(stateDir())
+      return async () => {
+        await hide()
+        finish = show
+      }
+    }],
+    ['侧表目录是链接，列完快照目录、读文件之前它指向的目录不见了', async () => {
+      const { hide, show } = await linkedAway(stateDir())
+      return async () => {
+        fault.afterList = async path => {
+          if (path !== shotsDir()) return
+          fault.afterList = undefined
+          await hide()
+          finish = show
+        }
+      }
+    }],
+    ['快照目录自己是链接，它指向的目录不见了', async () => {
+      const { hide, show } = await linkedAway(shotsDir())
+      return async () => {
+        await hide()
+        finish = show
+      }
+    }],
+  ])('%s：全部推迟，快照引用的版本留着；恢复后再清，只清没有引用的', async (_label, reading) => {
+    const { e, shot, outcome } = await thinWhile(reading)
+    expect(outcome.removed).toEqual([])
+    expect(new Set(deferredReasons(outcome))).toEqual(new Set(['snapshots-incomplete']))
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+    expect(thinWarns()).toHaveLength(1)
+    expect((await e.snapshots.get(shot.id))?.data).toHaveLength(1)
+    const again = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(again.removed.map(r => r.memoryId)).toEqual(['mem_free'])
+    expect(again.deferred).toEqual([])
+  })
+
+  it('快照文件有同步冲突留下的副本、旁边有别的文件：照常疏化', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const shot = await e.snapshots.capture({ operation: 'manual', description: '一份', records: [pageAt('mem_else', '现在')] }, NOW)
+    await writeFile(join(shotsDir(), `${shot.id} (冲突副本).json`), await readFile(join(shotsDir(), `${shot.id}.json`)))
+    await writeFile(join(shotsDir(), '.DS_Store'), 'x')
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(outcome.deferred).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(CLEANED_LEFT)
+    expect(warns).toEqual([])
+  })
+})

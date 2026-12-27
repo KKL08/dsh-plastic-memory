@@ -18,7 +18,7 @@ type Tally = Omit<RootCensus, 'fingerprint'>
  * 链接改指向、删掉再照原样建回、标记改内容、链接断开都会让指纹变。
  */
 export async function takeRootCensus(root: string): Promise<RootCensus> {
-  const tally: Tally = { unverified: [], fencedCompanions: [], memoryFiles: [], histories: [] }
+  const tally: Tally = { unverified: [], fencedCompanions: [], memoryFiles: [], histories: [], snapshotFiles: [] }
   const parts: string[] = []
   let entries: RootEntry[]
   try {
@@ -145,11 +145,11 @@ async function historyPart(layerDir: string, tally: Tally): Promise<{ part: stri
   return { part: parts.join('\n'), exists: true }
 }
 
-/** 快照表目录的名单：快照文件名加签名。 */
+/** 快照表目录的名单：快照文件名加签名，文件记进 snapshotFiles。 */
 async function snapshotsPart(dir: string, tally: Tally): Promise<string> {
   const read = await listed(dir, tally)
   if ('part' in read) return read.part
-  return `${dir}\t${await sigsOf(dir, read.names.filter(n => n.endsWith('.json')), tally)}`
+  return `${dir}\t${await sigsOf(dir, read.names.filter(n => n.endsWith('.json')), tally, async path => { tally.snapshotFiles.push(path) })}`
 }
 
 function decoded(name: string): string | undefined {

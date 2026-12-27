@@ -315,6 +315,8 @@ export interface RootCensus {
    */
   memoryFiles: string[]
   histories: Array<{ dir: string; memoryId: string; versionIds: string[] }>
+  /** 侧表目录下的快照文件。放侧表的盘短暂断开时，读快照表可能答「没有快照、读全了」：同样要核对这里列的都读到了。 */
+  snapshotFiles: string[]
 }
 
 /**

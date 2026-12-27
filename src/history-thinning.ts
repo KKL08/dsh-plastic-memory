@@ -38,7 +38,7 @@ type CitingRecord = Pick<MemoryRecord, 'premises' | 'scope' | 'workspacePath'>
  *  - history-incomplete：这条记忆自己的历史目录列不出，或有版本文件读不出、解析不了（含缺 versionEndedAt、并入来源写着却解析不了的）。
  *  - links-incomplete：能指向这条记忆的目录没查全（有目录读不了、缺标记，有记忆文件读不出或漏读，根目录下有认不出是不是项目目录的条目，
  *    伴生文件形态的文件读不出），或这条记忆认不出作用域。
- *  - snapshots-incomplete：快照表读不全。
+ *  - snapshots-incomplete：快照表读不全，或名单快照扫到的快照文件没有都读到。
  *  - premise-unrecognized：有前提指向这条记忆、摘要却不是认得出的写法（认不出它指哪一版）。
  *  - changed-during-scan：核对途中（第一次取名单快照到删除之前再取一次之间）记忆目录的名单或文件签名变了。
  *  - remove-failed：删到一半出错，已删的不回来，剩下的下次按同一规则再算。
@@ -76,7 +76,7 @@ const isLive = (l: LocatedRecord) => l.record.status !== 'deleted'
  *     没被读成记忆的），历史目录列不出、版本读不出或解析不了、目录名和文件名认不出，名单快照里核实不了的条目，
  *     名单快照扫到、这一遍却没读到的记忆文件和历史版本（读的那一次没认出一个项目，不会报）。
  *  3. 每条记忆按它的作用域判：项目记忆看本项目的引用，全局记忆看全局和所有项目的引用；快照记录、历史版本同样按各自的作用域算。
- *     要看的目录有读不全的 → links-incomplete；快照表读不全 → snapshots-incomplete；指向它的前提里有认不出的摘要 → premise-unrecognized。
+ *     要看的目录有读不全的 → links-incomplete；快照表读不全、或读到的比名单快照扫到的少 → snapshots-incomplete；指向它的前提里有认不出的摘要 → premise-unrecognized。
  *     某一版被引用 = 有前提指向这个 id、摘要等于这一版的 premiseDigest（和写入时「被引用的当前版一定留档」同一个摘要函数）。
  *     候选按第 2 步读到的版本算，不用预筛时读到的。
  *  4. 删之前再取一次名单快照，和第 2 步的不一样就全部推迟（changed-during-scan）。
@@ -235,6 +235,8 @@ async function decide(deps: ThinDeps, plans: readonly Plan[], retention: History
     if (!versionIds.every(id => readIds.has(id))) markBad(dir)
   }
 
+  // 快照表每个文件读成一份：前后名单没变时，读到的份数不少于扫到的文件数就是都读到了。按份数比，不按文件名：同步冲突留下的副本名字和 id 对不上
+  const areShotsRead = shots.isComplete && shots.snapshots.length >= (before?.snapshotFiles.length ?? 0)
   const decided: Array<{ plan: Plan; versionIds: string[] }> = []
   for (const plan of plans) {
     const live = everything.records.find(l => l.dir === plan.dir && l.record.id === plan.memoryId && isLive(l))
@@ -243,7 +245,7 @@ async function decide(deps: ThinDeps, plans: readonly Plan[], retention: History
     const key = target === undefined ? undefined : scopeKey(target)
     const deferAs = (reason: ThinDeferReason) => outcome.deferred.push({ dir: plan.dir, memoryId: plan.memoryId, reason })
     if (key === undefined || isAllBad || (key === GLOBAL_SCOPE_KEY ? badScopes.size > 0 : badScopes.has(key))) { deferAs('links-incomplete'); continue }
-    if (!shots.isComplete) { deferAs('snapshots-incomplete'); continue }
+    if (!areShotsRead) { deferAs('snapshots-incomplete'); continue }
     const relevant = (cites.get(plan.memoryId) ?? []).filter(c => key === GLOBAL_SCOPE_KEY || c.from === undefined || c.from === key)
     if (relevant.some(c => !isDigestShaped(c.digest))) { deferAs('premise-unrecognized'); continue }
     const cited = new Set(relevant.map(c => c.digest))
