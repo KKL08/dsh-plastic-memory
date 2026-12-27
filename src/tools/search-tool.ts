@@ -1,7 +1,7 @@
-import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { executeSearch, renderSearchResult, type SearchToolDeps } from './search.ts'
-import { toToolOutput } from './output.ts'
+import { executeSearch, renderSearchResult, type SearchArgs, type SearchToolDeps } from './search.ts'
+import { toDshTool } from './dsh-tool.ts'
+import { defineMemoryTool } from './tool-definition.ts'
 import type { TypeRegistry } from '../type-registry.ts'
 import { SEARCH_SOURCES } from '../contract-codes.ts'
 import { DIALOGUE_MAX_WINDOWS } from '../search/dialogue-windows.ts'
@@ -32,12 +32,9 @@ export const SEARCH_TOPIC_PARAMETER = { type: 'string', description: '主题名�
 /** 分页起点以结果给出的 offset 为准。 */
 export const SEARCH_OFFSET_PARAMETER = { type: 'number', description: '跳过前面多少条，缺省 0，下一页的 offset 结果里会给。原话不翻页。' } as const
 
-/**
- * 把 memory_search 工具接到 dsh 框架上。纯逻辑在 search.ts，不依赖框架包，测试直接测它；
- * 本文件由 typecheck + 真机验证保证。types 说明在创建时从类型表生成，类型配置热更新后由 index.ts 重注册。
- */
-export function createSearchTool(deps: SearchToolDeps): ToolDefinition {
-  return defineTool({
+/** memory_search 的定义，执行逻辑在 search.ts。types 说明在创建时从类型表生成，类型配置热更新后由 index.ts 重注册。 */
+export function searchDefinition(deps: SearchToolDeps) {
+  return defineMemoryTool({
     name: 'memory_search',
     description: [
       '查长期记忆（本项目和全局）和本项目过往对话的原话。找记忆用这个工具，代码和项目文件用 grep：记忆目录里混着已删除和别的项目的记忆，grep 也不排序。',
@@ -74,10 +71,12 @@ export function createSearchTool(deps: SearchToolDeps): ToolDefinition {
       limit: { type: 'number', description: `记忆每页最多几条，缺省 10，最大 50。原话一次最多 ${DIALOGUE_MAX_WINDOWS} 组，不归它管。` },
       match: { type: 'string', enum: ['any', 'all'], description: '缺省 any，返回全部命中，按命中程度排；all 只要含全部关键词的记忆。' },
     },
-    output: {
-      schema: { type: 'json' },
-      render: (_args, value) => [{ type: 'text', text: renderSearchResult(value as unknown as Parameters<typeof renderSearchResult>[0]) }],
-    },
-    execute: async (args, exec) => toToolOutput(await executeSearch(args, exec, deps)),
+    execute: (args: SearchArgs, call) => executeSearch(args, call, deps),
+    render: result => renderSearchResult(result),
   })
+}
+
+/** memory_search 的 DSH 工具。 */
+export function createSearchTool(deps: SearchToolDeps): ToolDefinition {
+  return toDshTool(searchDefinition(deps))
 }

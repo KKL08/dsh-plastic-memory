@@ -1,8 +1,7 @@
-import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import type { PipelineResult } from '../pipeline.ts'
-import { executeSave, renderSaveResult, type SaveToolDeps } from './save.ts'
-import { toToolOutput } from './output.ts'
+import { executeSave, renderSaveResult, type SaveArgs, type SaveToolDeps } from './save.ts'
+import { toDshTool } from './dsh-tool.ts'
+import { defineMemoryTool } from './tool-definition.ts'
 import { VALIDITY_DATE_FORMAT, VALIDITY_FORMAT } from '../validity.ts'
 import { CHANGE_KINDS } from '../record-schema.ts'
 
@@ -22,19 +21,23 @@ export const SAVE_MESSAGE_REF_DESCRIPTION = '内容提炼自过往原话时，�
 /** topicAbout 参数的说明：参数表里登记成可选字符串，不必填。 */
 export const SAVE_TOPIC_ABOUT_DESCRIPTION = '新主题的一句说明，和 topic 一起传。'
 
+/** 收下但不列给模型的参数：force、confirmGlobal 只在被拦下后用，拒绝文字写了参数名和填法；confidence 不填就按 sourceMode 的上限。 */
+const UNLISTED_PARAMS = ['confidence', 'force', 'confirmGlobal']
+
+export interface SaveToolOptions { allowSubagent?: boolean; allowMessageRef?: boolean }
+
 /**
- * 把 memory_save 工具接到 dsh 框架上。纯逻辑在 save.ts，不依赖框架包，测试直接测它；
- * 本文件由 typecheck + 真机验证保证。allowSubagent 为真时说明带子 agent 规则段（子 agent 写入随治理开关，见 index.ts）。
+ * memory_save 的定义，执行逻辑在 save.ts。allowSubagent 为真时说明带子 agent 规则段（子 agent 写入随治理开关，见 index.ts）。
  * allowMessageRef 为真时参数带 messageRef：原话检索关着时传了也会被拒，不列出来免得模型白试；开关变了由 index.ts 重注册。
  */
-export function createSaveTool(deps: SaveToolDeps, options: { allowSubagent?: boolean; allowMessageRef?: boolean } = {}): ToolDefinition {
+export function saveDefinition(deps: SaveToolDeps, options: SaveToolOptions = {}) {
   const typeNames = deps.registry.all().map(t => t.name)
   const description = deps.registry.renderSaveDescription()
-  const tool = defineTool({
+  return defineMemoryTool({
     name: 'memory_save',
     description: options.allowSubagent ? `${description}\n\n${SUBAGENT_RULES}` : description,
     parameters: {
-      // dsh 参数 DSL：漏写 required: true 即为可选。name、type、content、summary 只在整条写入时必填（edits 时可省），scope 只在新建时必填，由管线按 action 校验
+      // name、type、content、summary 只在整条写入时必填（edits 时可省），scope 只在新建时必填，由管线按 action 校验
       action: { type: 'string', enum: ['create', 'update'], required: true, description: 'create 新建；update 改已有的一条。' },
       topic: { type: 'string', description: SAVE_TOPIC_DESCRIPTION },
       topicAbout: { type: 'string', description: SAVE_TOPIC_ABOUT_DESCRIPTION },
@@ -74,24 +77,13 @@ export function createSaveTool(deps: SaveToolDeps, options: { allowSubagent?: bo
       ...options.allowMessageRef ? { messageRef: { type: 'string', description: SAVE_MESSAGE_REF_DESCRIPTION } } : {},
       confirmGlobal: { type: 'string' },
     },
-    output: {
-      schema: { type: 'json' },
-      render: (args, value) => [{ type: 'text', text: renderSaveResult(value as unknown as PipelineResult, args, { allowMessageRef: options.allowMessageRef }) }],
-    },
-    execute: async (args, exec) => toToolOutput(await executeSave(args, exec, deps)),
+    unlistedParams: UNLISTED_PARAMS,
+    execute: (args: SaveArgs, call) => executeSave(args, call, deps),
+    render: (result, args) => renderSaveResult(result, args, { allowMessageRef: options.allowMessageRef }),
   })
-  return withoutUnlistedParams(tool)
 }
 
-/** 收下但不列给模型的参数：force、confirmGlobal 只在被拦下后用，拒绝文字写了参数名和填法；confidence 不填就按 sourceMode 的上限。 */
-const UNLISTED_PARAMS = ['confidence', 'force', 'confirmGlobal']
-
-/**
- * 把 UNLISTED_PARAMS 从给模型看的参数表里去掉。execute 查入参用的是 defineTool 里的原表，所以要复制一份再删，不能改原对象：
- * 模型传了照样查类型、照样生效。
- */
-function withoutUnlistedParams(tool: ToolDefinition): ToolDefinition {
-  const { properties, ...rest } = tool.parameters as { properties: Record<string, unknown> }
-  const listed = Object.fromEntries(Object.entries(properties).filter(([name]) => !UNLISTED_PARAMS.includes(name)))
-  return { ...tool, parameters: { ...rest, properties: listed } }
+/** memory_save 的 DSH 工具。 */
+export function createSaveTool(deps: SaveToolDeps, options: SaveToolOptions = {}): ToolDefinition {
+  return toDshTool(saveDefinition(deps, options))
 }

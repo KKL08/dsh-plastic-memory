@@ -1,7 +1,7 @@
-import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { FIND_HIT_CAP, MESSAGE_REF_TEXT_CAP, TEXT_CAP, WINDOW_CAP, executeSource, renderSourceResult, type SourceToolDeps, type SourceResult } from './source.ts'
-import { toToolOutput } from './output.ts'
+import { FIND_HIT_CAP, MESSAGE_REF_TEXT_CAP, TEXT_CAP, WINDOW_CAP, executeSource, renderSourceResult, type SourceArgs, type SourceToolDeps } from './source.ts'
+import { toDshTool } from './dsh-tool.ts'
+import { defineMemoryTool } from './tool-definition.ts'
 import type { ContextHost } from '../capabilities/caller-identity.ts'
 
 export interface SourceToolBindingDeps extends SourceToolDeps {
@@ -9,12 +9,12 @@ export interface SourceToolBindingDeps extends SourceToolDeps {
 }
 
 /**
- * memory_source 绑定：回查某条记忆的原始出处窗口。
+ * memory_source 的定义：回查某条记忆的原始出处窗口，执行逻辑在 source.ts。
  * 何时该调由注入快照里的档位文案（EVIDENCE_GUIDANCE）引导，工具描述只说能力不说姿态——
  * 姿态归档位管，写进描述会让 off 档的"不鼓励"失效。
  */
-export function createSourceTool(deps: SourceToolBindingDeps): ToolDefinition {
-  return defineTool({
+export function sourceDefinition(deps: SourceToolBindingDeps) {
+  return defineMemoryTool({
     name: 'memory_source',
     description: [
       '回到原始会话看上下文：给 memoryId 读一条长期记忆的出处，给 messageRef 读原话检索结果里的一条消息，两个给一个。只读，只能读当前项目和全局记忆；原始会话读不到时会明确告知。',
@@ -34,13 +34,12 @@ export function createSourceTool(deps: SourceToolBindingDeps): ToolDefinition {
       offset: { type: 'number', description: `配 messageRef，接着读被截断的那条消息：填结果里给的数字，从这个字符位置起再给最多 ${MESSAGE_REF_TEXT_CAP} 字符` },
       window: { type: 'number', description: `读多少条会话事件，上限 ${WINDOW_CAP}。配 messageRef 是围绕引用的消息读这么多条，配 memoryId 是在出处附近读这么多条，带 cursor 翻页时是这一页的条数。不带时按默认范围读。实际返回可能多带两三条背景。` },
     },
-    output: {
-      schema: { type: 'json' },
-      render: (_args, value) => [{ type: 'text', text: renderSourceResult(value as unknown as SourceResult) }],
-    },
-    execute: async (args, exec) => {
-      const context = await deps.host.contextOf(exec)
-      return toToolOutput(await executeSource(args, context, deps))
-    },
+    execute: async (args: SourceArgs, call) => executeSource(args, await deps.host.contextOf(call), deps),
+    render: result => renderSourceResult(result),
   })
+}
+
+/** memory_source 的 DSH 工具。 */
+export function createSourceTool(deps: SourceToolBindingDeps): ToolDefinition {
+  return toDshTool(sourceDefinition(deps))
 }
