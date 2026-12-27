@@ -34,7 +34,7 @@ function slowRunner() {
   return { runner, calls, settle: (r: DreamsRunResult) => settle(r), reject: (e: Error) => reject(e) }
 }
 
-/** 一道由测试打开的闸。 */
+/** 一道由测试打开的闸；也用来等业务走到某一步：真实的文件读写要多久说不准，走到时开闸，不按事件循环的轮数等。 */
 function gate() {
   let open!: () => void
   const passed = new Promise<void>((r) => { open = r })
@@ -47,14 +47,6 @@ const body = (r: { text?: string }): MemoryCommandResult => memoryCommandResultS
 /** 处理器的一次调用：isOwnChannel 为 true 表示经插件自己的通道。 */
 function caller(handler: ReturnType<typeof env>['command']['handler'], isOwnChannel: boolean) {
   return async (c: MemoryCommand) => body(await handler({ rawInput: input(c), agent: {}, ...(isOwnChannel ? { isOwnChannel: true } : {}) }))
-}
-
-/** 让真实的文件读写往前走，直到 isDone 成立（计时器是假的，这里不推进时间）。 */
-async function until(isDone: () => boolean) {
-  for (let turns = 0; !isDone(); turns++) {
-    if (turns > 100_000) throw new Error('一直没等到')
-    await new Promise((resolve) => { setImmediate(resolve) })
-  }
 }
 
 const jobIdOf = (r: MemoryCommandResult): string => {
@@ -165,14 +157,14 @@ describe('跑得久的命令转成任务', () => {
       const e = env()
       await e.store.create(record({ id: 'mem_slow', name: '慢', content: '要删的' }))
       const business = gate()
-      let isReached = false
+      const reached = gate()
       const get = e.store.get.bind(e.store)
-      vi.spyOn(e.store, 'get').mockImplementation(async (...args) => { isReached = true; await business.passed; return get(...args) })
+      vi.spyOn(e.store, 'get').mockImplementation(async (...args) => { reached.open(); await business.passed; return get(...args) })
       const run = caller(e.command.handler, true)
       const first = run({ cmd: 'forget', memoryId: 'mem_slow' })
       await vi.advanceTimersByTimeAsync(GRACE_MS)
       const jobId = jobIdOf(await first)
-      await until(() => isReached)
+      await reached.passed
 
       let isEntered = false
       const second = e.store.writeSection(async () => { isEntered = true })
@@ -226,14 +218,14 @@ describe('跑得久的命令转成任务', () => {
     it('业务段被拖过一小段时间：同一条待处理项认领不到，业务做完才认领得到', async () => {
       const { e, decisionId } = await keepLocalCase()
       const business = gate()
-      let isReached = false
+      const reached = gate()
       const get = e.store.get.bind(e.store)
-      vi.spyOn(e.store, 'get').mockImplementation(async (...args) => { isReached = true; await business.passed; return get(...args) })
+      vi.spyOn(e.store, 'get').mockImplementation(async (...args) => { reached.open(); await business.passed; return get(...args) })
       const run = caller(e.command.handler, true)
       const first = run({ cmd: 'keep-local', decisionId })
       await vi.advanceTimersByTimeAsync(GRACE_MS)
       const jobId = jobIdOf(await first)
-      await until(() => isReached)
+      await reached.passed
       expect((await e.decisions.withClaim(decisionId, async () => 'second')).isClaimed).toBe(false)
       business.open()
       expect(await run({ cmd: 'await-job', jobId })).toMatchObject({ ok: true, result: { ok: true, cmd: 'keep-local' } })
@@ -243,11 +235,11 @@ describe('跑得久的命令转成任务', () => {
     it('业务段做完、视图处理被拖住：同一条待处理项已认领得到，结果仍等视图处理做完才落定', async () => {
       const views = gate()
       let isHolding = false
-      let isRewriting = false
+      const rewriting = gate()
       const { e, decisionId } = await keepLocalCase(writer => ({
         ...writer,
         request: async (names) => {
-          if (isHolding) { isRewriting = true; await views.passed }
+          if (isHolding) { rewriting.open(); await views.passed }
           return writer.request(names)
         },
         rewriteAll: () => writer.rewriteAll(), collectViews: () => writer.collectViews(), requestCheckups: () => writer.requestCheckups(),
@@ -257,7 +249,7 @@ describe('跑得久的命令转成任务', () => {
       const first = run({ cmd: 'keep-local', decisionId })
       await vi.advanceTimersByTimeAsync(GRACE_MS)
       const jobId = jobIdOf(await first)
-      await until(() => isRewriting)
+      await rewriting.passed
       expect((await e.decisions.withClaim(decisionId, async () => 'second')).isClaimed).toBe(true)
       let isBack = false
       const fetched = run({ cmd: 'await-job', jobId })
