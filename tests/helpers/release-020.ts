@@ -81,7 +81,10 @@ export interface Release020Runtime {
     /** 按它写死的 14 天清快照。 */
     sweep(now: number): Promise<void>
   }
-  /** 它的全局体检：只查全局，规则层和内容检查都做（模型替身报「没有问题」），跑完写完成记录，按全局指令文件清遗留的纵向条目。 */
+  /**
+   * 全局体检做规则和内容检查，跑完写完成记录，按全局指令文件清遗留的纵向条目。
+   * 发起方是 manual（它认得的手动体检），完成记录它自己读得回来。
+   */
   checkupGlobal(): Promise<{ kind: string }>
   views: {
     rewriteAll(): Promise<unknown>
@@ -94,7 +97,7 @@ export interface Release020Runtime {
 /** 0.2.0 内容检查的模型替身：每批都按它要的 JSON 格式回没有发现。 */
 const noFindingsModel = { complete: async () => '{"findings":[]}' }
 
-/** warnings：给了就收下视图写入器记的告警（写失败它只记日志、不往外抛）。 */
+/** warnings：给了就收下存储层和视图写入器的告警（写失败它只记日志、不往外抛）。 */
 export async function openRelease020Runtime(opts: { root: string; now: () => number; warnings?: string[] }): Promise<Release020Runtime> {
   const load = async <T>(...path: string[]) => await import(pathToFileURL(join(releaseDir, 'lib', ...path)).href) as T
   type Ctor = new (...args: unknown[]) => never
@@ -113,13 +116,14 @@ export async function openRelease020Runtime(opts: { root: string; now: () => num
     load<{ ViewWriter: Ctor; collectGlobalViews(deps: object): Promise<unknown>; collectCheckupView(deps: object): Promise<unknown> }>('gui', 'view-writer.js'),
     load<{ GUI_VIEW_VERSION: number }>('gui', 'contract.js'),
   ])
+  const log = { ...quiet, warn: (...args: unknown[]) => { opts.warnings?.push(args.map(String).join(' ')) } }
   const { root, now } = opts
   const sidecar = new sidecarMod.SidecarStore({
-    root, log: quiet, now,
+    root, log, now,
     schemas: { snapshots: governanceSchema.memorySnapshotSchema, pending: governanceSchema.pendingDecisionSchema, scanCache: governanceSchema.scanCacheSchema, adviceIgnores: governanceSchema.adviceIgnoreSchema },
   }) as unknown as Record<'snapshots' | 'pending' | 'scanCache' | 'recallStats' | 'adviceIgnores' | 'checkups' | 'autoCheckups' | 'lock', unknown>
-  const table = new fileTableMod.FileTable({ root, stats: sidecar.recallStats, log: quiet, now }) as Release020Table
-  const store = new storeMod.MemoryStore(table, quiet, sidecar.recallStats)
+  const table = new fileTableMod.FileTable({ root, stats: sidecar.recallStats, log, now }) as Release020Table
+  const store = new storeMod.MemoryStore(table, log, sidecar.recallStats)
   const decisions = new decisionsMod.PendingDecisionsStore(sidecar.pending, sidecar.lock) as Release020Runtime['decisions']
   const snapshots = new snapshotsMod.SnapshotStore(sidecar.snapshots) as Release020Runtime['snapshots']
   const ignores = new ignoresMod.AdviceIgnoreStore(sidecar.adviceIgnores)
@@ -128,10 +132,10 @@ export async function openRelease020Runtime(opts: { root: string; now: () => num
   const registry = registryMod.buildTypeRegistry({ template: 'coding', customTypes: {}, scenes: {}, removedPresetTypes: [] })
   const instructions = async () => ({ kind: 'none' })
   const cache = sidecar.scanCache
-  const viewDeps = { store, decisions, snapshots, cache, ignores, checkups, autoCheckups, registry, memoryRoot: root, now, log: quiet }
+  const viewDeps = { store, decisions, snapshots, cache, ignores, checkups, autoCheckups, registry, memoryRoot: root, now, log }
   const views = new viewsMod.ViewWriter({
     memoryRoot: root, now, sleep: async () => {}, lock: sidecar.lock,
-    log: { ...quiet, warn: (...args: unknown[]) => { opts.warnings?.push(args.map(String).join(' ')) } },
+    log,
     collect: () => viewsMod.collectGlobalViews(viewDeps),
     collectCheckups: () => viewsMod.collectCheckupView({ store, checkups, autoCheckups, cache }),
   }) as Release020Runtime['views']
@@ -140,7 +144,7 @@ export async function openRelease020Runtime(opts: { root: string; now: () => num
     checkupGlobal: () => scanMod.runScan(
       { target: { kind: 'scope', scope: { kind: 'global' } }, layers: 'full', llm: noFindingsModel, startedAt: now() },
       { store, registry, decisions, cache, ignores, checkups, instructions, now },
-      { by: 'user' },
+      { by: 'manual' },
     ),
   }
 }

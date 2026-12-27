@@ -430,7 +430,7 @@ describe('降回 0.2.0', () => {
     expect((await old.checkupGlobal()).kind).toBe('single')
     // 体检确实做完了：完成记录是它刚写的
     const [checkup] = await readdir(join(root, STATE_DIR, 'checkups'))
-    expect(JSON.parse(await readFile(join(root, STATE_DIR, 'checkups', checkup!), 'utf8'))).toMatchObject({ id: 'global', completed: { by: 'user', startedAt: NOW + 1 } })
+    expect(JSON.parse(await readFile(join(root, STATE_DIR, 'checkups', checkup!), 'utf8'))).toMatchObject({ id: 'global', completed: { by: 'manual', startedAt: NOW + 1 } })
     expect(await newOnlyFiles()).toEqual(before)
 
     const back = new FileTable({ root, stats: sidecar.recallStats, log: quiet, now: () => NOW + 2 })
