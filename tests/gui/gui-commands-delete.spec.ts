@@ -822,18 +822,17 @@ describe('彻底删除碰到别层的断链', () => {
   it.each([
     ['在用的含高危密钥的全局记忆', `token ${FAKE_SECRET.sk}`, false],
     ['最近删除里的一条普通记忆', '普通内容', true],
-  ] as const)('%s：先报失败，记忆文件和 P 里那份历史都在、全局那份历史已删；修好断链后再删成功', async (_label, content, isSoftDeletedFirst) => {
+  ] as const)('%s：照常删掉，连同全局那份历史；P 里那份分不出是谁的先留着，修好断链后维护 P 时清掉', async (_label, content, isSoftDeletedFirst) => {
     const e = env()
     const m = record({ id: 'mem_m', name: '要删的', content })
     const target = await seedBrokenElsewhere(e, m)
     if (isSoftDeletedFirst) ok(await e.run({ cmd: 'forget', memoryId: m.id, layer: { kind: 'global' } }))
-    expect(err(await e.run({ cmd: 'hard-delete', memoryId: m.id, layer: { kind: 'global' } })).code).toBe('failed')
-    expect(await e.store.get(m.id, { kind: 'global' })).toBeDefined()
-    expect(await versionsIn(e, layer(pDir(), P), m.id)).toBe(1)
-    expect(await versionsIn(e, layer(join(root, GLOBAL_DIR)), m.id)).toBe(0)
-    await writeFile(target, encodeRecord(record({ id: 'mem_other', name: '链接那头的', scope: 'workspace', workspacePath: P }), {}))
     ok(await e.run({ cmd: 'hard-delete', memoryId: m.id, layer: { kind: 'global' } }))
     expect(await e.store.get(m.id, { kind: 'global' })).toBeUndefined()
+    expect(await versionsIn(e, layer(join(root, GLOBAL_DIR)), m.id)).toBe(0)
+    expect(await versionsIn(e, layer(pDir(), P), m.id)).toBe(1)
+    await writeFile(target, encodeRecord(record({ id: 'mem_other', name: '链接那头的', scope: 'workspace', workspacePath: P }), {}))
+    await e.store.maintain({ kind: 'workspace', workspacePath: P })
     expect(await versionsIn(e, layer(pDir(), P), m.id)).toBe(0)
   })
 })
