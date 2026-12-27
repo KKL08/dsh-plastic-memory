@@ -1,5 +1,6 @@
 import { setImmediate } from 'node:timers/promises'
 import type { SemanticFailure } from '../base/shapes.ts'
+import type { MessageIdentity } from '../search/message-identity.ts'
 import type { MemoryLogger } from '../storage/table.ts'
 import { EmbeddingClient, EmbeddingPaused, EmbeddingUnavailable, QUERY_TIMEOUT_MS, embeddingInput, nextRetryAt, textHash } from './embedding.ts'
 import { vectorSource } from './identity.ts'
@@ -23,7 +24,7 @@ type QueryScope = VectorScope | (() => Promise<VectorScope>)
 /** 同一查询可在记忆和原话各自的范围就绪后分别取名次，共用一次请求和截止时间。 */
 export type VectorSearch = (scope: QueryScope, k: number) => Promise<{
   memories: string[]
-  messages: Array<{ sessionId: string; seq: number; segment: number }>
+  messages: Array<MessageIdentity & { segment: number }>
 } | undefined>
 
 /** 这里只接收调用方选好的文本，收录和对账由调用方负责。 */

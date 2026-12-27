@@ -1,7 +1,6 @@
-import type { DialogueNeighbor, DialogueNeighbors } from '../storage/dialogue-records.ts'
 import { hasAllTerms } from './dialogue-rank.ts'
-import type { DialogueSegment, FilledDialogueSegment, FusedDialogueMessage } from './dialogue-rank.ts'
-import { messageKey, segmentKey, turnKey } from './message-identity.ts'
+import type { DialogueNeighbor, DialogueNeighbors, DialogueSegment, FilledDialogueSegment, FusedDialogueMessage } from './dialogue-rank.ts'
+import { identityOf, messageKey, segmentKey, turnKey, type MessageIdentity } from './message-identity.ts'
 import { writtenBodyChars } from './dialogue-format.ts'
 import { QUOTE_ANNOTATION_CHARS } from './memory-quotes.ts'
 
@@ -41,7 +40,7 @@ export interface DialogueWindowSegment extends DialogueSegment {
   gapBefore: boolean
 }
 /** 窗口消息保留查询确认的邻接关系，供去尾后重算间隔。 */
-export type DialogueWindowMessage = Pick<DialogueSegment, 'sessionId' | 'seq' | 'turnSeq' | 'speaker' | 'at'> & {
+export type DialogueWindowMessage = MessageIdentity & Pick<DialogueSegment, 'turnSeq' | 'speaker' | 'at'> & {
   segments: DialogueWindowSegment[]
   matched: string[]
   segmentCount: number
@@ -72,7 +71,7 @@ export interface DialogueWindowFill {
   merged: MergedDialogueSegment[]
   /** 本次已附或新并入的命中段，供最终可见性和查询说明使用。 */
   attachedHits: MergedDialogueSegment[]
-  givenBefore: Array<{ sessionId: string; seq: number }>
+  givenBefore: MessageIdentity[]
   omitted: number
   /** 合并消息中已计入 omitted 的消息键，附原话拿掉时不重复计数。 */
   omittedMerged: ReadonlySet<string>
@@ -202,7 +201,7 @@ function packBatch(plans: readonly MessagePlan[], maxWindows: number, candidateK
       }
       // 边装边登记消息，预算在下一段耗尽时仍保留已经装入的正文。
       if (segments.length === 1) plan.window!.messages.push({
-        sessionId: message.sessionId, seq: message.seq, turnSeq: message.turnSeq, speaker: message.speaker, at: message.at,
+        ...identityOf(message), turnSeq: message.turnSeq, speaker: message.speaker, at: message.at,
         isHit: true, rank: message.rank, tier: message.tier, via: message.via, originalMatched: message.originalMatched,
         segments, matched: [], segmentCount: message.segmentCount, givenSegments: 0, gapBefore: false,
         adjacentSeqs: [plan.neighbors?.before?.seq, plan.neighbors?.after?.seq].filter(seq => seq !== undefined),
@@ -231,7 +230,7 @@ function packBatch(plans: readonly MessagePlan[], maxWindows: number, candidateK
       loadedNeighbors.add(key)
       result.units.push({ ...neighbor, isHit: false, isFull: !isClipped, windowRank: plan.window!.rank, ownerSeq: plan.message.seq, costTokens })
       plan.window!.messages.push({
-        sessionId: neighbor.sessionId, seq: neighbor.seq, turnSeq: neighbor.turnSeq, speaker: neighbor.speaker, at: neighbor.at,
+        ...identityOf(neighbor), turnSeq: neighbor.turnSeq, speaker: neighbor.speaker, at: neighbor.at,
         isHit: false, segments: [{ ...neighbor, text, originalText: neighbor.text, isClipped, matched: [], gapBefore: false }],
         matched: [], segmentCount: neighbor.segmentCount, givenSegments: 1, gapBefore: false,
         adjacentSeqs: [plan.message.seq, beyond].filter(seq => seq !== undefined),
@@ -254,7 +253,7 @@ export function buildWindows(input: BuildWindowsInput): DialogueWindowFill {
     attachedHits: plans.flatMap(({ message, destination }) => destination === 'merged' ? message.segments.filter(segment => input.given.has(segmentKey(segment))).map(segment => ({
       ...segment, hitTurnSeq: message.turnSeq, isHit: true, isClipped: false, rank: message.rank, tier: message.tier, via: message.via, originalMatched: message.originalMatched, segmentCount: message.segmentCount, costTokens: 0,
     })) : []),
-    givenBefore: plans.filter(plan => plan.destination === 'given').map(({ message }) => ({ sessionId: message.sessionId, seq: message.seq })),
+    givenBefore: plans.filter(plan => plan.destination === 'given').map(({ message }) => identityOf(message)),
     omitted: 0, omittedMerged: new Set(), usedTokens: 0, fillKeys: new Set(input.fillMessages.map(messageKey)), fillUnits: 0,
   }
   const loadedNeighbors = new Set<string>()

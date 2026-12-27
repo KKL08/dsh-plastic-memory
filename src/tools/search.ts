@@ -875,7 +875,7 @@ async function searchSources(args: SearchArgs, exec: CallHandle, deps: SearchToo
     const input: DialogueFusionInput = {
       semantic: await semantic, memory: lane,
       attached: new Set(blocks.flatMap(b => b?.turns.map(t => t.key) ?? [])),
-      given: new Set(blocks.flatMap(b => b?.turns.flatMap(t => t.view.messages.map(m => segmentKey({ sessionId: t.view.sessionId, seq: m.seq, segment: m.segment }))) ?? [])),
+      given: new Set(blocks.flatMap(b => b?.turns.flatMap(t => t.view.messages.map(m => segmentKey({ ...m, sessionId: t.view.sessionId }))) ?? [])),
       ...(run.outputChars === undefined ? {} : { mergeLimit: mergeLimitOf(blocks, run.outputChars) }),
       related: new Map([...related].map(([turn, record]) => [turn, { label: memoryLabelOf(record), content: shown.some(c => c.record === record && c.isExcerpt) ? undefined : record.content, memory: record }])),
       wasGiven: run.wasGiven!, canContinue: run.canContinue, canRetry,

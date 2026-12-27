@@ -1,14 +1,14 @@
 import type { MemoryRecord } from '../record-schema.ts'
 import type { DialogueSegment } from './dialogue-rank.ts'
-import { segmentKey } from './message-identity.ts'
+import { segmentKey, type MessageIdentity } from './message-identity.ts'
 
 /** 作用域身份包含项目路径，同 id、同正文的不同副本也各记各的。 */
 const keyOf = (record: MemoryRecord) => JSON.stringify(record.scope === 'global'
   ? ['global', record.id]
   : ['workspace', record.workspacePath, record.id])
 
-/** 账本认一段原话用的：身份（会话、序号、段号）和原文。 */
-export type LedgerSegment = Pick<DialogueSegment, 'sessionId' | 'seq' | 'segment' | 'text'>
+/** 账本认一段原话用的：身份（消息身份、段号）和原文。 */
+export type LedgerSegment = MessageIdentity & Pick<DialogueSegment, 'segment' | 'text'>
 
 /** 一次检索里判「这一段原话本会话给过全文」的函数：阈值和会话句柄在检索开头定好，各处共用同一个。 */
 export type SegmentGiven = (segment: LedgerSegment) => boolean

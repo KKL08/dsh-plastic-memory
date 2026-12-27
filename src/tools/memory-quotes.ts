@@ -3,7 +3,7 @@ import { anchorsOf, type MemoryRecord, type SourceAnchor } from '../record-schem
 import type { DialogueRecordStore } from '../storage/dialogue-records.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
 import type { DialogueSpeaker } from '../contract-codes.ts'
-import { messageKey, segmentKey } from '../search/message-identity.ts'
+import { marksOf, messageKey, segmentKey, turnKey } from '../search/message-identity.ts'
 import type { DialogueSegment, FusionLane } from '../search/dialogue-rank.ts'
 import {
   MEMORY_QUOTE_LIMIT, QUOTE_ANNOTATION_CHARS, attachedQuoteCharsOf, fillMemoryQuotes, isLocatableRange, isSameAsMemory, judgeGuess, keywordRanker, lookbackTurns, memoryLabelOf, memoryQuoteCharsOf, orderTurnsByRelevance,
@@ -64,9 +64,9 @@ export function withDialogueSegments(block: MemoryQuoteBlock, segments: Readonly
   return {
     ...block,
     turns: block.turns.map(({ key, view }) => {
-      const extra = segments.filter(s => quoteTurnKey(s.sessionId, s.turnSeq) === key && !view.messages.some(m => m.seq === s.seq && m.segment === s.segment))
+      const extra = segments.filter(s => turnKey(s) === key && !view.messages.some(m => m.seq === s.seq && m.segment === s.segment))
       if (extra.length === 0) return { key, view }
-      const added = extra.map(s => ({ seq: s.seq, segment: s.segment, speaker: s.speaker as DialogueSpeaker, at: s.at, text: s.text, segmentCount: s.segmentCount, isSameAsMemory: isSameAsMemory(s.text, memoryContent) }))
+      const added = extra.map(s => ({ seq: s.seq, ...marksOf(s), segment: s.segment, speaker: s.speaker as DialogueSpeaker, at: s.at, text: s.text, segmentCount: s.segmentCount, isSameAsMemory: isSameAsMemory(s.text, memoryContent) }))
       return { key, view: { ...view, messages: [...view.messages, ...added].sort((a, b) => a.seq - b.seq || a.segment - b.segment) } }
     }),
   }
@@ -87,7 +87,7 @@ export function finalQuoteBlock(block: MemoryQuoteBlock, memoryContent: string |
 /** 从最终附原话结构读取段身份与原文，和记忆正文相同的从略状态由收尾判定；本会话已给过的在取原话时就定了。 */
 export function quoteSegments(block: MemoryQuoteBlock): Array<{ key: string; text: string; isSameAsMemory: boolean; isGivenBefore: boolean }> {
   return block.turns.flatMap(({ view }) => view.messages.map(message => ({
-    key: segmentKey({ sessionId: view.sessionId, seq: message.seq, segment: message.segment }), text: message.text, isSameAsMemory: message.isSameAsMemory,
+    key: segmentKey({ ...message, sessionId: view.sessionId }), text: message.text, isSameAsMemory: message.isSameAsMemory,
     isGivenBefore: message.isGivenBefore === true,
   })))
 }
@@ -100,7 +100,7 @@ export function mergeLimitOf(blocks: ReadonlyArray<MemoryQuoteBlock | undefined>
   let chars = attachedQuoteCharsOf(outputChars)
   const annotated = new Set<string>()
   for (const { view } of blocks.flatMap(block => block?.turns ?? [])) for (const message of view.messages) {
-    const key = messageKey({ sessionId: view.sessionId, seq: message.seq })
+    const key = messageKey({ ...message, sessionId: view.sessionId })
     if (!annotated.has(key)) chars -= QUOTE_ANNOTATION_CHARS
     annotated.add(key)
     if (message.isGivenBefore !== true) chars -= writtenBodyChars(message.text)
@@ -284,7 +284,7 @@ function quoteAnchor(record: MemoryRecord, isExcerpt: boolean, anchor: SourceAnc
   const quote = (turn: GuessTurn, provenance?: 'guessed') => {
     const messages = pickTurnMessages(turn.segments, ranked.rankers).map(m => ({
       ...m, isSameAsMemory: isSameAsMemory(m.text, isExcerpt ? undefined : record.content),
-      isGivenBefore: deps.wasGiven?.({ sessionId, seq: m.seq, segment: m.segment, text: m.text }) === true,
+      isGivenBefore: deps.wasGiven?.({ sessionId, seq: m.seq, ...marksOf(m), segment: m.segment, text: m.text }) === true,
     }))
     if (messages.length === 0) return []
     const shown = messages.filter(m => !m.isSameAsMemory && !m.isGivenBefore)
