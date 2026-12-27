@@ -6,6 +6,7 @@ import { fakeExec } from '../helpers/exec.ts'
 import { hostSession } from '../helpers/host-session.ts'
 import { registerPluginCleanup } from '../helpers/plugin-host.ts'
 import { setup } from '../helpers/plugin-setup.ts'
+import { USER_TURN_BOUNDARY } from '../helpers/session-log.ts'
 
 // 写工具外面的只读门：先看是不是子 agent，再校验参数；被拒的调用什么都不留下。
 
@@ -15,13 +16,19 @@ afterEach(() => { vi.restoreAllMocks() })
 const WRITE_TOOLS = ['memory_save', 'memory_forget', 'memory_confirm', 'memory_snapshot', 'memory_scan', 'memory_promote']
 
 /**
- * 治理工具直接注册。宿主把每个目录都认成登记过的工作区，这样每取一次会话上下文正好问宿主一次；
+ * 治理工具直接注册。每取一次会话上下文，正好问宿主一次当轮起点；
  * asked 按先后记下每次问的时候，这个异步上下文标着在替哪个会话写。
  */
 async function boot(isGovernanceOn: boolean) {
   const asked: Array<string | undefined> = []
-  const workspaceRegistry = { resolveByPath: async (path: string) => { asked.push(currentWriteSession()); return { path } } }
-  const t = await setup({ governance: { enabled: isGovernanceOn, toolLoading: 'eager' } }, { workspaceRegistry })
+  const sessionProjections = {
+    stateOf: (_session: object, key: string) => {
+      if (key !== 'turnBoundary') return undefined
+      asked.push(currentWriteSession())
+      return USER_TURN_BOUNDARY
+    },
+  }
+  const t = await setup({ governance: { enabled: isGovernanceOn, toolLoading: 'eager' } }, { sessionProjections })
   const child = hostSession('sess-child', { cwd: t.session.header.cwd, delegationDepth: 1, parentSession: 'sess-hot' })
   const inChild = fakeExec({ agent: { session: child, options: {} } } as never)
   asked.length = 0

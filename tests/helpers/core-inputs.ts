@@ -40,7 +40,7 @@ export const emptyCapabilities = (): CoreCapabilities => {
       contextOf: context, saveContextOf: context, sessionOf: () => undefined, ownSessionIdOf: () => undefined, hasEarlierTurns: () => false,
       readSessionLog: async () => null, listSessions: async () => null, sessionLogSizes: async () => null, archivedSessionIds: async () => null, sessionTitleOf: async () => undefined,
       llmOf: () => null, defaultLlm: () => null, llmForRoute: () => null, modelCatalog: () => undefined,
-      toolResultPrunerOf: () => undefined, workspaceOf: async () => undefined,
+      toolResultPrunerOf: () => undefined, attributionAt: noProject,
     },
     attribution: { ofSession: noProject, ofDirectory: noProject, folderOf: async () => undefined },
     resolveCredential: async () => undefined,

@@ -6,7 +6,7 @@ import type { WorkspaceBindingTable } from '../../storage/sidecar.ts'
 import type { MemoryLogger, MemoryStore } from '../../store.ts'
 import type { DshWorkspace, DshWorkspaces } from './workspaces.ts'
 
-/** 返回键之前最多等对照写这么久。写锁自己能等 10 秒，快照等项目认出来只等 1.5 秒（runtime.ts 的 awaitResolved），留出读盘的余量。 */
+/** 返回键之前最多等对照写这么久。写锁自己能等 10 秒，快照等项目认出来只等 1.5 秒（turn-attribution.ts），留出读盘的余量。 */
 const WRITE_WAIT_MS = 1000
 
 export interface WorkspaceBindingsDeps {

@@ -38,7 +38,7 @@ export interface SessionFacts {
   delegationDepth: number
 }
 
-/** 项目归属：认项目、问项目在哪都经这里。只回答，不往任何地方记。 */
+/** 项目归属：认项目、问项目在哪都经这里。不记会话归属视图，那是会话适配器的事。 */
 export interface ProjectAttributor {
   /** 一场对话归哪个项目。 */
   ofSession(facts: SessionFacts): Promise<ProjectAttribution>
@@ -48,8 +48,11 @@ export interface ProjectAttributor {
   folderOf(projectKey: string): Promise<string | undefined>
 }
 
-/** 手里只有不透明的会话对象时按它要项目键：会话适配器取出会话事实，再问 ofSession。 */
+/** 手里只有不透明的会话对象时按它要归属：会话适配器取出会话事实，再问 ofSession。 */
 export interface SessionProjectSource {
-  /** 会话所属项目的键；没有项目为 undefined。 */
-  workspaceOf(session: object): Promise<string | undefined>
+  /**
+   * 一轮里的发送点问这场对话这一轮归哪个项目。turnNumber 是宿主给的轮号，和上次不一样才重新认；不给是同一轮里的重试。
+   * 时限内认不出来、认的时候出错，都沿用上一轮的；没有上一轮为 undefined。它和「没有项目」（依据是 none）是两回事：还不知道归哪，下次再问。
+   */
+  attributionAt(session: object, turnNumber: number | undefined): Promise<ProjectAttribution | undefined>
 }

@@ -22,11 +22,9 @@ const registered = (dir: string, workspace: { path?: string }) => ({
 })
 const unregistered = { get: () => undefined }
 
-/** 同一个目录两种问法都问一遍，结果要相同，且符合 schema；返回那份结果。 */
+/** 按目录问一次，结果要符合 schema。 */
 async function attribute(ctx: { get(name: string): unknown }, dir: string | undefined): Promise<ProjectAttribution> {
-  const attributor = createDshAttributor(ctx)
-  const result = await attributor.ofDirectory(dir)
-  expect(await attributor.ofSession({ sessionId: 's', cwd: dir, parentSessionId: 'parent', delegationDepth: 1 })).toEqual(result)
+  const result = await createDshAttributor(ctx).ofDirectory(dir)
   expect(projectAttributionSchema.parse(result)).toEqual(result)
   return result
 }

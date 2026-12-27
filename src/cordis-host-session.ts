@@ -4,21 +4,28 @@ import type { Session } from '@deepseek-ai/dsh-session'
 import type { CallContext, CallHandle, SaveDelegation } from './capabilities/call.ts'
 import type { CallerIdentity, CommandContextHost } from './capabilities/caller-identity.ts'
 import type { HostModelCatalog, HostModelRoute, ModelSource, SemanticLlm } from './capabilities/models.ts'
-import type { ProjectAttributor, SessionFacts, SessionProjectSource } from './capabilities/project-attribution.ts'
+import type { ProjectAttribution, ProjectAttributor, SessionFacts, SessionProjectSource } from './capabilities/project-attribution.ts'
 import type { HostSessionEntry, SessionLogs } from './capabilities/session-logs.ts'
 import type { ToolResultLimit } from './capabilities/tool-result-limit.ts'
 import { delegationDepthOf, inContextSeqsOf, resolveRootSessionId, subagentModeOf, type DelegationHeader, type ProjectionReader } from './cordis-session-reads.ts'
 import { UNKNOWN_SESSION_ID } from './session-id.ts'
 import type { RawEvent, SessionHeaderLike, SessionLog } from './session-log.ts'
+import { createTurnAttribution, type TurnAttributionDeps } from './turn-attribution.ts'
 import { hostSemanticLlm, type HostLlmService } from './governance/host-llm.ts'
 
 export interface CordisHostSessionDeps {
   /** 按名字查宿主服务：生产传 name => ctx.get(name)，测试传假查找。 */
   lookup: (name: string) => unknown
   logger: { warn(message: string): void }
-  /** 认会话归哪个项目（装配入口顺带记会话归属对照）。 */
+  /** 认会话归哪个项目。 */
   attribution: Pick<ProjectAttributor, 'ofSession'>
+  /** 每认一次交出对话目录和结果，暂定的也交；装配入口据此记会话归属对照。 */
+  onAttributed?: (cwd: string | undefined, attribution: ProjectAttribution) => void
+  timers?: TurnAttributionDeps['timers']
 }
+
+/** 预热时凭这几种依据认出的只是暂定：对话这时多半还没挂到工作区的账上。 */
+const PROVISIONAL_WHEN_PREWARMED: ReadonlySet<ProjectAttribution['basis']> = new Set(['primary-folder', 'session-folder', 'none'])
 
 type SessionHeader = { id?: string; cwd?: string; delegationDepth?: number; parentSession?: string; origin?: string }
 
@@ -39,6 +46,10 @@ export interface CordisHostSession extends CallerIdentity, CommandContextHost<Ca
   modeOf(session: Session): SaveDelegation['mode']
   /** 记下见过的会话 header，根会话解析先查这里。 */
   remember(header: Partial<DelegationHeader> | undefined): void
+  /** 按 id 读会话 header；读不到为 undefined。 */
+  headerOf(sessionId: string): Promise<DelegationHeader | undefined>
+  /** 对话一建出来就先认一次，已经挂在工作区上的早些建好对照、补上归属记录。结果不当这场对话的归属用，每一轮开头另认。 */
+  prewarm(session: object): Promise<ProjectAttribution>
 }
 
 /** DSH 的会话都用全局记忆。只在这里定：contextOf 填进上下文，装配入口另交给核心。 */
@@ -161,7 +172,7 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
     knownHeaders.set(header.id, { id: header.id, delegationDepth: header.delegationDepth, parentSession: header.parentSession })
   }
   /** 缓存优先，再问 sessionQuery（filterSessions 按 id，只读 header、不读事件）；读不到返回 undefined（根会话留空）。 */
-  const lookupHeader = async (id: string): Promise<DelegationHeader | undefined> => {
+  const headerOf = async (id: string): Promise<DelegationHeader | undefined> => {
     const known = knownHeaders.get(id)
     if (known !== undefined) return known
     try {
@@ -177,10 +188,18 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
   const factsOf = (header: SessionHeader | undefined): SessionFacts => ({
     sessionId: header?.id, cwd: header?.cwd, parentSessionId: header?.parentSession, delegationDepth: header?.delegationDepth ?? 0,
   })
-  const projectKeyOf = async (session: { header?: SessionHeader } | undefined) => (await attribution.ofSession(factsOf(session?.header))).projectKey
+  const attribute = async (session: { header?: SessionHeader } | undefined, isPrewarm = false): Promise<ProjectAttribution> => {
+    const found = await attribution.ofSession(factsOf(session?.header))
+    const result = isPrewarm && PROVISIONAL_WHEN_PREWARMED.has(found.basis) ? { ...found, isProvisional: true } : found
+    deps.onAttributed?.(session?.header?.cwd, result)
+    return result
+  }
+  const turns = createTurnAttribution({ resolve: attribute, log: logger, timers: deps.timers })
+  const attributionAt = turns.at
+  const prewarm = (session: object) => attribute(session, true)
 
   // 子 agent 会话（深度 ≥ 1）另带委派上下文：直接父会话取 header.parentSession（深度 0 的会话也可能带它，那是用户 fork，不算委派）
-  const contextWith = async (call: CallHandle, projectKeyOf: (session: Session | undefined) => Promise<string | undefined>): Promise<CallContext> => {
+  const contextWith = async (call: CallHandle, attributionOf: (session: Session | undefined) => Promise<ProjectAttribution>): Promise<CallContext> => {
     const session = agentOf(call)?.session
     remember(session?.header)
     const delegationDepth = delegationDepthOf(session)
@@ -188,7 +207,7 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
       ? { depth: delegationDepth, parentSessionId: session.header.parentSession ?? UNKNOWN_SESSION_ID, mode: modeOf(session) }
       : undefined
     return {
-      workspacePath: await projectKeyOf(session),
+      workspacePath: (await attributionOf(session)).projectKey,
       usesGlobal: DSH_USES_GLOBAL,
       delegationDepth,
       ...(delegation ? { delegation } : {}),
@@ -201,14 +220,16 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
     }
   }
 
-  const contextOf = (call: CallHandle) => contextWith(call, projectKeyOf)
-  const commandContextOf = (call: CallHandle) => contextWith(call, projectKeyOf)
+  // 模型这一轮的输出照着已经发出去的快照生成，它调用的工具要和快照用同一个项目
+  const contextOf = (call: CallHandle) => contextWith(call, session => (session === undefined ? attribute(session) : turns.current(session)))
+  // 记忆页的命令每次现认：用户刚在记忆页改过归属，紧接着的操作要按新的走
+  const commandContextOf = (call: CallHandle) => contextWith(call, session => attribute(session))
 
   const saveContextOf = async (call: CallHandle): Promise<CallContext> => {
     const context = await contextOf(call)
     const header = agentOf(call)?.session?.header
     if (context.delegation === undefined || header === undefined) return context
-    const rootSessionId = await resolveRootSessionId(header, lookupHeader)
+    const rootSessionId = await resolveRootSessionId(header, headerOf)
     return rootSessionId === undefined ? context : { ...context, delegation: { ...context.delegation, rootSessionId } }
   }
 
@@ -219,8 +240,6 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
     const s = session as Session
     return delegationDepthOf(s) >= 1 && modeOf(s) === 'continuable' ? s.header.id : undefined
   }
-
-  const workspaceOf = (session: object) => projectKeyOf(session as { header?: SessionHeader })
 
   // 读整份日志：继承前缀长度原样交回，宿主没给就留空——调用方据此判「分不清归属」，不能补成 0 当成都是自己的。
   // 读不到的原因按会话 id 只警告一次：保存时每次都读，坏掉的服务不该刷屏
@@ -321,5 +340,5 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
     return scoped ?? deps.lookup('toolResultPruner')
   }
 
-  return { toolResultPrunerOf, archivedSessionIds, sessionLogSizes, listSessions, sessionTitleOf, contextOf, commandContextOf, saveContextOf, sessionOf, llmOf, defaultLlm, llmForRoute, modelCatalog, modeOf, hasEarlierTurns, remember, ownSessionIdOf, workspaceOf, readSessionLog }
+  return { toolResultPrunerOf, archivedSessionIds, sessionLogSizes, listSessions, sessionTitleOf, contextOf, commandContextOf, saveContextOf, sessionOf, llmOf, defaultLlm, llmForRoute, modelCatalog, modeOf, hasEarlierTurns, remember, headerOf, prewarm, attributionAt, ownSessionIdOf, readSessionLog }
 }

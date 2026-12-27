@@ -1,10 +1,12 @@
 import { mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createSystemMessage } from '@deepseek-ai/dsh-llm'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { expect, it, vi } from 'vitest'
 import { GUI_VIEW_DIR, GUI_WORKSPACE_MAP_FILE, workspaceMapViewSchema } from '../../src/gui/contract.ts'
 import { apply, Config } from '../../src/index.ts'
 import { fakeExec } from '../helpers/exec.ts'
+import { hostSession } from '../helpers/host-session.ts'
 import { makeTmpRoot, mockCtx, registerPluginCleanup, seedProjectMemory, sidecarAt, startupViewsWritten, workspaceMapWritten } from '../helpers/plugin-host.ts'
 import { fakeWorkspaceHost, type FakeWorkspaceHost } from '../helpers/workspace-host.ts'
 
@@ -43,14 +45,18 @@ it('登记表挂上之后，不等有对话就给每个工作区建好对照', a
   expect((await Promise.all(ids.map(id => workspaceBindings.get(id)))).map(row => row?.projectKey)).toEqual(['/work/a', '/work/b'])
 })
 
-it('宿主一直没有登记表：加载时不碰记忆根，第一个对话照常写出视图、按目录认项目，不建对照', async () => {
+it('宿主一直没有登记表：加载时不碰记忆根，第一个对话照常写出视图，第一轮按目录认项目，不建对照', async () => {
   const { ctx, memoryRoot } = await pluginOn(fakeWorkspaceHost('unmounted'))
   await expect(readdir(memoryRoot)).rejects.toMatchObject({ code: 'ENOENT' })
   const created = ctx.listeners.get('session/created')!
   await startupViewsWritten(memoryRoot, () => created({ header: { id: 'sess-first' } }))
   const cwd = join(await realpath(await makeTmpRoot()), 'project')
   await mkdir(cwd)
-  await workspaceMapWritten(cwd, () => created({ header: { id: 'sess-project', cwd } }))
+  const session = hostSession('sess-project', { cwd })
+  session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('系统提示词') }, { surfaceOp: 'append' })
+  await workspaceMapWritten(cwd, () => ctx.listeners.get('agent/pre-step')!(
+    { agent: { session }, messages: [], turn: 1, step: 2, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [] }),
+  ))
   const map = workspaceMapViewSchema.parse(JSON.parse(await readFile(join(memoryRoot, GUI_VIEW_DIR, GUI_WORKSPACE_MAP_FILE), 'utf8')))
   expect(map.cwds).toEqual({ [cwd]: cwd })
   expect(await readdir(join(memoryRoot, '.state'))).not.toContain('workspace-bindings')

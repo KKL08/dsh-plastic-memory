@@ -61,7 +61,7 @@ export async function prereadSnapshot(store: MemoryStore, workspacePath: string 
 
 /**
  * session 内冻结的 snapshot 缓存，按 session 隔离（WeakMap）。
- * 构建只发生在 assemble（hosts/dsh/apply.ts 的发送点调用：pre-step、请求重试）：等 workspace 解析落定或超时 →
+ * 构建只发生在 assemble（hosts/dsh/apply.ts 的发送点调用：pre-step、请求重试）：取会话这一轮归的项目，和冻结的那份不一样就作废重建 →
  * 缓存缺失或已过期则先做维护点（global + 当前 workspace，含整份核对主题索引；同一个冻结点最多一次）→
  * 预读可见记录和两层主题索引、组装、冻结 → 带入全文的 core 记忆计召回（每会话每条一次）。
  * 冷启动文案由组装在可见集合为空时产出。发送点只在需要时调 assemble，冻结即等于模型可见。
@@ -69,8 +69,6 @@ export async function prereadSnapshot(store: MemoryStore, workspacePath: string 
  * 中途被作废的构建也不会覆盖它（见 build 的代次核对）。
  * 每次冻结记下快照来历（会话视图的 origin）：首次冻结是对话开始时，会话已有更早的轮时（重启后续上、插件重载）是重新带入；
  * 成功压缩后的下一次冻结是压缩后；其他重建沿用上一次。
- * workspacePath 走 pull + memoize：assemble 发现某 session 未解析时触发一次解析并限时等待（同 session 去重），
- * HMR 后存量 session 也能自愈；session/created 只做 eager 预热（prewarm）。
  * 缓存存原文，出口不转义：快照走自有消息，不经宿主模板插值。
  */
 /** 超限提醒的账本（PendingDecisionsStore 满足它）：按项目同步当前档位，返回账本是否有变化。 */
@@ -90,7 +88,7 @@ function overflowSummary(level: OverflowLevel, usage: SnapshotUsage, budget: num
 
 /**
  * 快照缓存读宿主会话要的三样。hasEarlierTurns 在本实例第一次冻结某会话时问一次（已有更早的轮，来历记为重新带入）；
- * ownSessionIdOf 每次构建现问（注入带上持久型子会话自己创建的待确认记录）；workspaceOf 在未解析的会话自愈时问一次。
+ * ownSessionIdOf 每次构建现问（注入带上持久型子会话自己创建的待确认记录）；attributionAt 每个发送点问，一轮认几次由它管。
  */
 export type SnapshotHost = Pick<CallerIdentity, 'hasEarlierTurns' | 'ownSessionIdOf'> & SessionProjectSource
 
@@ -126,7 +124,7 @@ export interface SnapshotCacheDeps {
   dreamSnapshots?: { sweep(now: number): Promise<void> }
   /** 冻结之后调用（会话视图的写入口，接线在 hosts/dsh/apply.ts）。失败只记日志。 */
   onFrozen?: (session: object, info: FrozenSnapshotInfo) => void | Promise<void>
-  /** 宿主会话。缺省（纯测试场景）时不自愈解析项目、来历按新开、不带本会话的待确认记录。 */
+  /** 宿主会话。缺省（纯测试场景）时项目由 setWorkspacePath 给、来历按新开、不带本会话的待确认记录。 */
   host?: SnapshotHost
   /** 会话用不用全局记忆，预读按它（宿主统一定，不随会话变）；不给按用（见 sessionScopeOf）。 */
   usesGlobal?: boolean
@@ -159,14 +157,12 @@ export class SnapshotCache {
   private generations = new WeakMap<object, number>()
   /** 全体代次：每次 markAllStale 加一，计入每个会话的代次。 */
   private epoch = 0
-  /** 值为 undefined 表示"已解析、无工作目录"（无 cwd 或目录已不存在）；键不存在表示"还没解析完" */
-  private workspacePaths = new WeakMap<object, string | undefined>()
+  /** 会话当前这一代快照按哪个项目组装。值为 undefined 是没有项目；键不存在是还不知道归哪个项目。 */
+  private projects = new WeakMap<object, string | undefined>()
   /** 每个 session 已计过召回的记忆 id（快照冻结与检索命中共用）。语义是"每会话每条计一次"：
    * markStale 不清它，压缩重建、重复检索都不重复计数，否则 recallCount 会从"被多少会话用过"膨胀成
    * "组装、检索过多少次"。随 session 对象回收；进程重启或热重载后从空开始，续上的会话会再计一次。 */
   private recalled = new WeakMap<object, Set<string>>()
-  /** 在途 lazy 解析（按 session memoize 的 Promise）：防同一 session 重发解析，且可被 awaitResolved 等待。 */
-  private resolving = new WeakMap<object, Promise<void>>()
   /** 本运行期记过日志、还没恢复的读不出目录：路径 → 当时的说明、哪些读取范围（账本标签）看到过它。
    *  同一目录同一原因不重复记；看到过它的范围再读时它不在了，记一行恢复。 */
   private unreadableDirs = new Map<string, { text: string; scopes: Set<string> }>()
@@ -198,49 +194,25 @@ export class SnapshotCache {
     this.log = deps.log ?? console
   }
 
+  /** 定下会话这一轮归的项目。和已冻结、正在组装的那份不一样就作废它们，连同按旧项目查的变化通知，下一次构建按新的来。assemble 经宿主会话取到后调；没给 host 时由测试直接给。 */
   setWorkspacePath(session: object, path: string | undefined): void {
-    this.workspacePaths.set(session, path)
-  }
-
-  /** 未解析 session 的自愈：触发一次异步解析并落缓存（同 session 去重、可等待）。
-   *  纯测试场景（未注入 host）时不做事，维持"等 setWorkspacePath 显式喂"的现行为。 */
-  private ensureResolving(session: object): Promise<void> | undefined {
-    const host = this.deps.host
-    if (!host || this.workspacePaths.has(session)) return undefined
-    let pending = this.resolving.get(session)
-    if (!pending) {
-      pending = host.workspaceOf(session)
-        .then(path => this.setWorkspacePath(session, path))
-        .catch(() => this.setWorkspacePath(session, undefined))
-        .finally(() => this.resolving.delete(session))
-      this.resolving.set(session, pending)
+    if (this.projects.has(session) && this.projects.get(session) !== path) {
+      this.markStale(session)
+      this.notices.delete(session)
     }
-    return pending
-  }
-
-  /** session/created 的 eager 预热：只触发 workspace 解析（与 awaitResolved 共用同一份 memoize），
-   *  不组装——快照仍在首个发送点组装时冻结。 */
-  prewarm(session: object): void {
-    this.ensureResolving(session)
-  }
-
-  /** 只等 workspace 解析落定或超时，不组装。 */
-  async awaitResolved(session: object, timeoutMs = 1500): Promise<void> {
-    const pending = this.ensureResolving(session)
-    if (!pending) return
-    let timer: ReturnType<typeof setTimeout> | undefined
-    await Promise.race([pending, new Promise<void>(r => { timer = setTimeout(r, timeoutMs) })])
-    clearTimeout(timer)
+    this.projects.set(session, path)
   }
 
   /** 发送点的入口，返回本次的快照文本（原文）。
-   *  解析落定：缓存存在且未过期直接用；否则读盘组装、冻结、计召回（每会话每条一次）。
-   *  解析超时（或未注入 resolver 且未显式喂）：global-only 临时文本，只给本次用，不冻结、不计召回。
+   *  turnNumber 是宿主给的轮号，请求重试时没有（见 SessionProjectSource.attributionAt）。
+   *  知道归哪个项目：缓存存在且未过期直接用；否则读盘组装、冻结、计召回（每会话每条一次）。
+   *  还不知道（第一轮认得慢或出错）：global-only 临时文本，只给本次用，不冻结、不计召回。
    *  有目录读不出：同样只给本次用，不冻结、不计召回、不做超限同步，下一个发送点重读；这个冻结点维护过就不再维护。
    *  组装失败只记日志、回 undefined（这次不发），已冻结的旧快照不动，不拖垮宿主这一步。
    *  构建期间被标过期就按新代次重建，连续作废到上限回 undefined（这次不发），保证发出去的都冻结过。 */
-  async assemble(session: object, timeoutMs = 1500): Promise<string | undefined> {
-    await this.awaitResolved(session, timeoutMs)
+  async assemble(session: object, turnNumber?: number): Promise<string | undefined> {
+    const attribution = await this.deps.host?.attributionAt(session, turnNumber)
+    if (attribution !== undefined) this.setWorkspacePath(session, attribution.projectKey)
     try {
       return await this.build(session)
     } catch (err) {
@@ -258,8 +230,8 @@ export class SnapshotCache {
     const generation = this.generationOf(session)
     const cached = this.cache.get(session)
     if (cached && cached.generation === generation) return cached.text
-    const isResolved = this.workspacePaths.has(session)
-    const workspacePath = isResolved ? this.workspacePaths.get(session) : undefined
+    const isResolved = this.projects.has(session)
+    const workspacePath = this.projects.get(session)
     // 上限、超限处理、溯源档位可能是用时读配置的 getter：一次构建只取一次值，组装与冻结后的超限同步用同一份
     const deps = { ...this.deps }
     const now = deps.now?.() ?? Date.now()
@@ -568,7 +540,7 @@ export class SnapshotCache {
         items.push({ kind: 'unreadable', id })
       } else if (row.change === 'moved') {
         const target = scopeOfLedger(row.movedTo!)
-        items.push({ kind: 'moved', id, to: target.kind === 'global' ? 'global' : sameScope(target, scopeAt(this.workspacePaths.get(session))) ? 'this-project' : 'other-project' })
+        items.push({ kind: 'moved', id, to: target.kind === 'global' ? 'global' : sameScope(target, scopeAt(this.projects.get(session))) ? 'this-project' : 'other-project' })
       } else {
         items.push({ kind: row.change as 'deleted' | 'superseded', id })
       }
