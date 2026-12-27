@@ -27,13 +27,14 @@ const SNAPSHOT_SWEEP_BATCH = 50
  * 外加 id → 文件路径（相对记忆根目录：`<目录名>/<文件名>`），索引行末尾用它。走 readRaw 是为了拿到文件路径——
  * queryScope 只回记录。同一次读取的读不出的文件数（坏文件加断链等，见 classifyListedUnread）给冷启动文案用；读不出的目录（unreadableNotes）给注入说明和日志用。
  * 再读两个作用域的主题索引（只读，不核对、不写）：读不出的那一层记下原因，注入里这一层不按主题分组。
- * usesGlobal：会话用不用全局记忆，不给按用。
+ * usesGlobal：会话用不用全局记忆，不给按用；不用时全局的记录和索引都不读，没有项目就什么都不读。
  */
 export async function prereadSnapshot(store: MemoryStore, workspacePath: string | undefined, usesGlobal?: boolean): Promise<{
   records: MemoryRecord[]; files: Map<string, string>; quarantinedCount: number; unreadable: boolean; unreadableNotes: DirectoryNote[]
-  indexes: { global: IndexRead; workspace?: IndexRead }; indexErrors: unknown[]
+  indexes: { global?: IndexRead; workspace?: IndexRead }; indexErrors: unknown[]
 }> {
-  const read = await store.readRaw(visibleScope(sessionScopeOf({ workspacePath, usesGlobal })))
+  const session = sessionScopeOf({ workspacePath, usesGlobal })
+  const read = await store.readRaw(visibleScope(session))
   const unreadableNotes = read.directoryNotes.filter(note => note.code === 'dir-unreadable')
   const located = resolveLiveFirst(read.records, { workspacePath }).filter(l => l.record.status === 'active')
   const indexErrors: unknown[] = []
@@ -46,7 +47,7 @@ export async function prereadSnapshot(store: MemoryStore, workspacePath: string 
     }
   }
   const indexes = {
-    global: await readIndexOf({ kind: 'global' }),
+    ...(session.usesGlobal ? { global: await readIndexOf({ kind: 'global' }) } : {}),
     ...(workspacePath === undefined ? {} : { workspace: await readIndexOf({ kind: 'workspace', workspacePath }) }),
   }
   return {

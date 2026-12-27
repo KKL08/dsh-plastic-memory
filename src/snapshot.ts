@@ -1,6 +1,7 @@
 import { effectiveRecall, isPendingDelegated, type MemoryRecord, type RecallTier } from './record-schema.ts'
 import type { TypeRegistry } from './type-registry.ts'
 import { injectionText, sourceNote, formatIndexLine, recentChangeNote, unattendedNote } from './index-line.ts'
+import { sessionScopeOf } from './scope.ts'
 import { workspaceDirName, GLOBAL_DIR, INDEX_FILE, ARCHIVE_DIR } from './storage/paths.ts'
 import { evidenceGuidance, hasDialogueSource, type EvidenceLookupLevel } from './evidence-guidance.ts'
 import { stalenessNote, withinValidity } from './record-freshness.ts'
@@ -146,6 +147,8 @@ export function assembleSnapshot(deps: {
   quarantinedCount?: number
   registry: TypeRegistry
   workspacePath: string | undefined
+  /** 会话用不用全局记忆，不给按用；不用时没有全局那一段主题目录，也不列全局索引的路径。 */
+  usesGlobal?: boolean
   budget: number
   now: number
   /** 记忆文件根目录（运行时解析）。给出时在快照末尾列出完整索引的磁盘路径，自定义根下也能按路径 Read 原文件。 */
@@ -168,6 +171,7 @@ export function assembleSnapshot(deps: {
   exceptionNotes?: ReadonlyMap<string, string>
 }): { text: string; coreIds: string[]; indexArea: { tokens: number; limit: number } } & SnapshotUsage {
   const { registry, now } = deps
+  const { usesGlobal } = sessionScopeOf(deps)
   // 待确认记录（子 agent 写入、还没升档）不归这次注入：在这里滤掉，不进预算、不进省略数，冷启动也按滤后的判
   const visible = deps.records.filter(r => !isPendingDelegated(r) || r.delegation!.sessionId === deps.ownSessionId)
   if (visible.length === 0) {
@@ -194,11 +198,6 @@ export function assembleSnapshot(deps: {
     const path = file === undefined ? undefined : exposedPath(r, file)
     if (path !== undefined) files.set(r.id, path)
   }
-  // 完整索引入口：只透 global + 当前项目两处（跨项目隔离，见下方磁盘路径尾注）
-  const indexPaths = deps.memoryRoot === undefined ? [] : [
-    `${deps.memoryRoot}/${GLOBAL_DIR}/${INDEX_FILE}`,
-    ...(deps.workspacePath === undefined ? [] : [`${deps.memoryRoot}/${workspaceDirName(deps.workspacePath)}/${INDEX_FILE}`]),
-  ]
 
   const parts: string[] = ['# 长期记忆']
   if (deps.unreadable) parts.push(PARTIAL_MEMORY_TEXT)
@@ -234,7 +233,10 @@ export function assembleSnapshot(deps: {
   const coreIds = new Set(coreIncluded.map(r => r.id))
 
   // 索引区：两个作用域（项目在前、全局在后），各自按主题分组；同名主题不合并，两个「未整理」分开列
-  const scopeKeys: ScopeKey[] = deps.workspacePath !== undefined || visible.some(r => scopeOf(r) === 'workspace') ? ['workspace', 'global'] : ['global']
+  const scopeKeys: ScopeKey[] = [
+    ...(deps.workspacePath !== undefined || visible.some(r => scopeOf(r) === 'workspace') ? ['workspace' as const] : []),
+    ...(usesGlobal ? ['global' as const] : []),
+  ]
   // 有读不出来的记忆文件（解析失败、断掉的链接等）：主题里的条数可能偏少，索引区开头说一句（必留）
   const broken = deps.quarantinedCount ?? 0
   const planOpts = { memberLimit: TOPIC_MEMBER_LIMIT, moreMembers: moreMembersLine, moreTopics: moreTopicsLine, ...(broken > 0 ? { preface: `\n${unparseableIndexNote(broken)}` } : {}) }
@@ -294,9 +296,10 @@ export function assembleSnapshot(deps: {
   // 所有 workspace 记忆都在同一 memories 根下当兄弟目录，若透整根会让模型 grep 到别项目的
   // 私有记忆（跨项目泄漏）。跨项目透明可读的只应是 global；别项目记忆除非用户明确给路径才访问。
   if (deps.memoryRoot) {
-    const [globalIndex, workspaceIndex] = indexPaths
-    const lines = ['\n记忆索引（按主题列出，条目在各主题页里）：', `- 全局记忆：${globalIndex}`]
-    if (workspaceIndex !== undefined) lines.push(`- 本项目记忆：${workspaceIndex}`)
+    const indexPath = (dir: string) => `${deps.memoryRoot}/${dir}/${INDEX_FILE}`
+    const lines = ['\n记忆索引（按主题列出，条目在各主题页里）：']
+    if (usesGlobal) lines.push(`- 全局记忆：${indexPath(GLOBAL_DIR)}`)
+    if (deps.workspacePath !== undefined) lines.push(`- 本项目记忆：${indexPath(workspaceDirName(deps.workspacePath))}`)
     lines.push(
       '',
       `看记忆全文：用 memory_search 按 id 或关键词查；要看文件原样，再 Read 索引行末尾的文件（路径相对 ${deps.memoryRoot}/）。`,

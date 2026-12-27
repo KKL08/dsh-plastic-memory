@@ -1,12 +1,14 @@
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { commitChange } from '../../src/commit-change.ts'
 import { premiseDigest } from '../../src/links.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
+import { prereadSnapshot, SnapshotCache } from '../../src/runtime.ts'
 import type { Scope } from '../../src/scope.ts'
-import { GLOBAL_DIR, workspaceDirName } from '../../src/storage/paths.ts'
+import { COLD_START_TEXT } from '../../src/snapshot.ts'
+import { GLOBAL_DIR, INDEX_FILE, workspaceDirName } from '../../src/storage/paths.ts'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
 import { executeConfirm, type ConfirmArgs } from '../../src/tools/confirm.ts'
 import { executeForget } from '../../src/tools/forget.ts'
@@ -371,5 +373,54 @@ describe('项目记忆新挂的关联和前提够不着全局', () => {
     expect(await w.save({ action: 'update', id: 'mem_own', sourceMode: 'agent-inferred', premises: ['mem_both'] })).toMatchObject({ kind: 'updated' })
     const own = (await w.store.get('mem_both', PROJECT))!
     expect((await w.store.get('mem_own', PROJECT))?.premises).toEqual([{ id: 'mem_both', digest: premiseDigest(own) }])
+  })
+})
+
+describe('带入会话的快照', () => {
+  const memoryRoot = '/memories'
+  async function assemble(w: ReturnType<typeof world>, workspacePath: string | undefined) {
+    const cache = new SnapshotCache({ store: w.store, registry, budget: 4000, now: w.deps.now, usesGlobal: false, memoryRoot })
+    const session = {}
+    cache.setWorkspacePath(session, workspacePath)
+    return (await cache.assemble(session))!
+  }
+  async function withBothScopes() {
+    const w = world()
+    await w.store.create(inGlobal({ id: 'mem_global', name: '全局事实', summary: '全局的摘要' }))
+    await w.store.create(inProject({ id: 'mem_own', name: '项目事实', summary: '项目的摘要' }))
+    await writeTopicIndex(join(root, GLOBAL_DIR), [{ name: '全局主题', members: ['mem_global'] }])
+    return w
+  }
+
+  it('预读里没有全局索引，也没有全局记忆', async () => {
+    const w = await withBothScopes()
+    const read = await prereadSnapshot(w.store, WS, false)
+    expect(Object.keys(read.indexes)).toEqual(['workspace'])
+    expect(read.records.map(r => r.id)).toEqual(['mem_own'])
+    expect((await prereadSnapshot(w.store, undefined, false))).toMatchObject({ records: [], indexes: {} })
+  })
+
+  it('正文里没有全局那一段和全局索引路径，本项目记忆后面是项目索引的路径', async () => {
+    const text = await assemble(await withBothScopes(), WS)
+    expect(text).toContain('[mem_own]')
+    expect(text).toContain(`- 本项目记忆：${memoryRoot}/${workspaceDirName(WS)}/${INDEX_FILE}\n`)
+    for (const absent of ['全局记忆', '全局主题', 'mem_global', `${memoryRoot}/${GLOBAL_DIR}/`]) expect(text).not.toContain(absent)
+  })
+
+  it('没认出项目时按还没有记忆处理', async () => {
+    const text = await assemble(await withBothScopes(), undefined)
+    expect(text).toContain(COLD_START_TEXT)
+    expect(text).not.toContain('mem_global')
+  })
+
+  it('冻结时照常维护全局目录：手改过的文件回写摘要', async () => {
+    const w = await withBothScopes()
+    const { filePath } = (await w.store.locate('mem_global', { kind: 'global' }))!
+    const edited = (await readFile(filePath, 'utf8')).replace('内容', '手改过的内容')
+    await writeFile(filePath, edited)
+    await assemble(w, WS)
+    const written = await readFile(filePath, 'utf8')
+    expect(written).toContain('手改过的内容')
+    expect(written).not.toBe(edited)
   })
 })
