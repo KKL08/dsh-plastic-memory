@@ -12,7 +12,7 @@ import {
 } from './table.ts'
 import type { KvTable } from '../kv-table.ts'
 import type { RecallStats } from './schema.ts'
-import { decodeFile, digestMismatch, encodeRecord, type DecodeOutcome, type FileLocation } from './frontmatter.ts'
+import { decodeFile, digestMismatch, encodeRecord, writtenIdOf, type DecodeOutcome, type FileLocation } from './frontmatter.ts'
 import { ParseCache, type CachedFile, type FileSignature } from './parse-cache.ts'
 import type { RootLock } from '../root-lock.ts'
 import type { OpJournal, PendingOp } from './op-journal.ts'
@@ -226,9 +226,6 @@ function layerDirOf(level: string): string {
 function statSignature(name: string, s: { size: number; mtimeMs: number }): string {
   return `${name}\u0000${s.size}\u0000${s.mtimeMs}`
 }
-
-/** 记提示时读文件里的 id 行：值照原样取（可以带空格），两头的引号去掉。只是线索，命中后按完整解析的结果核对。 */
-const HINT_ID_RE = /^id:[ \t]*["']?(.*?)["']?[ \t]*$/m
 
 /** 一个文件的 stat 签名：inode、大小、修改时间。同名文件被换掉、被改过都会变。 */
 function sigOf(s: { ino: number; size: number; mtimeMs: number }): string {
@@ -686,13 +683,13 @@ export class FileTable implements MemoryTable {
     return dirs
   }
 
-  /** 原文里的 id：frontmatter 的 id 行；没有 id 行的手建文件按路径派生。 */
-  private idInText(raw: string, filePath: string): string {
-    const written = HINT_ID_RE.exec(frontmatterOf(raw))?.[1]
-    return written !== undefined && written !== '' ? written : deriveFileId(relative(this.opts.root, filePath))
+  /** 原文里的 id：frontmatter 的 id 行；没有 id 行的手建文件按路径派生。id 行解释不了返回 null。 */
+  private idInText(raw: string, filePath: string): string | null {
+    const written = writtenIdOf(raw)
+    return written === undefined ? deriveFileId(relative(this.opts.root, filePath)) : written
   }
 
-  /** 文件里的 id（见 idInText）。读不出返回 null。 */
+  /** 文件里的 id（见 idInText）。读不出、id 行解释不了返回 null。 */
   private async idInFile(filePath: string): Promise<string | null> {
     try {
       return this.idInText(await readFile(filePath, 'utf8'), filePath)
@@ -1325,7 +1322,7 @@ export class FileTable implements MemoryTable {
 
   /**
    * 这一层（顶层和 .archive/）有没有这个 id 的记忆，按解析出的 id 认。没找到、又有可能是它的读不出时返回原因（同 UnreadPlace 的 reason）。
-   * 解析不了的文件，id 行写着别的 id 的不算；没有 id 行的认不出是谁的，不按路径派生的 id 排除：这里答「没有」就会删掉历史。
+   * 解析不了的文件，id 行写着别的 id 的不算；没有 id 行、id 行解释不了的认不出是谁的，不按路径派生的 id 排除：这里答「没有」就会删掉历史。
    */
   private async holdsCopy(dir: string, id: string): Promise<boolean | UnreadPlace['reason']> {
     const { scopeDirs, directoryNotes } = await this.resolveDirs([dir])
@@ -1339,10 +1336,10 @@ export class FileTable implements MemoryTable {
     return read.listedUnread.length > 0 || written.includes(undefined) ? 'unidentified' : false
   }
 
-  /** 文件的 id 行写的 id。读不出、没有 id 行返回 undefined。 */
+  /** 文件的 id 行写的 id。读不出、没有 id 行、id 行解释不了返回 undefined。 */
   private async writtenId(filePath: string): Promise<string | undefined> {
     const raw = await readFile(filePath, 'utf8').catch(() => '')
-    return HINT_ID_RE.exec(frontmatterOf(raw))?.[1] || undefined
+    return writtenIdOf(raw) ?? undefined
   }
 
   /**

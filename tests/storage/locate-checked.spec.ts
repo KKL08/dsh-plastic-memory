@@ -179,6 +179,19 @@ describe.each([['带派生库', true], ['不带派生库', false]])('%s', (_name
     for (let i = 0; i < 2; i++) expect(await outcome('mem_a', GLOBAL)).toEqual({ value: '归档里的', isReadable: true, unread: [['unidentified', GLOBAL_DIR]] })
   })
 
+  it('id 行带行尾注释：读得出时照常找到，解析不了时认得出是它', async () => {
+    const path = await save({ id: 'mem_a', content: '在用的' })
+    await corruptFile(path, s => s.replace(/^id: .*$/m, 'id: mem_a # 手写的说明'))
+    expect(await outcome('mem_a', GLOBAL)).toEqual({ value: '在用的', isReadable: true, unread: [] })
+    await corruptFile(path, keepId)
+    expect(await outcome('mem_a', GLOBAL)).toEqual({ value: undefined, isReadable: false, unread: [['same-id', GLOBAL_DIR]] })
+  })
+
+  it('id 行写坏、解释不了：认不出是谁的', async () => {
+    await corruptFile(await save({ id: 'mem_b' }), s => s.replace(/^id: .*$/m, 'id: [mem_b'))
+    expect(await outcome('mem_a', GLOBAL)).toEqual({ value: undefined, isReadable: false, unread: [['unidentified', GLOBAL_DIR]] })
+  })
+
   it.runIf(hasIndex)('派生库的提示缺了一个文件、或查不出来：不当成没有读不出的', async () => {
     const quick = new FileTable({ root, stats: new InMemoryKvTable<RecallStats>(), log: quiet, index: index!, hintRacyMs: -60_000 })
     const live = await save({ id: 'mem_a', name: '在用的' })

@@ -139,6 +139,20 @@ it.each<[string, UnprocessedPlace['reason'], (path: string) => unknown]>([
   expect(await table.history.memoryIds(wsDir)).toEqual(['mem_a'])
 })
 
+it.each<[string, string, string[]]>([
+  ['就是这条记忆，带行尾注释', 'mem_a # 项目里的那份', ['mem_a']],
+  ['就是这条记忆，带引号和行尾注释', '"mem_a" # 项目里的那份', ['mem_a']],
+  ['写坏了、解释不了', '[mem_b', ['mem_a']],
+  ['是别的记忆，带行尾注释', 'mem_b # 旁观的', []],
+  ['是别的记忆，不带注释', 'mem_b', []],
+])('以前住过的目录里有一个解析不了的文件，它的 id 行%s：认得出是别的记忆才删那里的历史', async (_what, idLine, left) => {
+  const { wsDir } = await livedInWs(path => corruptFile(path, s => s.replace(/^id: .*$/m, `id: ${idLine}`).replace(/^type: .*$/m, 'type: [')))
+  const unprocessed: UnprocessedPlace[] = []
+  expect(await store.hardDelete({ id: 'mem_a' }, { at: GLOBAL, unprocessed })).toBe(true)
+  expect(await table.history.memoryIds(wsDir)).toEqual(left)
+  expect(unprocessed.map(u => [u.what, u.dir])).toEqual(left.map(() => ['history', wsDir]))
+})
+
 it('以前住过的目录丢了标记：记忆照常删掉，那里的历史留着并报出来', async () => {
   const { wsDir } = await livedInWs(() => rm(join(root, workspaceDirName(WS), WORKSPACE_MARKER)))
   const unprocessed: UnprocessedPlace[] = []

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { splitFrontmatter, decodeRecord, encodeRecord } from '../../src/storage/frontmatter.ts'
+import { writtenIdOf, splitFrontmatter, decodeRecord, encodeRecord } from '../../src/storage/frontmatter.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
 import { record as baseRecord } from '../helpers/record.ts'
 import { FrontmatterError } from '../../src/errors.ts'
@@ -161,4 +161,40 @@ it.each([true, false])('内容时间段有起点为 %s 时，各层时间都按 
     lastChange: { asOf: { ...(hasFrom ? { from: iso(11) } : {}), to: iso(12), by: 'gui' } },
   })
   expect(decodeRecord(parsed, { scope: 'global' }).record).toEqual(r)
+})
+
+describe('writtenIdOf：不管整份解析得了解析不了，id 行写的是谁', () => {
+  const inFile = (...lines: string[]) => writtenIdOf(`---\n${lines.join('\n')}\ntype: [\n---\n\nid: mem_body\n`)
+
+  it.each([
+    ['id: mem_a', 'mem_a'],
+    ['id: mem_a   ', 'mem_a'],
+    ['id: "mem_a"', 'mem_a'],
+    ["id:   'mem_a'  # 说明", 'mem_a'],
+    ['id: mem_a # 说明', 'mem_a'],
+    ['id: mem_a#1', 'mem_a#1'],
+    ['id: mem a', 'mem a'],
+    ['"id": mem_a', 'mem_a'],
+    ['id : mem_a', 'mem_a'],
+    ['id: "mem\\u005fa"', 'mem_a'],
+    ['id:\n  mem_a', 'mem_a'],
+  ])('%s', (line, id) => { expect(inFile(line)).toBe(id) })
+
+  it.each(['id: [mem_a', 'id: "mem a', 'id: 123', 'id: *mem_a', 'id: mem_a\n  name: 甲'])('%s：解释不了', line => { expect(inFile(line)).toBeNull() })
+
+  it('没有 id 行、id 是空的：没写；正文里的 id: 不算', () => {
+    expect(inFile('name: 甲')).toBeUndefined()
+    expect(inFile('id:')).toBeUndefined()
+    expect(inFile('id: ""')).toBeUndefined()
+  })
+
+  it('写了两行：一样的算它，不一样的解释不了', () => {
+    expect(inFile('id: mem_a', 'id: mem_a # 说明')).toBe('mem_a')
+    expect(inFile('id: mem_a', 'id: mem_b')).toBeNull()
+  })
+
+  it('CRLF、文件开头的 BOM、没有闭围栏：照样认', () => {
+    expect(writtenIdOf('\uFEFF---\r\nid: mem_a # 说明\r\ntype: [\r\n---\r\n\r\nid: mem_b\r\n')).toBe('mem_a')
+    expect(writtenIdOf('---\nid: mem_a\ntype: [')).toBe('mem_a')
+  })
 })
