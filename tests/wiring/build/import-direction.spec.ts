@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { posix } from 'node:path'
+import ts from 'typescript'
 import { zh as clientZh } from '../../../client/locales.ts'
 
 // 依赖方向守门：叶子 ← storage ← 记忆层 ← governance ← tools 执行器（含工具定义、核心装配）← GUI 层（gui/*）← tools 绑定层 ← 接线层（index.ts、domain-spec、宿主会话适配器、hosts/dsh/*）。
@@ -199,6 +200,28 @@ describe.each([['工具定义', 'tool-defs/'], ['核心装配', 'assembly/']])('
 
   it(`${subject}不引宿主包，类型也不引`, () => {
     expect(imports.filter(e => e.spec.startsWith(FRAMEWORK_PREFIX)).map(e => `${e.from} → ${e.spec}`)).toEqual([])
+  })
+})
+
+describe('DSH 的目录在哪只有几处自己认', () => {
+  /** 代码里（注释不算）提到环境变量 DSH_HOME：写成属性名或字符串都算。 */
+  function readsDshHome(mod: string): boolean {
+    const text = readFileSync(`${SRC_DIR}${mod}.ts`, 'utf8')
+    if (!text.includes('DSH_HOME')) return false
+    let isFound = false
+    const visit = (node: ts.Node) => {
+      if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === 'DSH_HOME') isFound = true
+      else ts.forEachChild(node, visit)
+    }
+    visit(ts.createSourceFile(`${mod}.ts`, text, ts.ScriptTarget.Latest))
+    return isFound
+  }
+
+  it('读 DSH_HOME 的只有记忆根和指令文件的缺省位置，和 hosts/dsh/*；别处要的位置由接线算好给', () => {
+    const allowed = ['storage/agents-md', 'storage/paths']
+    const readers = modules.filter(m => readsDshHome(m))
+    expect(readers.filter(m => !allowed.includes(m) && !m.startsWith('hosts/dsh/'))).toEqual([])
+    expect(readers).toEqual(expect.arrayContaining(allowed))
   })
 })
 
