@@ -8,7 +8,7 @@ import { createHostGateway } from '../gateway-dsh.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { fakeHostContext, gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
-import { checkupView, healthLayer, healthView, libraryView, pendingView } from '../test-views.ts'
+import { checkupView, healthLayer, healthView, libraryView, pendingView, projectSwitch } from '../test-views.ts'
 import { createNavStore } from '../nav.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { createFakeConfigForm, DEFAULT_SECTION } from './config-form.fake.ts'
@@ -460,6 +460,13 @@ describe('状态卡', () => {
   it('口径同待处理页签：读不出的文件归需处理，也算进件数', () => {
     expect(summarize(views(pending([unreadable, unreadable, conflict])), true, NOW, t).conclusion).toBe('有 3 件待处理')
     expect(summarize(views(pending([unreadable])), true, NOW, t)).toEqual({ marker: 'pending', conclusion: '有 1 件待处理', detail: '共 3 条记忆 · 上次体检：刚刚' })
+  })
+
+  it('切换卡也算一件待处理；没有别的事时写「有 1 件待处理」，体检关着时仍只写体检已关闭', () => {
+    const withCard = { ...pending(), extraItems: [projectSwitch()] }
+    expect(summarize(views(withCard), true, NOW, t)).toEqual({ marker: 'pending', conclusion: '有 1 件待处理', detail: '共 3 条记忆 · 上次体检：刚刚' })
+    expect(summarize(views({ ...pending([conflict]), extraItems: [projectSwitch()] }), true, NOW, t).conclusion).toBe('有 2 件待处理')
+    expect(summarize(views(withCard), false, NOW, t)).toEqual({ conclusion: '体检已在配置文件里关闭', detail: '共 3 条记忆' })
   })
 
   it('建议整理不算「等你决定」：只有建议时仍是状态良好', () => {

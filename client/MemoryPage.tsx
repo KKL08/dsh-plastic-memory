@@ -1,7 +1,7 @@
 /**
  * 左栏记忆页：左栏选范围（全部、全局、各项目），右栏看这个范围——标题行（范围名、记忆条数）、顶部概况、
  * 视图切换（待处理 / 记忆体检 / 记忆梦境 / 记忆查看 / 最近删除）、视图内容。
- * 视图按全库各一份，这里按范围筛选、算件数：条目属于哪些范围、条目身份用契约里同一份函数（pendingItemScopes、pendingItemKey）。
+ * 视图按全库各一份，这里按范围筛选、算件数：待处理条目属于哪些范围、条目身份用 pending/items.ts 里同一份函数（todoItemScopes、todoItemKey）。
  * 一个会话都没有 → 空态；有会话 → 全功能。当前范围与视图在导航 store 里，入口直达时先写 store 再切面板。
  * 落点：不是入口打开的（点左栏图标、宿主恢复上次的面板）落在「全部」的处理视图；从对话进来没写范围的落在那个对话的项目，
  * 只说「去处理」而项目既没有待处理也没有建议关注时改落记忆查看。
@@ -10,7 +10,7 @@
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import {
-  checkupKey, isAwaitingDecision, pendingItemKey, pendingItemScopes, sameScope, scopeOfMemory,
+  checkupKey, isAwaitingDecision, sameScope, scopeOfMemory,
   type DeletedView, type LibraryView, type PendingLevel, type PendingView, type Scope,
 } from '../src/gui/contract.ts'
 import { isViewLoading, useGateway, viewData } from './gateway.ts'
@@ -19,6 +19,7 @@ import {
   ALL_SCOPE, MEMORY_VIEWS, allScopesSub, compareScopes, isInScope, samePageScope, scopeLabel, useCanOpen, useNavTarget, useSectionJump,
   type MemoryView, type NavStore, type NavTarget, type PageScope,
 } from './nav.ts'
+import { todoItemKey, todoItems, todoItemScopes } from './pending/items.ts'
 import { PendingTab } from './pending/PendingTab.tsx'
 import { useCheckupRuns } from './checkup/runs.ts'
 import { markSeen, unseenResults, useVisitSeen } from './checkup/seen.ts'
@@ -51,9 +52,9 @@ interface TodoCount { todo: number; advice: number; byLevel: Record<PendingLevel
 function countTodo(pending: PendingView | undefined, scope: PageScope, outside = false): TodoCount {
   const seen = new Set<string>()
   const count: TodoCount = { todo: 0, advice: 0, byLevel: { 'must-fix': 0, 'your-call': 0, 'advice': 0 }, hasSecret: false, isIncomplete: pending?.isIncomplete === true }
-  for (const item of pending?.items ?? []) {
-    if (isInScope(pendingItemScopes(item), scope) === outside) continue
-    const key = pendingItemKey(item)
+  for (const item of pending === undefined ? [] : todoItems(pending)) {
+    if (isInScope(todoItemScopes(item), scope) === outside) continue
+    const key = todoItemKey(item)
     if (seen.has(key)) continue
     seen.add(key)
     count.byLevel[item.level] += 1
@@ -76,7 +77,7 @@ function listScopes(library: LibraryView | undefined, deleted: DeletedView | und
   }
   for (const { layer: scope } of library?.layers ?? []) if (scope.kind === 'workspace') add(scope.workspacePath)
   for (const { memory } of deleted?.items ?? []) if (memory.workspacePath !== undefined && memory.scope === 'workspace') add(memory.workspacePath)
-  for (const item of pending?.items ?? []) for (const scope of pendingItemScopes(item)) if (scope.kind === 'workspace') add(scope.workspacePath)
+  for (const item of pending === undefined ? [] : todoItems(pending)) for (const scope of todoItemScopes(item)) if (scope.kind === 'workspace') add(scope.workspacePath)
   for (const workspacePath of extra) add(workspacePath)
   return [{ kind: 'global' }, ...projects.sort(compareScopes)]
 }

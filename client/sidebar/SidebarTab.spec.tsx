@@ -9,7 +9,7 @@ import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import type { PluginConfig } from '../gateway.ts'
 import { createNavStore, openMemoryPage, PANEL_ID } from '../nav.ts'
 import { memory, renderInShell } from '../test-utils.tsx'
-import { healthView, libraryView, pendingView } from '../test-views.ts'
+import { healthView, libraryView, pendingView, projectSwitch } from '../test-views.ts'
 import { SidebarTab, sidebarTabCss } from './SidebarTab.tsx'
 import { conflictRulingCss } from '../ui/ConflictRuling.tsx'
 import { createTranslator } from '../i18n.tsx'
@@ -1082,6 +1082,15 @@ describe('SidebarTab 就地裁决：和基线冲突', () => {
 })
 
 describe('SidebarTab 底部入口', () => {
+  it('这场对话的项目有切换卡：算进「本项目还有 N 处待处理」；别的项目的切换卡不算', () => {
+    const views = (extraItems: unknown[]) => ({ library: library(pref, proj), session: snapshot({ injectedIds: ['p1'] }), pending: { ...pending(), extraItems } })
+    const { unmount } = setup(views([projectSwitch()]))
+    expect(screen.getByText(/本项目还有 1 处待处理/)).toBeInTheDocument()
+    unmount()
+    setup(views([projectSwitch({ projectKey: '/w/web' })]))
+    expect(screen.queryByText(/处待处理/)).toBeNull()
+  })
+
   it('其余待处理只在底部带数字（就地显示的冲突不算），经导航 store 跳记忆页待处理', () => {
     const gateway = createFakeGateway({
       views: {

@@ -3,6 +3,7 @@ import { act, fireEvent, screen, within } from '@testing-library/react'
 import type { MemoryCommand, MemoryCommandResult, PendingItem, ReviewDraftOutcome } from '../../src/gui/contract.ts'
 import { createNavStore } from '../nav.ts'
 import { memory, NOW } from '../test-utils.tsx'
+import { pendingView, projectSwitch } from '../test-views.ts'
 import { cardOfTitle, rowLabels, secret, setup, tidy, view } from './test-pending.tsx'
 
 // 来源筛选和梦境稿的批量处理：两种来源都有时三档上方出来源筛选，卡标题后标来源；「建议关注」里全是梦境稿时可以批量采纳、忽略。
@@ -89,6 +90,49 @@ describe('待处理：来源筛选', () => {
     fireEvent.click(tab('全部 5'))
     expect(sourceTag(TIDY)).toBe('体检')
     expect(sourceTag(CREATE)).toBe('记忆梦境')
+  })
+
+  describe('工作区的切换卡', () => {
+    const SWITCH = '这个文件夹以前留下了一份记忆，要切换吗？'
+    const withCard = (...items: PendingItem[]) => setup([], { views: { pending: pendingView({ items, extraItems: [projectSwitch()] }) } })
+
+    it('和别的来源一起时多一项「工作区」，没有的来源不列；卡标题后标「工作区」，筛到它时只剩这张卡', () => {
+      withCard(secret, tidy)
+      expect(within(sourceTabs()!).getAllByRole('tab').map(t => t.textContent)).toEqual(['全部 3', '记忆体检 2', '工作区 1'])
+      expect(sourceTag(SWITCH)).toBe('工作区')
+      fireEvent.click(tab('工作区 1'))
+      expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([SWITCH])
+      expect(sourceTag(SWITCH)).toBeUndefined()
+    })
+
+    it('三种来源都有：依次是体检、梦境、工作区', () => {
+      withCard(secret, create)
+      expect(within(sourceTabs()!).getAllByRole('tab').map(t => t.textContent)).toEqual(['全部 3', '记忆体检 1', '记忆梦境 1', '工作区 1'])
+    })
+
+    it('筛着「工作区」把卡处理掉、还剩两种来源：回到「全部」，结果行还在', async () => {
+      const { gateway } = withCard(secret, create)
+      fireEvent.click(tab('工作区 1'))
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: '切换' })) })
+      act(() => { gateway.setView('pending', pendingView({ items: [secret, create] })) })
+      expect(within(sourceTabs()!).getAllByRole('tab').map(t => [t.textContent, t.getAttribute('aria-selected')])).toEqual([['全部 2', 'true'], ['记忆体检 1', 'false'], ['记忆梦境 1', 'false']])
+      expect(screen.getByRole('article', { name: SWITCH })).toHaveTextContent('已经切换')
+      expect(cardOfTitle(SECRET)).toBeInTheDocument()
+    })
+
+    it('只有切换卡：不出来源筛选，卡上不标来源', () => {
+      withCard()
+      expect(sourceTabs()).toBeNull()
+      expect(sourceTag(SWITCH)).toBeUndefined()
+    })
+
+    it('和梦境稿一起：「全部」里不出批量选择，筛到「记忆梦境」才出', () => {
+      withCard(create)
+      const selectAll = () => within(adviceHead()).queryByRole('button', { name: '全选' })
+      expect(selectAll()).toBeNull()
+      fireEvent.click(tab('记忆梦境 1'))
+      expect(selectAll()).toBeInTheDocument()
+    })
   })
 
   it('只有一种来源：不出来源筛选，卡上也不标来源', () => {

@@ -6,7 +6,7 @@ import { createFakeGateway } from './gateway.fake.ts'
 import { GatewayProvider } from './gateway.ts'
 import { NavIcon } from './NavIcon.tsx'
 import { memory } from './test-utils.tsx'
-import { pendingView } from './test-views.ts'
+import { pendingView, projectSwitch } from './test-views.ts'
 
 const promote = { kind: 'promote-candidate', level: 'your-call', decisionId: 'd1', firstSeenAt: 1, memory: memory() } as const
 const pending = (dot: PendingView['dot'], items: PendingView['items'] = dot === 'none' ? [] : [promote]): PendingView =>
@@ -55,6 +55,13 @@ describe('左栏图标圆点', () => {
       expect(container.querySelector('mask')).toBeNull()
       unmount()
     }
+  })
+
+  it('只有切换卡（视图的 dot 不算它）：亮琥珀点；有密钥时仍是红色小三角', () => {
+    const onlyCard = setup(pendingView({ extraItems: [projectSwitch()] }))
+    expect(onlyCard.marker()).toBe('pending')
+    onlyCard.unmount()
+    expect(setup(pendingView({ dot: 'red', items: [{ kind: 'secret', level: 'must-fix', memory: memory() }], extraItems: [projectSwitch()] })).marker()).toBe('secret')
   })
 
   it('裁决 / 忽略后视图更新，圆点撤掉', () => {

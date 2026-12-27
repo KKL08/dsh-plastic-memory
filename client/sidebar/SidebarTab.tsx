@@ -27,8 +27,8 @@
  */
 import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  CONFLICT_ACTION_VERDICTS, isAwaitingDecision, pendingItemScopes, sameScope, scopeOfMemory, verdictOfAction,
-  type MemoryCard as MemoryCardData, type MemoryCommand, type ModelChange, type PendingItem, type Scope, type SnapshotOrigin, type Suggestion,
+  CONFLICT_ACTION_VERDICTS, isAwaitingDecision, sameScope, scopeOfMemory, verdictOfAction,
+  type MemoryCard as MemoryCardData, type MemoryCommand, type ModelChange, type Scope, type SnapshotOrigin, type Suggestion,
 } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { samePath } from '../session-pick.ts'
@@ -38,6 +38,7 @@ import type { NavTarget } from '../nav.ts'
 import { GroupBody, useFold } from '../library/groups.tsx'
 import { mergeTypeLabels, ViewMessage } from '../library/shared.tsx'
 import { typeLabel } from '../type-label.ts'
+import { todoItems, todoItemScopes, type TodoItem } from '../pending/items.ts'
 import { ACTION_LABEL } from '../pending/suggestion.tsx'
 import { AdviceNote, ResultLine } from '../ui/Advice.tsx'
 import { Button } from '../ui/Button.tsx'
@@ -86,11 +87,11 @@ export interface SidebarTabProps {
 }
 
 /** 待处理条目是否属于这个项目（与记忆页按范围筛选同一口径）。 */
-function inWorkspace(item: PendingItem, ws: string): boolean {
+function inWorkspace(item: TodoItem, ws: string): boolean {
   // 和记忆页的待处理件数同一口径：建议关注一档不算进「本项目还有 N 处待处理」
   if (!isAwaitingDecision(item)) return false
   const own: Scope = { kind: 'workspace', workspacePath: ws }
-  return pendingItemScopes(item).some(s => sameScope(s, own))
+  return todoItemScopes(item).some(s => sameScope(s, own))
 }
 
 export function SidebarTab({ sessionId, workspacePath: cwd, openPage }: SidebarTabProps) {
@@ -354,7 +355,7 @@ export function SidebarTab({ sessionId, workspacePath: cwd, openPage }: SidebarT
   const scope = ws === undefined ? undefined : { kind: 'workspace' as const, workspacePath: ws }
   const restPending = ws === undefined || pending.status !== 'ready'
     ? 0
-    : pending.data.items.filter(item => inWorkspace(item, ws) && !('decisionId' in item && (inline.has(item.decisionId) || ruledIds.has(item.decisionId)))).length
+    : todoItems(pending.data).filter(item => inWorkspace(item, ws) && !('decisionId' in item && (inline.has(item.decisionId) || ruledIds.has(item.decisionId)))).length
   // 冲突对方可能在别的项目：那一方写项目名（这里的「本项目」是会话视图解析出的项目，和上面分层同一口径）
   const projectName = (m: MemoryCardData) =>
     m.scope === 'workspace' && m.workspacePath !== undefined && !samePath(m.workspacePath, ws) ? baseName(m.workspacePath) : undefined

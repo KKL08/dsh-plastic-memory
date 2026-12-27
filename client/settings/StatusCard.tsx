@@ -8,6 +8,7 @@ import { isAwaitingDecision, type HealthView, type LibraryView, type PendingView
 import { useGateway, type ViewState } from '../gateway.ts'
 import { formatDay, formatNumber, useT, type Translate } from '../i18n.tsx'
 import { ALL_SCOPE, type NavTarget } from '../nav.ts'
+import { todoItems } from '../pending/items.ts'
 import { HealthBanner } from '../ui/HealthBanner.tsx'
 import { partialOf } from '../checkup/coverage.ts'
 import type { MarkerKind } from '../ui/StatusMarker.tsx'
@@ -27,7 +28,7 @@ export function summarize(
   const countText = t(count === 1 ? 'settings.status.count.one' : 'settings.status.count', { n: formatNumber(count) })
   if (!governanceEnabled) return { conclusion: t('settings.governanceOff'), detail: countText }
   const detail = `${countText} · ${scannedAt === null ? t('settings.status.neverScanned') : t('settings.status.lastScan', { date: formatDay(scannedAt, now, t) })}`
-  const items = views.pending.items
+  const items = todoItems(views.pending)
   if (items.some(item => item.kind === 'secret')) {
     return { marker: 'secret', conclusion: t('settings.status.secret'), detail, ...(views.pending.isIncomplete === true ? { note: t('settings.status.incomplete') } : {}) }
   }

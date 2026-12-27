@@ -34,7 +34,7 @@ const EXPECTED: Record<GuiErrorCode, (command: MemoryCommand) => Outcome> = {
   'not-found': c => OPEN_ITEM_COMMANDS.has(c.cmd) ? { kind: 'handled-elsewhere' } : isTidy(c) ? local('not-found', 'library.batch.stale')
     : is(c, 'undo') ? local('not-found', 'pending.undo.gone') : 'memoryId' in c || 'memories' in c ? local('not-found', 'pending.memory.gone') : raw('not-found'),
   'stale': c => local('stale', isTidy(c) ? 'library.batch.stale' : c.cmd === 'undo' && c.operationId !== undefined ? 'pending.ruleEdit.undoStale'
-    : is(c, 'prepare-rule-edit', 'apply-rule-edit') ? 'pending.ruleEdit.stale' : is(c, 'undo', 'restore') ? 'pending.undo.stale' : is(c, 'ignore-advice') ? 'pending.ignore.stale' : is(c, 'forget', 'hard-delete') ? 'pending.delete.stale' : is(c, 'resolve') ? 'pending.resolve.stale' : 'pending.edit.stale'),
+    : is(c, 'prepare-rule-edit', 'apply-rule-edit') ? 'pending.ruleEdit.stale' : is(c, 'undo', 'restore') ? 'pending.undo.stale' : is(c, 'ignore-advice') ? 'pending.ignore.stale' : is(c, 'forget', 'hard-delete') ? 'pending.delete.stale' : is(c, 'resolve') ? 'pending.resolve.stale' : is(c, 'switch-project') ? 'pending.switch.stale' : 'pending.edit.stale'),
   'secret-critical': () => local('secret-critical', 'pending.edit.secretCritical'),
   'no-baseline': () => local('no-baseline', 'pending.suggestion.noBaseline'),
   'target-taken': c => local('target-taken', is(c, 'undo') ? 'pending.move.undoTaken' : is(c, 'promote', 'promote-memory') ? 'pending.promote.taken' : 'pending.move.taken'),

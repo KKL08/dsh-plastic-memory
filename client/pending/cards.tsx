@@ -29,6 +29,7 @@ import { BatchEdit, toBatchItems, type BatchApplication } from '../library/batch
 import { useReturnFocus } from '../ui/focus-return.ts'
 import { Dialog } from '../settings/controls.tsx'
 import { baseOf, canHandToModel, draftOf, isEditable } from './card-edit.ts'
+import type { TodoItem } from './items.ts'
 import { ModelEditPanel } from './model-edit.tsx'
 import { MovePanel } from './move.tsx'
 import { conflictRequestsOf, DIRECT_LABEL, ProposalRequest, useRequestSlot, verdictOption, type DirectVerdict } from './proposal.tsx'
@@ -92,6 +93,8 @@ export type Outcome =
   | { kind: 'draft-adopted'; receiptOp?: string; memoryId?: string; revised?: RevisedDraft }
   /** 记忆梦境的稿忽略了：没有撤销。 */
   | { kind: 'draft-dismissed' }
+  /** 工作区换用了以前留下的记忆：没有撤销。 */
+  | { kind: 'switched' }
 
 /** 只完成了一部分的结果：融合、改写、整理所选各自的部分完成标记。 */
 export function isPartialOutcome(outcome: Outcome): boolean {
@@ -203,7 +206,7 @@ export const ItemScopeNames = createContext<readonly string[]>([])
 /** 这张卡是最近一次体检新增、这一趟还算「新」的：标题后先跟「新」胶囊。由列表按行给出。 */
 export const ItemIsNew = createContext(false)
 
-/** 这张卡来自哪里（「体检」「记忆梦境」）：两种来源都有、来源选着「全部」时才给，其余为 undefined、不画。由列表按行给出。 */
+/** 这张卡来自哪里（「体检」「记忆梦境」「工作区」）：不止一种来源、来源选着「全部」时才给，其余为 undefined、不画。由列表按行给出。 */
 export const ItemSourceName = createContext<string | undefined>(undefined)
 
 /**
@@ -300,8 +303,9 @@ export function MemoryOf({ memory, session, now, typeLabel, collapsible = false,
 }
 
 /** 卡片标题；处理前的卡和处理后的结果卡共用，别的项目里的提升候选两处都写项目名。 */
-export function titleOf(item: PendingItem, t: Translate, session: BorrowedSession): string {
+export function titleOf(item: TodoItem, t: Translate, session: BorrowedSession): string {
   switch (item.kind) {
+    case 'project-switch': return item.candidates.length === 1 ? t('pending.switch.title.one') : t('pending.switch.title', { n: formatNumber(item.candidates.length) })
     case 'secret': return t('pending.secret.title')
     case 'conflict-horizontal': return item.summary || t('conflict.title')
     case 'conflict-vertical': return item.summary || t('conflict.title')
@@ -2078,6 +2082,7 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate, daysText:
     case 'resolved': throw new Error(`resolved outcome on ${item.kind}`)
     case 'edited': case 'merged': throw new Error(`${outcome.kind} outcome renders as EditedRow`)
     case 'draft-adopted': case 'draft-dismissed': throw new Error(`${outcome.kind} outcome renders as DreamDraftResult`)
+    case 'switched': throw new Error('switched outcome renders as ProjectSwitchResult')
   }
 }
 

@@ -7,12 +7,12 @@
  * 「新」：最近一次界面手动或自动体检新增、这一趟进来时还没显示过的条目，标题后带「新」、排在档内最前（记录见 checkup/seen.ts）。
  * 按进入这个范围时读的记录标（记忆页给出，同一范围里切视图不重读）；显示出来的随即记下，换范围再回来就不标了。
  * 带 newItem 进来时（体检页结果行的链接）跳到第一条带「新」的条目：滚到视野中间、闪一次、接住焦点；没有就落在顶部。
- * 来源筛选：这个范围里体检、记忆梦境两种来源的事都有时，三档上方出小号分段「全部 / 记忆体检 / 记忆梦境」，各带三档合计的件数，
+ * 来源筛选：这个范围里不止一种来源（体检、记忆梦境、工作区）的事时，三档上方出小号分段，「全部」后面列有事的那几种来源，各带三档合计的件数，
  * 选着「全部」时卡标题后标来源（筛到一种来源后不标）；只有一种来源时两样都不出。每次导航（换范围、从别处跳进来）回到「全部」，要定位的卡不会被筛掉。
  * 「建议关注」此刻全是梦境稿（筛到记忆梦境，或只有梦境来源）时，列表可以批量处理稿。
  */
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
-import { PENDING_LEVELS, pendingItemKey, pendingItemScopes, type CheckupView, type HealthView, type PendingItem, type PendingLevel, type PendingSource } from '../../src/gui/contract.ts'
+import { PENDING_LEVELS, type CheckupView, type HealthView, type PendingLevel } from '../../src/gui/contract.ts'
 import { readSeen, useNewItems, type Seen } from '../checkup/seen.ts'
 import { partialOf } from '../checkup/coverage.ts'
 import { isDreamsOnIn } from '../dreams/report.ts'
@@ -26,11 +26,11 @@ import { EmptyState } from '../ui/EmptyState.tsx'
 import { Icon } from '../ui/Icon.tsx'
 import { SegmentedControl } from '../ui/Segmented.tsx'
 import { adviceTitle, useCardAction } from './cards.tsx'
-import { itemsFrom } from './DecisionBlock.tsx'
+import { TODO_SOURCES, todoItemKey, todoItems, todoItemScopes, todoItemSource, type TodoItem, type TodoSource } from './items.ts'
 import { PendingList } from './PendingList.tsx'
 
-/** 卡里出现的记忆 id（直达高亮用）；超限和读不出的文件不对应某条记忆。 */
-function memoryIdsOf(item: PendingItem): string[] {
+/** 卡里出现的记忆 id（直达高亮用）；超限、读不出的文件和切换卡不对应某条记忆。 */
+function memoryIdsOf(item: TodoItem): string[] {
   switch (item.kind) {
     case 'secret': return [item.memory.id]
     case 'conflict-horizontal': return [item.left?.id, item.right?.id].filter((id): id is string => id !== undefined)
@@ -44,6 +44,7 @@ function memoryIdsOf(item: PendingItem): string[] {
     case 'premise-changed': return [item.decision?.id, item.premise?.id].filter((id): id is string => id !== undefined)
     case 'global-default': return [item.memory.id]
     case 'dreams-draft': return item.target === undefined ? [] : [item.target.memoryId]
+    case 'project-switch':
     case 'overflow':
     case 'unreadable-file': return []
     // 穷尽检查：新增卡种时这里编译不过，提醒补上
@@ -86,18 +87,20 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
   const pickedSource = picked.target === navTarget ? picked.source : 'all'
   const setSource = (next: SourceFilter) => { setPicked({ target: navTarget, source: next }) }
   const sourceId = useId()
-  const all = pending.status === 'ready' ? pending.data.items : []
-  const scoped = all.filter(item => isInScope(pendingItemScopes(item), scope))
-  const sourceCount = { checkup: itemsFrom(all, 'checkup', scope).length, dreams: itemsFrom(all, 'dreams', scope).length }
-  const hasBothSources = sourceCount.checkup > 0 && sourceCount.dreams > 0
-  const source = hasBothSources ? pickedSource : 'all'
+  const scoped = pending.status === 'ready' ? todoItems(pending.data).filter(item => isInScope(todoItemScopes(item), scope)) : []
+  const itemsOf = (from: TodoSource) => scoped.filter(item => todoItemSource(item) === from)
+  /** 有事的那几种来源。 */
+  const sources = TODO_SOURCES.filter(from => itemsOf(from).length > 0)
+  const hasSources = sources.length > 1
+  // 筛着的那种来源处理完了也回到「全部」
+  const source = hasSources && pickedSource !== 'all' && sources.includes(pickedSource) ? pickedSource : 'all'
   // 带「新」的排在组内最前
-  const viewItems = newFirst(source === 'all' ? scoped : itemsFrom(all, source, scope))
+  const viewItems = newFirst(source === 'all' ? scoped : itemsOf(source))
   const healthScopes = health.status === 'ready' ? health.data.layers.filter(h => isInScope([h.layer], scope)) : []
   const ignored = [...healthScopes].sort((a, b) => compareScopes(a.layer, b.layer))
     .flatMap(h => h.ignored.map(item => ({ item, scopeLabel: scope.kind === 'all' ? scopeLabel(h.layer, t) : undefined })))
   const ignoredBlock = ignored.length === 0 ? null : <Ignored entries={ignored} session={session} />
-  const decision = useDecisionJump(nav, root, pending.status === 'ready', viewItems.map(pendingItemKey))
+  const decision = useDecisionJump(nav, root, pending.status === 'ready', viewItems.map(todoItemKey))
   // 要定位某一张卡时，按记忆找到的别的卡不闪
   const { flashId: memoryFlashId, clear } = useFlashTarget(nav, decision.isTargeted ? [] : viewItems.flatMap(memoryIdsOf))
   // 按记忆定位的闪烁也只属于那一次导航：换成定位某一张卡、跳到新的或别的记忆，旧的不再闪
@@ -106,10 +109,10 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
   const jump = useNewItemJump(nav, root, pending.status === 'ready' && checkupState.status !== 'loading', (to) => {
     const levels: readonly PendingLevel[] = JUMP_LEVELS[to]
     const hit = levels.flatMap(level => viewItems.filter(item => item.level === level && isNew(item)))[0]
-    return hit === undefined ? undefined : pendingItemKey(hit)
+    return hit === undefined ? undefined : todoItemKey(hit)
   })
-  const flashOf = (item: PendingItem) => {
-    const key = pendingItemKey(item)
+  const flashOf = (item: TodoItem) => {
+    const key = todoItemKey(item)
     const byMemory = flashId !== undefined && memoryIdsOf(item).includes(flashId)
     const byJump = jump.isFlashing && jump.key === key
     const byDecision = decision.isFlashing && decision.key === key
@@ -123,13 +126,13 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
     }
   }
 
-  const sourceLabel = (key: 'pending.source.all' | 'pending.source.checkup' | 'pending.source.dreams', n: number) => (
-    <>{t(key)}{' '}<span className="pm-pending-sources-count">{formatNumber(n)}</span></>
+  const sourceLabel = (from: SourceFilter, n: number) => (
+    <>{t(`pending.source.${from}`)}{' '}<span className="pm-pending-sources-count">{formatNumber(n)}</span></>
   )
   // 列表外面这一层一直在（只在有来源筛选时当分段的面板）：来源筛选出现、消失时列表不重挂，刚处理的结果行留着
   return (
     <>
-      {hasBothSources
+      {hasSources
         ? (
           <div className="pm-pending-sources">
             <span className="pm-pending-sources-label" aria-hidden="true">{t('pending.source.label')}</span>
@@ -140,15 +143,14 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
               value={source}
               onChange={setSource}
               options={[
-                { value: 'all', label: sourceLabel('pending.source.all', scoped.length) },
-                { value: 'checkup', label: sourceLabel('pending.source.checkup', sourceCount.checkup) },
-                { value: 'dreams', label: sourceLabel('pending.source.dreams', sourceCount.dreams) },
+                { value: 'all', label: sourceLabel('all', scoped.length) },
+                ...sources.map(from => ({ value: from, label: sourceLabel(from, itemsOf(from).length) })),
               ]}
             />
           </div>
         )
         : null}
-      <div {...(hasBothSources ? { role: 'tabpanel', id: `${sourceId}-${source}-panel`, 'aria-labelledby': `${sourceId}-${source}` } : {})}>
+      <div {...(hasSources ? { role: 'tabpanel', id: `${sourceId}-${source}-panel`, 'aria-labelledby': `${sourceId}-${source}` } : {})}>
         <PendingList
           nav={nav}
           session={session}
@@ -172,8 +174,8 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
           )}
           adviceTail={ignoredBlock}
           pickedSource={source}
-          isSourceTagged={hasBothSources && source === 'all'}
-          canPickDrafts={source === 'dreams' || (!hasBothSources && sourceCount.dreams > 0)}
+          isSourceTagged={hasSources && source === 'all'}
+          canPickDrafts={source === 'dreams' || (!hasSources && sources[0] === 'dreams')}
         />
       </div>
       {isDreamsOnIn(checkups, scope)
@@ -189,8 +191,8 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
 }
 
 
-/** 来源筛选的三个值：全部，或只看一种来源。 */
-type SourceFilter = 'all' | PendingSource
+/** 来源筛选的值：全部，或只看一种来源。 */
+type SourceFilter = 'all' | TodoSource
 
 /**
  * 导航目标带组标识时定位一次：焦点落在那一组的标题上并滚到顶，组不在了落在待处理顶部。
