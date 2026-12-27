@@ -1240,7 +1240,7 @@ export class FileTable implements MemoryTable {
   /**
    * 整份核对历史版本：这一层里有历史目录、记忆却已不在这一层（顶层和 .archive/ 都没有）的，按解析出的 id 到各个作用域（含 .archive/）找：
    * 只在另一层找到就把目录迁过去，哪里都找不到才清掉。旧版本删了记忆、旧版本搬家只搬了记忆文件、换作用域中途断掉又没有操作日志，
-   * 都靠这里收拾。拿不准的时候不动：有目录读不了、缺标记，有记忆文件读不出、解析不了（可能就是这条），或几层都有这个 id；
+   * 都靠这里收拾。拿不准的时候不动：有目录读不了、缺标记，根下有核实不了的条目，有记忆文件读不出、解析不了（可能就是这条），或几层都有这个 id；
    * 写锁不跨进程互斥时也不动（另一个进程可能正把这条记忆搬进搬出，两次读目录都看不到它）。
    * 拿不准的这个进程里记下不再查，一个目录出错只跳过它。present：这一层此刻有的记忆 id。
    * 没有版本文件的历史目录（搬历史时留下临时文件、不认识的文件）不找归属，只清遗弃的临时文件、删空目录。
@@ -1269,6 +1269,7 @@ export class FileTable implements MemoryTable {
       }
       if (orphans.length === 0) return
       const layers = await this.idLayers(own)
+      if (layers === undefined) this.log.warn(`[plastic-memory] 有目录或记忆文件读不出，分不出 ${dir} 里 ${orphans.length} 个历史目录归谁，这个进程里先不管它们`)
       for (const id of orphans) {
         try {
           const homes = layers?.get(id)
@@ -1287,11 +1288,12 @@ export class FileTable implements MemoryTable {
 
   /**
    * 各作用域（global、各项目目录和 own，各含 .archive/）里每个 id 在哪几层，按解析出的 id 认。
-   * 读不全返回 undefined：有目录读不了、缺标记，或有记忆文件读不出、解析不了，缺的那份可能就是要找的。
+   * 读不全返回 undefined：有目录读不了、缺标记，根下有核实不了的条目（清单不列它们，断链后面可能就是一个项目目录），
+   * 或有记忆文件读不出、解析不了，缺的那份可能就是要找的。
    */
   private async idLayers(own: ScopeDir): Promise<Map<string, Set<string>> | undefined> {
     const listing = await this.listWorkspaceDirs()
-    if (listing.directoryNotes.some(isIncompleteNote)) return undefined
+    if (listing.directoryNotes.some(isIncompleteNote) || (await classifyRootEntries(this.opts.root)).some(e => e.kind === 'unverified')) return undefined
     const dirs = new Map<string, ScopeDir>([[own.dir, own], [this.globalDir, { dir: this.globalDir, loc: { scope: 'global' } }]])
     for (const e of listing.entries) dirs.set(e.dir, { dir: e.dir, loc: { scope: 'workspace', workspacePath: e.workspacePath } })
     const read = await this.readDirs([...dirs.values()], { includeArchive: true })
@@ -1794,7 +1796,11 @@ export class FileTable implements MemoryTable {
         }
         const scope: Scope = sd.loc.scope === 'global'
           ? { kind: 'global' } : { kind: 'workspace', workspacePath: sd.loc.workspacePath! }
-        const slot = await this.locateSlot(step.memoryId, scope)
+        const unread: UnreadPlace[] = []
+        const slot = await this.locateSlot(step.memoryId, scope, unread)
+        // 读不出不当成不在：去掉行就丢了它归的主题，留着这一步稍后再做。它搬出的那个目录里，认不出是谁的不算：文件已经搬走了，
+        // 不能因为一个无关的坏文件一直补做不成
+        if (slot === undefined && unread.some(u => position === 0 || u.reason !== 'unidentified')) throw new Error(`${dir} 里有读不出的，分不出这条记忆还在不在`)
         const live = slot !== undefined && slot.dir === dir && this.hasIndexRow(slot)
         let files = raw === undefined ? { entry: '# 记忆索引\n', pages: {} } : this.maskIndex(raw)
         if (files.entry.trim() === '') files = { ...files, entry: '# 记忆索引\n' }
@@ -2262,14 +2268,16 @@ export class FileTable implements MemoryTable {
 
   /**
    * 目录里这个 id、提交标记等于 opId 的文件（opId 不给时只按 id 找）。每个文件只读一次，指纹和记录出自同一份原文；原文里没有这个操作 id 的不解析。
-   * 有文件读不出（权限、占用）又没找到时抛错：不能当成「没有」，否则这一行会被当成没提交而作废。
+   * 没找到、又有读不出的（文件没有权限、被占用，带着要找的 id 却解析不了，或目录的标记读不出、缺了）时抛错：不能当成「没有」，
+   * 否则这一行会被当成没提交而作废。目录整个不在了是确实没有。
    */
   private async findStamped(level: string, id: string, opId: string | undefined): Promise<{ located: LocatedFile; raw: string } | undefined> {
     const listed = await this.listMemoryFiles(level)
     if ('note' in listed) throw new Error(listed.note.text)
     const dir = layerDirOf(level)
     const loc = await this.locationOf(dir)
-    if (loc === undefined || 'note' in loc) return undefined
+    if (loc === undefined) return undefined
+    if ('note' in loc) throw new Error(loc.note.text)
     let unreadable: string | undefined
     for (const name of listed.names.sort()) {
       const filePath = join(level, name)
@@ -2284,6 +2292,7 @@ export class FileTable implements MemoryTable {
       }
       if (!frontmatterOf(raw).includes(opId ?? id)) continue
       const decoded = decodeFile(raw, { path: filePath, loc: loc.loc, relPath: relative(this.opts.root, filePath), mtimeMs })
+      if (!decoded.ok && this.idInText(raw, filePath) === id) unreadable = name
       if (!decoded.ok || decoded.record.id !== id || (opId !== undefined && decoded.record.lastWriteOp !== opId)) continue
       const { lastWriteOp: writeOp, ...record } = decoded.record
       return { located: { record, extras: decoded.extras, filePath, dir, ...(writeOp !== undefined ? { writeOp } : {}) }, raw }

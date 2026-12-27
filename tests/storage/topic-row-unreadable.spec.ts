@@ -12,7 +12,6 @@ import { applied, placement } from '../helpers/topic-placement.ts'
 import { breakMidway, clearReadFaults, failRead, type FailingRead } from '../helpers/read-faults.ts'
 
 // 改一条记忆之后要改它在主题索引里的那一行，这时刚写下的文件一时读不出：不能当它不在而把行去掉，去掉就丢了它归的主题。真实目录。
-// it.fails 的那条断言的是该有的行为，现在还做不到；做到之后它会变红，改成普通用例。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
 const quiet = { info() {}, warn() {}, error() {} }
@@ -53,7 +52,30 @@ describe('改摘要时刚写下的文件读不出', () => {
     expect(fault?.failed).toBeGreaterThan(0)
   })
 
-  it.fails('还归在原来的主题里', () => {
+  it('还归在原来的主题里', () => {
     expect(after).toEqual({ mem_a: ['发版'], mem_b: ['发版'] })
+  })
+})
+
+describe('记忆换了作用域，搬出的目录里有一个读不出的文件', () => {
+  const WS = '/projects/demo'
+  let root: string
+  beforeAll(async () => { root = await mkdtemp(join(tmpdir(), 'pm-topic-moved-')) })
+  afterAll(async () => {
+    await clearReadFaults()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  it('那个文件和它无关：原目录的索引当场去掉它，不留到稍后补做', async () => {
+    const dir = join(root, GLOBAL_DIR)
+    const warned: string[] = []
+    const table = new FileTable({ root, stats: new InMemoryKvTable<RecallStats>(), log: { ...quiet, warn: m => { warned.push(m) } } })
+    for (const [id, name] of [['mem_a', '发版步骤'], ['mem_b', '打标签'], ['mem_c', '旁观']] as const) await table.create(record({ id, name }))
+    await table.maintain([dir])
+    const fault = failRead((await table.locate('mem_c', GLOBAL))!.filePath, Infinity)
+    await table.update('mem_a', GLOBAL, r => ({ ...r, scope: 'workspace', workspacePath: WS }))
+    expect(fault.failed).toBeGreaterThan(0)
+    expect(Object.keys(await placement(dir)).sort()).toEqual(['mem_b', 'mem_c'])
+    expect(warned).toEqual([])
   })
 })

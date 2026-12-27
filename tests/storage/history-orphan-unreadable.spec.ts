@@ -11,7 +11,6 @@ import { record } from '../helpers/record.ts'
 import { breakDirectory, clearReadFaults, type ReadFault } from '../helpers/read-faults.ts'
 
 // 整份核对历史版本：记忆已搬到项目目录、历史还留在全局那层，而项目目录是一条此刻断着的链接。找不到这条记忆不等于它没了。真实目录。
-// it.fails 的那条断言的是该有的行为，现在还做不到；做到之后它会变红，改成普通用例。
 
 const quiet = { info() {}, warn() {}, error() {} }
 const WS = '/projects/demo'
@@ -56,7 +55,7 @@ describe('记忆所在的项目目录是断掉的链接时，核对全局那层�
     expect(await reconciled(true)).toEqual({ unverified: 0, isMemoryLeft: true, inGlobal: [], inProject: ['mem_a'] })
   })
 
-  it.fails('历史版本还留着', () => {
+  it('历史版本还留着', () => {
     expect([...outcome.inGlobal, ...outcome.inProject]).toEqual(['mem_a'])
   })
 })
