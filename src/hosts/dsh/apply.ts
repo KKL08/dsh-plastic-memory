@@ -1,34 +1,24 @@
-import { createSaveHints, type SaveHints } from '../../save-signals.ts'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import { assembleCore } from '../../assembly/core.ts'
 import { memoryDomainSpec } from '../../domain-spec.ts'
 import type { LegacyKvTables } from '../../storage/legacy-kv-import.ts'
-import { localStateDir, DIALOGUE_RECORDS_FILE, resolveMemoryRoot } from '../../storage/paths.ts'
+import { resolveMemoryRoot } from '../../storage/paths.ts'
 import { VectorBackfill } from '../../vector/backfill.ts'
 import { createSemanticSettings } from '../../gui/semantic-settings.ts'
-import { DialogueRecordStore } from '../../storage/dialogue-records.ts'
-import { CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_BACKGROUND_INTERVAL_MS, DialogueCatchup } from '../../tools/dialogue-catchup.ts'
-import { NoReviewList } from '../../storage/no-review.ts'
-import { createIndexedCandidates } from '../../search/dialogue-candidates.ts'
-import { dialogueTokenizer } from '../../search/dialogue-tokenizer.ts'
-import { readExceptionRows } from '../../storage/checkup-cache.ts'
-import { exceptionNotes } from '../../governance/rule-exceptions.ts'
+import { CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_BACKGROUND_INTERVAL_MS } from '../../tools/dialogue-catchup.ts'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { saveDefinition } from '../../tool-defs/save.ts'
-import { FullTextLedger } from '../../search/full-text-ledger.ts'
 import { searchDefinition } from '../../tool-defs/search.ts'
-import { DialogueCallCap } from '../../tools/dialogue-call-cap.ts'
 import { forgetDefinition } from '../../tool-defs/forget.ts'
 import { confirmDefinition } from '../../tool-defs/confirm.ts'
 import { scanDefinition } from '../../tool-defs/scan.ts'
 import { healthDefinition } from '../../tool-defs/health.ts'
 import { promoteDefinition } from '../../tool-defs/promote.ts'
 import { AgentToolLoads, createLoadToolsTool } from '../../tools/load-tools-tool.ts'
-import type { PromoteTarget } from '../../tools/promote.ts'
-import { createAgentsMdWriter, agentsMdPath } from '../../storage/agents-md.ts'
+import { agentsMdPath } from '../../storage/agents-md.ts'
 import { snapshotDefinition } from '../../tool-defs/snapshot.ts'
 import { sourceDefinition } from '../../tool-defs/source.ts'
 import { toRegistrableTool } from '../../tools/dsh-tool.ts'
@@ -39,9 +29,7 @@ import { createDshAttributor } from './attribution.ts'
 import type { Config } from './config.ts'
 import type { ProjectAttributor } from '../../capabilities/project-attribution.ts'
 import type { ReadEventFn } from '../../tools/source.ts'
-import { SnapshotCache } from '../../runtime.ts'
 import { changeNoticeMessageBody, lastVisibleSnapshot, shouldSendSnapshot, snapshotMessageBody } from '../../snapshot-message.ts'
-import { resolveHealthThresholds } from '../../governance/health-presets.ts'
 import { overflowScopeOf } from '../../governance/decisions.ts'
 import { createBackgroundLlmResolver } from '../../governance/background-llm.ts'
 import { isKnownTier } from '../../governance/dreams-tiers.ts'
@@ -63,7 +51,6 @@ import { GLOBAL_SCOPE_KEY } from '../../scope.ts'
 import { CheckupSuggestions } from '../../gui/checkup-suggestions.ts'
 import { buildSessionView } from '../../gui/views.ts'
 import type { SessionView } from '../../gui/contract.ts'
-import { thresholdRaiseWarner } from '../../tools/search-budget.ts'
 
 export const name = 'dsh-plastic-memory'
 export const inject = ['tools']
@@ -74,29 +61,6 @@ type SessionLike = object & { header?: { id?: string; cwd?: string; delegationDe
 export async function apply(ctx: Context, config: Config) {
   // 插件本次加载的时刻：健康视图带给右侧栏，判断冻结快照是否早于这次启动
   const bootedAt = Date.now()
-  // 核心装配不认识宿主：DSH 上的位置和服务在这里换成它要的环境和能力。没有 await，建出来就齐了
-  const memoryRoot = resolveMemoryRoot(config.memoryRoot)
-  const core = assembleCore({
-    environment: { memoryRoot },
-    settings: config,
-    // 纯逻辑层不 import 框架包，日志经 MemoryLogger 注入；ctx.logger 结构上满足该形状，直接注入，宿主按插件名归因
-    log: ctx.logger,
-    capabilities: {
-      resolveCredential: async ref => {
-        const credentials = ctx.get('credentials') as { resolve(ref: string): Promise<{ value: string } | undefined> } | undefined
-        return (await credentials?.resolve(ref))?.value
-      },
-      // 用到时才加载，解析到宿主那份
-      loadInstructions: () => import('@deepseek-ai/dsh-agent-instructions'),
-      openLegacyKv: () => openLegacyKv(ctx),
-    },
-  })
-  // 宿主卸载插件时倒着跑这些清理，所以按创建顺序登记
-  for (const { label, run } of core.cleanups) ctx.effect(() => run, `plastic-memory: ${label}`)
-  const {
-    rootLock, sidecar, journal, fileTable, store, registry, decisions, snapshots, dreamSnapshots, relatedRecheck, scanCache, ignores, holds, checkups, autoCheckups,
-    dreams, dreamsConfig, selections, instructions, checkupCache, checkupCachePath, vectors, resolveEmbeddingKey, retentionMs, historyRetention,
-  } = core
   // GUI 视图写入器：宿主有 commands 服务（GUI 半侧可用）时才有，见下方 ctx.inject(['commands'], …)
   let views: ViewWriter | undefined
   // 自动体检调度器：宿主有计时服务时才有，见下方 onTimerService
@@ -107,7 +71,6 @@ export async function apply(ctx: Context, config: Config) {
   let activityBoard: ActivityBoard | undefined
   // 项目归属：认项目都经它，它自己不往会话归属对照里记
   const attributor = createDshAttributor(ctx)
-  const workspaceOf = async (cwd: string | undefined) => (await attributor.ofDirectory(cwd)).projectKey
   // 会话归属对照（契约 GUI_WORKSPACE_MAP_FILE）：宿主会话适配器每次认一场对话，都记一笔原始 cwd → 项目；
   // 写入器就位前认到的先留着，就位时补记
   const earlyWorkspaces = new Map<string, string>()
@@ -125,72 +88,76 @@ export async function apply(ctx: Context, config: Config) {
   }
   // 宿主会话的读取集中在适配器：探测、退化、同一会话只警告一次是它的内部规则
   const host = createCordisHostSession({ lookup: name => ctx.get(name), logger: ctx.logger, attribution: recordedAttribution })
-  // 对话记录库：过往对话的本地副本，在记忆根之外、每台机器一份，能从会话日志整份重建。检索来源含原话或记忆带原话时才建、才读会话日志。
-  // 「不回看」清单在记忆根里，几个进程同一份；标上之后把这个会话已经收进本机的对话记录清掉
-  const noReview = new NoReviewList(memoryRoot, sessionId => dialogueCatchup.dropSession(sessionId))
-  const isDialogueEnabled = () => config.search.source.get() !== 'memory' || config.search.memoryQuotes.get()
-  const dialogueStore = new DialogueRecordStore({ path: join(localStateDir(memoryRoot), DIALOGUE_RECORDS_FILE), log: ctx.logger })
-  const dialogueCatchup = new DialogueCatchup({
-    store: dialogueStore,
-    host,
-    noReview,
-    tokenizer: () => dialogueTokenizer({ userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger }),
-    // 不经 recordedAttribution：那里会把结果记进会话归属对照，建库列到的会话不该进那张表
-    workspaceOf,
-    knownWorkspaces: async () => [...new Set((await fileTable.listWorkspaceDirs()).entries.map(e => e.workspacePath))],
-    isEnabled: isDialogueEnabled,
-    sessionStore: process.env.DSH_HOME ?? join(homedir(), '.dsh'),
-    log: ctx.logger,
-  })
-  ctx.effect(() => () => { dialogueCatchup.stop() }, 'plastic-memory: dialogue records')
+  // memory_source、体检回查出处、生成处理建议都用它读事件。sessionQuery 是 base bundle 默认服务，
+  // 但按 llm 同款惯例 per-call 探测 + try/catch——某些 profile 缺席时工具内优雅降级，不挂载失败
+  const getReadEvent = (): ReadEventFn | null => {
+    try {
+      const sq = ctx.get('sessionQuery') as { readEvent?: ReadEventFn } | undefined
+      return sq?.readEvent ? sq.readEvent.bind(sq) as ReadEventFn : null
+    } catch {
+      return null
+    }
+  }
   // 会话视图（进程内存）：每个会话最近一次冻结的视图，与这次对话新记的 id（可能早于首次冻结）
   const frozenViews = new Map<string, SessionView>()
   const savedIds = new Map<string, string[]>()
-  const saveHints = new Map<string, SaveHints>()
-  const saveHintsIn = (sessionId: string) => {
-    let hints = saveHints.get(sessionId)
-    if (hints === undefined) saveHints.set(sessionId, hints = createSaveHints())
-    return hints
-  }
-  const onSaved = (sessionId: string, memoryId: string) => {
-    if (sessionId === UNKNOWN_SESSION_ID) return
-    const ids = [...(savedIds.get(sessionId) ?? []), memoryId]
-    savedIds.set(sessionId, ids)
-    const last = frozenViews.get(sessionId)
-    if (last === undefined) return
-    const view = { ...last, savedIds: ids }
-    frozenViews.set(sessionId, view)
-    void views?.requestSession(view)
-  }
-  // 超限提醒进待决账本（治理关闭时也记：它是待处理里的提醒，不是体检结果）。
-  // 上限、超限处理、溯源档位是 getter：每次构建快照时现读配置（SnapshotCache 一次构建只取一次）。
-  const snapshotCache = new SnapshotCache({
-    recentChanges: journal,
-    store, registry, overflowLedger: decisions, snapshots, dreamSnapshots, memoryRoot, host, log: ctx.logger,
-    get budget() { return config.snapshotTokenBudget.get() },
-    get overflow() { return config.snapshotOverflow.get() },
-    get evidenceLookup() { return config.evidenceLookup.get() },
-    get memoryQuotes() { return config.search.memoryQuotes.get() },
-    get searchSource() { return config.search.source.get() },
-    get historyRetention() { return historyRetention() },
-    // 冻结读例外表走只读连接（不等锁、不动体检用的那条连接），读到的行按这次预读的记录核对
-    exceptionNotesOf: (workspacePath, records, now) => exceptionNotes(workspacePath, readExceptionRows(checkupCachePath, workspacePath), records, now),
-    onFrozen: (session, { overflowChanged, ...info }) => {
-      const sessionId = (session as SessionLike).header?.id
-      if (views === undefined || sessionId === undefined) return
-      const view = buildSessionView({ sessionId, ...info, savedIds: savedIds.get(sessionId) ?? [] })
-      frozenViews.set(sessionId, view)
-      // 旁路写入：不拖住快照组装（写失败由写入器记日志）
-      void views.requestSession(view)
-      if (overflowChanged) void views.request(['pending', 'health'])
+
+  // 核心装配不认识宿主：DSH 上的位置和服务在这里换成它要的环境和能力。它同步跑完，返回时补做步骤的处理器都已登记
+  const memoryRoot = resolveMemoryRoot(config.memoryRoot)
+  const homeDir = homedir()
+  const core = assembleCore({
+    environment: {
+      memoryRoot, homeDir,
+      sessionStore: process.env.DSH_HOME ?? join(homeDir, '.dsh'),
+      // 从 DSH_HOME 独立解析（不从 memoryRoot 反推——自定义 root 时会指向 dsh 不读的文件）
+      agentsMdFile: agentsMdPath(),
+    },
+    settings: config,
+    // 纯逻辑层不 import 框架包，日志经 MemoryLogger 注入；ctx.logger 结构上满足该形状，直接注入，宿主按插件名归因
+    log: ctx.logger,
+    capabilities: {
+      host,
+      // 不给 recordedAttribution：建库、回看列到的会话不该进会话归属对照
+      attribution: attributor,
+      resolveCredential: async ref => {
+        const credentials = ctx.get('credentials') as { resolve(ref: string): Promise<{ value: string } | undefined> } | undefined
+        return (await credentials?.resolve(ref))?.value
+      },
+      // 用到时才加载，解析到宿主那份
+      loadInstructions: () => import('@deepseek-ai/dsh-agent-instructions'),
+      openLegacyKv: () => openLegacyKv(ctx),
+      getReadEvent,
+    },
+    callbacks: {
+      onFrozen: (session, { overflowChanged, ...info }) => {
+        const sessionId = (session as SessionLike).header?.id
+        if (views === undefined || sessionId === undefined) return
+        const view = buildSessionView({ sessionId, ...info, savedIds: savedIds.get(sessionId) ?? [] })
+        frozenViews.set(sessionId, view)
+        // 旁路写入：不拖住快照组装（写失败由写入器记日志）
+        void views.requestSession(view)
+        if (overflowChanged) void views.request(['pending', 'health'])
+      },
+      onSaved: (sessionId, memoryId) => {
+        if (sessionId === UNKNOWN_SESSION_ID) return
+        const ids = [...(savedIds.get(sessionId) ?? []), memoryId]
+        savedIds.set(sessionId, ids)
+        const last = frozenViews.get(sessionId)
+        if (last === undefined) return
+        const view = { ...last, savedIds: ids }
+        frozenViews.set(sessionId, view)
+        void views?.requestSession(view)
+      },
+      hasBackgroundTimer: () => scheduler !== undefined,
     },
   })
-  // 卸载时：不再启动疏化，在途的在下一个删除之前停下；等它停下再往下卸载，卸载完不会再删文件
-  ctx.effect(() => () => snapshotCache.dispose(), 'plastic-memory: history thinning')
-
-  // AGENTS.md 位置从 DSH_HOME 独立解析（不从 memoryRoot 反推——自定义 root 时会指向 dsh 不读的文件）；
-  // memory_promote 与 /memory promote 共用一个写入器（进程内串行）
-  const agentsMd = createAgentsMdWriter(agentsMdPath(), rootLock)
+  // 宿主卸载插件时倒着跑这些清理，所以按创建顺序登记
+  for (const { label, run } of core.cleanups) ctx.effect(() => run, `plastic-memory: ${label}`)
+  const {
+    rootLock, sidecar, store, registry, decisions, snapshots, dreamSnapshots, relatedRecheck, scanCache, ignores, holds, checkups, autoCheckups,
+    dreams, dreamsConfig, selections, instructions, agentsMd, vectors, resolveEmbeddingKey, retentionMs, historyRetention,
+    workspaceOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental, toolDeps,
+  } = core
 
   // 工具从定义投影；定义上写着要过写入门的一并套上：子 agent 会话（delegationDepth ≥ 1）调用即拒，定义带放行条件的才放行。
   // 门内的执行结束后请求重写全局视图：模型改了记忆或账本，记忆页跟着变。
@@ -201,81 +168,26 @@ export async function apply(ctx: Context, config: Config) {
   // 说明里的子 agent 段按注册时的开关写，开关热更新时也重注册；messageRef 参数同样按注册时的原话检索开关写
   const allowSubagentSave = () => config.governance.enabled.get()
   const registerSave = () => ctx.tools.register(toRegistrableTool(
-    saveDefinition({
-    maxTopics: () => config.index.maxTopics.get(),
-      store, registry, host, snapshots, decisions, relatedRecheck, onSaved, memoryRoot, homeDir: homedir(),
-      maxSubagentSaves: () => config.subagent.maxSavesPerSession.get(),
-      saveHintsIn, tokenizer: { userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger },
-      mergeWindowMinutes: () => config.history.mergeWindowMinutes.get(),
-      // 核对 messageRef：和 memory_source 按引用读接同一组
-      noReview, workspaceOf, dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled,
-    }, { allowSubagent: allowSubagentSave, allowMessageRef: isDialogueEnabled() }),
+    saveDefinition(toolDeps.save, { allowSubagent: allowSubagentSave, allowMessageRef: isDialogueEnabled() }),
     writeGate,
   ))
   let disposeSave = registerSave()
-  const callCap = new DialogueCallCap()
-  const fullTextLedger = new FullTextLedger()
-  // 检索和设置页共用一个：没调成宿主阈值时，同一种原因只记一次日志
-  const onRaiseFailed = thresholdRaiseWarner(ctx.logger)
-  const searchTokenizer = () => dialogueTokenizer({ userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger })
   // memory_search 的 types 说明同样从类型表生成，类型配置热更新时随 memory_save 一起重注册；执行时仍经转发对象现读类型表
-  const registerSearch = () => ctx.tools.register(toRegistrableTool(searchDefinition({
-    store, registry, host, sessionRecall: snapshotCache, callCap, fullTextLedger, vectors,
-    searchSource: () => config.search.source.get(),
-    memoryQuotes: () => config.search.memoryQuotes.get(),
-    outputBudget: () => config.search.outputCharBudget.get(), onRaiseFailed,
-    dialogue: {
-      candidates: createIndexedCandidates({ store: dialogueCatchup.readStore, tokenizer: searchTokenizer }), evidence: dialogueCatchup.evidence, catchup: dialogueCatchup, host, noReview,
-      workspaceOf,
-      tokenizer: searchTokenizer,
-      hasBackgroundTimer: () => scheduler !== undefined,
-      budget: () => config.search.dialogueTokenBudget.get(), includeTools: () => config.search.dialogueToolResults.get(),
-    },
-    tokenizer: { userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger },
-  }), writeGate))
+  const registerSearch = () => ctx.tools.register(toRegistrableTool(searchDefinition(toolDeps.search), writeGate))
   let disposeSearch = registerSearch()
-  ctx.tools.register(toRegistrableTool(forgetDefinition({ store, snapshots, decisions, dreamSnapshots, log: ctx.logger, host }), writeGate))
-  // memory_source：证据下钻（日常 + 治理都用，常驻）。sessionQuery 是 base bundle 默认服务，
-  // 但按 llm 同款惯例 per-call 探测 + try/catch——某些 profile 缺席时工具内优雅降级，不挂载失败。
-  // 生成处理建议时回查出处也用它（经 /memory 命令注入），没有会话的进程里同样能读。
-  const getReadEvent = (): ReadEventFn | null => {
-    try {
-      const sq = ctx.get('sessionQuery') as { readEvent?: ReadEventFn } | undefined
-      return sq?.readEvent ? sq.readEvent.bind(sq) as ReadEventFn : null
-    } catch {
-      return null
-    }
-  }
-  const findingSources = { readEvent: getReadEvent, noReview }
-  const incremental = {
-    checkupCache, vectors, tokenCap: () => config.governance.scan.tokenCap.get(), sources: findingSources,
-    isRelatedRecheckEnabled: () => config.governance.relatedRecheck.get(),
-  }
-  ctx.tools.register(toRegistrableTool(sourceDefinition({ store, host, noReview, workspaceOf,
-    dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled, dialogueToolResults: () => config.search.dialogueToolResults.get() }), writeGate))
-  const snapshotTool = () => toRegistrableTool(snapshotDefinition({ store, snapshots, host }), writeGate)
+  ctx.tools.register(toRegistrableTool(forgetDefinition(toolDeps.forget), writeGate))
+  // memory_source：证据下钻（日常 + 治理都用，常驻）
+  ctx.tools.register(toRegistrableTool(sourceDefinition(toolDeps.source), writeGate))
+  const snapshotTool = () => toRegistrableTool(snapshotDefinition(toolDeps.snapshot), writeGate)
   // 快照、体检、健康分、提升四个工具：全加载时注册在插件作用域，按需时经 memory_load_tools 注册进调用方 agent 的作用域，两条路共用这份定义。
   // 灵敏度与提升目标不必重注册：工具执行时经 getter 现读配置。
   const loadableTools = (): ToolDefinition[] => [
     snapshotTool(),
-    // 垂直冲突对照每条记忆所在项目的指令文件，和触发调用的会话无关。
-    toRegistrableTool(scanDefinition({
-      dreams, dreamsConfig: () => dreamsConfig().config,
-      store, registry, decisions, cache: scanCache, ignores, holds, checkups, instructions, ...incremental, log: ctx.logger,
-      host,
-    }), writeGate),
-    toRegistrableTool(healthDefinition({
-      dreams, dreamsConfig: () => dreamsConfig().config,
-      store, registry, decisions, cache: scanCache, ignores, holds, checkups, autoCheckups,
-      get thresholds() { return resolveHealthThresholds(config.governance.health.sensitivity.get()) },
-      host, outputBudget: () => config.search.outputCharBudget.get(),
-    }), writeGate),
+    toRegistrableTool(scanDefinition(toolDeps.scan), writeGate),
+    toRegistrableTool(healthDefinition(toolDeps.health), writeGate),
     // memory_promote：把用户确认的候选提升 global。确认由模型先调 ask_user_question 完成
     // （工具内部弹 userQuestions 会被 web 会话拒绝 "requires agent-owned session"），本工具纯执行。
-    toRegistrableTool(promoteDefinition({
-      store, agentsMd, snapshots, host,
-      get defaultTarget(): PromoteTarget { return config.governance.globalPromoteTarget.get() === 'agents-md' ? 'agents-md' : 'global' },
-    }), writeGate),
+    toRegistrableTool(promoteDefinition(toolDeps.promote), writeGate),
   ]
   // 按 agent 记下经入口加载的注册：agent 销毁时宿主撤掉它作用域里的注册，这里只移出表；插件卸载时逐个撤掉还在的
   const agentLoads = new AgentToolLoads(loadableTools)
@@ -293,10 +205,7 @@ export async function apply(ctx: Context, config: Config) {
       return
     }
     governanceTools = [
-      ctx.tools.register(toRegistrableTool(confirmDefinition({
-        store, decisions, snapshots, dreamSnapshots, relatedRecheck, log: ctx.logger, host, instructions, exceptions: checkupCache,
-        tokenizer: { userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger },
-      }), writeGate)),
+      ctx.tools.register(toRegistrableTool(confirmDefinition(toolDeps.confirm), writeGate)),
       ...config.governance.toolLoading.get() === 'eager'
         ? loadableTools().map(tool => ctx.tools.register(tool))
         : [ctx.tools.register(createLoadToolsTool(agentLoads))],
@@ -466,7 +375,7 @@ export async function apply(ctx: Context, config: Config) {
           checkup: { scan: { store, registry, decisions, dreams, cache: scanCache, ignores, holds, instructions, ...incremental, log: ctx.logger } },
           drill: { store, decisions, host, noReview, maxDrillDowns: () => config.brewingDreams.maxDrillDowns.get(), now: () => Date.now() },
           resolve: {
-            store, decisions, dreams, host, noReview, memoryRoot, homeDir: homedir(),
+            store, decisions, dreams, host, noReview, memoryRoot, homeDir,
             tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get(), now: () => Date.now(), log: ctx.logger,
           },
           thin: { store, snapshots, historyRetention, now: () => Date.now(), log: ctx.logger },

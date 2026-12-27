@@ -1,4 +1,9 @@
 import { join } from 'node:path'
+import type { CallerIdentity } from '../capabilities/caller-identity.ts'
+import type { ModelSource } from '../capabilities/models.ts'
+import type { ProjectAttributor, SessionProjectSource } from '../capabilities/project-attribution.ts'
+import type { SessionLogs } from '../capabilities/session-logs.ts'
+import type { ToolResultLimit } from '../capabilities/tool-result-limit.ts'
 import { historySteps } from '../commit-change.ts'
 import { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
@@ -8,25 +13,49 @@ import { PendingDecisionsStore } from '../governance/decisions.ts'
 import { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import { resolveDreamsConfig } from '../governance/dreams-gate.ts'
 import { DreamsStore } from '../governance/dreams-records.ts'
+import { resolveHealthThresholds } from '../governance/health-presets.ts'
 import { createInstructionReader, type InstructionsModule } from '../governance/instructions.ts'
 import { ledgerSteps, reviewSteps } from '../governance/op-steps.ts'
 import { PendingHoldStore } from '../governance/pending-holds.ts'
+import { exceptionNotes } from '../governance/rule-exceptions.ts'
 import { adviceIgnoreSchema, memorySnapshotSchema, pendingDecisionSchema, scanCacheSchema } from '../governance/schema.ts'
 import { SnapshotStore } from '../governance/snapshots.ts'
 import { stalenessNote } from '../record-freshness.ts'
 import { retentionMsReader, type RawHistoryRetention } from '../retention.ts'
-import { CheckupCache } from '../storage/checkup-cache.ts'
+import { SnapshotCache, type SnapshotCacheDeps } from '../runtime.ts'
+import { createSaveHints, type SaveHints } from '../save-signals.ts'
+import { createIndexedCandidates } from '../search/dialogue-candidates.ts'
+import { dialogueTokenizer } from '../search/dialogue-tokenizer.ts'
+import { FullTextLedger } from '../search/full-text-ledger.ts'
+import { createAgentsMdWriter } from '../storage/agents-md.ts'
+import { CheckupCache, readExceptionRows } from '../storage/checkup-cache.ts'
 import { DerivedIndex } from '../storage/derived-index.ts'
+import { DialogueRecordStore } from '../storage/dialogue-records.ts'
 import { FileTable } from '../storage/file-table.ts'
 import type { LegacyKvTables } from '../storage/legacy-kv-import.ts'
+import { NoReviewList } from '../storage/no-review.ts'
 import { OpJournal } from '../storage/op-journal.ts'
-import { CHECKUP_CACHE_FILE, DERIVED_INDEX_FILE, DREAM_SNAPSHOTS_DIR, OP_JOURNAL_FILE, STATE_DIR, localStateDir } from '../storage/paths.ts'
+import { CHECKUP_CACHE_FILE, DERIVED_INDEX_FILE, DIALOGUE_RECORDS_FILE, DREAM_SNAPSHOTS_DIR, OP_JOURNAL_FILE, STATE_DIR, localStateDir } from '../storage/paths.ts'
 import { createRootLock } from '../storage/root-lock.ts'
 import { SidecarStore } from '../storage/sidecar.ts'
 import { atomicWrite } from '../storage/state-files.ts'
 import type { MemoryLogger } from '../storage/table.ts'
 import { MemoryStore } from '../store.ts'
+import type { ConfirmToolBindingDeps } from '../tool-defs/confirm.ts'
+import type { ForgetToolBindingDeps } from '../tool-defs/forget.ts'
+import type { PromoteToolDeps } from '../tool-defs/promote.ts'
+import type { SnapshotToolBindingDeps } from '../tool-defs/snapshot.ts'
+import type { SourceToolBindingDeps } from '../tool-defs/source.ts'
+import { DialogueCallCap } from '../tools/dialogue-call-cap.ts'
+import { DialogueCatchup } from '../tools/dialogue-catchup.ts'
+import type { HealthToolDeps } from '../tools/health.ts'
+import type { PromoteTarget } from '../tools/promote.ts'
 import { relatedRecheckHook } from '../tools/related-recheck.ts'
+import type { SaveToolDeps } from '../tools/save.ts'
+import type { ScanToolDeps } from '../tools/scan.ts'
+import { thresholdRaiseWarner } from '../tools/search-budget.ts'
+import type { SearchToolDeps } from '../tools/search.ts'
+import type { ReadEventFn } from '../tools/source.ts'
 import { goneCopies } from '../tools/workspace-gate.ts'
 import { buildTypeRegistry, type TypeRegistry } from '../type-registry.ts'
 import { VectorLayer } from '../vector/lifecycle.ts'
@@ -35,16 +64,37 @@ import type { CoreSettings } from './settings.ts'
 /** 这台机器上各样东西的位置，由接线解析好。 */
 export interface CoreEnvironment {
   memoryRoot: string
+  /** 宿主的会话日志存在哪：换了地方，对话记录库里的行就不是这批会话的了。 */
+  sessionStore: string
+  /** 用户级指令文件，提升为全局规则的记忆写进它。 */
+  agentsMdFile: string
+  homeDir: string
 }
 
 /** 核心要宿主提供的能力。 */
 export interface CoreCapabilities {
+  /** 会话、模型和工具结果上限，一个对象满足全部几组：整个往下传，不挑方法另拼。 */
+  host: CallerIdentity & SessionLogs & ModelSource & ToolResultLimit & SessionProjectSource
+  /** 核心用它按目录认项目，建库、回看列到的会话也经它：给不往会话归属对照里记的那个。 */
+  attribution: ProjectAttributor
   /** 按引用名取凭据的值；没有为 undefined。 */
   resolveCredential(ref: string): Promise<string | undefined>
   /** 加载宿主的指令文件包，用到时才调；加载不了就抛错，垂直冲突检测跳过，体检打 baseline-missing。 */
   loadInstructions(): Promise<InstructionsModule>
   /** 打开旧 KV，做一次性导入；没有旧 KV 的宿主不给。什么时候调、返回 undefined 的含义见 SidecarStoreOptions。 */
   openLegacyKv?: () => Promise<LegacyKvTables | undefined>
+  /** 现取按会话读一条事件的函数；宿主此刻没有为 null。 */
+  getReadEvent(): ReadEventFn | null
+}
+
+/** 核心在这几处回头问接线、告诉接线。 */
+export interface CoreCallbacks {
+  /** 一份快照冻结之后。 */
+  onFrozen: NonNullable<SnapshotCacheDeps['onFrozen']>
+  /** 一次对话新记了一条记忆之后；没有会话时给的是「未知会话」。 */
+  onSaved(sessionId: string, memoryId: string): void
+  /** 后台计时器此刻在不在：在的话没收完的原话会接着收。 */
+  hasBackgroundTimer(): boolean
 }
 
 export interface CoreInputs {
@@ -52,6 +102,7 @@ export interface CoreInputs {
   settings: CoreSettings
   log: MemoryLogger
   capabilities: CoreCapabilities
+  callbacks: CoreCallbacks
 }
 
 /** 卸载时要跑的一步清理。 */
@@ -64,8 +115,9 @@ export interface CoreCleanup {
  * 核心装配：建出存储和各用例的依赖，不认识宿主。从头到尾同步跑完、不碰磁盘；返回之前外面拿不到任何对象，
  * 所以补做步骤的处理器一定先于第一次写入登记好。
  */
-export function assembleCore({ environment, settings, log, capabilities }: CoreInputs) {
+export function assembleCore({ environment, settings, log, capabilities, callbacks }: CoreInputs) {
   const { memoryRoot } = environment
+  const { host, getReadEvent } = capabilities
   const cleanups: CoreCleanup[] = []
 
   // 类型表随 template / customTypes / scenes / removedPresetTypes / builtinDecayDays / builtinTypeOverrides 热更新重建；各处拿到的是转发到当前表的同一个对象。
@@ -177,9 +229,117 @@ export function assembleCore({ environment, settings, log, capabilities }: CoreI
   // 体检、垂直冲突的建议与采纳都按记忆对应的那份，不随会话
   const instructions = createInstructionReader(capabilities.loadInstructions)
 
+  const workspaceOf = async (cwd: string | undefined) => (await capabilities.attribution.ofDirectory(cwd)).projectKey
+  const tokenizer = { userDictionaryPath: () => settings.search.userDictionaryPath.get(), log }
+  const loadTokenizer = () => dialogueTokenizer(tokenizer)
+  // 对话记录库：过往对话的本地副本，在记忆根之外、每台机器一份，能从会话日志整份重建。检索来源含原话或记忆带原话时才建、才读会话日志。
+  // 「不回看」清单在记忆根里，几个进程同一份；标上之后把这个会话已经收进本机的对话记录清掉
+  const noReview = new NoReviewList(memoryRoot, sessionId => dialogueCatchup.dropSession(sessionId))
+  const isDialogueEnabled = () => settings.search.source.get() !== 'memory' || settings.search.memoryQuotes.get()
+  const dialogueStore = new DialogueRecordStore({ path: join(localStateDir(memoryRoot), DIALOGUE_RECORDS_FILE), log })
+  const dialogueCatchup = new DialogueCatchup({
+    store: dialogueStore,
+    host,
+    noReview,
+    tokenizer: loadTokenizer,
+    workspaceOf,
+    knownWorkspaces: async () => [...new Set((await fileTable.listWorkspaceDirs()).entries.map(e => e.workspacePath))],
+    isEnabled: isDialogueEnabled,
+    sessionStore: environment.sessionStore,
+    log,
+  })
+  cleanups.push({ label: 'dialogue records', run: () => { dialogueCatchup.stop() } })
+
+  // 超限提醒进待决账本（治理关闭时也记：它是待处理里的提醒，不是体检结果）。
+  // 上限、超限处理、溯源档位是 getter：每次构建快照时现读配置（SnapshotCache 一次构建只取一次）。
+  const snapshotCache = new SnapshotCache({
+    recentChanges: journal,
+    store, registry, overflowLedger: decisions, snapshots, dreamSnapshots, memoryRoot, host, log,
+    get budget() { return settings.snapshotTokenBudget.get() },
+    get overflow() { return settings.snapshotOverflow.get() },
+    get evidenceLookup() { return settings.evidenceLookup.get() },
+    get memoryQuotes() { return settings.search.memoryQuotes.get() },
+    get searchSource() { return settings.search.source.get() },
+    get historyRetention() { return historyRetention() },
+    // 冻结读例外表走只读连接（不等锁、不动体检用的那条连接），读到的行按这次预读的记录核对
+    exceptionNotesOf: (workspacePath, records, now) => exceptionNotes(workspacePath, readExceptionRows(checkupCachePath, workspacePath), records, now),
+    onFrozen: callbacks.onFrozen,
+  })
+  // 卸载时：不再启动疏化，在途的在下一个删除之前停下；等它停下再往下卸载，卸载完不会再删文件
+  cleanups.push({ label: 'history thinning', run: () => snapshotCache.dispose() })
+
+  // 工具和 /memory promote 共用一个写入器（进程内串行）
+  const agentsMd = createAgentsMdWriter(environment.agentsMdFile, rootLock)
+  const saveHints = new Map<string, SaveHints>()
+  const saveHintsIn = (sessionId: string) => {
+    let hints = saveHints.get(sessionId)
+    if (hints === undefined) saveHints.set(sessionId, hints = createSaveHints())
+    return hints
+  }
+  const callCap = new DialogueCallCap()
+  const fullTextLedger = new FullTextLedger()
+  // 检索和设置页共用一个：没调成宿主阈值时，同一种原因只记一次日志
+  const onRaiseFailed = thresholdRaiseWarner(log)
+  const outputBudget = () => settings.search.outputCharBudget.get()
+  // 体检、手动和自动共用：结果库、近邻、token 上限和回查出处
+  const incremental = {
+    checkupCache, vectors, tokenCap: () => settings.governance.scan.tokenCap.get(), sources: { readEvent: getReadEvent, noReview },
+    isRelatedRecheckEnabled: () => settings.governance.relatedRecheck.get(),
+  }
+
+  // 各工具执行器的依赖。带 getter 的几份用到时才读设置：接线原样传给工具定义，不展开、不复制
+  const save: SaveToolDeps = {
+    store, registry, host, snapshots, decisions, relatedRecheck, onSaved: callbacks.onSaved, memoryRoot, homeDir: environment.homeDir,
+    maxTopics: () => settings.index.maxTopics.get(),
+    maxSubagentSaves: () => settings.subagent.maxSavesPerSession.get(),
+    saveHintsIn, tokenizer,
+    mergeWindowMinutes: () => settings.history.mergeWindowMinutes.get(),
+    // 核对 messageRef：和 memory_source 按引用读接同一组
+    noReview, workspaceOf, dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled,
+  }
+  const search: SearchToolDeps = {
+    store, registry, host, sessionRecall: snapshotCache, callCap, fullTextLedger, vectors,
+    searchSource: () => settings.search.source.get(),
+    memoryQuotes: () => settings.search.memoryQuotes.get(),
+    outputBudget, onRaiseFailed,
+    dialogue: {
+      candidates: createIndexedCandidates({ store: dialogueCatchup.readStore, tokenizer: loadTokenizer }), evidence: dialogueCatchup.evidence, catchup: dialogueCatchup, host, noReview,
+      workspaceOf,
+      tokenizer: loadTokenizer,
+      hasBackgroundTimer: callbacks.hasBackgroundTimer,
+      budget: () => settings.search.dialogueTokenBudget.get(), includeTools: () => settings.search.dialogueToolResults.get(),
+    },
+    tokenizer,
+  }
+  const forget: ForgetToolBindingDeps = { store, snapshots, decisions, dreamSnapshots, log, host }
+  const source: SourceToolBindingDeps = {
+    store, host, noReview, workspaceOf,
+    dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled, dialogueToolResults: () => settings.search.dialogueToolResults.get(),
+  }
+  const snapshot: SnapshotToolBindingDeps = { store, snapshots, host }
+  // 垂直冲突对照每条记忆所在项目的指令文件，和触发调用的会话无关
+  const scan: ScanToolDeps = {
+    dreams, dreamsConfig: () => dreamsConfig().config,
+    store, registry, decisions, cache: scanCache, ignores, holds, checkups, instructions, ...incremental, log,
+    host,
+  }
+  const health: HealthToolDeps = {
+    dreams, dreamsConfig: () => dreamsConfig().config,
+    store, registry, decisions, cache: scanCache, ignores, holds, checkups, autoCheckups,
+    get thresholds() { return resolveHealthThresholds(settings.governance.health.sensitivity.get()) },
+    host, outputBudget,
+  }
+  const promote: PromoteToolDeps = {
+    store, agentsMd, snapshots, host,
+    get defaultTarget(): PromoteTarget { return settings.governance.globalPromoteTarget.get() === 'agents-md' ? 'agents-md' : 'global' },
+  }
+  const confirm: ConfirmToolBindingDeps = { store, decisions, snapshots, dreamSnapshots, relatedRecheck, log, host, instructions, exceptions: checkupCache, tokenizer }
+
   return {
-    rootLock, sidecar, journal, fileTable, store, registry, decisions, snapshots, dreamSnapshots, relatedRecheck, scanCache, ignores, holds, checkups, autoCheckups,
-    dreams, dreamsConfig, selections, instructions, checkupCache, checkupCachePath, vectors, configureVectors, resolveEmbeddingKey, retentionMs, historyRetention,
+    rootLock, sidecar, store, registry, decisions, snapshots, dreamSnapshots, relatedRecheck, scanCache, ignores, holds, checkups, autoCheckups,
+    dreams, dreamsConfig, selections, instructions, agentsMd, vectors, configureVectors, resolveEmbeddingKey, retentionMs, historyRetention,
+    workspaceOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental,
+    toolDeps: { save, search, forget, source, snapshot, scan, health, promote, confirm },
     /** 按创建顺序排，卸载时倒着跑。 */
     cleanups,
     /** 按当前设置重建类型表；内置类型重名时抛错，原来的表不动。 */
