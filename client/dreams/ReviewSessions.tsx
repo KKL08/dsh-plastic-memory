@@ -1,6 +1,6 @@
 /**
  * 回看补记读哪些会话（只在项目）：梦境菜单「回看补记」一节里的「选择读哪些会话」打开的弹层。
- * 上面写总数和不回看数、一句说明，下面全选行和每个会话一行复选框（勾上 = 不回看）。
+ * 上面写总数和不回看数、清单的说明、一句官方会话工具不认这份清单（不管它开没开都写），下面全选行和每个会话一行复选框（勾上 = 不回看）。
  * 清单读不出（会话列表、存档状态、「不回看」清单任一读不到，或命令没做成）时只写原因，不画清单和复选框。
  * 勾一个立即发 mark-no-review，回来后重取清单、以清单为准；有没改成的写几个。补记关着时照常能勾（标记同样管下钻和对话原文记录库）。
  * 「全部不回看」按命令上限一批一批顺序发，没改成的累计，全部发完再重取清单。
@@ -99,6 +99,7 @@ export function ReviewSessions({ workspacePath, session, reviewState, onClose }:
             <div className="pm-dreams-sessions-head">
               <p className="pm-dreams-sessions-count">{t('dreams.sessions.count', { n: formatNumber(sessions.length), m: formatNumber(marked) })}</p>
               <p className="pm-dreams-note">{reviewState === 'off' ? `${t('dreams.sessions.reviewOff')}${t('dreams.sessions.note')}` : t('dreams.sessions.note')}</p>
+              <p className="pm-dreams-note">{t('dreams.sessions.hostToolsNote')}</p>
             </div>
             {failedCount > 0 ? <p className="pm-pending-error" role="status">{t('dreams.sessions.partial', { n: formatNumber(failedCount) })}</p> : null}
             {unknownLine}

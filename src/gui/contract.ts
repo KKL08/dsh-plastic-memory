@@ -953,7 +953,6 @@ export const searchOutputStateSchema = z.object({
   result: z.enum(['unneeded', 'ok', 'failed']),
   effectiveChars: z.number().int().positive(),
 })
-export type SearchOutputState = z.infer<typeof searchOutputStateSchema>
 
 /** 测试连接的结果：连上了交回接口实际给的向量维度，没连上交回原因。rejectedCode 是接口拒绝所填维度时的状态码，没填或没被拒就没有。 */
 export const semanticTestSchema = z.discriminatedUnion('status', [

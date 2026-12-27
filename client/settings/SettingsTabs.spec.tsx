@@ -412,6 +412,80 @@ describe('检索输出上限没调成时的红字', () => {
   })
 })
 
+describe('官方会话工具开着时的说明', () => {
+  const HINT = zh['settings.source.hostTools']
+  const state = (hasHostSessionTools?: boolean): MemoryCommandResult => ({
+    ok: true, cmd: 'search-output-state', searchOutput: { result: 'unneeded', effectiveChars: 7500 },
+    ...(hasHostSessionTools === undefined ? {} : { hasHostSessionTools }),
+  })
+  /** 每次取数依次回的结果。 */
+  const replies = (...list: MemoryCommandResult[]) => (command: MemoryCommand) => command.cmd === 'search-output-state' ? list.shift() : undefined
+  const openSearch = async (gateway: FakeGateway) => {
+    open('怎么用')
+    await waitFor(() => { expect(sent(gateway, 'search-output-state')).toHaveLength(1) })
+    await act(async () => {})
+  }
+
+  it('开着：检索策略的说明下面多一行，和说明同一种样式', async () => {
+    const { gateway } = setup({ respond: replies(state(true)) })
+    await openSearch(gateway)
+    const line = screen.getByText(HINT)
+    expect(line).toHaveClass('pm-setting-hint')
+    expect(line.previousElementSibling).toHaveTextContent(zh['settings.source.hint'])
+    expect(within(line.closest('.pm-setting') as HTMLElement).getByRole('tablist', { name: '检索策略' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['没开', state(false)],
+    ['判断不了（没有这一项）', state()],
+    ['命令失败', { ok: false, cmd: 'search-output-state', code: 'failed' } satisfies MemoryCommandResult],
+  ])('%s：不显示，说明下面什么都没有', async (_, result) => {
+    const { gateway } = setup({ respond: replies(result) })
+    await openSearch(gateway)
+    expect(screen.queryByText(HINT)).toBeNull()
+    expect(screen.getByText(zh['settings.source.hint']).nextElementSibling).toBeNull()
+  })
+
+  it('开着，但检索只查记忆、记忆下面也不附原话：不显示（这时检索不会带回原话）', async () => {
+    const { gateway } = setup({ respond: replies(state(true)), value: section({ search: { ...(DEFAULT_SECTION as { search?: object }).search, source: 'memory', memoryQuotes: false } }) })
+    await openSearch(gateway)
+    expect(screen.queryByText(HINT)).toBeNull()
+  })
+
+  it('开着，检索只查记忆、但记忆下面附原话：显示（原话照样会带回来）', async () => {
+    const { gateway } = setup({ respond: replies(state(true)), value: section({ search: { ...(DEFAULT_SECTION as { search?: object }).search, source: 'memory', memoryQuotes: true } }) })
+    await openSearch(gateway)
+    expect(screen.getByText(HINT)).toBeInTheDocument()
+  })
+
+  it('从开着变成没开：重新打开设置页取数后，说明消失', async () => {
+    const respond = replies(state(true), state(false))
+    const first = setup({ respond })
+    await openSearch(first.gateway)
+    expect(screen.getByText(HINT)).toBeInTheDocument()
+    first.unmount()
+    const second = setup({ respond })
+    await openSearch(second.gateway)
+    expect(screen.queryByText(HINT)).toBeNull()
+  })
+
+  it('页面开着时换了会话：按新会话重新取数，没开就收起', async () => {
+    const { gateway } = setup({ respond: replies(state(true), state(false)) })
+    await openSearch(gateway)
+    expect(screen.getByText(HINT)).toBeInTheDocument()
+    await act(async () => { gateway.setSession({ kind: 'ready', sessionId: 's2', cwd: '/w/app' }) })
+    expect(sent(gateway, 'search-output-state')).toHaveLength(2)
+    expect(screen.queryByText(HINT)).toBeNull()
+  })
+
+  it('英文界面写同一句', async () => {
+    const gateway = createFakeGateway({ respond: command => command.cmd === 'search-output-state' ? state(true) : { ok: true, cmd: command.cmd } })
+    render(<PanelShell gateway={gateway} t={createTranslator(en)}><SettingsPage form={createFakeConfigForm({ value: section({}) })} onOpenMemoryPage={() => {}} now={NOW} /></PanelShell>)
+    fireEvent.click(screen.getByRole('tab', { name: 'How to use' }))
+    expect(await screen.findByText(en['settings.source.hostTools'])).toBeInTheDocument()
+  })
+})
+
 describe('模型选择器', () => {
   it('体检、记忆梦境两个模型选择器共用一次列模型', async () => {
     const { gateway } = setup()
