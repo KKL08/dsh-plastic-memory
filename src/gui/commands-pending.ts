@@ -18,7 +18,7 @@ import { executeConfirm, updateRuling, type ConfirmOptions } from '../tools/conf
 import { executePromote, type PromoteResult } from '../tools/promote.ts'
 import { hasDropped, linksOutside, withoutLinks } from '../links.ts'
 import { recordedReceiptsOf, rollBackEntry } from '../tools/changeset.ts'
-import { copyRefOf, crossWorkspaceNote, gateRecords, locateCopy, readCopyEvidenceForDeletion, targetStateOf } from '../tools/workspace-gate.ts'
+import { copyRefOf, crossWorkspaceNote, gateRecords, locateCopy, locateCopyChecked, readCopyEvidenceForDeletion, targetStateOf } from '../tools/workspace-gate.ts'
 import { conflictModelActions, mergeKeeperIndex, verdictOfAction, type MemoryCommandResult, type ProposalSource, type RequestedProposal, type ResolveVerdict } from './contract.ts'
 import { contradictionText, generateProposal, generateSuggestion, generateVerticalProposal, generateVerticalSuggestion } from './model-suggestion.ts'
 import { readSuggestionSources } from './suggestion-source.ts'
@@ -414,7 +414,7 @@ export function pendingCommands(context: CommandContext) {
    * 按方案改写的结账：冲突条目结清为 plan-applied，这次的逐操作回执从整理记录挪到它上面（撤销按它们逐个还原），改后指纹按写下的那几份算
    * （垂直改写再加这条记忆对应的指令文件，同体检）；结清之后才清掉引用被删那条的其他条目（冲突条目自己留着；垂直改写没有被删的），
    * 结清不成时那些条目原样留着。结清之后重读被删的那条：已被别处彻底删除就把这条结清也撤掉（彻底删除的连带清理可能正好落在结清的读写之间）；
-   * 改写的那条被别处删掉同理。任一步抛错时重读账本：已结清就算记上了；没有就按回执撤回，撤干净了把错误抛出去，没撤干净的（回执读不出、一条都没撤的也算）
+   * 改写的那条被别处删掉同理；这一刻读不出、确认不了被删掉的不清，记一条日志。任一步抛错时重读账本：已结清就算记上了；没有就按回执撤回，撤干净了把错误抛出去，没撤干净的（回执读不出、还等着补记、一条都没撤的也算）
    * 交回调用方如实报「部分完成」。
    * 结清了返回 undefined。
    */
@@ -422,6 +422,7 @@ export function pendingCommands(context: CommandContext) {
     entry: PendingDecision, plan: RewritePlan, runId: string, writes: readonly BatchWrite[], baseline: readonly string[] | undefined,
   ): Promise<{ kept: BatchWrite[]; unrecorded: string[] } | undefined> => {
     let snapshotId = ''
+    const warnUnread = (memoryId: string) => (deps.log ?? console).warn(`[plastic-memory] 刚写下的记忆 ${memoryId} 这一刻读不出，指向它的账本条目先留着`)
     try {
       const changes = await recordedReceiptsOf(deps, runId)
       snapshotId = changes.find(c => c.snapshotId !== undefined)?.snapshotId ?? ''
@@ -437,7 +438,9 @@ export function pendingCommands(context: CommandContext) {
       await deps.decisions.remove(runId).catch(() => {})
       for (const w of writes.filter(w => w.op === 'forget')) {
         const scope = scopeOfMemory(w.written)
-        if (scope !== undefined && (await locateCopy(deps.store, w.memoryId, scope)) === undefined) {
+        const found = scope === undefined ? undefined : await locateCopyChecked(deps.store, w.memoryId, scope)
+        if (found?.isReadable === false) warnUnread(w.memoryId)
+        if (found?.isReadable === true && found.value === undefined) {
           await deps.decisions.dropDependingOn(new Set(changes.flatMap(c => (c.snapshotId !== undefined ? [c.snapshotId] : []))), w.memoryId)
         }
       }
@@ -448,7 +451,13 @@ export function pendingCommands(context: CommandContext) {
       const softDropped: CopyRef[] = []
       for (const w of writes.filter(w => w.op === 'edit')) {
         const scope = scopeOfMemory(w.written)
-        const status = scope === undefined ? 'active' : (await locateCopy(deps.store, w.memoryId, scope))?.status
+        const found = scope === undefined ? undefined : await locateCopyChecked(deps.store, w.memoryId, scope)
+        // 在用的那份可能就在读不出的地方：不当成被删掉
+        if (found !== undefined && found.unread.length > 0) {
+          warnUnread(w.memoryId)
+          continue
+        }
+        const status = found === undefined ? 'active' : found.value?.status
         if (status === 'deleted') softDropped.push(copyRefOf(w.written))
         else if (status !== 'active') dropped.push(copyRefOf(w.written))
       }

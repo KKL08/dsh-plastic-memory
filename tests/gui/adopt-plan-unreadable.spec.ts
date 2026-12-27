@@ -11,7 +11,6 @@ import { breakMidway, clearReadFaults, failRead, type FailingRead } from '../hel
 
 // 采纳融合建议：两条记忆已经改好，结账途中账本条目或刚写下的记忆才读不出。不能当成没有回执、记忆不在了，把撤销入口清掉。
 // 走界面命令，真实目录。
-// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 afterEach(() => clearReadFaults())
 
@@ -120,14 +119,12 @@ describe.each([
     expect(r.left).toEqual(id === 'mem_a' ? ['融合稿', 'active'] : ['用 npm', 'deleted'])
   })
 
-  it.fails('这次采纳的撤销记录还在', async () => {
+  it('这次采纳的撤销记录还在', async () => {
     const r = await run()
     expect(r.ids).toContain(r.s.cardId)
   })
 
-  // 软删的那条按软删清账，本来就只清未决条目：以前的撤销记录现在就留得住
-  const check = id === 'mem_a' ? it.fails : it
-  check('以前处理留下的撤销记录也还在', async () => {
+  it('以前处理留下的撤销记录也还在', async () => {
     expect((await run()).ids).toContain(`pd_before_${id}`)
   })
 })
