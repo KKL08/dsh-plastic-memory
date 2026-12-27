@@ -27,7 +27,7 @@ afterEach(async () => {
 })
 
 /** mem_x 改过一次，之后 mem_y 把新版记成依据；撤销那次修改时 mem_y 按 state 说的坏掉或删掉。 */
-async function undone(state: 'readable' | 'corrupt' | 'no-content' | 'removed') {
+async function undone(state: 'readable' | 'corrupt' | 'no-content' | 'removed', other?: 'top-file' | 'archived-file') {
   const dir = await mkdtemp(join(tmpdir(), 'pm-undo-premise-'))
   const index = new DerivedIndex({ path: join(dir, 'derived-index.sqlite'), log: quiet })
   cleanups.push(async () => {
@@ -41,14 +41,18 @@ async function undone(state: 'readable' | 'corrupt' | 'no-content' | 'removed') 
   const { decisionId } = ok(await e.run({ cmd: 'edit-memory', memoryId: 'mem_x', layer: G, base: { updatedAt: card.updatedAt, digest: card.digest! }, content: '项目用 pnpm。', name: '包管理', summary: '用 pnpm', tags: [] }))
   const digest = premiseDigest((await e.store.get('mem_x', G))!)
   await e.store.create(record({ id: 'mem_y', name: '依赖它的决定', premises: [{ id: 'mem_x', digest }] }))
+  if (other !== undefined) await e.store.create(record({ id: 'mem_z', name: '不相干的', ...(other === 'top-file' ? {} : { status: 'deleted' as const, deletedAt: 1 }) }))
   await e.store.indexedLinksTo('mem_x', G)   // 这一层核对过一遍，以后只查索引
   const path = (await e.store.locate('mem_y', G))!.filePath
   const fault = state === 'corrupt' ? await corruptFile(path, s => s.replace(/^type: .*$/m, 'type: [')) : state === 'no-content' ? failRead(path, Infinity) : undefined
   if (state === 'removed') await rm(path)
+  const bystander = other === undefined ? undefined : (await e.store.locate('mem_z', G))!.filePath
+  const otherFault = bystander === undefined ? undefined : failRead(bystander, Infinity)
   const { refs, isComplete } = await e.store.indexedLinksTo('mem_x', G)
   const isLocated = (await e.store.locate('mem_y', G)) !== undefined
   const result = await e.run({ cmd: 'undo', decisionId: decisionId! })
   await fault?.restore()
+  await otherFault?.restore()
   return { result, isComplete, sources: refs.map(r => r.sourceId), isLocated, content: (await e.store.get('mem_x', G))!.content }
 }
 
@@ -58,6 +62,16 @@ it('依赖方读得出时挡住', async () => {
 
 it('依赖方的文件确实删掉了：索引里还列着它，照样放行', async () => {
   expect(await undone('removed')).toMatchObject({ result: { ok: true }, sources: ['mem_y'], content: '项目用 npm。' })
+})
+
+describe('依赖方的文件确实删掉了，同一层又有不相干的读不出', () => {
+  it('在用的那一层有个文件连内容都读不出，可能就是它：挡住', async () => {
+    expect(await undone('removed', 'top-file')).toMatchObject({ result: { ok: false, undoBlock: { reason: 'unreadable' } }, isComplete: true, sources: ['mem_y'], content: '项目用 pnpm。' })
+  })
+
+  it('只有最近删除里的一个文件读不出，不会是在用的依赖方：照样放行', async () => {
+    expect(await undone('removed', 'archived-file')).toMatchObject({ result: { ok: true }, isComplete: true, sources: ['mem_y'], content: '项目用 npm。' })
+  })
 })
 
 describe.each([
