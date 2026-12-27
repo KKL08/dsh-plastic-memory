@@ -12,7 +12,7 @@ export interface ConfirmToolBindingDeps extends ConfirmToolDeps {
 export const MEMORY_IDS_PARAM_DESCRIPTION = 'accept-subagent 时一次接受一批的 id，和 memoryId 只给一个。'
 
 /**
- * memory_confirm 的定义，执行逻辑在 confirm.ts。
+ * memory_confirm 的定义，执行逻辑在 tools/confirm.ts。
  * 说明里的裁决对照表要和 VERDICTS_BY_KIND 一致，改任何一边都由说明文字的测试拦住。
  */
 export function confirmDefinition(deps: ConfirmToolBindingDeps) {

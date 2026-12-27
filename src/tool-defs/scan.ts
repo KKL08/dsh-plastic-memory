@@ -1,7 +1,7 @@
 import { executeScan, renderScanResult, type ScanArgs, type ScanToolDeps } from '../tools/scan.ts'
 import { defineMemoryTool } from './tool-definition.ts'
 
-/** memory_scan 的定义，执行逻辑在 scan.ts。会写语义缓存、登记待处理发现，归写工具。 */
+/** memory_scan 的定义，执行逻辑在 tools/scan.ts。会写语义缓存、登记待处理发现，归写工具。 */
 export function scanDefinition(deps: ScanToolDeps) {
   return defineMemoryTool({
     name: 'memory_scan',

@@ -7,7 +7,7 @@ export interface SnapshotToolBindingDeps extends SnapshotToolDeps {
   host: ContextHost<GovernanceContext>
 }
 
-/** memory_snapshot 的定义，执行逻辑在 snapshot.ts。 */
+/** memory_snapshot 的定义，执行逻辑在 tools/snapshot.ts。 */
 export function snapshotDefinition(deps: SnapshotToolBindingDeps) {
   return defineMemoryTool({
     name: 'memory_snapshot',

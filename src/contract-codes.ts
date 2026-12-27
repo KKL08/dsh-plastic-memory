@@ -253,7 +253,7 @@ export type HealthRecommendationKind =
   | 'budget-overflow'         // 本层会话带入的记忆超出上限（自动放宽进了档位 / 严格模式用到 95%），不扣分
   | 'checkup-incomplete'      // 上次体检的内容检查没覆盖全（有没查到的、范围没读全，或指令文件取不到、被截断）
 
-/** 写入门的拒绝码（tools/subagent-gate.ts）。 */
+/** 写入门的拒绝码（tool-defs/subagent-gate.ts）。 */
 export type ToolGateCode = 'subagent-readonly' // 子 agent 会话（delegationDepth ≥ 1）不可写
 
 /** memory_source 拒绝回查的原因（tools/source.ts）。 */

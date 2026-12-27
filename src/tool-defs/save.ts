@@ -23,7 +23,7 @@ export const SAVE_TOPIC_ABOUT_DESCRIPTION = '新主题的一句说明，和 topi
 const UNLISTED_PARAMS = ['confidence', 'force', 'confirmGlobal']
 
 /**
- * memory_save 的定义，执行逻辑在 save.ts。allowSubagent 是写入门放行子 agent 的条件（随治理开关，见 index.ts），
+ * memory_save 的定义，执行逻辑在 tools/save.ts。allowSubagent 是写入门放行子 agent 的条件（随治理开关，见 index.ts），
  * 建定义时放行就在说明里带子 agent 规则段。
  * allowMessageRef 为真时参数带 messageRef：原话检索关着时传了也会被拒，不列出来免得模型白试；开关变了由 index.ts 重注册。
  */

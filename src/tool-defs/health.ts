@@ -1,7 +1,7 @@
 import { executeHealth, renderHealthResult, type HealthArgs, type HealthToolDeps } from '../tools/health.ts'
 import { defineMemoryTool } from './tool-definition.ts'
 
-/** memory_health 的定义，执行逻辑在 health.ts。纯读，不过写入门。 */
+/** memory_health 的定义，执行逻辑在 tools/health.ts。纯读，不过写入门。 */
 export function healthDefinition(deps: HealthToolDeps) {
   return defineMemoryTool({
     name: 'memory_health',

@@ -7,7 +7,7 @@ export interface SourceToolBindingDeps extends SourceToolDeps {
 }
 
 /**
- * memory_source 的定义：回查某条记忆的原始出处窗口，执行逻辑在 source.ts。
+ * memory_source 的定义：回查某条记忆的原始出处窗口，执行逻辑在 tools/source.ts。
  * 何时该调由注入快照里的档位文案（EVIDENCE_GUIDANCE）引导，工具描述只说能力不说姿态——
  * 姿态归档位管，写进描述会让 off 档的"不鼓励"失效。
  */

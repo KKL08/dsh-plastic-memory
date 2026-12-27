@@ -10,7 +10,7 @@ export interface ForgetToolBindingDeps extends ForgetToolDeps {
   dreamSnapshots?: DreamPackPurgeDeps['dreamSnapshots']
 }
 
-/** memory_forget 的定义，执行逻辑在 forget.ts。 */
+/** memory_forget 的定义，执行逻辑在 tools/forget.ts。 */
 export function forgetDefinition(deps: ForgetToolBindingDeps) {
   return defineMemoryTool({
     name: 'memory_forget',
