@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { HostSessionEntry } from './session-logs.ts'
 
 /** 归属的依据：这个项目是凭什么认出来的。 */
 export const ATTRIBUTION_BASES = [
@@ -42,6 +43,11 @@ export interface SessionFacts {
 export interface ProjectAttributor {
   /** 一场对话归哪个项目。 */
   ofSession(facts: SessionFacts): Promise<ProjectAttribution>
+  /**
+   * 列出来的一批对话各归哪个项目：和给的一一对应的项目键，没有项目为 undefined。同一个目录里的不同对话可以归不同的项目。
+   * 每次现认，结果只用于这一次判断，不看也不改各场对话这一轮已经定下的归属。
+   */
+  ofListed(sessions: readonly HostSessionEntry[]): Promise<Array<string | undefined>>
   /** 一个目录归哪个项目；没有目录为没有项目。 */
   ofDirectory(dir: string | undefined): Promise<ProjectAttribution>
   /** 一个项目键现在对应哪个文件夹：项目换过文件夹，键不跟着变。答不出为 undefined，调用方不能拿键当目录，也不能当成项目的文件已不在。 */

@@ -19,6 +19,7 @@ import {
 import { DIALOGUE_MAX_WINDOWS } from '../../src/search/dialogue-windows.ts'
 import { renderMemoryQuote } from '../../src/search/memory-quotes.ts'
 import { segmentKey } from '../../src/search/dialogue-rank.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
@@ -115,9 +116,9 @@ async function setup(opts: SetupOptions) {
     toolResultPrunerOf: () => state.service,
   }
   const noReview = new NoReviewList(dir)
-  const workspaceOf = async (cwd: string | undefined) => cwd
+  const workspacesOf = ownDirectory
   const catchup = new DialogueCatchup({
-    store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
+    store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000,
   })
   await catchup.advance(60_000)
@@ -129,7 +130,7 @@ async function setup(opts: SetupOptions) {
     searchSource: () => opts.source ?? 'both', memoryQuotes: () => opts.quotes ?? false,
     ...(opts.isLedgerMissing ? {} : { fullTextLedger: ledger }),
     dialogue: {
-      candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+      candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
       ...(opts.budget === undefined ? {} : { budget: () => opts.budget! }),
     },
   }
@@ -138,7 +139,7 @@ async function setup(opts: SetupOptions) {
     const result = await executeSearch({ query, ...args }, exec, { ...deps, ...override })
     return { result, text: renderSearchResult(result), dialogueText: result.dialogueText ?? '' }
   }
-  const sourceDeps = { store, host, noReview, workspaceOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true, dialogueToolResults: () => false }
+  const sourceDeps = { store, host, noReview, workspacesOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true, dialogueToolResults: () => false }
   const source = async (messageRef: string) => renderSourceResult(await executeSource({ messageRef }, { workspacePath: '/proj', session: { id: 'cur' } }, sourceDeps))
   return { deps, state, ledger, search, source, all, noReview }
 }

@@ -20,6 +20,7 @@ import {
   DIALOGUE_QUOTE_TAG, MEMORY_QUOTES_UNAVAILABLE, dialogueNote, QUOTE_NOT_COLLECTED, QUOTE_NO_REVIEW, QUOTE_PENDING, QUOTE_SESSIONS_UNAVAILABLE,
   QUOTE_SESSION_GONE, QUOTE_UNLOCATED, TURN_NOT_INDEXED_NOTE,
 } from '../../src/search/dialogue-format.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
@@ -86,12 +87,12 @@ async function setup(records: MemoryRecord[], opts: { context?: Partial<SearchCo
     contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 's1', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) }, ...opts.context })),
   }
   const noReview = new NoReviewList(dir)
-  const workspaceOf = async (cwd: string | undefined) => cwd
+  const workspacesOf = ownDirectory
   const clock = { t: 1000 }
   // 库打不开：拿不到 node:sqlite
   const library = opts.isBroken ? new DialogueRecordStore({ path: join(dir, 'broken'), log: LOG, loadSqlite: () => undefined }) : db
   const catchup = new DialogueCatchup({
-    store: library, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj', '/other'],
+    store: library, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj', '/other'],
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => clock.t,
   })
   // 建库：late 不在会话清单里，第一次建库时没收；outside 在清单里但不在收录范围
@@ -104,7 +105,7 @@ async function setup(records: MemoryRecord[], opts: { context?: Partial<SearchCo
   const deps: SearchToolDeps = {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => opts.source ?? 'memory', memoryQuotes: () => opts.quotes ?? true,
-    dialogue: { candidates: createIndexedCandidates({ store: library, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(library), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => opts.hasTimer ?? true, tokenizer: async () => tokenizer },
+    dialogue: { candidates: createIndexedCandidates({ store: library, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(library), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => opts.hasTimer ?? true, tokenizer: async () => tokenizer },
   }
   host.readSessionLog.mockClear(); host.listSessions.mockClear()
   return { deps, host, noReview, catchup, store, clock }
@@ -236,7 +237,7 @@ describe('长消息和引用', () => {
     expect(block).not.toContain('第1段')
     expect(block).toContain('助手：写锁的长消息看过了〔引用 s1#42〕')
     const full = await executeSource({ messageRef: 's1#41' }, { workspacePath: '/proj', session: { id: 's1' } },
-      { store: deps.store, host, noReview, workspaceOf: async cwd => cwd, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
+      { store: deps.store, host, noReview, workspacesOf: ownDirectory, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
     const shown = renderSourceResult(full)
     expect(shown).toContain('第1段'); expect(shown).toContain('最后一段讲写锁')
   })

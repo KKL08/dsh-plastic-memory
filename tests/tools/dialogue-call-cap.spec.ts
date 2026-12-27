@@ -14,6 +14,7 @@ import type { SearchSource } from '../../src/contract-codes.ts'
 import { NoReviewList } from '../../src/storage/no-review.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog, user } from '../helpers/source-host.ts'
@@ -215,8 +216,8 @@ async function world(opts: { source?: SearchSource; quotes?: boolean; isBroken?:
     contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 100 } })),
     listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }]) }
   const noReview = new NoReviewList(dir)
-  const workspaceOf = async (cwd: string | undefined) => cwd
-  const catchup = new DialogueCatchup({ store: library, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
+  const workspacesOf = ownDirectory
+  const catchup = new DialogueCatchup({ store: library, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   await store.put(record({ id: 'mem_a', name: '部署规矩', content: '部署前先跑测试', summary: '部署', scope: 'workspace', workspacePath: '/proj',
     // 出处是会话 s 的第一轮（turn/start 在 1，一问一答在 2、3），记忆带原话时能附上
@@ -226,7 +227,7 @@ async function world(opts: { source?: SearchSource; quotes?: boolean; isBroken?:
   const deps: SearchToolDeps = {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => configured, memoryQuotes: () => opts.quotes ?? false, callCap: cap,
-    dialogue: { candidates: createIndexedCandidates({ store: library, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(library), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
+    dialogue: { candidates: createIndexedCandidates({ store: library, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(library), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
   }
   const setConfigured = (source: SearchSource) => { configured = source }
   return { deps, host, cap, library, setConfigured }

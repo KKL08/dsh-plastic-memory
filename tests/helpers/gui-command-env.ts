@@ -2,6 +2,7 @@ import { DreamsStore } from '../../src/governance/dreams-records.ts'
 import { reviewSteps } from '../../src/governance/op-steps.ts'
 import type { NoReviewList } from '../../src/storage/no-review.ts'
 import type { HostSessionEntry } from '../../src/tools/host-session.ts'
+import { ownDirectory } from './attribution.ts'
 import { sidecarSchemas, createPluginEnv } from './plugin-env.ts'
 import { afterEach, beforeEach, expect } from 'vitest'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
@@ -162,7 +163,7 @@ function env(opts: EnvOpts = {}) {
       noReview: opts.noReview,
       reviewSessions: {
         noReview: opts.noReview,
-        workspaceOf: async (cwd: string | undefined) => cwd,
+        workspacesOf: ownDirectory,
         host: {
           listSessions: async () => (opts.reviewHost?.sessions === undefined ? [] : opts.reviewHost.sessions),
           archivedSessionIds: async () => (opts.reviewHost?.archived === undefined ? new Set<string>() : opts.reviewHost.archived),

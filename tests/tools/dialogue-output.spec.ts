@@ -10,6 +10,7 @@ import type { DialogueFusionInput, DialogueSearchDeps } from '../../src/tools/di
 import { renderSearchResult, type SearchContext } from '../../src/tools/search.ts'
 import { finalizeSearch } from '../../src/tools/search-budget.ts'
 import { DIALOGUE_AS_DATA_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_SEGMENT_GAP, omittedNote } from '../../src/search/dialogue-format.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { sourceHost, sessionLog, user } from '../helpers/source-host.ts'
 import { quoteTurnKey } from '../../src/search/memory-quotes.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
@@ -38,9 +39,9 @@ async function setup(rows: Row[], query = 'alpha beta', nodes: number[] = [], in
   db.completeBuild(gen)
   const host = { ...sourceHost({ ...Object.fromEntries([...sessionIds, 'filler'].map(id => [id, sessionLog([user(1, '无关')])])) }), listSessions: async () => [...sessionIds, 'filler'].map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })), sessionTitleOf: async (id: string) => '标题' + id }
   const noReview = { sessionIds: async () => new Set<string>(), isMarkedNoReview: async () => false }
-  const workspaceOf = async (cwd: string | undefined) => cwd
-  const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
-  const deps: DialogueSearchDeps = { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), host, noReview, workspaceOf, catchup, tokenizer: async () => tokenizer, includeTools: () => includeTools, hasBackgroundTimer: () => true }
+  const workspacesOf = ownDirectory
+  const catchup = new DialogueCatchup({ store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
+  const deps: DialogueSearchDeps = { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), host, noReview, workspacesOf, catchup, tokenizer: async () => tokenizer, includeTools: () => includeTools, hasBackgroundTimer: () => true }
   const context: SearchContext = { workspacePath: '/proj', session: { id: 's', lastSeq: 10000, ...readsOf({ surface: { nodes } }) } }
   const retrieval = await retrieveDialogue({ query }, context, deps, createContextFilter(context))
   if (retrieval.kind !== 'ready') throw new Error('未就绪')

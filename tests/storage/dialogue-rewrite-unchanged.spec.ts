@@ -10,6 +10,7 @@ import type { SqliteModule } from '../../src/storage/root-lock.ts'
 import type { RawEvent } from '../../src/session-log.ts'
 import { dialogueTokenizer, type DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { sqliteProbe, type ExecutedStatement } from '../helpers/sqlite-probe.ts'
 
 // 换词典后补算整词列：整词列没变的行不写，补算期间调大连接的页缓存、停下时恢复。
@@ -261,7 +262,7 @@ describe('补算期间的页缓存', () => {
         readSessionLog: async id => ({ header: { id, isSeeded: false }, inheritedEventCount: 0, events: [...logs.get(id) ?? []] }),
       },
       noReview: { isMarkedNoReview: async () => false, sessionIds: async () => new Set() },
-      tokenizer: async () => use.tokenizer, workspaceOf: async cwd => cwd, knownWorkspaces: async () => ['/w/app'],
+      tokenizer: async () => use.tokenizer, workspacesOf: ownDirectory, knownWorkspaces: async () => ['/w/app'],
       isEnabled: () => true, sessionStore: HOME, pause: async () => { await opts.onPause?.() }, now: () => clock.now,
     })
     const first = await catchup.beforeSearch(current, 60_000, 60_000)

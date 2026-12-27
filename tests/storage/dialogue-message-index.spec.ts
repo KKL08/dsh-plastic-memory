@@ -9,6 +9,7 @@ import {
 } from '../../src/storage/dialogue-records.ts'
 import { MESSAGE_INDEX_MAX_TOKENS, MESSAGE_INDEX_RULE, indexedSegmentCount, splitIntoSegments } from '../../src/search/segments.ts'
 import { tokenTenths } from '../../src/snapshot.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { readsSegmentText, sqliteProbe } from '../helpers/sqlite-probe.ts'
 import type { RawEvent } from '../../src/session-log.ts'
 import { dialogueTokenizer, type DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
@@ -452,7 +453,7 @@ function rig(path: string, logs: Map<string, RawEvent[]>, use: { tokenizer: Dial
       readSessionLog: async id => ({ header: { id, isSeeded: false }, inheritedEventCount: 0, events: [...logs.get(id) ?? []] }),
     },
     noReview: { isMarkedNoReview: async () => false, sessionIds: async () => new Set() },
-    tokenizer: async () => use.tokenizer, workspaceOf: async cwd => cwd, knownWorkspaces: async () => ['/w/app'],
+    tokenizer: async () => use.tokenizer, workspacesOf: ownDirectory, knownWorkspaces: async () => ['/w/app'],
     isEnabled: () => true, sessionStore: HOME, pause: async () => {},
   })
   return { store, catchup }
@@ -1055,7 +1056,7 @@ function finish(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, s
   const unused = async () => { throw new Error('融合和装填不该调到这里') }
   const deps: DialogueSearchDeps = {
     candidates: { prepare: unused }, evidence: createDialogueEvidence(store), catchup: { beforeSearch: unused, isOutOfScope: () => false }, host: { listSessions: unused, sessionTitleOf: async () => undefined },
-    noReview: { sessionIds: unused }, workspaceOf: unused, tokenizer: async () => t, budget: () => 15000,
+    noReview: { sessionIds: unused }, workspacesOf: unused, tokenizer: async () => t, budget: () => 15000,
   }
   return finishDialogue(retrieval, deps, input)
 }

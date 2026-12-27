@@ -8,6 +8,7 @@ import type { RawEvent, SessionLog } from '../../src/session-log.ts'
 import { dialogueTokenizer, type DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import { CATCHUP_LOG_READ_TIMEOUT_MS, DialogueCatchup, RECONCILE_INTERVAL_MS, type DialogueCatchupDeps } from '../../src/tools/dialogue-catchup.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { removeTree } from '../helpers/remove-tree.ts'
 import { secondConnection } from '../helpers/second-connection.ts'
 
@@ -49,7 +50,7 @@ function rig(w: ReturnType<typeof world>, isLive = false, extra: Partial<Dialogu
     },
   }
   const deps: DialogueCatchupDeps = {
-    store, host, log, tokenizer: async () => tokenizer, workspaceOf: async cwd => cwd,
+    store, host, log, tokenizer: async () => tokenizer, workspacesOf: ownDirectory,
     knownWorkspaces: async () => ['/project'], sessionStore: '/sessions', isEnabled: () => true,
     noReview: { isMarkedNoReview: async () => w.marked, sessionIds: async () => new Set(w.marked ? ['s'] : []) },
     now: () => w.now, pause: async () => {}, ...extra,

@@ -9,6 +9,7 @@ import { DialogueRecordStore, type DialogueBatch } from '../../src/storage/dialo
 import type { SqliteModule } from '../../src/storage/root-lock.ts'
 import { DialogueCatchup, RECONCILE_INTERVAL_MS, type DialogueCatchupDeps, type DialogueReadiness } from '../../src/tools/dialogue-catchup.ts'
 import type { HostSessionEntry } from '../../src/tools/host-session.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 
 // 后台推进分多次建一个大会话：读日志的次数不随推进次数涨，结果和每次都整份重读相同。
 // 库、分词器是真的；宿主是内存里的假清单。时钟是手动的：读一次日志走 READ_MS，批与批之间让出一次走 PAUSE_MS，
@@ -97,7 +98,7 @@ function rig(w: World, name: string, extra: Partial<DialogueCatchupDeps> = {}, p
     store, host, log,
     noReview: { isMarkedNoReview: async id => w.marked.has(id), sessionIds: async () => new Set(w.marked) },
     tokenizer: async () => tokenizer,
-    workspaceOf: async cwd => cwd,
+    workspacesOf: ownDirectory,
     knownWorkspaces: async () => [APP],
     isEnabled: () => true,
     sessionStore: '/sessions',

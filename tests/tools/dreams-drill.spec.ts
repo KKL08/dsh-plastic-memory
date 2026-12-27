@@ -34,6 +34,7 @@ import { executeSource, renderSourceResult } from '../../src/tools/source.ts'
 import type { HostSessionEntry, SessionLogs } from '../../src/capabilities/session-logs.ts'
 import type { RawEvent, SessionLog } from '../../src/session-log.ts'
 import type { MemoryRecord, SourceAnchor } from '../../src/record-schema.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { interleaveRuns, interleaveSeed } from '../helpers/interleave.ts'
 import { record } from '../helpers/record.ts'
@@ -770,7 +771,7 @@ describe('从原话出处锚下钻补回的版本', () => {
   }
   /** 在项目 /proj/a 的会话里按记忆回查（宿主会话列表里的会话都在这个项目下）。 */
   const sourceOf = (anchorIndex: number) => executeSource({ memoryId: 'mem_p', anchor: anchorIndex }, { workspacePath: '/proj/a', session: { id: 'cur' } }, {
-    store, noReview, workspaceOf: async cwd => cwd,
+    store, noReview, workspacesOf: ownDirectory,
     host: { ...host, sessionTitleOf: async () => undefined, listSessions: async () => [...listed!].map(id => ({ id, cwd: '/proj/a', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })) },
   })
 

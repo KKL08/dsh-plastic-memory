@@ -8,6 +8,7 @@ import {
   DialogueStoreUnavailable, type DialogueCoverage, type DialogueRecordStore, type DialogueStoreState, type DialogueVersions,
 } from '../storage/dialogue-records.ts'
 import type { MemoryLogger } from '../storage/table.ts'
+import type { ProjectAttributor } from '../capabilities/project-attribution.ts'
 import type { HostSessionEntry, SessionLogs } from '../capabilities/session-logs.ts'
 
 /**
@@ -92,8 +93,8 @@ export interface DialogueCatchupDeps {
   host: Pick<SessionLogs, 'readSessionLog' | 'listSessions'> & Partial<Pick<SessionLogs, 'sessionLogSizes'>>
   noReview: { isMarkedNoReview(sessionId: string): Promise<boolean>; sessionIds(): Promise<Set<string>> }
   tokenizer(): Promise<DialogueTokenizer>
-  /** 会话的工作目录属于哪个项目；没有工作目录或解析不出为 undefined。 */
-  workspaceOf(cwd: string | undefined): Promise<string | undefined>
+  /** 对账列到的会话各归哪个项目。 */
+  workspacesOf: ProjectAttributor['ofListed']
   /** 这个记忆根见过的项目。 */
   knownWorkspaces(): Promise<readonly string[]>
   /** 原话功能现在是不是开着（检索来源含原话，或记忆带原话）。每次现读。 */
@@ -367,17 +368,12 @@ export class DialogueCatchup {
     ])
     if (listed === null || listed === TIMED_OUT) return undefined
     const scope = new Set([...known, ...this.currentWorkspaces])
-    const workspaces = new Map<string | undefined, Promise<string | undefined>>()
-    const workspaceOf = (cwd: string | undefined) => {
-      let found = workspaces.get(cwd)
-      if (found === undefined) workspaces.set(cwd, found = this.deps.workspaceOf(cwd))
-      return found
-    }
+    const unmarked = listed.filter(entry => !marked.has(entry.id))
+    const workspaces = await this.deps.workspacesOf(unmarked)
     const eligible = new Map<string, CatchupEntry>()
     const present = new Map<string, CatchupEntry>()
-    for (const entry of listed) {
-      if (marked.has(entry.id)) continue
-      const workspace = await workspaceOf(entry.cwd)
+    for (const [i, entry] of unmarked.entries()) {
+      const workspace = workspaces[i]
       // 每次对账另建条目，在途读取仍用它开始之前观察到的大小。
       const current = { ...entry, cwd: workspace, logSize: sizes === null || sizes === TIMED_OUT ? undefined : sizes.get(entry.id) }
       present.set(entry.id, current)

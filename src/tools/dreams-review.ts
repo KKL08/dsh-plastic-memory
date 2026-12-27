@@ -31,6 +31,7 @@ import {
 } from '../governance/session-review.ts'
 import { applyChangeset, type ChangesetDeps } from './changeset.ts'
 import { copyRefOf, locateCopy } from './workspace-gate.ts'
+import type { ProjectAttributor } from '../capabilities/project-attribution.ts'
 import type { HostSessionEntry, SessionLogs } from '../capabilities/session-logs.ts'
 import type { RevisedDraft } from '../base/shapes.ts'
 import { DreamsRunTakenOver, withRestoreNote, type RecoverVersionInput, type DreamsStep, type DreamsStepContext } from './dreams-run.ts'
@@ -49,8 +50,8 @@ export interface SessionReviewDeps {
   host: Pick<SessionLogs, 'readSessionLog' | 'listSessions' | 'archivedSessionIds' | 'sessionTitleOf'>
   /** 「不回看」清单；两个读口读不出时都抛错。 */
   noReview: { isMarkedNoReview(sessionId: string): Promise<boolean>; sessionIds(): Promise<ReadonlySet<string>> }
-  /** 会话的工作目录解析成项目路径（不记会话归属对照）。 */
-  workspaceOf: (cwd: string | undefined) => Promise<string | undefined>
+  /** 列到的会话各归哪个项目。 */
+  workspacesOf: ProjectAttributor['ofListed']
   /** 当前场景的类型（补记只写这些类型）。 */
   types: () => readonly MemoryTypeDefinition[]
   /** 和处理矛盾共用实时档位和重点类型，按目标记忆的来源判重要性。 */
@@ -86,20 +87,17 @@ async function recoveryInput(op: string, target: MemoryRecord, draft: Pick<Revie
 /** 本项目可回看的会话（含标了不回看的，isMarked 为真）；三个读口任一读不出时是读不出的原因。 */
 type Listing = { state: 'ok'; sessions: Array<HostSessionEntry & { isMarked: boolean }> } | { state: 'sessions-unlisted' | 'archive-unknown' | 'no-review-unknown' }
 
-/** 会话清单：宿主列出的、工作目录解析到这个项目、不是子 agent、没存档的。会话列表、存档名单、不回看清单任一返回 null 或抛错时给原因。 */
-async function listSessionsOf(workspacePath: string, deps: Pick<SessionReviewDeps, 'host' | 'noReview' | 'workspaceOf'>): Promise<Listing> {
+/** 会话清单：宿主列出的、归这个项目、不是子 agent、没存档的。会话列表、存档名单、不回看清单任一返回 null 或抛错时给原因。 */
+async function listSessionsOf(workspacePath: string, deps: Pick<SessionReviewDeps, 'host' | 'noReview' | 'workspacesOf'>): Promise<Listing> {
   const entries = await deps.host.listSessions().catch(() => null)
   if (entries === null) return { state: 'sessions-unlisted' }
   const archived = await deps.host.archivedSessionIds().catch(() => null)
   if (archived === null) return { state: 'archive-unknown' }
   const marked = await deps.noReview.sessionIds().catch(() => null)
   if (marked === null) return { state: 'no-review-unknown' }
-  const sessions: Array<HostSessionEntry & { isMarked: boolean }> = []
-  for (const e of entries) {
-    if (e.isSubagent || archived.has(e.id) || (await deps.workspaceOf(e.cwd)) !== workspacePath) continue
-    sessions.push({ ...e, isMarked: marked.has(e.id) })
-  }
-  return { state: 'ok', sessions }
+  const reviewable = entries.filter(e => !e.isSubagent && !archived.has(e.id))
+  const workspacePaths = await deps.workspacesOf(reviewable)
+  return { state: 'ok', sessions: reviewable.filter((_, i) => workspacePaths[i] === workspacePath).map(e => ({ ...e, isMarked: marked.has(e.id) })) }
 }
 
 /** 一个会话这次读到的：日志、起点、要给模型的消息；读不全、条目坏了时是原因。 */
@@ -744,7 +742,7 @@ export interface ReviewSessionRow { sessionId: string; title?: string; isMarked:
 export interface ReviewSessionList { state: 'ok' | 'sessions-unlisted' | 'archive-unknown' | 'no-review-unknown'; sessions?: ReviewSessionRow[] }
 
 /** 本项目可回看的会话清单（设置页勾选「不回看」用）：口径同回看补记那一步，现读不存。 */
-export async function listReviewSessions(scope: Scope, deps: Pick<SessionReviewDeps, 'host' | 'noReview' | 'workspaceOf'>): Promise<ReviewSessionList> {
+export async function listReviewSessions(scope: Scope, deps: Pick<SessionReviewDeps, 'host' | 'noReview' | 'workspacesOf'>): Promise<ReviewSessionList> {
   if (scope.kind !== 'workspace') return { state: 'ok', sessions: [] }
   const listing = await listSessionsOf(scope.workspacePath, deps)
   if (listing.state !== 'ok') return { state: listing.state }

@@ -4,6 +4,7 @@ import { anchorFactsOf, anchorRangeOf, isRealUserMessage, toolCallOf, type Sessi
 import { DialogueStoreUnavailable, SKIPPED_WATERMARK } from '../storage/dialogue-records.ts'
 import type { DialogueEvidence } from '../search/dialogue-evidence.ts'
 import type { DialogueSegment } from '../search/dialogue-rank.ts'
+import type { ProjectAttributor } from '../capabilities/project-attribution.ts'
 import type { SessionLogs } from '../capabilities/session-logs.ts'
 import { sessionReadPolicy, sessionTable } from './session-access.ts'
 import { dialogueRowOf } from './source.ts'
@@ -12,7 +13,7 @@ import { dialogueRowOf } from './source.ts'
 export interface QuoteRefDeps {
   host: Pick<SessionLogs, 'readSessionLog'> & Partial<Pick<SessionLogs, 'listSessions'>>
   noReview?: { sessionIds(): Promise<Set<string>> }
-  workspaceOf?: (cwd: string | undefined) => Promise<string | undefined>
+  workspacesOf?: ProjectAttributor['ofListed']
   dialogueEvidence?: DialogueEvidence
   /** 原话检索开关：和 memory_source 用同一个判断；不给按关着。 */
   isDialogueEnabled?: () => boolean
@@ -55,8 +56,8 @@ export async function checkMessageRef(messageRef: string, context: QuoteRefConte
   }
 
   const { listSessions } = deps.host
-  if (listSessions === undefined || deps.noReview === undefined || deps.workspaceOf === undefined) return unavailable('这次读不到会话信息，稍后重发')
-  const table = await sessionTable({ listSessions: () => listSessions() }, deps.noReview, deps.workspaceOf)
+  if (listSessions === undefined || deps.noReview === undefined || deps.workspacesOf === undefined) return unavailable('这次读不到会话信息，稍后重发')
+  const table = await sessionTable({ listSessions: () => listSessions() }, deps.noReview, deps.workspacesOf)
   const policy = sessionReadPolicy(table, ref.sessionId, context)
   if (!policy.ok) {
     if (policy.kind === 'unavailable') return unavailable('这次读不到会话信息，稍后重发')

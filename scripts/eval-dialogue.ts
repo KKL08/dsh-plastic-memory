@@ -28,6 +28,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { ProjectAttributor } from '../src/capabilities/project-attribution.ts'
 import { FileTable } from '../src/storage/file-table.ts'
 import { DialogueRecordStore } from '../src/storage/dialogue-records.ts'
 import { MemoryStore } from '../src/store.ts'
@@ -123,8 +124,8 @@ export async function setup(root: string, fixture: { sessions: readonly EvalSess
     listSessions: async () => sessions.map(s => ({ id: s.log.header.id!, cwd: root, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })),
   }
   const noReview = { sessionIds: async () => new Set<string>(), isMarkedNoReview: async () => false }
-  const workspaceOf = async (cwd: string | undefined) => cwd
-  const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer,
+  const workspacesOf: ProjectAttributor['ofListed'] = async sessions => sessions.map(s => s.cwd)
+  const catchup = new DialogueCatchup({ store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer,
     knownWorkspaces: async () => [root], isEnabled: () => true, sessionStore: join(root, 'sessions'), log })
   const ready = await catchup.beforeSearch({ sessionId: context.session.id, workspacePath: root, isSubagent: false }, 60_000, 60_000)
   assert(ready.kind === 'ready' && ready.coverage.queued === 0 && ready.isCaughtUp, '评测前必须收齐全部日志')
@@ -135,8 +136,8 @@ export async function setup(root: string, fixture: { sessions: readonly EvalSess
   }))
   const deps: EvalDeps = { store, host, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }),
     tokenizer: { log }, searchSource: () => 'both', memoryQuotes: () => true,
-    dialogue: { store: db, candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, tokenizer: async () => tokenizer, includeTools: () => false, hasBackgroundTimer: () => true } }
-  return { db, deps, context, host, noReview, workspaceOf, tokenizer }
+    dialogue: { store: db, candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, tokenizer: async () => tokenizer, includeTools: () => false, hasBackgroundTimer: () => true } }
+  return { db, deps, context, host, noReview, workspacesOf, tokenizer }
 }
 
 // 只替换真实数据库接受的参数；不复制召回或排序算法。
@@ -391,7 +392,7 @@ async function main() {
     try {
       env = await setup(root)
       if (mode === 'dictionary' && env.tokenizer.degraded) { console.log('词典不可用，跳过词典档'); continue }
-      const { db, context, host, noReview, workspaceOf } = env
+      const { db, context, host, noReview, workspacesOf } = env
       const deps: EvalDeps = env.deps
       const baselines = new Map<Source, Results>()
       for (const source of ['dialogue', 'both'] as const) {
@@ -448,7 +449,7 @@ async function main() {
           const messages = result.windows.flatMap(window => window.messages.map(message => ({ ...message, text: message.segments.map(segment => segment.text).join('') })))
           if (q.category !== 'paraphrase' && q.answers.some(a => messages.some(m => m.matched.length > 0 && key(a) === key(m) && m.text.includes(messageText(sessions.find(s => s.log.header.id === a.sessionId)!.log.events.find(e => e.seq === a.seq)!)!.text.split('\n').at(-1)!)))) evidence++
           for (const m of messages) {
-            const out = await executeSource({ messageRef: formatMessageRef(m) }, context, { store: deps.store, host, noReview, workspaceOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true, dialogueToolResults: () => includesTools(q) })
+            const out = await executeSource({ messageRef: formatMessageRef(m) }, context, { store: deps.store, host, noReview, workspacesOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true, dialogueToolResults: () => includesTools(q) })
             assert.equal(out.kind, 'ok')
             if (out.kind === 'ok') {
               const original = messageText(sessions.find(s => s.log.header.id === m.sessionId)!.log.events.find(e => e.seq === m.seq)!)!.text

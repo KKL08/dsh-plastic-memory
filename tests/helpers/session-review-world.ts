@@ -23,6 +23,7 @@ import type { HostSessionEntry, SessionLogs } from '../../src/capabilities/sessi
 import type { RawEvent, SessionLog } from '../../src/session-log.ts'
 import type { MemoryRecord, SourceAnchor } from '../../src/record-schema.ts'
 import { executeUndo } from '../../src/tools/undo.ts'
+import { ownDirectory } from './attribution.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from './in-memory-kv.ts'
 import { record } from './record.ts'
 import { messageFrom } from './session-log.ts'
@@ -204,7 +205,7 @@ export function entry(id: string, extra: Partial<HostSessionEntry> = {}): HostSe
 export function reviewDeps(w: ReviewWorld): SessionReviewDeps {
   return {
     store: w.stepStore, dreams: w.stepDreams, host: w.host, noReview: w.noReviewView,
-    workspaceOf: async (cwd: string | undefined) => cwd, types: () => BUILTIN_TYPES, tier: () => 'gatekeep', focusTypes: () => [], config: () => w.config, now: () => NOW,
+    workspacesOf: ownDirectory, types: () => BUILTIN_TYPES, tier: () => 'gatekeep', focusTypes: () => [], config: () => w.config, now: () => NOW,
   }
 }
 

@@ -16,7 +16,7 @@ import { InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { makeTmpRoot, mockCtx, registerPluginCleanup, sidecarAt, workspaceMapWritten } from '../helpers/plugin-host.ts'
 import { record } from '../helpers/record.ts'
 import { openRelease020Table } from '../helpers/release-020.ts'
-import { openUserTurn } from '../helpers/session-log.ts'
+import { messageFrom, openUserTurn } from '../helpers/session-log.ts'
 import { fakeWorkspaceHost, type FakeWorkspaceHost } from '../helpers/workspace-host.ts'
 
 // 整个插件接在假宿主上：一场对话每一轮定一次归属，快照正文、工具写到哪、记忆页命令认哪个项目都对着看。
@@ -35,8 +35,18 @@ async function folders() {
   return paths
 }
 
-/** 在这个宿主上装好插件，登记表已挂上、启动时的对照已建好。 */
-async function pluginOn(host: FakeWorkspaceHost, memoryRoot: string) {
+/** 宿主的会话查询：列得出这个插件上建过的全部会话，都开着（搜索前当场收录，不靠后台计时器）；每场对话的日志是用户说过一句部署的事、模型应了一句。 */
+const queryOf = (sessions: ReadonlyMap<string, Session>) => ({
+  listSessions: async () => [...sessions.values()].map(({ header }) => ({ header, live: true })),
+  readSession: async (id: string) => ({
+    session: { ...sessions.get(id)!.header }, inheritedEventCount: 0,
+    events: [{ type: 'turn/start', seq: 0, time: 1 }, messageFrom('user', 1, `部署走流水线，来自 ${id}`, 1), { type: 'assistant/message', seq: 2, time: 1, data: { message: { content: [{ type: 'text', text: '记下了' }] } } }],
+  }),
+})
+
+/** 在这个宿主上装好插件，登记表已挂上、启动时的对照已建好。canListSessions：宿主另给得出会话清单和各场对话的日志。 */
+async function pluginOn(host: FakeWorkspaceHost, memoryRoot: string, { canListSessions = false } = {}) {
+  const sessions = new Map<string, Session>()
   const tools = new Map<string, Tool>()
   const commands: Command[] = []
   // 计时器从不走：只为让活动表就位，不让后台工作跑起来
@@ -44,12 +54,17 @@ async function pluginOn(host: FakeWorkspaceHost, memoryRoot: string) {
   const base = mockCtx({
     commands: { register: def => { commands.push(def as Command); return () => {} } },
     timer: { timeout: () => () => {}, interval: () => () => {} }, agents: { list: () => [...agents.values()] },
+    ...(canListSessions ? { sessionQuery: queryOf(sessions) } : {}),
   })
   let mount = () => {}
   await apply({
     ...base, logger: { info() {}, warn() {}, error() {} },
     tools: { register: (def: Tool) => { tools.set(def.name, def); return () => {} } },
-    get: (name: string) => (name === 'workspaceRegistry' ? host.ctx.get(name) : base.get(name)),
+    get: (name: string) => {
+      if (name !== 'workspaceRegistry') return base.get(name)
+      const registry = host.ctx.get(name)
+      return registry && canListSessions ? Object.assign(registry, { archivedSessionIds: [] }) : registry
+    },
     inject: (deps: string[], callback: (child: Record<string, unknown>) => unknown) => {
       if (deps.includes('workspaceRegistry')) mount = () => { callback({}) }
       else base.inject(deps, callback)
@@ -70,6 +85,7 @@ async function pluginOn(host: FakeWorkspaceHost, memoryRoot: string) {
     /** 宿主建会话并发事件，这时还没挂到工作区上。 */
     create(id: string, meta: HostSessionMeta): Session {
       const session = hostSession(id, meta)
+      sessions.set(id, session)
       session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('系统提示词') }, { surfaceOp: 'append' })
       openUserTurn(session)
       host.createSession(id)
@@ -132,6 +148,28 @@ async function pluginOn(host: FakeWorkspaceHost, memoryRoot: string) {
     async confirm(session: Session, memoryId: string, workspacePath: string): Promise<{ ok: boolean; code?: string }> {
       const input = encodeMemoryCommand({ cmd: 'confirm', memoryId, layer: { kind: 'workspace', workspacePath } })
       return JSON.parse((await commands[0]!.handler({ rawInput: input.slice('/memory'.length), agent: agentOf(session) })).text!) as { ok: boolean; code?: string }
+    },
+    /** 模型搜过往对话的原话，返回搜到了哪几场对话的。 */
+    async searchDialogue(session: Session): Promise<string[]> {
+      const found = await tools.get('memory_search')!.execute({ query: '部署', source: 'dialogue' }, fakeExec({ agent: agentOf(session) as unknown as ToolRunContext['agent'] })) as { dialogueText?: string }
+      return [...new Set([...(found.dialogueText ?? '').matchAll(/〔引用 ([^#〕]+)#/g)].map(([, id]) => id!))].sort()
+    },
+    /** 模型按引用读一场对话的原话。 */
+    readQuote: async (session: Session, sessionId: string) => await tools.get('memory_source')!.execute(
+      // 读模型应的那句：子 agent 会话里的第一条用户消息是委派来的任务，不收
+      { messageRef: `${sessionId}#2` }, fakeExec({ agent: agentOf(session) as unknown as ToolRunContext['agent'] }),
+    ) as { kind: string },
+    /** 模型带着一场对话的原话引用保存。 */
+    saveQuoting: async (session: Session, sessionId: string) => await tools.get('memory_save')!.execute(
+      { action: 'create', scope: 'workspace', type: 'knowledge', name: `引自 ${sessionId}`, summary: '部署走流水线', content: `部署走流水线，引自 ${sessionId}`, sourceMode: 'user-explicit', messageRef: `${sessionId}#1`, force: true },
+      fakeExec({ agent: agentOf(session) as unknown as ToolRunContext['agent'] }),
+    ) as { kind: string; code?: string },
+    /** 用户借这场对话在设置页列一个项目可回看的对话。 */
+    async reviewable(session: Session, workspacePath: string): Promise<string[]> {
+      const input = encodeMemoryCommand({ cmd: 'list-review-sessions', scope: { kind: 'workspace', workspacePath } })
+      const { reviewSessions } = JSON.parse((await commands[0]!.handler({ rawInput: input.slice('/memory'.length), agent: agentOf(session) })).text!) as { reviewSessions: { state: string; sessions: Array<{ sessionId: string }> } }
+      expect(reviewSessions.state).toBe('ok')
+      return reviewSessions.sessions.map(s => s.sessionId).sort()
     },
     /** 直接改对照文件，把一个工作区换成用另一个项目键。 */
     rebind: async (workspaceId: string, projectKey: string) => {
@@ -274,11 +312,11 @@ describe('换主文件夹、删掉重建', () => {
 })
 
 /** 甲上的工作区删掉后重建，两份记忆各有一条；在重建的工作区里开了一场对话，走过第一轮。 */
-async function rebuiltWorld() {
+async function rebuiltWorld(opts: { canListSessions?: boolean } = {}) {
   const { memoryRoot, a } = await folders()
   const host = fakeWorkspaceHost('0.4.0')
   const old = host.createWorkspace(a)
-  const p = await pluginOn(host, memoryRoot)
+  const p = await pluginOn(host, memoryRoot, opts)
   const { id: oldMemory } = await p.save(p.open(old, 's-old', a), '旧工作区里的偏好')
   host.deleteWorkspace(old)
   const id = host.createWorkspace(a)
@@ -447,6 +485,88 @@ describe('父对话派出子 agent 之后，上级目录建了工作区，用户
     await p.rebind(id, a)
     expect(await p.send(child, 1)).toContain('新工作区里的偏好')
     expect((await p.saveAsChild(child, '子 agent 发现构建要两步')).workspacePath).toBe(key)
+  })
+})
+
+describe('过往对话的原话按每场对话自己的归属放行', () => {
+  it('工作区删掉后在原址重建：搜索、看出处、带引用保存、列可回看的对话都碰不到旧对话；对照换成旧键之后都碰得到', async () => {
+    const { a, p, id, session, key } = await rebuiltWorld({ canListSessions: true })
+    p.open(id, 's2', a)
+    expect(await p.searchDialogue(session)).toEqual(['s2'])
+    expect(await p.readQuote(session, 's-old')).toMatchObject({ kind: 'forbidden' })
+    expect(await p.saveQuoting(session, 's-old')).toMatchObject({ kind: 'rejected', code: 'message-ref-invalid' })
+    expect(await p.reviewable(session, key)).toEqual(['s1', 's2'])
+    expect(await p.reviewable(session, a)).toEqual(['s-old'])
+
+    await p.rebind(id, a)
+    await p.send(session, 2)
+    // s2 刚给过，这次只提一句
+    expect(await p.searchDialogue(session)).toEqual(['s-old'])
+    expect(await p.readQuote(session, 's-old')).toMatchObject({ kind: 'ok' })
+    expect(await p.saveQuoting(session, 's-old')).toMatchObject({ kind: 'saved' })
+    expect(await p.reviewable(session, a)).toEqual(['s-old', 's1', 's2'])
+  })
+
+  it('旧对话的目录已经不存在、还挂在工作区上：搜索、看出处、带引用保存、列可回看的对话都认原项目', async () => {
+    const { memoryRoot, a, dir } = await folders()
+    const host = fakeWorkspaceHost('0.4.0')
+    const id = host.createWorkspace(a)
+    const p = await pluginOn(host, memoryRoot, { canListSessions: true })
+    p.open(id, 's-moved', join(dir, 'gone'))
+    const session = p.open(id, 's1', a)
+    await p.send(session, 1)
+    expect(await p.searchDialogue(session)).toEqual(['s-moved'])
+    expect(await p.readQuote(session, 's-moved')).toMatchObject({ kind: 'ok' })
+    expect(await p.saveQuoting(session, 's-moved')).toMatchObject({ kind: 'saved' })
+    expect(await p.reviewable(session, a)).toEqual(['s-moved', 's1'])
+  })
+
+  it('一轮当中对照换键：列出来的对话按新键认，不看它们这一轮的归属；这一轮的保存仍进旧键', async () => {
+    const { a, p, id, session, key } = await rebuiltWorld({ canListSessions: true })
+    const child = p.create('c1', { cwd: a, delegationDepth: 1, parentSession: 's1' })
+    await p.send(child, 1)
+    const other = p.create('s-other', { cwd: a })
+    await p.send(other, 1)
+    // 先收进库；换键之前读不到
+    await p.searchDialogue(session)
+    for (const sessionId of ['s1', 'c1']) expect(await p.readQuote(other, sessionId)).toMatchObject({ kind: 'forbidden' })
+    await p.rebind(id, a)
+    for (const sessionId of ['s1', 'c1']) expect(await p.readQuote(other, sessionId)).toMatchObject({ kind: 'ok' })
+    expect((await p.save(session, '这一轮里又存的偏好')).workspacePath).toBe(key)
+  })
+
+  it('当前对话的目录和它的项目不是一回事：搜索前按它这一轮的项目收录，搜得到同项目的，搜不到同目录的', async () => {
+    const { memoryRoot, a, b } = await folders()
+    const host = fakeWorkspaceHost('0.4.0')
+    const id = host.createWorkspace(a)
+    const p = await pluginOn(host, memoryRoot, { canListSessions: true })
+    p.open(id, 's-peer', a)
+    p.create('s-loose', { cwd: b })
+    const session = p.open(id, 's1', b)
+    await p.send(session, 1)
+    expect(await p.searchDialogue(session)).toEqual(['s-peer'])
+  })
+
+  it('列出来的对话不往会话归属对照里记', async () => {
+    const { memoryRoot, a, b } = await folders()
+    const host = fakeWorkspaceHost('0.4.0')
+    const id = host.createWorkspace(a)
+    const p = await pluginOn(host, memoryRoot, { canListSessions: true })
+    // 预热时按目录认的只是暂定，本来就不记
+    await prewarmed(host, () => p.create('s-listed', { cwd: b }))
+    const session = p.open(id, 's1', a)
+    await p.send(session, 1)
+    const requested = vi.spyOn(ViewWriter.prototype, 'requestWorkspace')
+    try {
+      await p.searchDialogue(session)
+      await p.readQuote(session, 's-listed')
+      await p.saveQuoting(session, 's-listed')
+      await p.reviewable(session, a)
+      // 借这场对话执行的命令照常记它自己
+      expect(requested.mock.calls).toEqual([[a, a]])
+    } finally {
+      requested.mockRestore()
+    }
   })
 })
 

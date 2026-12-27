@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { HostSessionEntry } from '../../src/capabilities/session-logs.ts'
 import { DialogueRecordStore, type DialogueSegmentInput } from '../../src/storage/dialogue-records.ts'
 import { executeSource, readingGuide, renderSourceResult, type SourceArgs, SOURCE_AS_DATA_NOTE, MESSAGE_REF_TEXT_CAP, TEXT_CAP, WINDOW_CAP, FIND_HIT_CAP } from '../../src/tools/source.ts'
 import { createSourceTool } from '../../src/tools/source-tool.ts'
@@ -35,7 +36,7 @@ async function setup() {
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   await store.put(record({ id: 'mem_a', scope: 'workspace', workspacePath: '/proj', source: { sessionId: 's', eventRange: [0, 2], sourceMode: 'user-explicit' } }))
   const host = { ...sourceHost({ s: sessionLog([user(1, '记忆出处')]) }, { s: '标题' }), listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj/sub', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }]) }
-  return { store, host, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true, dialogueToolResults: () => false, noReview: new NoReviewList(dir), workspaceOf: async () => '/proj' }
+  return { store, host, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true, dialogueToolResults: () => false, noReview: new NoReviewList(dir), workspacesOf: async (sessions: readonly HostSessionEntry[]) => sessions.map(() => '/proj') }
 }
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'source-ref-'))
@@ -119,7 +120,7 @@ it('不存在的序号及库中无记录或已删的会话拒绝引用', async (
 it('会话表无此会话或跨项目以及不回看均禁止读取', async () => {
   build(); const deps = await setup()
   expect(await executeSource({ messageRef: ref(11, 'absent') }, ctx, deps)).toMatchObject({ kind: 'forbidden' })
-  expect(await executeSource({ messageRef: ref() }, ctx, { ...deps, workspaceOf: async () => '/other' })).toMatchObject({ kind: 'forbidden' })
+  expect(await executeSource({ messageRef: ref() }, ctx, { ...deps, workspacesOf: async sessions => sessions.map(() => '/other') })).toMatchObject({ kind: 'forbidden' })
   await deps.noReview.mark('s', 1000)
   expect(await executeSource({ messageRef: ref() }, ctx, deps)).toMatchObject({ kind: 'forbidden' })
 })
@@ -528,7 +529,7 @@ it.each(['跨项目', '不回看', '子会话', '会话表不完整', '功能关
   if (scenario !== '库未建立') build()
   const deps = await setup()
   deps.host.readSessionLog.mockResolvedValue(sessionLog([user(11, '可读')]))
-  if (scenario === '跨项目') deps.workspaceOf = async () => '/other'
+  if (scenario === '跨项目') deps.workspacesOf = async sessions => sessions.map(() => '/other')
   if (scenario === '不回看') await deps.noReview.mark('s', 1000)
   if (scenario === '会话表不完整') deps.host.listSessions.mockRejectedValue(new Error('清单读不全'))
   if (scenario === '功能关闭') deps.isDialogueEnabled = () => false
@@ -741,7 +742,7 @@ it.each(['跨项目', '不回看', '子会话', '会话表不完整', '功能关
   if (scenario !== '库未建立') build()
   const deps = await setup()
   deps.host.readSessionLog.mockResolvedValue(sessionLog([assistant(11, LONG)]))
-  if (scenario === '跨项目') deps.workspaceOf = async () => '/other'
+  if (scenario === '跨项目') deps.workspacesOf = async sessions => sessions.map(() => '/other')
   if (scenario === '不回看') await deps.noReview.mark('s', 1000)
   if (scenario === '会话表不完整') deps.host.listSessions.mockRejectedValue(new Error('清单读不全'))
   if (scenario === '功能关闭') deps.isDialogueEnabled = () => false

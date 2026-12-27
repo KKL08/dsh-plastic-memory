@@ -113,8 +113,8 @@ export interface MemoryCommandDeps {
   dreamsRunner?: () => DreamsRunner | undefined
   /** 「不回看」清单（mark-no-review）：mark 写完标记就经构造时接上的 onMarked 清掉这个会话的对话记录，命令不另清。缺省时回 failed。 */
   noReview?: Pick<NoReviewList, 'mark' | 'unmark'>
-  /** list-review-sessions 列会话要用的（会话列表、存档名单、不回看清单、工作目录解析）；缺省时回 failed。 */
-  reviewSessions?: Pick<SessionReviewDeps, 'host' | 'noReview' | 'workspaceOf'>
+  /** list-review-sessions 列会话要用的（会话列表、存档名单、不回看清单、各场会话归哪个项目）；缺省时回 failed。 */
+  reviewSessions?: Pick<SessionReviewDeps, 'host' | 'noReview' | 'workspacesOf'>
   /** 沿关联发复查信号的钩子，随变更集交给落盘原语（见 commit-change.ts）；不给就不发。 */
   relatedRecheck?: RelatedRecheckHook
   log?: MemoryLogger

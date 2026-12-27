@@ -29,6 +29,7 @@ import { createCordisHostSession, DSH_USES_GLOBAL, factsOf } from '../../cordis-
 import { createDshAttributor } from './attribution.ts'
 import { RegistryManifest } from './registry-manifest.ts'
 import { RootSync } from './root-sync.ts'
+import { createListedAttribution } from './listed-attribution.ts'
 import { createSessionAttribution } from './session-attribution.ts'
 import { createWorkspaceBindings } from './workspace-bindings.ts'
 import { createDshWorkspaces } from './workspaces.ts'
@@ -123,8 +124,8 @@ export async function apply(ctx: Context, config: Config) {
     log: ctx.logger,
     capabilities: {
       host,
-      // 经它认的不进会话归属对照：建库、回看会列到大批会话。装配期间不读指令文件，问不到 folderOf
-      attribution: { ofDirectory, ofSession, folderOf: projectKey => bindings.folderOf(projectKey) },
+      // 经它认的不进会话归属对照：建库、回看会列到大批会话。装配期间不列会话、不读指令文件，问不到这两个
+      attribution: { ofListed: sessions => attributeListed(sessions), folderOf: projectKey => bindings.folderOf(projectKey) },
       resolveCredential: async ref => {
         const credentials = ctx.get('credentials') as { resolve(ref: string): Promise<{ value: string } | undefined> } | undefined
         return (await credentials?.resolve(ref))?.value
@@ -162,12 +163,14 @@ export async function apply(ctx: Context, config: Config) {
   const {
     rootLock, sidecar, store, registry, decisions, snapshots, dreamSnapshots, relatedRecheck, scanCache, ignores, holds, checkups, autoCheckups,
     dreams, dreamsConfig, selections, instructions, agentsMd, vectors, resolveEmbeddingKey, retentionMs, historyRetention,
-    workspaceOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental, isProjectGone, toolDeps, settingChanges,
+    workspacesOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental, isProjectGone, toolDeps, settingChanges,
   } = core
   // 工作区对照：每个工作区用哪份项目记忆，项目现在在哪个文件夹
   const workspaces = createDshWorkspaces(ctx)
   const bindings = createWorkspaceBindings({ workspaces, table: sidecar.workspaceBindings, store, lock: rootLock, log: ctx.logger })
-  const attributeSession = createSessionAttribution({ workspaces, bindings, records: sidecar.workspaceBindings, ofDirectory, headerOf: host.headerOf, turnAttributionOf: host.turnAttributionOf, log: ctx.logger })
+  const attributionDeps = { workspaces, bindings, records: sidecar.workspaceBindings, ofDirectory, headerOf: host.headerOf, log: ctx.logger }
+  const attributeSession = createSessionAttribution({ ...attributionDeps, turnAttributionOf: host.turnAttributionOf })
+  const attributeListed = createListedAttribution(attributionDeps)
 
   // 工具从定义投影；定义上写着要过写入门的一并套上：子 agent 会话（delegationDepth ≥ 1）调用即拒，定义带放行条件的才放行。
   // 门内的执行结束后请求重写全局视图：模型改了记忆或账本，记忆页跟着变。
@@ -301,7 +304,7 @@ export async function apply(ctx: Context, config: Config) {
       },
       // 标上不回看时清掉对话记录由清单构造时接上的回调做，命令只调 mark
       noReview,
-      reviewSessions: { host, noReview, workspaceOf },
+      reviewSessions: { host, noReview, workspacesOf },
     })
     commands.register(command)
     guiCommand = command.handler
@@ -358,7 +361,7 @@ export async function apply(ctx: Context, config: Config) {
     void board.start().catch((err: unknown) => { ctx.logger.warn('[plastic-memory] 活动表启动失败，记忆梦境不会自动运行', err) })
     // 回看补记（记忆梦境的一步）和它的未回看计数共用：不经会话适配器，列会话不往会话归属对照里记
     const reviewDeps: SessionReviewDeps = {
-      store, dreams, host, noReview, workspaceOf, types: () => registry.all(),
+      store, dreams, host, noReview, workspacesOf, types: () => registry.all(),
       tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get(),
       config: () => dreamsConfig().config, now: () => Date.now(),
     }

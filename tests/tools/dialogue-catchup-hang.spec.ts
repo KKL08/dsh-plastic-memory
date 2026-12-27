@@ -9,6 +9,7 @@ import { DialogueRecordStore, type DialogueBatch } from '../../src/storage/dialo
 import type { SqliteModule } from '../../src/storage/root-lock.ts'
 import { CATCHUP_LOG_READ_TIMEOUT_MS, DialogueCatchup, type DialogueReadiness } from '../../src/tools/dialogue-catchup.ts'
 import type { HostSessionEntry } from '../../src/tools/host-session.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 
 // 宿主读会话日志一直不返回时，追赶照样往下走。库、分词器是真的；宿主是内存里的假清单，
 // 点名「挂住」的会话读日志时拿到一个由测试决定何时完成的 Promise。超时计时器是假的，业务时钟手动走。
@@ -78,7 +79,7 @@ function rig() {
     store, host, log,
     noReview: { isMarkedNoReview: async () => false, sessionIds: async () => new Set() },
     tokenizer: async () => tokenizer,
-    workspaceOf: async cwd => cwd,
+    workspacesOf: ownDirectory,
     knownWorkspaces: async () => [APP],
     isEnabled: () => true,
     sessionStore: '/sessions',

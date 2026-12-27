@@ -8,6 +8,7 @@ import { dialogueTokenizer, type DialogueTokenizer } from '../../src/search/dial
 import { DialogueRecordStore, type DialogueBatch } from '../../src/storage/dialogue-records.ts'
 import { DialogueCatchup, RECONCILE_INTERVAL_MS, type DialogueCatchupDeps, type DialogueReadiness } from '../../src/tools/dialogue-catchup.ts'
 import type { HostSessionEntry } from '../../src/tools/host-session.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 
 // 追赶编排：真的对话记录库（临时目录里的 node:sqlite）、真的分词器，宿主会话用内存里的假清单。
 // 「另一个进程」是同一个库文件上的第二个连接加第二个编排对象。时钟是手动的，交错靠批与批之间的让出点安排。
@@ -98,7 +99,7 @@ function rig(w: World, extra: Partial<DialogueCatchupDeps> = {}, storeExtra: Con
     store, host: w.host, log,
     noReview: { isMarkedNoReview: async id => w.marked.has(id), sessionIds: async () => new Set(w.marked) },
     tokenizer: () => w.tokenizer(),
-    workspaceOf: async cwd => cwd,
+    workspacesOf: ownDirectory,
     knownWorkspaces: async () => w.known,
     isEnabled: () => w.isEnabled,
     sessionStore: '/sessions/home',
@@ -406,6 +407,19 @@ describe('对账', () => {
     const r2 = ready(await catchup.advance(1_000))
     expect(find(store, r2.gen, '不想被回看')).toEqual([])
     expect(r2.coverage).toMatchObject({ sessions: 1, queued: 0 })
+  })
+
+  it('清单里夹着标了不回看的：后面的会话仍各算自己的项目，只收范围里的', async () => {
+    const w = world()
+    w.known = [APP]
+    w.host.add('hidden', turn(0, '不回看', '好'))
+    w.host.add('mine', turn(0, '本项目的话', '好'))
+    w.host.add('other', turn(0, '别的项目的话', '好'), { cwd: OTHER })
+    w.marked.add('hidden')
+    const { catchup, store } = rig(w)
+    const r = ready(await catchup.advance(1_000))
+    expect(['hidden', 'mine', 'other'].filter(id => store.session(r.gen, id) !== undefined)).toEqual(['mine'])
+    expect(catchup.isOutOfScope('other')).toBe(true)
   })
 
   it('别的进程标了不回看、这边还没对账：追到这个会话时现查到，清掉不收', async () => {

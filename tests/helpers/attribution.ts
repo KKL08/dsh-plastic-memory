@@ -8,3 +8,6 @@ export function attributionBy(keyOf: (cwd: string) => string = cwd => cwd): Pick
       : { projectKey: keyOf(cwd), currentDir: keyOf(cwd), basis: 'session-folder', isProvisional: false },
   }
 }
+
+/** 列出来的会话各归哪个项目的替身：目录就是项目。 */
+export const ownDirectory: ProjectAttributor['ofListed'] = async sessions => sessions.map(({ cwd }) => cwd)

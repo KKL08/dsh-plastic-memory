@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
-import { anchorReadPolicy, sessionFacts } from '../../src/tools/session-access.ts'
+import { describe, expect, it, vi } from 'vitest'
+import type { HostSessionEntry } from '../../src/capabilities/session-logs.ts'
+import { anchorReadPolicy, sessionFacts, sessionReadPolicy, sessionTable } from '../../src/tools/session-access.ts'
 import { sourceHost, sessionLog, user } from '../helpers/source-host.ts'
 
 describe('出处读取策略', () => {
@@ -30,17 +31,17 @@ describe('出处读取策略', () => {
   })
 })
 
-it('会话表一次列举且相同工作目录只解析一次并保留子会话标记', async () => {
-  const { sessionTable, sessionReadPolicy } = await import('../../src/tools/session-access.ts')
-  let listed = 0
-  let resolved = 0
-  const table = await sessionTable({ listSessions: async () => {
-    listed++
-    return ['s', 'child'].map(id => ({ id, cwd: '/proj/sub', parentSessionId: undefined, delegationDepth: id === 'child' ? 1 : 0, isSubagent: id === 'child', isLive: false }))
-  } }, { sessionIds: async () => new Set<string>() }, async () => { resolved++; return '/proj' })
-  expect(listed).toBe(1)
-  expect(resolved).toBe(1)
+it('会话表只列举一次、整批认一次项目；目录相同的会话各按认到的项目放行，保留子会话标记', async () => {
+  const listSessions = vi.fn(async () => ['s', 'child', 'other'].map(id => ({
+    id, cwd: '/proj/sub', parentSessionId: id === 'child' ? 's' : undefined, delegationDepth: id === 'child' ? 1 : 0, isSubagent: id === 'child', isLive: false,
+  })))
+  const workspacesOf = vi.fn(async (sessions: readonly HostSessionEntry[]) => sessions.map(({ id }) => (id === 'other' ? '/proj#00000002' : '/proj')))
+  const table = await sessionTable({ listSessions }, { sessionIds: async () => new Set<string>() }, workspacesOf)
+  expect(listSessions).toHaveBeenCalledTimes(1)
+  expect(workspacesOf).toHaveBeenCalledTimes(1)
   expect(table.get('child')).toEqual({ workspacePath: '/proj', isSubagent: true })
   expect(sessionReadPolicy(table, 's', { workspacePath: '/proj' })).toEqual({ ok: true })
+  expect(sessionReadPolicy(table, 'other', { workspacePath: '/proj' })).toEqual({ ok: false, kind: 'forbidden' })
+  expect(sessionReadPolicy(table, 'other', { workspacePath: '/proj#00000002' })).toEqual({ ok: true })
   expect(sessionReadPolicy(table, 's', { workspacePath: undefined })).toEqual({ ok: false, kind: 'forbidden' })
 })

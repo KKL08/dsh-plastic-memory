@@ -16,6 +16,7 @@ import { buildTypeRegistry } from '../../src/type-registry.ts'
 import type { MemoryRecord, SourceAnchor } from '../../src/record-schema.ts'
 import type { RawEvent, SessionLog } from '../../src/session-log.ts'
 import { ANCHOR_TURN_MISMATCH_NOTE, DIALOGUE_AS_DATA_NOTE, SAME_AS_MEMORY_NOTE } from '../../src/search/dialogue-format.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
@@ -71,9 +72,9 @@ async function setup(records: MemoryRecord[], sessions: string[], opts: { thresh
   }
   const host = { ...base, toolResultPrunerOf: () => setting.threshold === undefined ? undefined : { config: { thresholdChars: setting.threshold } } }
   const noReview = new NoReviewList(dir)
-  const workspaceOf = async (cwd: string | undefined) => cwd
+  const workspacesOf = ownDirectory
   const catchup = new DialogueCatchup({
-    store: db, host: base, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
+    store: db, host: base, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000,
   })
   await catchup.advance(60_000)
@@ -85,7 +86,7 @@ async function setup(records: MemoryRecord[], sessions: string[], opts: { thresh
     store, registry, host, now: () => 1000, sessionRecall: cache,
     ...(opts.ledger ? { fullTextLedger: new FullTextLedger() } : {}),
     searchSource: () => 'both', memoryQuotes: () => opts.quotes ?? true,
-    dialogue: { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host: base, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+    dialogue: { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host: base, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
       ...(opts.dialogueTokens === undefined ? {} : { budget: () => opts.dialogueTokens }) },
   }
   const search = async (args: SearchArgs) => {

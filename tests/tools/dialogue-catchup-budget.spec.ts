@@ -9,6 +9,7 @@ import { CATCHUP_FOCUS_BUDGET_MS, CATCHUP_QUEUE_BUDGET_MS, DialogueCatchup, RECO
 import { catchUpFor } from '../../src/tools/dialogue-search.ts'
 import type { HostSessionEntry } from '../../src/tools/host-session.ts'
 import type { SearchContext } from '../../src/tools/search.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 
 // 检索前追赶的时间上限，按操作次数断言，不看本机耗时：时钟是手动的，只有读会话日志会让它往前走
 // （每个会话给一个读取耗时，模拟宿主整份读日志），切段、分词、提交都不走钟。
@@ -69,7 +70,7 @@ function rig() {
     store, host, log,
     noReview: { isMarkedNoReview: async () => false, sessionIds: async () => new Set<string>() },
     tokenizer: async () => tokenizer,
-    workspaceOf: async cwd => cwd,
+    workspacesOf: ownDirectory,
     knownWorkspaces: async () => [PROJECT],
     isEnabled: () => true,
     sessionStore: '/sessions',

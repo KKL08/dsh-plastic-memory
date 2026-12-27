@@ -2083,7 +2083,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         host: probeHost,
         noReview: { isMarkedNoReview: async () => false, sessionIds: async () => new Set<string>() },
         tokenizer: async () => tokenizer,
-        workspaceOf: async dir => dir,
+        workspacesOf: async sessions => sessions.map(s => s.cwd),
         knownWorkspaces: async () => [],
         isEnabled: () => true,
         sessionStore: 'host-contract',
@@ -2107,11 +2107,11 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const searchSession = createSession({ cwd })
         const result = await executeSearch({ query: 'dialoguereferenceprobe', source: 'dialogue' }, { agent: { session: searchSession, options: {} }, signal: new AbortController().signal } as unknown as Parameters<typeof executeSearch>[1], {
           store: memoryStore, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host: probeHost, searchSource: () => 'dialogue',
-          dialogue: { candidates: createIndexedCandidates({ store: records, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(records), catchup, host: probeHost, noReview, workspaceOf: async dir => dir, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
+          dialogue: { candidates: createIndexedCandidates({ store: records, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(records), catchup, host: probeHost, noReview, workspacesOf: async sessions => sessions.map(s => s.cwd), tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
         })
         const ref = result.dialogueText?.match(/〔引用 ([^〕]+)〕/)?.[1]
         const source = ref === undefined ? undefined : await executeSource({ messageRef: ref }, { workspacePath: cwd, session: { id: pid } }, {
-          store: memoryStore, host: probeHost, noReview, workspaceOf: async dir => dir, dialogueEvidence: createDialogueEvidence(records), isDialogueEnabled: () => true,
+          store: memoryStore, host: probeHost, noReview, workspacesOf: async sessions => sessions.map(s => s.cwd), dialogueEvidence: createDialogueEvidence(records), isDialogueEnabled: () => true,
         })
         const installed = await call('memory_search', { query: '用户本人', source: 'dialogue' }, mkExec(cwd)) as { dialogueText?: string; pathNote?: string }
         const chineseHit = installed.dialogueText?.includes('H22 用户本人发的消息 dialoguereferenceprobe') === true

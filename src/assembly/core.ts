@@ -76,8 +76,8 @@ export interface CoreEnvironment {
 export interface CoreCapabilities {
   /** 会话、模型和工具结果上限，一个对象满足全部几组：整个往下传，不挑方法另拼。 */
   host: CallerIdentity & SessionLogs & ModelSource & ToolResultLimit & SessionProjectSource
-  /** 核心用它按目录认项目、问项目现在的文件夹，建库、回看列到的会话也经它：给不往会话归属对照里记的那个。 */
-  attribution: ProjectAttributor
+  /** 核心用它认列出来的会话各归哪个项目、问项目现在的文件夹：给不往会话归属对照里记的那个。 */
+  attribution: Pick<ProjectAttributor, 'ofListed' | 'folderOf'>
   /** 按引用名取凭据的值；没有为 undefined。 */
   resolveCredential(ref: string): Promise<string | undefined>
   /** 加载宿主的指令文件包，用到时才调；加载不了就抛错，垂直冲突检测跳过，体检打 baseline-missing。 */
@@ -235,7 +235,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   // 体检、垂直冲突的建议与采纳都按记忆对应的那份，不随会话
   const instructions = createInstructionReader(capabilities.loadInstructions, projectKey => capabilities.attribution.folderOf(projectKey))
 
-  const workspaceOf = async (cwd: string | undefined) => (await capabilities.attribution.ofDirectory(cwd)).projectKey
+  const workspacesOf = capabilities.attribution.ofListed
   const tokenizer = { userDictionaryPath: () => settings.search.userDictionaryPath.get(), log }
   const loadTokenizer = () => dialogueTokenizer(tokenizer)
   // 对话记录库：过往对话的本地副本，在记忆根之外、每台机器一份，能从会话日志整份重建。检索来源含原话或记忆带原话时才建、才读会话日志。
@@ -248,7 +248,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
     host,
     noReview,
     tokenizer: loadTokenizer,
-    workspaceOf,
+    workspacesOf,
     knownWorkspaces: async () => [...new Set((await fileTable.listWorkspaceDirs()).entries.map(e => e.workspacePath))],
     isEnabled: isDialogueEnabled,
     sessionStore: environment.sessionStore,
@@ -303,7 +303,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
     saveHintsIn, tokenizer,
     mergeWindowMinutes: () => settings.history.mergeWindowMinutes.get(),
     // 核对 messageRef：和 memory_source 按引用读接同一组
-    noReview, workspaceOf, dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled,
+    noReview, workspacesOf, dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled,
   }
   const search: SearchToolDeps = {
     store, registry, host, sessionRecall: snapshotCache, callCap, fullTextLedger, vectors,
@@ -312,7 +312,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
     outputBudget, onRaiseFailed,
     dialogue: {
       candidates: createIndexedCandidates({ store: dialogueCatchup.readStore, tokenizer: loadTokenizer }), evidence: dialogueCatchup.evidence, catchup: dialogueCatchup, host, noReview,
-      workspaceOf,
+      workspacesOf,
       tokenizer: loadTokenizer,
       hasBackgroundTimer: callbacks.hasBackgroundTimer,
       budget: () => settings.search.dialogueTokenBudget.get(), includeTools: () => settings.search.dialogueToolResults.get(),
@@ -321,7 +321,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   }
   const forget: ForgetToolBindingDeps = { store, snapshots, decisions, dreamSnapshots, log, host }
   const source: SourceToolBindingDeps = {
-    store, host, noReview, workspaceOf,
+    store, host, noReview, workspacesOf,
     dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled, dialogueToolResults: () => settings.search.dialogueToolResults.get(),
   }
   const snapshot: SnapshotToolBindingDeps = { store, snapshots, host }
@@ -382,7 +382,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   return {
     rootLock, sidecar, store, registry, decisions, snapshots, dreamSnapshots, relatedRecheck, scanCache, ignores, holds, checkups, autoCheckups,
     dreams, dreamsConfig, selections, instructions, agentsMd, vectors, resolveEmbeddingKey, retentionMs, historyRetention,
-    workspaceOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental, isProjectGone,
+    workspacesOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental, isProjectGone,
     toolDeps: { save, search, forget, source, snapshot, scan, health, promote, confirm },
     /** 按创建顺序排，卸载时倒着跑。 */
     cleanups,
