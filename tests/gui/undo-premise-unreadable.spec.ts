@@ -1,20 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { libraryViewSchema } from '../../src/gui/contract.ts'
 import { premiseDigest } from '../../src/links.ts'
+import { SECRET_MASK } from '../../src/secrets.ts'
 import { DerivedIndex } from '../../src/storage/derived-index.ts'
 import { FileTable } from '../../src/storage/file-table.ts'
 import type { RecallStats } from '../../src/storage/schema.ts'
-import { env, ok, root } from '../helpers/gui-command-env.ts'
+import { err, env, ok, root } from '../helpers/gui-command-env.ts'
 import { InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { record } from '../helpers/record.ts'
+import { FAKE_SECRET } from '../helpers/secrets.ts'
 import { clearReadFaults, corruptFile, failRead } from '../helpers/read-faults.ts'
 
 // 有记忆把现在这一版记成了依据，撤销要挡住。派生库说有这么一条依赖方，它的文件此刻读不出：不能当成不再依赖而放行。
 // 走界面命令，真实目录、真实派生库。
-// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
 const quiet = { info() {}, warn() {}, error() {} }
@@ -67,7 +68,37 @@ describe.each([
     expect(await undone(state)).toMatchObject({ isComplete: true, sources: ['mem_y'], isLocated: false })
   })
 
-  it.fails('撤销没做，内容还是改过的那一版', async () => {
+  it('撤销没做，内容还是改过的那一版', async () => {
     expect((await undone(state)).content).toBe('项目用 pnpm。')
+  })
+})
+
+/** 反向查询读不全（没接派生库，逐个文件读）：改过 mem_x 之后，at 说的那份文件坏掉，再撤销。返回失败结果和坏掉的那个文件。 */
+async function blockedBy(other: NonNullable<Parameters<typeof record>[0]>) {
+  const e = env()
+  await e.store.create(record({ id: 'mem_x', name: '包管理', content: '项目用 npm。' }))
+  await e.store.create(record({ id: 'mem_other', ...other }))
+  ok(await e.run({ cmd: 'refresh-views' }))
+  const card = libraryViewSchema.parse(await e.readView('library')).layers.flatMap(l => l.items).find(m => m.id === 'mem_x')!
+  const { decisionId } = ok(await e.run({ cmd: 'edit-memory', memoryId: 'mem_x', layer: G, base: { updatedAt: card.updatedAt, digest: card.digest! }, content: '项目用 pnpm。', name: '包管理', summary: '用 pnpm', tags: [] }))
+  const path = (await e.store.locate('mem_other', other.workspacePath === undefined ? G : { kind: 'workspace', workspacePath: other.workspacePath }))!.filePath
+  await corruptFile(path, s => s.replace(/^type: .*$/m, 'type: ['))
+  return { body: err(await e.run({ cmd: 'undo', decisionId: decisionId! })), path }
+}
+
+describe('查依赖方时碰到解析不了的文件，说明里只给它所在的目录', () => {
+  it('文件名来自记忆名：说明和挡住的位置都不带它', async () => {
+    const { body, path } = await blockedBy({ name: '王小明的体检结果' })
+    expect(path).toContain('王小明的体检结果')
+    expect(body).toMatchObject({ code: 'stale', undoBlock: { memoryId: 'mem_x', reason: 'unreadable', path: dirname(path) } })
+    expect(body.detail).toContain(`（${dirname(path)}）`)
+    expect(JSON.stringify(body)).not.toContain('王小明')
+  })
+
+  it('目录名里有密钥：遮掉再给', async () => {
+    const { body, path } = await blockedBy({ name: '别的项目里的', scope: 'workspace', workspacePath: `/tmp/${FAKE_SECRET.github}` })
+    expect(path).toContain(FAKE_SECRET.github)
+    expect(body.undoBlock?.path).toContain(SECRET_MASK)
+    expect(JSON.stringify(body)).not.toContain(FAKE_SECRET.github)
   })
 })

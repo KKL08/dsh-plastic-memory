@@ -61,7 +61,7 @@ export type UndoReason = 'no-entry' | 'undone' | 'resettled' | 'expired' | 'chan
  * 按回执撤的（记忆梦境、变更集）才有。reason 里 changed 是之后又改过、删掉或搬走，expired 是改前快照已过保留期，
  * kept-third-party 是逐条还原到它时被别处抢先改了（已还原的停在那里），member-deleted 是记忆梦境的这一组有记忆已彻底删除，
  * deleted 是它此刻在最近删除里，premise 是有在用的记忆把它现在这一版记成了依据（dependents 点名前几条、dependentCount 是总数），
- * unreadable 是有记忆文件读不出、查不全依赖方（path 是读不出的目录或文件）。
+ * unreadable 是有记忆文件读不出、查不全依赖方（path 是读不出的目录、或读不出的文件所在的目录）。
  */
 export interface UndoBlock {
   op?: string
@@ -120,8 +120,8 @@ function precheckError(block: UndoPrecheckBlock): UndoError {
 function premiseBlocked(block: PremiseBlock, op?: string): UndoError {
   const at = { ...(op !== undefined ? { op } : {}), memoryId: block.memoryId }
   if (block.reason === 'unreadable') {
-    const where = block.path === undefined ? '' : `（${block.path}）`
-    return { ...error('stale', `有记忆文件读不出${where}，查不全哪些记忆把 ${block.memoryId} 当作依据，修好之前不能撤销，未做任何改动`, 'unreadable'), undoBlock: { ...at, reason: 'unreadable', ...(block.path !== undefined ? { path: block.path } : {}) } }
+    const where = block.dir === undefined ? '' : `（${block.dir}）`
+    return { ...error('stale', `有记忆文件读不出${where}，查不全哪些记忆把 ${block.memoryId} 当作依据，修好之前不能撤销，未做任何改动`, 'unreadable'), undoBlock: { ...at, reason: 'unreadable', ...(block.dir !== undefined ? { path: block.dir } : {}) } }
   }
   const names = block.dependents.map(d => `「${d.name}」`).join('、')
   const more = block.dependentCount > block.dependents.length ? `等 ${block.dependentCount} 条记忆` : ''
