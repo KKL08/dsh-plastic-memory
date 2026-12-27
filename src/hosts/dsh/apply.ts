@@ -554,6 +554,10 @@ export async function apply(ctx: Context, config: Config) {
     fullTextLedger.clear(session)
     snapshotCache.markCompacted(session, typeof event.time === 'number' ? event.time : Date.now())
   })
+  // 用户在宿主里删除会话（宿主删完才发）：和标成不回看走同一条路，当场清掉它的原话，原话功能关着时也清；从它存下的记忆不动。
+  // 宿主 0.4.0 起才有这个事件，更早的宿主由追库对账移出
+  const deletions = ctx as unknown as { on(name: 'workspace/session-deleted', fn: (request: { sessionIds: readonly string[] }) => void): () => void }
+  deletions.on('workspace/session-deleted', ({ sessionIds }) => { for (const id of sessionIds) dialogueCatchup.dropSession(id) })
   // 快照走本插件自己的 user 消息（source 为 plastic-memory 的 snapshot 形态），不经宿主的运行时上下文：
   // 那里各插件的段落拼成一条消息，任何一段变了就整条再发一次，本插件没变的快照也跟着多一份；极简模式还会把它整段压掉。
   // 发送点只有下面两处，组装（冻结、计召回、会话视图）也只在这里发生，所以冻结即模型可见。
