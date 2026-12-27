@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { memberCopyKey } from '../../src/governance/checkup-plan.ts'
@@ -144,4 +144,23 @@ it('链接一直断着：每次对账都留着向量，日志只记一条；接�
   await reconcile()
   expect(warnings).toHaveLength(2)
   expect(await missing()).toBe(0)
+})
+
+it('项目目录改成点开头的名字、标记被清空：向量留着，记一条日志；写回标记之后照常', async () => {
+  const { store, link, missing, warnings, reconcile } = await linked()
+  await rm(link)
+  const dir = join(base, 'memory', '.moved')
+  await rename(join(base, 'volume', 'memories'), dir)
+  const marker = join(dir, WORKSPACE_MARKER)
+  await writeFile(marker, '')
+  expect((await store.listWorkspaceDirs()).entries).toEqual([])
+  await reconcile()
+  expect(await missing()).toBe(0)
+  expect(warnings).toEqual([expect.stringContaining('清单里没有的 1 个项目的向量先留着')])
+  await writeFile(marker, `${PROJECT}\n`)
+  await reconcile()
+  expect(await missing()).toBe(0)
+  await rm(dir, { recursive: true })
+  await reconcile()
+  expect(await missing()).toBe(1)
 })

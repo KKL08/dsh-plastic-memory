@@ -1,5 +1,6 @@
 import { expect, onTestFinished, vi } from 'vitest'
 import { createHash } from 'node:crypto'
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { CROSS_WS_ROUND, memberCopyKey } from '../../../../src/governance/checkup-plan.ts'
 import { checkupKey } from '../../../../src/gui/contract.ts'
@@ -7,7 +8,7 @@ import type { MemoryRecord } from '../../../../src/record-schema.ts'
 import type { Scope } from '../../../../src/scope.ts'
 import { DialogueRecordStore } from '../../../../src/storage/dialogue-records.ts'
 import { NoReviewList } from '../../../../src/storage/no-review.ts'
-import { STATE_DIR } from '../../../../src/storage/paths.ts'
+import { STATE_DIR, WORKSPACE_MARKER, workspaceDirName } from '../../../../src/storage/paths.ts'
 import { VectorBackfill } from '../../../../src/vector/backfill.ts'
 import { memoryFingerprint } from '../../../../src/vector/embedding.ts'
 import { VectorLayer } from '../../../../src/vector/lifecycle.ts'
@@ -53,6 +54,26 @@ async function duplicated() {
     await e.scan({ llm, target: { kind: 'checkup' } })
   }
   return { e, rescan }
+}
+
+/** 一个项目的一条记忆算好了向量；给了 linkName 时项目的记忆目录是叫这个名字的链接。 */
+async function embedded(linkName?: string) {
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(equalEmbeddings))
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const e = await world()
+  const logs: string[] = []
+  const own = inProject(P1, { id: 'mem_p' })
+  await writeMemoryFile(e.memoryRoot, own)
+  if (linkName !== undefined) await linkProjectOutside(e.memoryRoot, join(e.root, 'volume'), P1, linkName)
+  const vectors = new VectorLayer(join(e.root, 'vectors'), async () => undefined)
+  onTestFinished(() => { vectors.close() })
+  vectors.configure({ enabled: true, model: 'test', baseUrl: 'https://embed.test' })
+  const dialogue = { store: new DialogueRecordStore({ path: join(e.root, 'records'), log: e.deps.log! }), noReview: new NoReviewList(e.memoryRoot), isEnabled: () => false }
+  // 每次新建一个：第一拍就对账，不等五分钟
+  const reconcile = () => new VectorBackfill(e.store, vectors, dialogue, { warn: message => { logs.push(message) } }).advance()
+  const missing = async () => (await vectors.neighbors([{ copyKey: memberCopyKey(own), fingerprint: memoryFingerprint(own) }], 1))?.missing.length
+  await reconcile()
+  return { e, own, logs, missing, reconcile }
 }
 
 /** 「全部」每 7 天、全局和一个项目都没体检过；dueNow 重新生成体检视图，给出到期的范围。 */
@@ -182,21 +203,8 @@ export const CHECKUP_ENTRIES: UnreadableEntry[] = [
   {
     entry: '向量对账，删掉不在了的项目的向量', fault: '项目的记忆目录是自己起名的链接，断了',
     async run() {
-      vi.stubGlobal('fetch', vi.fn<typeof fetch>(equalEmbeddings))
-      onTestFinished(() => { vi.unstubAllGlobals() })
-      const e = await world()
-      const logs: string[] = []
-      const own = inProject(P1, { id: 'mem_p' })
-      await writeMemoryFile(e.memoryRoot, own)
-      const link = await linkProjectOutside(e.memoryRoot, join(e.root, 'volume'), P1, 'my-project')
-      const vectors = new VectorLayer(join(e.root, 'vectors'), async () => undefined)
-      onTestFinished(() => { vectors.close() })
-      vectors.configure({ enabled: true, model: 'test', baseUrl: 'https://embed.test' })
-      const dialogue = { store: new DialogueRecordStore({ path: join(e.root, 'records'), log: e.deps.log! }), noReview: new NoReviewList(e.memoryRoot), isEnabled: () => false }
-      // 每次新建一个：第一拍就对账，不等五分钟
-      const reconcile = () => new VectorBackfill(e.store, vectors, dialogue, { warn: message => { logs.push(message) } }).advance()
-      const missing = async () => (await vectors.neighbors([{ copyKey: memberCopyKey(own), fingerprint: memoryFingerprint(own) }], 1))?.missing.length
-      await reconcile()
+      const { e, own, logs, missing, reconcile } = await embedded('my-project')
+      const link = join(e.memoryRoot, 'my-project')
       const before = await missing()
       const fault = await breakDirectory(link)
       await reconcile()
@@ -255,6 +263,57 @@ export const CHECKUP_ENTRIES: UnreadableEntry[] = [
         after: { redone: async () => {
           e.clock.now += 7 * 86_400_000
           expect(await dueNow()).toEqual(['global', checkupKey(project)])
+        } },
+      }
+    },
+  },
+  {
+    entry: '向量对账，删掉不在了的项目的向量', fault: '项目的记忆目录名字以点开头，标记是空的',
+    async run() {
+      const { e, logs, missing, reconcile } = await embedded()
+      const before = await missing()
+      const dir = join(e.memoryRoot, '.moved')
+      await rename(join(e.memoryRoot, workspaceDirName(P1)), dir)
+      await writeFile(join(dir, WORKSPACE_MARKER), '')
+      await reconcile()
+      return {
+        isHit: before === 0 && (await e.store.listWorkspaceDirs()).entries.length === 0,
+        expectKept: async () => { expect(await missing()).toBe(0) },
+        expectReported: () => expectLogged(logs, '清单里没有的 1 个项目的向量先留着'),
+        after: { redone: async () => {
+          await rm(dir, { recursive: true })
+          await reconcile()
+          expect(await missing()).toBe(1)
+        } },
+      }
+    },
+  },
+  {
+    entry: '全库体检收掉不在了的项目的规则条冲突', fault: '项目的记忆目录是自己起名的链接，断了',
+    async run() {
+      const e = await world()
+      await mkdir(join(e.root, 'projects'))
+      const project = join(e.root, 'projects', 'gone')
+      await e.store.put(inProject(project, { id: 'mem_p' }))
+      const link = await linkProjectOutside(e.memoryRoot, join(e.root, 'volume'), project, 'my-project')
+      const target = { layer: 'global', file: 'AGENTS.md', ruleId: 'r1' }
+      const { entry } = await e.decisions.upsert({ kind: 'rule-conflict', memoryIds: ['mem_p'], workspaces: [project], baselineRef: '注释用英文', baselineTarget: target, summary: '和规则不一致', fingerprint: 'fp' }, 1)
+      const rescan = async () => {
+        e.clock.now += 1000
+        await e.scan({ llm: stubModel(), target: { kind: 'checkup' } })
+      }
+      await e.store.listWorkspaceDirs()
+      const fault = await breakDirectory(link)
+      await rescan()
+      return {
+        isHit: (await e.store.listWorkspaceDirs()).entries.length === 0,
+        expectKept: async () => { expect((await e.decisions.get(entry.id))?.memoryIds).toEqual(['mem_p']) },
+        expectReported: () => expectLogged(e.logs, '清单里没有的项目还有 1 条规则条冲突没处理，先留着'),
+        after: { redone: async () => {
+          await fault.restore()
+          await rm(link)
+          await rescan()
+          expect(await e.decisions.get(entry.id)).toBeUndefined()
         } },
       }
     },

@@ -20,7 +20,7 @@ import type { DerivedIndex, HintRow, LevelScan, LinkFileRow, TopicPageRow } from
 import { defaultRootLock } from './root-lock.ts'
 import { describeError } from './state-files.ts'
 import {
-  WORKSPACE_MARKER, INDEX_FILE, GLOBAL_DIR, ARCHIVE_DIR, workspaceDirName, slugifyName, isReservedFileName,
+  WORKSPACE_MARKER, INDEX_FILE, GLOBAL_DIR, ARCHIVE_DIR, HISTORY_DIR, workspaceDirName, slugifyName, isReservedFileName,
   isMemoryFileName, isCompanionLikeFileName, isWorkspaceDirName, deriveFileId,
 } from './paths.ts'
 import { linkExclusive } from './exclusive-link.ts'
@@ -586,6 +586,7 @@ export class FileTable implements MemoryTable {
     const entries: WorkspaceDirListing['entries'] = []
     const directoryNotes: DirectoryNote[] = []
     const unreadable: NonNullable<WorkspaceDirListing['unreadable']> = []
+    let hasUnmarkedMemories = false
     let rootEntries: RootEntry[]
     try {
       rootEntries = await classifyRootEntries(this.opts.root)
@@ -609,8 +610,9 @@ export class FileTable implements MemoryTable {
         const found = await this.locationOf(dir)
         if (found === undefined) continue   // readdir 之后被删：竞态
         if ('note' in found) {
-          // 点开头又没有标记的目录（.git 之类）不是插件建的，不报缺标记
-          if (!(name.startsWith('.') && found.note.code === 'marker-missing')) directoryNotes.push(found.note)
+          // 点开头又没有标记的目录（.git 之类）不是插件建的，不报缺标记；标记在、内容是空的照报：插件给项目建过它，只是认不出是哪个项目的
+          if (name.startsWith('.') && found.note.code === 'marker-missing' && !(await this.isMarkerPresent(dir))) hasUnmarkedMemories ||= await this.mayHoldMemories(dir)
+          else directoryNotes.push(found.note)
           continue
         }
         loc = found
@@ -630,7 +632,31 @@ export class FileTable implements MemoryTable {
       if (!hasActiveTopLevel) directoryNotes.push(this.note('dir-empty', dir, `workspace 目录顶层没有记忆文件（只剩归档或全空），不进体检清单：${dir}`))
       entries.push({ workspacePath: loc.loc.workspacePath, dir, hasActiveTopLevel })
     }
-    return { entries, directoryNotes, ...(unreadable.length > 0 ? { unreadable } : {}), unverified: rootEntries.filter(e => e.kind === 'unverified') }
+    const unverified = rootEntries.filter(e => e.kind === 'unverified')
+    const isRootSeen = unverified.length === 0 && !hasUnmarkedMemories && !directoryNotes.some(isIncompleteNote)
+    return { entries, directoryNotes, ...(unreadable.length > 0 ? { unreadable } : {}), unverified, isRootSeen }
+  }
+
+  /** 目录里有没有标记文件，不看内容；查不出的算有。 */
+  private async isMarkerPresent(dir: string): Promise<boolean> {
+    try {
+      return (await probePath(join(dir, WORKSPACE_MARKER))).kind !== 'missing'
+    } catch {
+      return true
+    }
+  }
+
+  /** 没有标记的目录里像不像放着记忆：顶层、.archive/ 有记忆文件名，或有历史目录（口径同名单快照）；查不出的算有。 */
+  private async mayHoldMemories(dir: string): Promise<boolean> {
+    for (const level of [dir, join(dir, ARCHIVE_DIR)]) {
+      const listed = await this.listMemoryFiles(level)
+      if ('note' in listed || listed.names.length > 0) return true
+    }
+    try {
+      return (await probePath(join(dir, HISTORY_DIR))).kind !== 'missing'
+    } catch {
+      return true
+    }
   }
 
   /**

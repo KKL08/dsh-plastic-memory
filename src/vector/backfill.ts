@@ -3,7 +3,6 @@ import { parseCopyKey } from '../governance/changeset.ts'
 import { isSemanticAdmitted } from '../governance/semantic-scan.ts'
 import { GLOBAL_SCOPE_KEY, scopeOfLedger } from '../scope.ts'
 import { isCompleteRead, resolveLiveFirst } from '../storage/table.ts'
-import { isRootSeen } from '../storage/root-seen.ts'
 import type { MemoryLogger, MemoryStore } from '../store.ts'
 import { logLine } from '../secrets.ts'
 import { MESSAGE_INDEX_RULE } from '../search/segments.ts'
@@ -204,8 +203,7 @@ export class VectorBackfill {
     }
     // 整个项目目录可能已经移除。根目录没看全时，不能据此判定没列出来的项目已经不存在。
     const unlisted = [...stored.keys()].filter(key => !scopes.has(key))
-    const isSeen = unlisted.length === 0 || await isRootSeen(this.store, listing)
-    if (signal.aborted) return
+    const isSeen = unlisted.length === 0 || listing.isRootSeen === true
     if (isSeen) for (const key of unlisted) scopes.add(key)
     else if (!this.isHoldLogged) this.log?.warn(`[plastic-memory] 记忆根下有核实不了的目录或链接，清单里没有的 ${unlisted.length} 个项目的向量先留着`)
     this.isHoldLogged = !isSeen

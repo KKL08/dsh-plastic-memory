@@ -46,7 +46,6 @@ import { dropMisreportedSecrets, type PendingHoldStore } from '../governance/pen
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import { prereadScopes, listingNotes, requestedProjects, checkupScanWorkspaces, isScopeUnread as isScopeUnreadIn, renderDirectoryNotes, uniqueNotes } from './scope-preread.ts'
 import type { DirectoryNote, WorkspaceDirListing } from '../storage/table.ts'
-import { isRootSeen } from '../storage/root-seen.ts'
 import { isWorkspaceGone, type ProjectGoneCheck } from '../storage/project-folder.ts'
 import { buildCrossWsPrompt, runCrossWsScan, findEntityDuplicates, summaryLine, CROSS_WS_PROMPT_VERSION, type CrossWsDuplicate } from '../governance/cross-ws.ts'
 import { decisionWorkspaces, decisionWorkspacesNote, locateCopy, locateCopyChecked, locateCopyEvidence, readCopyEvidenceForDeletion, readScopeEvidence, workspaceLabel } from './workspace-gate.ts'
@@ -899,23 +898,28 @@ async function clearRuleEntries(input: {
 }
 
 /**
- * 全库体检收尾：归属的项目不在了的未决对规则条条目清掉（已结清的不动）。记忆根看全了（isRootSeen），
- * 项目按 isProjectGone 判为不在，才清；锁内重新取目录清单、名单快照再判一次。不看这一轮输入里有没有这份记忆。
+ * 全库体检收尾：归属的项目不在了的未决对规则条条目清掉（已结清的不动）。取清单的那一次把记忆根看全了（WorkspaceDirListing.isRootSeen），
+ * 项目按 isProjectGone 判为不在，才清；锁内重新取目录清单再判一次。没看全时留着，记一条日志。不看这一轮输入里有没有这份记忆。
  */
 async function dropGoneProjectEntries(deps: Pick<ScanCoreDeps, 'store' | 'decisions' | 'isProjectGone'>, listing: WorkspaceDirListing, checkpoint: () => void, log: MemoryLogger): Promise<void> {
   const listedOf = (l: WorkspaceDirListing) => new Set([...l.entries.map(e => e.workspacePath), ...(l.unreadable ?? []).map(e => e.workspacePath)])
-  if (!(await isRootSeen(deps.store, listing))) return
   const isGone = deps.isProjectGone ?? isWorkspaceGone
   const ownerOf = (e: RuleEntrySnapshot['entry']) => verticalOwner(e.workspaces[0]!, e.baselineTarget.layer)
+  let heldCount = 0
   for (const snap of await deps.decisions.ruleEntrySnapshots(e => ownerOf(e) !== GLOBAL_SCOPE_KEY)) {
     const ws = ownerOf(snap.entry)
     if (!(await isGone(listedOf(listing), ws))) continue
+    if (listing.isRootSeen !== true) {
+      heldCount++
+      continue
+    }
     const isDropped = await deps.decisions.dropRuleEntry(snap, async () => {
       const fresh = await deps.store.listWorkspaceDirs()
-      return await isRootSeen(deps.store, fresh) && await isGone(listedOf(fresh), ws)
+      return fresh.isRootSeen === true && await isGone(listedOf(fresh), ws)
     }, checkpoint)
     if (isDropped) log.info(`[plastic-memory] 体检清掉了一条规则条冲突 ${snap.entry.id}：项目 ${ws} 已不在`)
   }
+  if (heldCount > 0) log.warn(`[plastic-memory] 记忆根下有核实不了的目录或链接，清单里没有的项目还有 ${heldCount} 条规则条冲突没处理，先留着`)
 }
 
 /**

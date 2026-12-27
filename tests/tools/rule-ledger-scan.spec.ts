@@ -1,13 +1,15 @@
 import { chmod, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import fc from 'fast-check'
 import { bigRecord, checkupEnv, CHECKUP_NOW, stubModel, type CheckupEnv } from '../helpers/checkup-env.ts'
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
 import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
 import { layeredInstructions, withRenderedInstructions, type LayeredFile } from '../helpers/instructions.ts'
+import { linkProjectOutside } from '../helpers/linked-project.ts'
+import { breakMidway, clearReadFaults, failRead, type FailingRead } from '../helpers/read-faults.ts'
 import { record } from '../helpers/record.ts'
 import { InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { executeConfirm } from '../../src/tools/confirm.ts'
@@ -30,6 +32,7 @@ import type { CheckupCacheRow } from '../../src/storage/checkup-cache.ts'
 import { SEMANTIC_PROMPT_VERSION } from '../../src/governance/semantic-scan.ts'
 
 // 对规则条的纵向账本：按（记忆副本，层，文件，规则）挂账、归属、清账
+vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
 const GLOBAL: Scope = { kind: 'global' }
 const ws = (workspacePath: string): Scope => ({ kind: 'workspace', workspacePath })
@@ -88,6 +91,7 @@ interface World {
 
 const opened: Array<() => Promise<void>> = []
 afterEach(async () => {
+  await clearReadFaults()
   for (const close of opened.splice(0)) await close()
 })
 
@@ -705,6 +709,17 @@ describe('项目不在了：全库体检清掉归属这个项目的规则条冲�
     expect(await w.cells()).toHaveLength(2)
   })
 
+  it.each(Array.from({ length: 12 }, (_, i) => i + 1))('项目目录没了、记忆目录是自己起名的链接，体检途中只有第 %i 次读它的标记失败：不清', async (nth) => {
+    const { w, W, m } = await goneWorld()
+    const marker = join(await linkProjectOutside(w.e.memoryRoot, join(w.e.root, 'volume'), W, 'my-project'), '.workspace')
+    await rm(W, { recursive: true, force: true })
+    let fault: FailingRead | undefined
+    breakMidway({ read: marker, nth }, () => (fault = failRead(marker)))
+    await w.scan('checkup', m)
+    expect(fault?.failed).toBe(1)
+    expect(await w.cells()).toHaveLength(2)
+  })
+
   it('项目目录没了、但记忆目录还在（只剩归档也算）：不清', async () => {
     const { w, W, m } = await goneWorld()
     const dir = join(w.e.memoryRoot, workspaceDirName(W))
@@ -719,6 +734,14 @@ describe('项目不在了：全库体检清掉归属这个项目的规则条冲�
     const { w, W, m, remove } = await goneWorld()
     await remove()
     beforeClaim(w, key => key.startsWith('pd_'), async () => { await mkdir(W, { recursive: true }) })
+    await w.scan('checkup', m)
+    expect(await w.cells()).toHaveLength(2)
+  })
+
+  it('清之前根下多了一条断掉的链接：锁内按新取的清单重新判一次，不清', async () => {
+    const { w, m, remove } = await goneWorld()
+    await remove()
+    beforeClaim(w, key => key.startsWith('pd_'), () => symlink(join(w.e.root, 'nowhere'), join(w.e.memoryRoot, 'linked')).catch(() => {}))
     await w.scan('checkup', m)
     expect(await w.cells()).toHaveLength(2)
   })

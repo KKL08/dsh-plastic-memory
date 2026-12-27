@@ -90,7 +90,7 @@ it('.state/（侧表目录）不当 workspace 目录：不告警、不进清单�
   await mkdir(join(root, STATE_DIR, 'snapshots'), { recursive: true })
   const warns: string[] = []
   const t = open({ log: { info() {}, warn: m => { warns.push(m) }, error() {} } })
-  expect(await t.listWorkspaceDirs()).toEqual({ entries: [], directoryNotes: [] })
+  expect(await t.listWorkspaceDirs()).toEqual({ entries: [], directoryNotes: [], isRootSeen: true })
   expect((await t.readScope([t.globalDir], { includeArchive: true })).directoryNotes).toEqual([])
   expect(warns).toEqual([])
   expect(await readdir(join(root, STATE_DIR))).toEqual(['snapshots'])

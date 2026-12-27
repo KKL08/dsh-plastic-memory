@@ -294,6 +294,12 @@ export interface WorkspaceDirListing {
   unverifiedDirs?: string[]
   /** 根下核实不了的条目里，之前认出过是哪个项目的：这个项目还在，只是这一次没列出来。进程起来之后还没认出过的不在其中。缺省没有。 */
   unverifiedProjects?: Array<{ workspacePath: string; dir: string }>
+  /**
+   * 列出这份清单的同一次分类把记忆根看全了：根目录列得出、没有核实不了的条目，没有缺标记、读不了的目录（点开头的没有标记、却放着记忆的也算）。
+   * 要拿「清单里没有这个项目」当「项目不在了」、据此清东西的地方，清之前看它；只管清单全不全，不管之后按项目读文件读没读全。
+   * 缺省（记忆根不在、不是真实目录的表）按没看全算。
+   */
+  isRootSeen?: boolean
 }
 
 /**

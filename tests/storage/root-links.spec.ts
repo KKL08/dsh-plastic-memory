@@ -213,8 +213,8 @@ describe('根下核实不了的条目', () => {
       if (r.kind !== 'single') throw new Error(r.kind)
       return r
     }
-    // 核实不了的条目另外列出，不算在别的项目的清单里
-    const { unverifiedDirs: _unverified, ...listing } = await w.table.listWorkspaceDirs()
+    // 核实不了的条目另外列出、另外说这次没看全，不算在别的项目的清单里
+    const { unverifiedDirs: _unverified, isRootSeen: _seen, ...listing } = await w.table.listWorkspaceDirs()
     return {
       listing, notes: (await w.store.readRaw(undefined)).directoryNotes,
       injectQ: await w.inject(Q), injectR: await w.inject(R),
@@ -234,6 +234,7 @@ describe('根下核实不了的条目', () => {
     // 清单另外列出可能是项目目录的；普通文件、管道不会是
     expect((await w.table.listWorkspaceDirs()).unverifiedDirs).toEqual(['链接指向普通文件', '命名管道'].includes(name) ? undefined : [path])
     expect(await othersOf(w)).toEqual(before)
+    expect((await w.table.listWorkspaceDirs()).isRootSeen).toBe(false)
     expect(before.injectQ.split('\n')).not.toContain(PARTIAL_MEMORY_TEXT)
     expect(before.injectR).toContain(COLD_START_TEXT)
     expect(before.marksR).toBeDefined()
@@ -269,7 +270,7 @@ describe('global、.archive 是链接', () => {
     await mkdir(target)
     await mkdir(w.memRoot, { recursive: true })
     await symlink(target, join(w.memRoot, ARCHIVE_DIR))
-    expect(await w.table.listWorkspaceDirs()).toEqual({ entries: [], directoryNotes: [] })
+    expect(await w.table.listWorkspaceDirs()).toEqual({ entries: [], directoryNotes: [], isRootSeen: true })
     expect(await unverifiedOf(w)).toEqual([])
     await writeFile(join(target, 'stray.md'), encodeRecord(globalMemory('放错地方的'), {}))
     expect(await unverifiedOf(w)).toEqual([join(w.memRoot, ARCHIVE_DIR)])
@@ -279,7 +280,7 @@ describe('global、.archive 是链接', () => {
     const w = world()
     await mkdir(w.memRoot, { recursive: true })
     await symlink(join(outside, 'gone-archive'), join(w.memRoot, ARCHIVE_DIR))
-    expect(await w.table.listWorkspaceDirs()).toEqual({ entries: [], directoryNotes: [] })
+    expect(await w.table.listWorkspaceDirs()).toEqual({ entries: [], directoryNotes: [], isRootSeen: false })
     expect(await unverifiedOf(w)).toEqual([join(w.memRoot, ARCHIVE_DIR)])
   })
 })

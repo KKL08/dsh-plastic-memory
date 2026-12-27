@@ -941,7 +941,7 @@ describe('推迟时的那条 warn 点名第一个挡路的目录和原因', () =
       const dir = join(root, '.synced')
       await placeDecision(dir)
       await writeFile(join(dir, '.workspace'), '\n')
-      return [dir, '认不出是哪个项目的目录']
+      return [dir, '目录读不了或缺标记']
     }],
     ['根目录里有一条断链', async () => {
       const link = join(root, 'away-project')
