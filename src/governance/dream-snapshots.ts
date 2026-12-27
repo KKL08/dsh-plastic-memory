@@ -1017,7 +1017,7 @@ export class DreamSnapshots {
     signal?.throwIfAborted()
     await store.maintain(scope)
     await this.dropReraised(scope, record)
-    await this.markRestored(scope, record.chains, undefined)
+    await this.markRestored(scope, record.chains, undefined, STOPPED[mode])
     await this.inSection(async () => {
       // 先前那次还原写下、这次没替换掉的注意事项不是这次的，留着
       const next = await this.readNextRunNote(dir)
@@ -1098,7 +1098,8 @@ export class DreamSnapshots {
   /**
    * 按还原记录做一遍（第一次和「继续还原」共用，能重复执行）：按选项写回和处理主题、历史版本，软删要移进最近删除的，维护一次；
    * 梦境处理掉的矛盾重新挂回待处理；各串写 restoredAt（所选那一串另写意见原文），有意见时写下次运行的注意事项，之后各串的包删掉
-   * （它们拍的是已经不在的状态），记录改成已完成。途中有记忆或改前快照读不出时抛错停下，走不到删包和改记录。
+   * （它们拍的是已经不在的状态），记录改成已完成。途中有记忆或改前快照读不出时抛错停下，走不到删包和改记录；
+   * 要写 restoredAt 的说明读不出时同样停下。
    */
   private async applyRestore(scope: Scope, record: RestoreRecord, deps: RestoreDeps, signal: AbortSignal | undefined): Promise<void> {
     const { store } = this.opts
@@ -1134,7 +1135,7 @@ export class DreamSnapshots {
     }
     await this.reraiseFindings(scope, record, deps, guard)
     const completedAt = this.opts.now()
-    await this.markRestored(scope, record.chains, completedAt, record.cascadedRunIds, record.note)
+    await this.markRestored(scope, record.chains, completedAt, STOPPED.apply, record.cascadedRunIds, record.note)
     if (record.note !== undefined) {
       const next: NextRunNote = { text: record.note, chain: record.chains[0]!, restoreStartedAt: record.startedAt, at: completedAt }
       await this.writeJson(scope, NEXT_RUN_NOTE_FILE, next)
@@ -1306,9 +1307,18 @@ export class DreamSnapshots {
     }
   }
 
-  /** 给这几串的说明写上（at 为空时清掉）还原完成的时刻，所选那一串另写意见原文（给了时）；清掉时意见原文一起清掉。 */
-  private async markRestored(scope: Scope, chains: readonly string[], at: number | undefined, cascadedRunIds?: readonly string[], restoreNote?: string): Promise<void> {
-    for (const { chainId, note } of await this.notesOf(scope)) {
+  /**
+   * 给这几串的说明写上（at 为空时清掉）还原完成的时刻，所选那一串另写意见原文（给了时）；清掉时意见原文一起清掉。
+   * 其中有读不出的，一份都不写，抛错停下（stopped 见 STOPPED）：漏标的那串会被当成没还原过，漏清的那串再也不能还原。别的串的坏说明不挡。
+   */
+  private async markRestored(scope: Scope, chains: readonly string[], at: number | undefined, stopped: Stopped, cascadedRunIds?: readonly string[], restoreNote?: string): Promise<void> {
+    const dir = this.dirOf(scope)
+    const { notes, broken } = await this.notesIn(dir)
+    this.warnBroken(broken)
+    const mine = new Set(chains.map(chainId => join(dir, `${chainId}.json`)))
+    const lost = broken.find(b => mine.has(b.path))
+    if (lost !== undefined) throw new Error(`运行前快照的说明文件读不出：${maskDiagnostic(lost.path)}，${stopped}`)
+    for (const { chainId, note } of notes) {
       if (!chains.includes(chainId)) continue
       const { restoredAt: _was, restoreNote: _note, cascadedRunIds: _cascaded, ...rest } = note
       const isChosen = chainId === chains[0]

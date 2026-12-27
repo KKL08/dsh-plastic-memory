@@ -190,6 +190,47 @@ describe('中途读不出停下之后', () => {
   })
 })
 
+describe('收尾时，要写还原标记的说明文件读不出', () => {
+  const RESTORE = { cmd: 'restore-dreams-run', scope: GLOBAL, chain: 'run_1' } as const
+  const noteOf = (chain: string) => join(dirOf(), `${chain}.json`)
+  const marksOf = async () => Promise.all(['run_1', 'run_2'].map(async c => (JSON.parse(await readFile(noteOf(c), 'utf8')) as { restoredAt?: number }).restoredAt !== undefined))
+
+  it.each(['run_1', 'run_2'])('还原：%s 的说明读不出，停在进行中，哪一串都不标、包都在；读得出之后继续，做完', async (chain) => {
+    const { e } = await seeded()
+    const r = await whileUnreadable(e, noteOf(chain), recordWritten(), () => e.run(RESTORE))
+    expect(r.failed).toBeGreaterThan(0)
+    expect(err(r.result)).toMatchObject({ code: 'failed', detail: `运行前快照的说明文件读不出：${noteOf(chain)}，还原先停下` })
+    expect(r.state).toBe('running')
+    expect(r.files).toEqual(expect.arrayContaining([RESTORE_PACK_FILE, 'run_1.tgz', 'run_2.tgz']))
+    expect(await marksOf()).toEqual([false, false])
+    ok(await e.run({ cmd: 'resume-dreams-restore', scope: GLOBAL, choice: 'continue' }))
+    expect([await stateOf(), await marksOf()]).toEqual(['completed', [true, true]])
+  })
+
+  it('撤回：停在撤回中，还原记录和还原前包都在；读得出之后再撤一次，做完，那一串又能还原', async () => {
+    const { e } = await seeded()
+    ok(await e.run(RESTORE))
+    const r = await whileUnreadable(e, noteOf('run_1'), recordWritten(), () => e.run({ cmd: 'undo-dreams-restore', scope: GLOBAL }))
+    expect(r.failed).toBeGreaterThan(0)
+    expect(err(r.result)).toMatchObject({ code: 'failed', detail: `运行前快照的说明文件读不出：${noteOf('run_1')}，撤回先停下` })
+    expect(r.state).toBe('undoing')
+    expect(r.files).toEqual(expect.arrayContaining([RESTORE_FILE, RESTORE_PACK_FILE]))
+    expect(await marksOf()).toEqual([true, true])
+    ok(await e.run({ cmd: 'undo-dreams-restore', scope: GLOBAL }))
+    expect([await stateOf(), await marksOf(), await summaryOf(e)]).toEqual([undefined, [false, false], '梦境改的摘要'])
+  })
+
+  it('无关的那一串说明读不出：还原和撤回都不挡', async () => {
+    const { e } = await seeded()
+    const reads = failRead(noteOf('run_1'), Infinity)
+    ok(await e.run({ ...RESTORE, chain: 'run_2' }))
+    expect(await stateOf()).toBe('completed')
+    ok(await e.run({ cmd: 'undo-dreams-restore', scope: GLOBAL }))
+    expect(reads.failed).toBeGreaterThan(0)
+    expect(await stateOf()).toBeUndefined()
+  })
+})
+
 describe('完整还原，核对范围读得全之后、列清单之前有一条读不出', () => {
   const WS: Scope = { kind: 'workspace', workspacePath: OTHER_WS }
   const run = async (isPreview: boolean) => {
