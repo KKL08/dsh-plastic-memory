@@ -1,0 +1,106 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, relative } from 'node:path'
+import { FileTable } from '../../src/storage/file-table.ts'
+import { FileVersionHistory, STATE_CHANGE_VERSION } from '../../src/storage/history.ts'
+import { ARCHIVE_DIR, GLOBAL_DIR, workspaceDirName } from '../../src/storage/paths.ts'
+import type { RecallStats } from '../../src/storage/schema.ts'
+import type { UnprocessedPlace } from '../../src/storage/table.ts'
+import { MemoryStore } from '../../src/store.ts'
+import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
+import { record } from '../helpers/record.ts'
+import { breakDirectory, clearReadFaults, corruptFile, failRead } from '../helpers/read-faults.ts'
+
+// 彻底删除时有的地方读不出：读得出的照删，读不出的原样留着、报出是哪一处。真实目录。
+vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
+
+const quiet = { info() {}, warn() {}, error() {} }
+const GLOBAL = { kind: 'global' } as const
+const WS = '/projects/demo'
+const IN_WS = { scope: 'workspace', workspacePath: WS } as const
+
+let root: string
+let table: FileTable
+let store: MemoryStore
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'pm-hard-delete-unprocessed-'))
+  const stats = new InMemoryBatchKvTable<RecallStats>()
+  table = new FileTable({ root, stats, log: quiet, now: () => 1_000 * 86_400_000 })
+  store = new MemoryStore(table, quiet, stats)
+})
+afterEach(async () => {
+  await clearReadFaults()
+  await rm(root, { recursive: true, force: true })
+})
+
+const globalDir = () => join(root, GLOBAL_DIR)
+const isThere = (path: string) => readFile(path).then(() => true, () => false)
+const save = async (partial: Parameters<typeof record>[0]) => {
+  const saved = record(partial)
+  await table.create(saved)
+  return (await table.locate(saved.id, saved.scope === 'global' ? GLOBAL : { kind: 'workspace', workspacePath: saved.workspacePath! }))!.filePath
+}
+const saveVersion = (dir: string) => new FileVersionHistory().write({ dir, loc: { scope: 'global' } }, {
+  versionId: '20231114T221320000Z', record: record({ id: 'mem_a', content: '第一版' }), extras: {}, startedAt: 1, endedAt: 2, kind: STATE_CHANGE_VERSION, writes: [],
+})
+/** 彻底删除 WS 里的 mem_a，按会话定位：全局的同 id 副本也在要清的范围里。 */
+async function hardDelete() {
+  const unprocessed: UnprocessedPlace[] = []
+  const isDeleted = await store.hardDelete({ id: 'mem_a', workspacePath: WS }, { unprocessed })
+  return { isDeleted, unprocessed: unprocessed.map(u => [u.what, u.reason, relative(root, u.dir)]) }
+}
+
+it('都读得出：一处都不报', async () => {
+  const own = await save({ id: 'mem_a', ...IN_WS })
+  const twin = await save({ id: 'mem_a', name: '全局的那份' })
+  expect(await hardDelete()).toEqual({ isDeleted: true, unprocessed: [] })
+  expect([await isThere(own), await isThere(twin)]).toEqual([false, false])
+})
+
+it('全局的同 id 副本一份解析不了、一份读得出：读得出的删掉，解析不了的留着并报出来', async () => {
+  const broken = await save({ id: 'mem_a', name: '全局坏掉的' })
+  await corruptFile(broken, s => s.replace(/^type: .*$/m, 'type: ['))
+  const readable = await save({ id: 'mem_a', name: '全局好着的', status: 'deleted', deletedAt: 999 * 86_400_000 })
+  const own = await save({ id: 'mem_a', ...IN_WS })
+  expect(await hardDelete()).toEqual({ isDeleted: true, unprocessed: [['copy', 'same-id', GLOBAL_DIR]] })
+  expect([await isThere(own), await isThere(readable), await isThere(broken)]).toEqual([false, false, true])
+})
+
+it('目录里有一个连内容都读不出的文件：照常删掉，报出有一份认不出是谁的；认得出是别的记忆的坏文件不报', async () => {
+  const own = await save({ id: 'mem_a', ...IN_WS })
+  const unknown = await save({ id: 'mem_b', ...IN_WS, name: '旁观' })
+  await corruptFile(await save({ id: 'mem_c', ...IN_WS, name: '另一条' }), s => s.replace(/^type: .*$/m, 'type: ['))
+  const fault = failRead(unknown, Infinity)
+  expect(await hardDelete()).toEqual({ isDeleted: true, unprocessed: [['copy', 'unidentified', workspaceDirName(WS)]] })
+  await fault.restore()
+  expect([await isThere(own), await isThere(unknown)]).toEqual([false, true])
+})
+
+it('全局的归档目录列不出：照常删掉，报出那个目录', async () => {
+  const twin = await save({ id: 'mem_a', status: 'deleted', deletedAt: 999 * 86_400_000 })
+  const own = await save({ id: 'mem_a', ...IN_WS })
+  const fault = await breakDirectory(join(globalDir(), ARCHIVE_DIR))
+  expect(await hardDelete()).toEqual({ isDeleted: true, unprocessed: [['copy', 'unlisted', join(GLOBAL_DIR, ARCHIVE_DIR)]] })
+  await fault.restore()
+  expect([await isThere(own), await isThere(twin)]).toEqual([false, true])
+})
+
+it('根下有断掉的链接：记忆和够得到的历史照常删掉，报出这个位置没查到；不会放历史的名字不算', async () => {
+  const own = await save({ id: 'mem_a', ...IN_WS })
+  await saveVersion(globalDir())
+  await symlink(join(root, '不存在'), join(root, '断掉的'), 'junction')
+  await symlink(join(root, '不存在'), join(root, ARCHIVE_DIR), 'junction')
+  expect(await hardDelete()).toEqual({ isDeleted: true, unprocessed: [['history', 'unlisted', '断掉的']] })
+  expect(await isThere(own)).toBe(false)
+  expect(await table.history.memoryIds(globalDir())).toEqual([])
+})
+
+it('根下有断掉的链接：到期的已删记忆照常清掉，连同它的历史', async () => {
+  const expired = await save({ id: 'mem_a', status: 'deleted', deletedAt: 1 })
+  await saveVersion(globalDir())
+  await symlink(join(root, '不存在'), join(root, '断掉的'), 'junction')
+  await table.maintain([globalDir()])
+  expect(await isThere(expired)).toBe(false)
+  expect(await table.history.memoryIds(globalDir())).toEqual([])
+})

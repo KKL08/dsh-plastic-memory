@@ -8,7 +8,7 @@ import { scopeOfMemory, type Scope } from '../scope.ts'
 import {
   byPosition, resolveDuplicates, pickLiveFirst, isCompleteRead, isIncompleteNote, isScopeTarget, scopesOf, newWriteOp, outgoingLinks, sortLinkRefs,
   type LinkQuery, type LinkRef, type MemoryTable, type WriteOp, type TopicIntent, type OpStep, type OpStepHandler, type MemoryLogger, type DirectoryNote, type QuarantineEntry, type LocatedFile, type LocatedRecord,
-  type LocateTarget, type LocateOptions, type CheckedLocate, type UnreadPlace, type ScopeReadOptions, type ScopeReadResult, type WorkspaceDirListing, type KeywordMatch,
+  type LocateTarget, type LocateOptions, type CheckedLocate, type UnreadPlace, type UnprocessedPlace, type ScopeReadOptions, type ScopeReadResult, type WorkspaceDirListing, type KeywordMatch,
 } from './table.ts'
 import type { KvTable } from '../kv-table.ts'
 import type { RecallStats } from './schema.ts'
@@ -1371,8 +1371,9 @@ export class FileTable implements MemoryTable {
    * 删掉一条物理删除了的记忆在各层的历史，含它以前住过的层（旧版本搬家只搬了记忆文件）。cleared：这次删除清空了这个 id 的层，直接删。
    * 别的层里还有这个 id 的在用或已删副本时，那里的历史是那一份的，不动。
    * 拿不准（记忆根目录列不出来、某层读不全）或删不掉时：isStrict 就抛错，彻底删除要在删记忆文件之前知道；否则记一笔，返回 false。
+   * 根下核实不了的条目（断链之类）看不到里面，跳过，不算拿不准：有的用户长期留着这样的链接。给了 unprocessed 就把它们记进去。
    */
-  private async removeOwnedHistory(id: string, cleared: ReadonlySet<string>, isStrict: boolean): Promise<boolean> {
+  private async removeOwnedHistory(id: string, cleared: ReadonlySet<string>, isStrict: boolean, unprocessed?: UnprocessedPlace[]): Promise<boolean> {
     if (id === '') return true   // 空 id 的记忆不留历史
     let isClean = true
     const fail = (err: unknown) => {
@@ -1384,6 +1385,11 @@ export class FileTable implements MemoryTable {
     if (listing.directoryNotes.some(n => n.path === this.opts.root)) {
       fail(new Error(`记忆根目录列不出来，分不出这条记忆以前住过哪些层：${this.opts.root}`))
       return false
+    }
+    if (unprocessed !== undefined) {
+      // .state、.archive 不是记忆目录，里面不会有历史版本
+      const places = (await classifyRootEntries(this.opts.root)).filter(e => e.kind === 'unverified' && (e.name === GLOBAL_DIR || isWorkspaceDirName(e.name)))
+      unprocessed.push(...places.map(({ path }) => ({ what: 'history', reason: 'unlisted', path, dir: path }) as const))
     }
     // 读不了、缺标记的项目目录也看：它的 .history/ 里可能有
     const layers = new Set([this.globalDir, ...cleared, ...listing.entries.map(e => e.dir), ...listing.directoryNotes.filter(isIncompleteNote).map(n => n.path)])
@@ -1434,13 +1440,18 @@ export class FileTable implements MemoryTable {
   /**
    * 写该 id 之后清掉可见集合（global + 该记录所在目录，含各自 .archive/）里的其余副本；其他项目的副本不动；给作用域的写只清该目录。
    * 给了 known（写路径传 locate 读到的副本）就只删其中此后没变过的：读之后才出现或被改过的是别的进程刚写的，两边都删对方的副本会一份不剩，
-   * 留下的同 id 副本由读路径取舍、下一次写清掉。不给（删除路径）就当场扫、全删。返回删过副本的记忆目录。
+   * 留下的同 id 副本由读路径取舍、下一次写清掉。不给（删除路径）就当场扫、读得出的全删，读不出的留着、记进 unread。返回删过副本的记忆目录。
    */
   private async removeOtherCopies(
-    id: string, keepPath: string, dir: string, isOwnDirOnly: boolean, known?: readonly Slot[], changes?: Array<{ path: string; id?: string }>,
+    id: string, keepPath: string, dir: string, isOwnDirOnly: boolean, known?: readonly Slot[], changes?: Array<{ path: string; id?: string }>, unread?: UnreadPlace[],
   ): Promise<Set<string>> {
     const dirs = new Set(isOwnDirOnly ? [dir] : [this.globalDir, dir])
-    const copies = known ?? await this.scanForId(id, (await this.resolveDirs([...dirs])).scopeDirs, true)
+    const scan = async () => {
+      const { scopeDirs, directoryNotes } = await this.resolveDirs([...dirs])
+      if (unread !== undefined) for (const n of directoryNotes) noteUnread(unread, 'unlisted', n.path)
+      return this.scanForId(id, scopeDirs, true, unread)
+    }
+    const copies = known ?? await scan()
     const removedFrom = new Set<string>()
     for (const copy of copies) {
       if (!dirs.has(copy.dir) || copy.filePath.toLowerCase() === keepPath.toLowerCase()) continue
@@ -2356,7 +2367,7 @@ export class FileTable implements MemoryTable {
     }))
   }
 
-  async delete(id: string, at: LocateTarget, skipIf?: (current: LocatedFile) => boolean, given?: WriteOp, opts: { isHistoryCarried?: boolean; removedCopies?: Scope[] } = {}): Promise<boolean> {
+  async delete(id: string, at: LocateTarget, skipIf?: (current: LocatedFile) => boolean, given?: WriteOp, opts: { isHistoryCarried?: boolean; removedCopies?: Scope[]; unprocessed?: UnprocessedPlace[] } = {}): Promise<boolean> {
     return this.locked(async () => {
       const found = await this.locateSlot(id, at)
       const slot = found && this.toLocated(found)
@@ -2373,7 +2384,7 @@ export class FileTable implements MemoryTable {
       // 要删的是这一层和（按会话定位时）全局里这个 id 的全部副本，这几层的历史直接删；它以前住过的层也删。
       // 有哪一层删不掉或拿不准就在这里报错，记忆文件不动
       if (opts.isHistoryCarried === true && !(await this.carryHistory(slot.record))) throw new Error(`记忆 ${id} 并成的那一版没能放到它并入的那条名下，未删除`)
-      await this.removeOwnedHistory(id, new Set(isScopeTarget(at) ? [slot.dir] : [slot.dir, this.globalDir]), true)
+      await this.removeOwnedHistory(id, new Set(isScopeTarget(at) ? [slot.dir] : [slot.dir, this.globalDir]), true, opts.unprocessed)
       await this.removeFile(slot.filePath)
       if (recent !== undefined && this.isJournaling()) {
         const { kind: _kind, ...change } = recent
@@ -2382,7 +2393,9 @@ export class FileTable implements MemoryTable {
       // 彻底删除（密钥硬删、最近删除里的彻底删除）的承诺是「可见集合里再没有它」：global 与该记录目录里同 id 的其余副本
       // （含 .archive/）一并物理删除；给作用域时只删该目录里的，别的作用域里的同 id 副本是另一张卡
       const removed: Array<{ path: string }> = [{ path: slot.filePath }]
-      const removedFrom = await this.removeOtherCopies(id, slot.filePath, slot.dir, isScopeTarget(at), undefined, removed)
+      const unread: UnreadPlace[] = []
+      const removedFrom = await this.removeOtherCopies(id, slot.filePath, slot.dir, isScopeTarget(at), undefined, removed, unread)
+      opts.unprocessed?.push(...unread.map(u => ({ ...u, what: 'copy' as const })))
       opts.removedCopies?.push(...this.scopesOfRemoved(removedFrom, byPosition(slot)))
       // 派生库里不留彻底删掉的文件名
       for (const level of new Set(removed.map(c => dirname(c.path)))) {

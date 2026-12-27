@@ -5,7 +5,7 @@ import { expandQueryTerms, matchScore } from './text.ts'
 import {
   byPosition, isIncompleteNote, newWriteOp, outgoingLinks, resolveLiveFirst, sortLinkRefs,
   type LinkQuery, type MemoryLogger, type MemoryTable, type LocateTarget, type LocateOptions, type ScopeReadOptions, type ScopeReadResult, type KeywordMatch,
-  type DirectoryNote, type QuarantineEntry, type OpStep, type OpStepHandler, type WriteOp, type IndexOpOptions, type IndexOpOutcome, type IndexUndoOutcome, type RootCensus, type TopicIntent,
+  type DirectoryNote, type QuarantineEntry, type OpStep, type OpStepHandler, type WriteOp, type IndexOpOptions, type IndexOpOutcome, type IndexUndoOutcome, type RootCensus, type TopicIntent, type UnprocessedPlace,
 } from './storage/table.ts'
 import type { BatchKvTable } from './kv-table.ts'
 import type { RecallStats } from './storage/schema.ts'
@@ -185,12 +185,14 @@ export class MemoryStore {
    * hardDelete 物理删除文件（不进 .archive/，不可恢复）：给密钥硬删（tools/forget.ts）和最近删除里的彻底删除（gui/commands-memory.ts）用。
    * opts.at：只认这个作用域里的那一份（见 LocateTarget），可见集合里别的作用域的副本更新也不改到它头上。
    * skipIf：锁内对将被删的那份求值（位置即作用域，同 get），为真就不删、返回 false。
+   * removedCopies、unprocessed：给了就记进连带删掉的副本、没处理的地方（见 MemoryTable.delete）。
    */
   hardDelete(
-    record: Pick<MemoryRecord, 'id' | 'workspacePath'>, opts: DeleteOptions & { removedCopies?: Scope[] } = {}, skipIf?: (current: MemoryRecord) => boolean,
+    record: Pick<MemoryRecord, 'id' | 'workspacePath'>, opts: DeleteOptions & { removedCopies?: Scope[]; unprocessed?: UnprocessedPlace[] } = {}, skipIf?: (current: MemoryRecord) => boolean,
   ): Promise<boolean> {
     return this.table.delete(record.id, deleteTarget(record, opts), skipIf && (found => skipIf(byPosition(found))), undefined, {
       ...(opts.isHistoryCarried === true ? { isHistoryCarried: true } : {}), ...(opts.removedCopies !== undefined ? { removedCopies: opts.removedCopies } : {}),
+      ...(opts.unprocessed !== undefined ? { unprocessed: opts.unprocessed } : {}),
     })
   }
 
