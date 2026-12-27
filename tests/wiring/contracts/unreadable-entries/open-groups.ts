@@ -13,6 +13,8 @@ import { createRootLock } from '../../../../src/storage/root-lock.ts'
 import { SidecarStore } from '../../../../src/storage/sidecar.ts'
 import { MemoryStore } from '../../../../src/store.ts'
 import { applyChangeset, settleOpenGroups } from '../../../../src/tools/changeset.ts'
+import { dropEmptyRun } from '../../../../src/gui/commands-shared.ts'
+import { executeUndo } from '../../../../src/tools/undo.ts'
 import { runDreams, type DreamsRunDeps } from '../../../../src/tools/dreams-run.ts'
 import { UNSORTED_TITLE } from '../../../../src/topic-index.ts'
 import { busySqlite } from '../../../helpers/busy-sqlite.ts'
@@ -63,6 +65,16 @@ function world() {
       return applyChangeset([{ id: 'o1', memoryId, scopeKey: 'global', basis: [basisOf(read)], kind: 'edit', group: 'g1', patch: { content: '新正文' }, expect: { content: read.content } }],
         { entryId: runId, by: 'dreams', at: NOW, isSecretChecked: false }, deps)
     },
+    /** 界面上一批修改的整理记录；给了 memoryId 就把这条记忆的正文改成「新正文」。 */
+    async batch(runId: string, memoryId?: string) {
+      await decisions.addChangeRun(runId, { kind: 'edit', summary: '整理所选', memoryIds: memoryId === undefined ? [] : [memoryId], workspaces: memoryId === undefined ? [] : ['global'] }, 'batch-edited', NOW)
+      if (memoryId === undefined) return
+      await store.create(record({ id: memoryId, name: memoryId, content: '旧正文' }))
+      const read = (await store.get(memoryId))!
+      await applyChangeset([{ id: 'o1', memoryId, scopeKey: 'global', basis: [basisOf(read)], kind: 'edit', patch: { content: '新正文' }, expect: { content: read.content } }],
+        { entryId: runId, by: 'gui', at: NOW, isSecretChecked: false }, deps)
+    },
+    undoDeps: { ...deps, now: () => NOW, ignores: { unignoreIfSame: async () => false } },
     dream: (runId: string, plan: DreamsRunDeps['plan']) => runDreams(GLOBAL, { by: 'manual' }, {
       ...deps, dreams, claimScope: async () => ({ release: async () => {} }), activity: async () => ({ isComplete: true, workspaces: new Map() }),
       resolveLlm: async () => ({ llm: null, isSelected: false, fellBack: false }), config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: 1 }),
@@ -166,6 +178,49 @@ export const OPEN_GROUP_ENTRIES: UnreadableEntry[] = [
           expect(applied.groups).toEqual([{ group: 'g1', state: 'applied' }])
           await settle(w)
           expect(await w.contentOf('mem_a')).toBe('新正文')
+        } },
+      }
+    },
+  },
+  {
+    entry: '撤销一次整理，按回执撤完后移走条目', fault: '操作日志正忙，看不出回执齐不齐',
+    async run() {
+      const w = world()
+      await w.batch('pd_1', 'mem_a')
+      const journal = w.breakJournal()
+      const undo = () => executeUndo({ decisionId: 'pd_1' }, { workspacePath: undefined }, w.undoDeps)
+      const failure = await undo().then(() => undefined, (error: unknown) => String(error))
+      return {
+        isHit: journal.isHit(),
+        expectKept: async () => {
+          expect(await w.contentOf('mem_a')).toBe('新正文')
+          expect((await w.entryOf('pd_1'))?.changes).toHaveLength(1)
+        },
+        expectReported: () => { expect(failure).toContain('操作日志这一刻读不出') },
+        after: { redone: async () => {
+          journal.restore()
+          expect(await undo()).toMatchObject({ kind: 'undone' })
+          expect(await w.contentOf('mem_a')).toBe('旧正文')
+          expect(await w.entryOf('pd_1')).toBeUndefined()
+        } },
+      }
+    },
+  },
+  {
+    entry: '一批修改都退回之后，把空的整理记录移出账本', fault: '操作日志正忙，看不出回执齐不齐',
+    async run(logged) {
+      const w = world()
+      await w.batch('pd_1')
+      const journal = w.breakJournal()
+      await dropEmptyRun('pd_1', w.deps)
+      return {
+        isHit: journal.isHit(),
+        expectKept: async () => { expect(await w.entryOf('pd_1')).toMatchObject({ id: 'pd_1', changes: [] }) },
+        expectReported: () => expectLogged(logged(), '整理记录 pd_1 没有移出账本'),
+        after: { redone: async () => {
+          journal.restore()
+          await dropEmptyRun('pd_1', w.deps)
+          expect(await w.entryOf('pd_1')).toBeUndefined()
         } },
       }
     },

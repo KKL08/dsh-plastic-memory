@@ -6,6 +6,7 @@ import { HISTORY_VERSION_ENTRIES } from './unreadable-entries/history-versions.t
 import { LEDGER_ENTRIES } from './unreadable-entries/ledger.ts'
 import { MEMORY_FILE_ENTRIES } from './unreadable-entries/memory-files.ts'
 import { OPEN_GROUP_ENTRIES } from './unreadable-entries/open-groups.ts'
+import { RULING_AND_MOVE_ENTRIES } from './unreadable-entries/rulings-and-moves.ts'
 import { SIDE_TABLE_ENTRIES } from './unreadable-entries/side-tables.ts'
 
 // 破坏性入口的登记表：会删、清、盖、迁、写完成标记的入口，读不出时一律不动读不出的那份、说清没做全。
@@ -14,6 +15,7 @@ vi.mock('node:fs/promises', async importOriginal => (await import('../../helpers
 
 const ENTRIES: UnreadableEntry[] = [
   ...SIDE_TABLE_ENTRIES, ...LEDGER_ENTRIES, ...OPEN_GROUP_ENTRIES, ...MEMORY_FILE_ENTRIES, ...HISTORY_VERSION_ENTRIES, ...CHECKUP_ENTRIES,
+  ...RULING_AND_MOVE_ENTRIES,
 ]
 
 let logged: string[]
