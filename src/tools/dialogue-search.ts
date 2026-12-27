@@ -6,7 +6,7 @@ import { identityOf, messageKey, segmentKey, turnKey, type MessageIdentity } fro
 import type { DialogueEvidence, DialogueEvidenceRead } from '../search/dialogue-evidence.ts'
 import { messageReader, type DialogueCandidateProvider, type DialogueCandidates, type DialogueContextFilter, type DialogueRelaxation, type MessageOf } from '../search/dialogue-candidates.ts'
 import { isSameAsMemory } from '../search/memory-quotes.ts'
-import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING, givenBeforeNote } from '../search/dialogue-format.ts'
+import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING, DIALOGUE_INCOMPLETE_NOTES, DIALOGUE_TOOL_OUTPUT_UNINDEXED, givenBeforeNote } from '../search/dialogue-format.ts'
 import { buildWindows, trimWindows, DIALOGUE_MAX_WINDOWS } from '../search/dialogue-windows.ts'
 import type { DialogueWindow, DialogueWindowMessage, DialogueWindowFill, MergeLimit } from '../search/dialogue-windows.ts'
 import { judgeTopHit } from '../search/coverage.ts'
@@ -171,9 +171,14 @@ export async function retrieveDialogue(args: { query: string }, context: SearchC
   const includeTools = deps.includeTools?.() ?? false
   const found = await findCandidates({ query: args.query, sessionIds, contextFilter, includeTools, evidence })
   const notes: string[] = []
-  const isComplete = evidence.status === 'ready' && readiness.isCaughtUp && readiness.coverage.queued === 0 && evidence.gen === readiness.gen
+  // 对话记录库收全了，候选这一路自己也没说漏了什么，才算查全
+  const incomplete = found.incomplete ?? []
+  const isStoreComplete = evidence.status === 'ready' && readiness.isCaughtUp && readiness.coverage.queued === 0 && evidence.gen === readiness.gen
+  const isComplete = isStoreComplete && incomplete.length === 0
   if (evidence.status !== 'ready') notes.push(dialogueNote('dialogue-index-building', readiness.coverage.sessions))
-  if (!isComplete) notes.push(readiness.coverage.coveredUntil === undefined ? DIALOGUE_COVERAGE_PENDING : coverageNote(readiness.coverage.coveredUntil))
+  if (!isStoreComplete || incomplete.includes('not-caught-up')) notes.push(readiness.coverage.coveredUntil === undefined ? DIALOGUE_COVERAGE_PENDING : coverageNote(readiness.coverage.coveredUntil))
+  for (const reason of incomplete) if (reason !== 'not-caught-up') notes.push(DIALOGUE_INCOMPLETE_NOTES[reason])
+  if (found.isToolOutputUnindexed) notes.push(DIALOGUE_TOOL_OUTPUT_UNINDEXED)
   if (found.isTokenizerDegraded) notes.push(dialogueNote('dialogue-tokenizer-basic'))
   if (isContextUnknown) notes.push(DIALOGUE_CONTEXT_UNAVAILABLE)
   if (found.query !== args.query) notes.push('检索词超过 2048 字符，原话只按前 2048 字符查。')

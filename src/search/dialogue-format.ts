@@ -1,6 +1,7 @@
 import type { DialogueNoteCode, DialogueSpeaker } from '../contract-codes.ts'
 import { formatValidity } from '../validity.ts'
 import type { TermHitCount } from './coverage.ts'
+import type { HostIncompleteReason } from './host-dialogue-hits.ts'
 import { SEGMENT_MAX_TOKENS } from './segments.ts'
 
 /**
@@ -211,6 +212,14 @@ export const DIALOGUE_NO_HIT = '过往对话里没有找到。'
 export const DIALOGUE_REREAD_EMPTY_NOTE = '搜到的原话在读取时有变动，这次没能给出。'
 /** 无时刻的未追完状态也要有说明，不编造覆盖日期。 */
 export const DIALOGUE_COVERAGE_PENDING = '对话记录库还没追完，覆盖时间暂不可用。'
+/** 宿主搜索这一路没查全时按原因各说一句；命中还没收进对话记录库的那种沿用上面两句。 */
+export const DIALOGUE_INCOMPLETE_NOTES: Record<Exclude<HostIncompleteReason, 'not-caught-up'>, string> = {
+  'index-incomplete': '宿主的会话索引还没建完，这次原话可能没查全。',
+  'session-incomplete': '有会话这次没能查到，原话可能没查全。',
+  'timed-out': '这次原话检索没在时限内查完，结果可能不全。',
+}
+/** 开着工具输出检索，宿主却没给工具输出建索引：告诉用户在宿主配置里打开哪一项。 */
+export const DIALOGUE_TOOL_OUTPUT_UNINDEXED = '这次没有搜工具输出：宿主没给它建索引。要搜的话，请用户在 DeepSeek Harness 的配置里打开 session-search-sqlite 的 indexToolResults。'
 /** 整条消息的引用标注。节选标注自带同样的引用，两者在一行里只出一个。 */
 export function messageReferenceNote(ref: string): string { return `〔引用 ${ref}〕` }
 /** 会话头只写宿主给的标题与真实日期。 */

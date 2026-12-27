@@ -3,6 +3,7 @@ import { groupQueryTerms, type TermGroup } from './coverage.ts'
 import { createMessageRanker, createSegmentRanker, dialogueTerms, type DialogueMessageCandidate, type DialogueQueryCandidate, type DialogueSegment } from './dialogue-rank.ts'
 import type { DialogueEvidenceRead } from './dialogue-evidence.ts'
 import { DIALOGUE_BM25_WEIGHTS, type DialogueTokenizer } from './dialogue-tokenizer.ts'
+import type { HostIncompleteReason } from './host-dialogue-hits.ts'
 import { identityOf, messageKey, type MessageIdentity } from './message-identity.ts'
 
 /** 一次检索的上下文快照；SQL 排除和内存过滤使用同一组消息身份。 */
@@ -60,6 +61,10 @@ export interface DialogueCandidates extends DialogueQueryTerms {
   excludedInContext: number
   /** 分词器降级，只能按基本规则切词。 */
   isTokenizerDegraded: boolean
+  /** 这一路自己知道没查全的原因；没给或是空的，就只看对话记录库收没收全。 */
+  incomplete?: readonly HostIncompleteReason[]
+  /** 要搜工具输出，但宿主没给它建索引，这次没搜。 */
+  isToolOutputUnindexed?: boolean
 }
 
 function isVisibleSegment(segment: DialogueSegment, includeTools: boolean): boolean {
