@@ -1,5 +1,6 @@
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { WorkspaceProjects } from '../capabilities/workspace-projects.ts'
 import type { MemoryStore, MemoryLogger } from '../store.ts'
 import type { CheckedGet, CheckedList, KvTable } from '../kv-table.ts'
 import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
@@ -18,6 +19,7 @@ import type { PendingHoldStore } from '../governance/pending-holds.ts'
 import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
 import type { ModelSelectionStore } from '../governance/background-llm.ts'
 import { checkupScanWorkspaces, checkupWorkspaces, listingNotes, prereadScopes } from '../tools/scope-preread.ts'
+import { liveMemories, projectSwitchOffers, type ProjectSwitchOffer } from '../tools/project-switch.ts'
 import { scheduledScopes } from '../governance/scope-health.ts'
 import {
   GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, SCOPE_KEYS, checkupKey, sessionViewFile, workspaceMapViewSchema,
@@ -50,6 +52,8 @@ export interface ViewSourceDeps {
   autoCheckups?: AutoCheckupSettingStore
   /** 项目是不是真的删掉了：按它清体检记录和自动体检设置。缺省不看工作区对照。 */
   isProjectGone?: ProjectGoneCheck
+  /** 工作区各用哪份项目记忆：待处理按它出工作区卡；缺省不出。 */
+  workspaceProjects?: Pick<WorkspaceProjects, 'list' | 'isFromFolder'>
   registry: TypeRegistry
   memoryRoot: string
   now?: () => number
@@ -179,6 +183,17 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
   if (held.join() !== (lastHeld.get(deps.store) ?? '')) for (const text of held) log.warn(`[plastic-memory] ${text}`)
   lastHeld.set(deps.store, held.join())
   const restoredRuns = new Set([...(await deps.dreamSnapshots?.runChains() ?? [])].flatMap(([runId, c]) => (c.restoredAt !== undefined ? [runId] : [])))
+  let projectSwitches: ProjectSwitchOffer[] = []
+  // 列工作区要问宿主：出错只记日志，这一次不出工作区卡，不挡视图写出
+  try {
+    const workspaces = await deps.workspaceProjects?.list()
+    if (deps.workspaceProjects !== undefined && workspaces !== undefined) {
+      const memories = new Map(listing.entries.map(({ workspacePath }) => [workspacePath, liveMemories(workspacePath, data.copiesIn(ws(workspacePath)).own.values())]))
+      projectSwitches = projectSwitchOffers(deps.workspaceProjects, workspaces, memories)
+    }
+  } catch (err) {
+    log.warn('[plastic-memory] 列不出宿主的工作区，这次的待处理视图不带工作区卡', err)
+  }
   const views = buildGlobalViews({
     now, memoryRoot: deps.memoryRoot, registry: deps.registry, data, readScopes, healthScopes, open, settled,
     listingNotes: notes,
@@ -191,6 +206,7 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
     ...(deps.retentionMs !== undefined ? { retentionMs: deps.retentionMs() } : {}),
     ...(ledger.isComplete ? {} : { isLedgerIncomplete: true }),
     ...(restoredRuns.size > 0 ? { restoredRuns } : {}),
+    projectSwitches,
   })
   // 空账本进评分会把没处理的冲突当成已解决：这一轮的健康视图不写盘（见 ViewWriter.writeGlobal）
   return isLedgerThrown ? { ...views, isHealthWithheld: true } : views

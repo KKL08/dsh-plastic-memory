@@ -13,6 +13,7 @@ import { dreamsCommands, dreamsReport, listSessionsToReview, noFullOnGlobal, res
 import { memoryCommands } from './commands-memory.ts'
 import { pendingCommands } from './commands-pending.ts'
 import { deleteDialogueRecords, dialogueRecordsState, info, listModels, memoryDetail, modelInfo, readVersion, refreshViews, searchOutputState, semanticCommand, timeline, topicGraph, topicGroups } from './commands-query.ts'
+import { unlinkedProjects, workspaceCommands } from './commands-workspace.ts'
 
 /**
  * `/memory` 人类命令（GUI 的动作通道）：解析契约参数 → 调现有执行器 → 返回契约 JSON 文本。
@@ -58,7 +59,7 @@ interface CommandRule {
 /** 在各道门之前就返回的查询命令，没有规则可登记。 */
 export const QUERY_COMMANDS = [
   'info', 'model-info', 'list-models', 'dialogue-records-state', 'semantic-test', 'semantic-ollama', 'semantic-state', 'search-output-state',
-  'memory-detail', 'read-version', 'topic-groups', 'topic-graph', 'timeline', 'list-review-sessions', 'dreams-report', 'await-job',
+  'memory-detail', 'read-version', 'topic-groups', 'topic-graph', 'timeline', 'list-review-sessions', 'dreams-report', 'list-unlinked-projects', 'await-job',
 ] as const satisfies ReadonlyArray<MemoryCommand['cmd']>
 
 /** 要过各道门的动作命令：全部命令去掉查询命令。 */
@@ -124,6 +125,10 @@ export const COMMAND_RULES: Readonly<Record<ActionCommand['cmd'], CommandRule>> 
   'set-session-review': { needsGovernance: false, run: 'plain', views: 'self' },
   'mark-no-review': { needsGovernance: false, run: 'plain', views: 'all' },
 
+  // 工作区用哪份项目记忆
+  'switch-project': { needsGovernance: false, run: 'section', views: 'all' },
+  'dismiss-project-switch': { needsGovernance: false, run: 'section', views: 'all' },
+
   // 其余：不受体检开关影响
   // 自己做全量重写
   'refresh-views': { needsGovernance: false, run: 'plain', views: 'self' },
@@ -188,6 +193,8 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   if (command.cmd === 'topic-graph') return await topicGraph(deps, command)
   // 记忆查看的时间线（实验）：只读、打开时现取，同按主题
   if (command.cmd === 'timeline') return await timeline(deps, command)
+  // 没有工作区在用的项目：只读、打开时现取，同时间线
+  if (command.cmd === 'list-unlinked-projects') return await unlinkedProjects(deps, command)
   // 回看补记的会话清单、梦境报告：只读、打开时现取，同时间线
   if (command.cmd === 'list-review-sessions' || command.cmd === 'dreams-report') {
     const relative = relativeScopeFailure(command.cmd, command.scope)
@@ -299,6 +306,7 @@ async function dispatch(
   const memory = memoryCommands(context, afterSection)
   const checkup = checkupCommands(context, grants)
   const dreams = dreamsCommands(context)
+  const workspace = workspaceCommands(context)
 
   switch (command.cmd) {
     case 'resolve': return await pending.resolve(command)
@@ -343,6 +351,8 @@ async function dispatch(
     case 'draft-proposal': return await pending.draftProposal(command)
     case 'prepare-rule-edit': return await checkup.prepareRuleEdit(command)
     case 'apply-rule-edit': return await checkup.applyRuleEdit(command)
+    case 'switch-project': return await workspace.switchProject(command)
+    case 'dismiss-project-switch': return await workspace.dismissSwitch(command)
     case 'refresh-views': return await refreshViews(context)
     case 'delete-dialogue-records': return await deleteDialogueRecords(context)
   }

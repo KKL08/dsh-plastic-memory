@@ -92,6 +92,9 @@ function actionOf(command: MemoryCommand): Summary {
     case 'list-review-sessions': return { key: 'chat.command.listReviewSessions' }
     case 'mark-no-review': return { key: command.isMarked ? 'chat.command.markNoReview' : 'chat.command.unmarkNoReview', params: { n: command.sessionIds.length } }
     case 'review-drafts': return { key: command.action === 'adopt' ? 'chat.command.adoptDrafts' : 'chat.command.dismissDrafts', params: { n: command.items.length } }
+    case 'switch-project': return { key: 'chat.command.switchProject' }
+    case 'dismiss-project-switch': return { key: 'chat.command.dismissProjectSwitch' }
+    case 'list-unlinked-projects': return { key: 'chat.command.listUnlinkedProjects' }
     case 'dreams-report': return { key: 'chat.command.dreamsReport' }
     case 'await-job': return { key: 'chat.command.awaitJob' }
   }

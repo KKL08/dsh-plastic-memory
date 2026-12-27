@@ -72,6 +72,9 @@ export const SAMPLE_COMMANDS: { [K in MemoryCommand['cmd']]: Extract<MemoryComma
   'list-review-sessions': { cmd: 'list-review-sessions', scope: ws },
   'mark-no-review': { cmd: 'mark-no-review', sessionIds: ['s1'], isMarked: true },
   'review-drafts': { cmd: 'review-drafts', action: 'adopt', items: [{ decisionId: 'd1', itemId: 'i1' }] },
+  'switch-project': { cmd: 'switch-project', workspaceId: 'w1', projectKey: '/w/app' },
+  'dismiss-project-switch': { cmd: 'dismiss-project-switch', workspaceId: 'w1' },
+  'list-unlinked-projects': { cmd: 'list-unlinked-projects' },
   'dreams-report': { cmd: 'dreams-report', scope: { kind: 'all' } },
   'await-job': { cmd: 'await-job', jobId: 'job_1' },
 }

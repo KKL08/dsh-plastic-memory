@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createSystemMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { GUI_VIEW_DIR, GUI_WORKSPACE_MAP_FILE, encodeMemoryCommand, workspaceMapViewSchema } from '../../src/gui/contract.ts'
+import { GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_WORKSPACE_MAP_FILE, encodeMemoryCommand, extraPendingItems, pendingViewSchema, workspaceMapViewSchema, type MemoryCommand } from '../../src/gui/contract.ts'
 import { ViewWriter } from '../../src/gui/view-writer.ts'
 import { apply, Config } from '../../src/index.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
@@ -148,6 +148,10 @@ async function pluginOn(host: FakeWorkspaceHost, memoryRoot: string, { canListSe
     async confirm(session: Session, memoryId: string, workspacePath: string): Promise<{ ok: boolean; code?: string }> {
       const input = encodeMemoryCommand({ cmd: 'confirm', memoryId, layer: { kind: 'workspace', workspacePath } })
       return JSON.parse((await commands[0]!.handler({ rawInput: input.slice('/memory'.length), agent: agentOf(session) })).text!) as { ok: boolean; code?: string }
+    },
+    /** 用户借这场对话在记忆页发一条命令。 */
+    async command(session: Session, command: MemoryCommand): Promise<{ ok: boolean }> {
+      return JSON.parse((await commands[0]!.handler({ rawInput: encodeMemoryCommand(command).slice('/memory'.length), agent: agentOf(session) })).text!) as { ok: boolean }
     },
     /** 模型搜过往对话的原话，返回搜到了哪几场对话的。 */
     async searchDialogue(session: Session): Promise<string[]> {
@@ -341,6 +345,21 @@ describe('一轮当中归属变了', () => {
     expect(next).toContain('旧工作区里的偏好')
     expect(next).not.toContain('新工作区里的偏好')
     expect((await p.save(session, '下一轮存的偏好')).workspacePath).toBe(a)
+  })
+
+  it('用户点了工作区卡上的切换：开着的对话下一轮的快照和保存都换过去，卡不再出现', async () => {
+    const { memoryRoot, a, p, id, session, key } = await rebuiltWorld()
+    const cards = async () => {
+      expect(await p.command(session, { cmd: 'refresh-views' })).toMatchObject({ ok: true })
+      return extraPendingItems(pendingViewSchema.parse(JSON.parse(await readFile(join(memoryRoot, GUI_VIEW_DIR, GUI_VIEW_FILES.pending), 'utf8'))))
+    }
+    expect(await cards()).toMatchObject([{ workspaceId: id, projectKey: key, candidates: [{ projectKey: a, latestNames: ['旧工作区里的偏好'] }] }])
+    expect(await p.command(session, { cmd: 'switch-project', workspaceId: id, projectKey: a })).toMatchObject({ ok: true })
+    const next = await p.send(session, 2)
+    expect(next).toContain('旧工作区里的偏好')
+    expect(next).not.toContain('新工作区里的偏好')
+    expect((await p.save(session, '切换之后存的偏好')).workspacePath).toBe(a)
+    expect(await cards()).toEqual([])
   })
 
   it('共用记忆根的另一个宿主进程改了对照：这边已经开着的对话下一轮就换，不用重建实例', async () => {

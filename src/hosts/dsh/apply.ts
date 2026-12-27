@@ -258,7 +258,7 @@ export async function apply(ctx: Context, config: Config) {
   // 四个全局视图的收集：视图写入器与自动体检（体检前后比出新增）共用
   const collectViews = () => collectGlobalViews({
     dreams, dreamsConfig: () => dreamsConfig().config, store, decisions, snapshots, cache: scanCache, ignores, holds, checkups, autoCheckups, registry, memoryRoot, isGovernanceEnabled: () => config.governance.enabled.get(), bootedAt, log: ctx.logger,
-    generatingSuggestions: () => checkupSuggestions.generatingIds(), retentionMs, dreamSnapshots, isProjectGone,
+    generatingSuggestions: () => checkupSuggestions.generatingIds(), retentionMs, dreamSnapshots, isProjectGone, workspaceProjects: bindings,
   })
   // 面板动作的通道：宿主有连接服务（挂在 web 服务上）时才有。面板经它调命令处理器，不借会话执行命令，会话日志里不留记录
   let guiCommand: MemoryCommandDefinition['handler'] | undefined
@@ -323,6 +323,7 @@ export async function apply(ctx: Context, config: Config) {
       // 标上不回看时清掉对话记录由清单构造时接上的回调做，命令只调 mark
       noReview,
       reviewSessions: { host, noReview, workspacesOf },
+      workspaceProjects: bindings,
     })
     commands.register(command)
     guiCommand = command.handler

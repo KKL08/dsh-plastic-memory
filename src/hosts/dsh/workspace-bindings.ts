@@ -1,4 +1,5 @@
 import type { WorkspaceBinding } from '../../base/shapes.ts'
+import type { WorkspaceProjects } from '../../capabilities/workspace-projects.ts'
 import type { RootLock } from '../../root-lock.ts'
 import { folderPresence } from '../../storage/project-folder.ts'
 import type { RootLockTimers } from '../../storage/root-lock.ts'
@@ -28,7 +29,7 @@ export interface WorkspaceBindingsDeps {
 export type KnownWorkspace = Omit<DshWorkspace, 'title'>
 
 /** 工作区对照：每个工作区用哪份项目记忆。只增加和更新各工作区自己的那一条，不改、不删别的工作区的。 */
-export interface WorkspaceBindings {
+export interface WorkspaceBindings extends WorkspaceProjects {
   /**
    * 这个工作区用的项目键，顺带建好或核对它的对照。对照写不进、写得慢都不耽误返回，下次再写。
    * sessionIds 里可以加上账上没有、但认到属于它的对话（子 agent 的对话宿主不挂账），一并记下。
@@ -213,6 +214,35 @@ export function createWorkspaceBindings({ workspaces, registryManifest, table, s
       // 真实的文件夹也会叫这样的名字。不建对照的宿主上也要看整张表：共用记忆根的别的宿主会留下另起的键
       const isBound = (await table.list()).some(([, row]) => row.projectKey === projectKey)
       return !isBound && await folderPresence(projectKey) === 'present' ? projectKey : undefined
+    },
+    async list() {
+      if (!workspaces.tracksSessions()) return undefined
+      const registered = workspaces.list()
+      if (registered === undefined) return undefined
+      const rows = (await table.list()).map(([, row]) => row)
+      return registered.map(({ id, title, mainDirectory }) => {
+        const bound = rows.find(row => row.id === id)
+        return bound === undefined
+          ? { workspaceId: id, title, isBound: false, projectKey: mainDirectory === undefined ? undefined : chooseKey(id, mainDirectory, rows, registered).projectKey }
+          : { workspaceId: id, title, isBound: true, folder: mainDirectory ?? bound.mainFolder, projectKey: bound.projectKey, isSwitchOffered: bound.reconnect?.status === 'pending' }
+      })
+    },
+    isFromFolder: (projectKey, folder) => projectKey === folder || isForkedFrom(folder, projectKey),
+    async switchProject(workspaceId, projectKey) {
+      const workspace = workspaces.list()?.find(w => w.id === workspaceId)
+      const at = now()
+      await table.update(workspaceId, row => {
+        if (row === undefined) return undefined
+        const current = (workspace && reconcile(row, workspace, at)) ?? row
+        return {
+          ...current, projectKey, usage: [...current.usage, { projectKey, mainFolder: current.mainFolder }],
+          reconnect: { status: 'answered', projectKey, answeredAt: at }, updatedAt: at,
+        }
+      })
+    },
+    async declineSwitch(workspaceId) {
+      const at = now()
+      await table.update(workspaceId, row => row && { ...row, reconnect: { status: 'answered', projectKey: null, answeredAt: at }, updatedAt: at })
     },
   }
 }
