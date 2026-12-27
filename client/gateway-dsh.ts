@@ -10,7 +10,7 @@
  */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
-  GUI_VIEW_FILES, MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, encodeMemoryCommand,
+  MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, encodeMemoryCommand,
   memoryCommandResultSchema, isViewRewrittenAfterFailure,
   type DeletedView, type LibraryView, type MemoryCommandResult, type WorkspaceMapView,
 } from '../src/gui/contract.ts'
@@ -19,7 +19,7 @@ import type {
 } from './host.ts'
 import { createDeletionStore } from './deletions.ts'
 import {
-  COMMAND_PREFIX, OWN_CHANNEL_ONLY, parseView, viewPath,
+  COMMAND_PREFIX, OWN_CHANNEL_ONLY, parseView, viewPath, VIEWS,
   type BindGateway, type CurrentWorkspace, type ExecutionResult, type FailedResult, type MemoryGateway, type ModelState, type NotRunReason,
   type ViewMap, type ViewName, type ViewState,
 } from './gateway.ts'
@@ -565,9 +565,8 @@ export function createHostGateway(ctx: HostContext): BindGateway {
       const stat = useResource(sessionId !== undefined && path !== undefined ? fileAddress(sessionId, path) : '')
       const version = stat.status === 'live' ? stat.value?.version : undefined
       const isMissing = stat.status === 'failed' && stat.failure?.code === 'workspace-file/not-found'
-      // refresh-views 只重写四个全局视图和体检视图：缺失、版本不认识时只为这几个请服务端重写。「这次对话」视图在快照冻结时写
-      // （新对话发第一条消息前一定缺），归属对照在解析会话归属时写，为它们发刷新写不出文件，只会在借来的会话里白留一行
-      const isRegenerable = !isPassive && (name in GUI_VIEW_FILES || name === 'checkups')
+      // 缺失、版本不认识时，只为 refresh-views 写得出的视图请服务端重写
+      const isRegenerable = !isPassive && VIEWS[name].isRewritable
       useEffect(() => { if (isRegenerable && sessionId !== undefined && isMissing) root.ensureViews(sessionId) }, [isRegenerable, sessionId, isMissing])
       // 读到的内容按文件认，不按经哪个会话读：借来的会话中途换了（它开始跑一轮、换了更新的会话），全局视图还是同一个文件，
       // 沿用已读到的内容，不回到读取中（否则整页列表重挂，卡片上正在进行的编辑、生成都丢了）；「这次对话」视图的路径带会话 id，换会话照样重读

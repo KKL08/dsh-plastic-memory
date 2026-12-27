@@ -7,8 +7,7 @@ import { createContext, useContext } from 'react'
 import {
   GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_COMMAND_NAME, sessionViewFile,
   checkupViewSchema, deletedViewSchema, healthViewSchema, libraryViewSchema, pendingViewSchema, sessionViewSchema, workspaceMapViewSchema,
-  type CheckupView, type DeletedView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult,
-  type PendingView, type SessionView, type WorkspaceMapView,
+  type MemoryCommand, type MemoryCommandResult,
 } from '../src/gui/contract.ts'
 import type { HostCredentialState, RootStandardProps } from './host.ts'
 import type { Deletions } from './deletions.ts'
@@ -26,18 +25,10 @@ export interface Credential {
   unset(): Promise<boolean>
 }
 
-export interface ViewMap {
-  pending: PendingView
-  health: HealthView
-  library: LibraryView
-  deleted: DeletedView
-  /** 体检视图：各范围的自动体检设置、进行中、上次与下次体检（所有窗口共用一份）。 */
-  checkups: CheckupView
-  /** 借来的那个会话自己的「这次对话」视图。 */
-  session: SessionView
-  /** 会话归属对照（原始 cwd → 服务端解析出的项目）。 */
-  workspaces: WorkspaceMapView
-}
+/** 视图清单 → 视图名到内容类型的对照。 */
+export type ViewMapOf<T extends Record<string, ViewEntry>> = { [N in keyof T]: ReturnType<T[N]['schema']['parse']> }
+/** 每份视图读到的内容类型，从视图清单推出来。 */
+export type ViewMap = ViewMapOf<typeof VIEWS>
 export type ViewName = keyof ViewMap
 
 /** 当前选中会话所属的项目。loading：归属对照还没读到，不拿原始 cwd 先顶上。 */
@@ -124,20 +115,40 @@ export const OWN_CHANNEL_ONLY = 'client/own-channel-only'
 /** 什么都没执行的几种失败：会话在别的窗口打开着、会话正忙（宿主拒绝时带的错误码），通道探活没走完。界面换成本地说法。 */
 export type NotRunReason = 'writer-held' | 'agent-busy' | 'probe-incomplete'
 
+/** 契约里的失败结果，不带客户端自己加的 notRun。 */
 export type FailedResult = Extract<MemoryCommandResult, { ok: false }>
 
 /** 网关给界面的结果：契约结果；什么都没执行的失败另带 notRun（只在客户端，不进契约）。 */
 export type ExecutionResult = Extract<MemoryCommandResult, { ok: true }> | (FailedResult & { notRun?: NotRunReason })
 
-const SCHEMAS = {
-  pending: pendingViewSchema,
-  health: healthViewSchema,
-  library: libraryViewSchema,
-  deleted: deletedViewSchema,
-  checkups: checkupViewSchema,
-  session: sessionViewSchema,
-  workspaces: workspaceMapViewSchema,
-} as const
+/** 清单里的一份视图。 */
+interface ViewEntry {
+  schema: ViewSchema
+  /** 视图目录里的文件名；每个会话各一份的带会话 id。 */
+  file: (sessionId: string) => string
+  /** 缺失、版本不认识时，refresh-views 能不能把它写出来。写不出的标 false：为它们发刷新，只会在借来的会话里白留一行。 */
+  isRewritable: boolean
+}
+
+/** 视图契约里网关用到的两个方法（契约都是 zod schema，这里不为类型引 zod）。 */
+interface ViewSchema {
+  parse(json: unknown): unknown
+  safeParse(json: unknown): { success: true; data: unknown } | { success: false; error: { message: string } }
+}
+
+/** 视图清单：加一份视图文件只在这里加一项，内容类型、解析、路径、能不能重写都从它推出来。 */
+export const VIEWS = {
+  pending: { schema: pendingViewSchema, file: () => GUI_VIEW_FILES.pending, isRewritable: true },
+  health: { schema: healthViewSchema, file: () => GUI_VIEW_FILES.health, isRewritable: true },
+  library: { schema: libraryViewSchema, file: () => GUI_VIEW_FILES.library, isRewritable: true },
+  deleted: { schema: deletedViewSchema, file: () => GUI_VIEW_FILES.deleted, isRewritable: true },
+  /** 各范围的自动体检设置、进行中、上次与下次体检（所有窗口共用一份）。 */
+  checkups: { schema: checkupViewSchema, file: () => GUI_CHECKUP_VIEW_FILE, isRewritable: true },
+  /** 借来的那个会话自己的「这次对话」视图：快照冻结时才写，新对话发第一条消息前一定缺。 */
+  session: { schema: sessionViewSchema, file: sessionViewFile, isRewritable: false },
+  /** 会话归属对照（原始 cwd → 服务端解析出的项目）：解析会话归属时才写。 */
+  workspaces: { schema: workspaceMapViewSchema, file: () => GUI_WORKSPACE_MAP_FILE, isRewritable: false },
+} as const satisfies Record<string, ViewEntry>
 
 /**
  * 视图文件内容 → ViewState。版本号不认识按「需要刷新」处理。
@@ -156,16 +167,14 @@ export function parseView<N extends ViewName>(name: N, text: string): ViewState<
   if (typeof json !== 'object' || json === null || (json as { version?: unknown }).version !== GUI_VIEW_VERSION) {
     return { status: 'outdated' }
   }
-  const parsed = SCHEMAS[name].safeParse(json)
+  const parsed = VIEWS[name].schema.safeParse(json)
   if (!parsed.success) return { status: 'error', message: parsed.error.message }
   return { status: 'ready', data: parsed.data as ViewMap[N] }
 }
 
 /** 视图文件的绝对路径。 */
 export function viewPath(memoryRoot: string, name: ViewName, sessionId: string): string {
-  const file = name === 'session' ? sessionViewFile(sessionId) : name === 'workspaces' ? GUI_WORKSPACE_MAP_FILE
-    : name === 'checkups' ? GUI_CHECKUP_VIEW_FILE : GUI_VIEW_FILES[name]
-  return `${memoryRoot.replace(/[\\/]+$/, '')}/${GUI_VIEW_DIR}/${file}`
+  return `${memoryRoot.replace(/[\\/]+$/, '')}/${GUI_VIEW_DIR}/${VIEWS[name].file(sessionId)}`
 }
 
 /** 命令整行的开头（`/` 加命令名），后面接子命令和参数。 */
