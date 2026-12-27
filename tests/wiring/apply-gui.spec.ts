@@ -92,9 +92,10 @@ describe('GUI 命令接线', () => {
     }
   })
 
-  it('执行回调：refresh-views 写出视图文件；改记忆的子命令落盘后也重写视图', async () => {
+  it('执行回调：refresh-views 写出视图文件，结果带回当前的 memoryRoot（和 info 给的一样）；改记忆的子命令落盘后也重写视图', async () => {
     const { memoryRoot, exec } = await withCommands()
-    expect((await exec('/memory refresh-views')).body).toEqual({ ok: true, cmd: 'refresh-views' })
+    expect((await exec('/memory refresh-views')).body).toEqual({ ok: true, cmd: 'refresh-views', memoryRoot })
+    expect((await exec('/memory info')).body).toMatchObject({ info: { memoryRoot } })
     const pendingPath = join(memoryRoot, '.state', 'gui', 'pending.json')
     expect(JSON.parse(await readFile(pendingPath, 'utf8'))).toMatchObject({ items: [] })
 

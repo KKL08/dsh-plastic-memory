@@ -123,11 +123,11 @@ export async function timeline(deps: MemoryCommandDeps, command: CommandOf<'time
   return { ok: true, cmd: command.cmd, timeline: await readTimeline(deps.store, command.layer) }
 }
 
-/** 清扫账本里过期的条目，重写全部视图。 */
+/** 清扫账本里过期的条目，重写全部视图；带回当前的记忆根，界面缓存的根过期时据此换过去。 */
 export async function refreshViews({ deps, cmd, now }: CommandContext): Promise<MemoryCommandResult> {
   await deps.decisions.sweep(now)
   await deps.views.rewriteAll()
-  return { ok: true, cmd }
+  return { ok: true, cmd, memoryRoot: deps.memoryRoot }
 }
 
 /** 删对话记录库；删不掉回 failed。 */

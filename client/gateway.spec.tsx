@@ -633,6 +633,70 @@ describe('createHostGateway', () => {
     expect(localStorage.getItem(MEMORY_ROOT_CONFIG_KEY)).toBe('/h/memories')
   })
 
+  describe('打开记忆页时 refresh-views 带回服务端当前的 memoryRoot', () => {
+    const oldPath = '/old/memories/.state/gui/pending.json'
+    const stale = { ...pending, dot: 'none' }
+    const live = (path: string): ResourceSnapshot<WorkspaceFileStat> => ({ status: 'live', value: { absolutePath: path, version: 'v1' }, failure: undefined })
+
+    /** 浏览器缓存了 /old/memories，那里有读得出的旧视图；memoryRoot 是 refresh-views 带回的根，undefined 是旧服务端、不带这个字段。 */
+    function setup(memoryRoot: string | undefined, name: 'pending' | 'library' = 'pending') {
+      useFakeClock()
+      localStorage.setItem(MEMORY_ROOT_KEY, '/old/memories')
+      localStorage.setItem(MEMORY_ROOT_CONFIG_KEY, '')
+      files[oldPath] = JSON.stringify(stale)
+      resources[fileAddress('s1', oldPath)] = live(oldPath)
+      resources[fileAddress('s1', pendingPath)] = live(pendingPath)
+      const form = createFakeConfigForm()
+      const ctx = fakeCtx({ configForms: { get: () => form } })
+      const execute = ctx.remote.commands.execute as ReturnType<typeof vi.fn>
+      const ok = execute.getMockImplementation()!
+      execute.mockImplementation(async (sid: string, line: string) => {
+        const r = await ok(sid, line)
+        if (line !== '/memory refresh-views') return r
+        return { ok: true as const, value: { commandId: 'c', result: { kind: 'success' as const, text: JSON.stringify({ ok: true, cmd: 'refresh-views', memoryRoot }) } } }
+      })
+      const subscribed = new Set<string>()
+      const gateway = createHostGateway(ctx)({ ...props, useResource: (address: string) => { subscribed.add(address); return props.useResource(address) } })
+      const { result } = renderHook(() => {
+        const session = gateway.useSession('/w/app')
+        gateway.useFreshViews(session)
+        return gateway.useView(session, name)
+      })
+      const reads = () => vi.mocked(ctx.remote.workspaceFiles.read).mock.calls.map(([, path]) => path)
+      return { result, subscribed, reads }
+    }
+
+    it('和缓存的不同（配置没变、旧根的视图还读得出）：换到新根、从新根读视图，缓存跟着更新，不另发 info', async () => {
+      const { result } = setup('/h/memories')
+      await waitFor(() => { expect(result.current).toEqual({ status: 'ready', data: pending }) })
+      await settle()
+      expect(result.current).toEqual({ status: 'ready', data: pending })
+      expect(executed).toEqual(['/memory refresh-views'])
+      expect(localStorage.getItem(MEMORY_ROOT_KEY)).toBe('/h/memories')
+      expect(localStorage.getItem(MEMORY_ROOT_CONFIG_KEY)).toBe('')
+    })
+
+    it('换到新根后那里的视图仍缺失：根是刚拿到的，不再问 info', async () => {
+      const libraryPath = viewPath('/h/memories', 'library', 's1')
+      resources[fileAddress('s1', libraryPath)] = { status: 'failed', value: undefined, failure: { code: 'workspace-file/not-found', message: '' } }
+      const { result } = setup('/h/memories', 'library')
+      await waitFor(() => { expect(result.current).toEqual({ status: 'missing' }) })
+      await settle()
+      expect(executed).toEqual(['/memory refresh-views'])
+    })
+
+    it.each([['和缓存的相同', '/old/memories'], ['结果里没有这个字段', undefined]])('%s：留在缓存的根，不订阅别处、刷新后重读一次，不多发请求', async (_name, memoryRoot) => {
+      const { result, subscribed, reads } = setup(memoryRoot)
+      await waitFor(() => { expect(reads()).toHaveLength(2) })
+      await settle()
+      expect(result.current).toEqual({ status: 'ready', data: stale })
+      expect(executed).toEqual(['/memory refresh-views'])
+      expect(reads()).toEqual([oldPath, oldPath])
+      expect([...subscribed].filter(address => !address.includes('/old/memories/'))).toEqual([])
+      expect(localStorage.getItem(MEMORY_ROOT_KEY)).toBe('/old/memories')
+    })
+  })
+
   it('配置值和缓存时一样：不发命令，直接用缓存的根', async () => {
     localStorage.setItem(MEMORY_ROOT_KEY, '/h/memories')
     localStorage.setItem(MEMORY_ROOT_CONFIG_KEY, '')
