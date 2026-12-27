@@ -10,7 +10,7 @@ import {
 import type { BatchKvTable } from './kv-table.ts'
 import type { RecallStats } from './storage/schema.ts'
 import type { UsageSignalCounts, UsageSignalKind, UsageSignalLog } from './storage/usage-signals.ts'
-import { hasSecret } from './secrets.ts'
+import { hasSecret, maskDiagnostic } from './secrets.ts'
 import { scopeKey, scopeOfMemory, type Scope, type SessionScope } from './scope.ts'
 import type { IndexFiles } from './topic-index.ts'
 import type { IndexOp, IndexPlan } from './topic-ops.ts'
@@ -286,7 +286,7 @@ export class MemoryStore {
    * 项目还没写过、还没有目录时写一份空包。返回包里的记忆文件数。beforeReplace 在换上新包的同一个写入段里、换上之前做。
    */
   async packScope(scope: Scope, dest: string, beforeReplace?: () => Promise<void>): Promise<{ count: number }> {
-    const { dirs } = await this.dirsOf(scope)
+    const dirs = await this.scopeDirs(scope)
     return packScopeDirs(dirs, dest, locOfScope(scope), fn => this.writeSection(fn), beforeReplace)
   }
 
@@ -324,9 +324,15 @@ export class MemoryStore {
     await purgeScopePack(path, ids, locOfScope(scope), fn => this.writeSection(fn))
   }
 
-  /** 一个作用域的记忆目录（同 readRaw、packScope 的取法）：按目录换历史版本时，包里的目录名对回这里的目录。 */
+  /**
+   * 一个作用域的记忆目录（同 readRaw 的取法）：拍包按它列，按目录换历史版本时包里的目录名对回这里的目录。
+   * 有目录读不出、认不全时抛错：少了一个，拍出来的包就缺一块，历史版本也没处放回。
+   */
   async scopeDirs(scope: Scope): Promise<string[]> {
-    return (await this.dirsOf(scope)).dirs
+    const { dirs, directoryNotes } = await this.dirsOf(scope)
+    const unread = directoryNotes.find(isIncompleteNote)
+    if (unread !== undefined) throw new Error(`记忆目录读不出：${maskDiagnostic(unread.path)}`)
+    return dirs
   }
 
   /** 把一个作用域的主题索引整份换成 files（见 MemoryTable.replaceIndex）；没有主题索引的实现什么都不做。 */

@@ -89,6 +89,14 @@ export function isCompleteRead(read: Pick<ScopeReadResult, 'quarantined' | 'dire
   return read.quarantined.length === 0 && (read.listedUnread?.length ?? 0) === 0 && !read.directoryNotes.some(isIncompleteNote)
 }
 
+/** 一次读取里没读到的地方（isCompleteRead 为假的原因）：文件带所在的那一层，目录就是它自己；同一处只算一次。 */
+export function unreadPlacesOf(read: Pick<ScopeReadResult, 'quarantined' | 'directoryNotes' | 'listedUnread'>): Array<Pick<UnreadPlace, 'path' | 'dir'>> {
+  const files = [...read.quarantined.map(q => q.path), ...read.listedUnread ?? []]
+  return [...new Map([
+    ...read.directoryNotes.filter(isIncompleteNote).map(n => [n.path, n.path] as const), ...files.map(path => [path, dirname(path)] as const),
+  ])].map(([path, dir]) => ({ path, dir }))
+}
+
 /** 一次按范围读取里的一条记录：带实际文件路径与所在目录，索引行与注入尾注用它，不再从 name 重算。 */
 export interface LocatedRecord { record: MemoryRecord; filePath: string; dir: string }
 /** 定位结果：比 LocatedRecord 多带 extras（未知 frontmatter 键，写回时保留）。 */

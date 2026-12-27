@@ -4,9 +4,10 @@ import { basename, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { MemoryStore } from '../store.ts'
-import type { MemoryLogger } from '../storage/table.ts'
+import { byPosition, isCompleteRead, unreadPlacesOf, type LocatedFile, type MemoryLogger, type UnreadPlace } from '../storage/table.ts'
 import { ledgerLabel, scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
 import type { MemoryRecord } from '../record-schema.ts'
+import { maskDiagnostic } from '../secrets.ts'
 import type { HistoryLayer } from '../storage/history.ts'
 import type { FileLocation } from '../storage/frontmatter.ts'
 import type { DreamsRecord } from '../storage/schema.ts'
@@ -66,7 +67,7 @@ export type DreamSnapshotNote = z.infer<typeof dreamSnapshotNoteSchema>
 
 /** 还原要用的存储：拍包、读包、读这个范围、带范围写回、软删、主题索引、历史版本、维护；快照目录里的文件改动进它的写入段。 */
 export type RestoreStore = Pick<MemoryStore,
-  'packScope' | 'clearAbandonedTmp' | 'readScopePack' | 'packEntries' | 'purgePack' | 'scopeDirs' | 'readRaw' | 'locate' | 'get' | 'newOp' | 'copiesOf' | 'update' | 'softDelete' | 'finishOp'
+  'packScope' | 'clearAbandonedTmp' | 'readScopePack' | 'packEntries' | 'purgePack' | 'scopeDirs' | 'readRaw' | 'locateChecked' | 'listWorkspaceDirs' | 'get' | 'newOp' | 'copiesOf' | 'update' | 'softDelete' | 'finishOp'
   | 'undoIndexPlan' | 'applyIndexOp' | 'removeEmptyTopicPages' | 'readIndex' | 'replaceIndex' | 'history' | 'maintain' | 'writeSection'>
 
 export interface DreamSnapshotsOptions {
@@ -197,8 +198,18 @@ export interface RestoreCounts { restored: number; created: number; changedAfter
 /** 还原、预览、继续、回到还原前要的账本（读批次条目、重新挂卡）和改前快照。 */
 export interface RestoreDeps {
   decisions: Pick<PendingDecisionsStore, 'listSettledChecked' | 'upsert'>
-  snapshots: Pick<SnapshotStore, 'capture' | 'get'>
+  snapshots: Pick<SnapshotStore, 'capture' | 'getChecked'>
 }
+
+/** 还原、撤回途中有记忆或改前快照读不出时停在哪一步：接在读不出的是什么后面，写进报错。 */
+const STOPPED = {
+  plan: '这次不还原', apply: '还原先停下', undo: '撤回先停下', rollback: '没有全部回到还原前，先停下',
+} as const
+type Stopped = (typeof STOPPED)[keyof typeof STOPPED]
+
+/** 有记忆读不出：不能当成已经没有。文件名里可能有密钥，只说在哪些目录；目录名里的遮掉。 */
+const unreadError = (unread: ReadonlyArray<Pick<UnreadPlace, 'dir'>>, stopped: Stopped) =>
+  new Error(`有记忆读不出（在 ${[...new Set(unread.map(u => maskDiagnostic(u.dir)))].join('、')}），${stopped}`)
 
 /** 一张批次条目上用户采纳稿产生的回执的操作 id：回看补记稿 draftState 是 adopted、下钻稿 state 是 adopted 的 receiptOp。 */
 export function adoptedOpsOf(entry: Pick<PendingDecision, 'drillDown' | 'sessionReview'>): Set<string> {
@@ -645,7 +656,7 @@ export class DreamSnapshots {
 
   /**
    * 还原一串的清单（确认框的预览和真正还原用同一套规划）。还原更早的一串时，之后各串（没还原过的）一并还原：它们的回执一并算进来，
-   * 都按所选那一串的包定目标。这一串此刻不能还原时返回 undefined。
+   * 都按所选那一串的包定目标。这一串此刻不能还原时返回 undefined；有记忆或改前快照读不出时抛错，不当成已经没有。
    * - default：这几串梦境自动操作的回执（用户采纳稿的不算）涉及的记忆，每条按现在的样子和包定目标；主题整理回执、补回的历史版本、梦境操作的 id 一并记下。
    * - full：这个范围现在的和包里的全部记忆，见 planFull。
    */
@@ -705,13 +716,13 @@ export class DreamSnapshots {
     for (const id of ids) {
       const mine = auto.filter(c => c.memoryId === id)
       const last = mine.at(-1)!
-      const found = await store.locate(id, scope)
+      const found = await this.find(scope, id, STOPPED.plan)
       if (found === undefined) {
         // 不凭包重建：这个范围里没有实体的一律跳过
         items.push({ memoryId: id, action: 'skip', skip: (await store.copiesOf(id)).length > 0 ? 'moved' : 'gone' })
         continue
       }
-      const current = (await store.get(id, scope))!
+      const current = byPosition(found)
       const packed = pack.records.get(id)?.record
       if (packed === undefined && mine.some(c => c.kind === 'create')) {
         if (current.status === 'active') items.push({ memoryId: id, action: 'recently-deleted' })
@@ -736,7 +747,7 @@ export class DreamSnapshots {
       }
       // 运行之后新存、被梦境动过的：回到第一次被梦境动之前
       const first = mine[0]!
-      const before = first.snapshotId === undefined ? undefined : (await deps.snapshots.get(first.snapshotId))?.data.find(r => r.id === id && r.redacted !== true)
+      const before = first.snapshotId === undefined ? undefined : await this.beforeOp(deps, first.snapshotId, id, STOPPED.plan)
       items.push(before === undefined ? { memoryId: id, action: 'skip', skip: 'no-snapshot' } : { memoryId: id, action: 'before-op', snapshotId: first.snapshotId!, ...keptOf(before) })
     }
     return items
@@ -753,6 +764,7 @@ export class DreamSnapshots {
   private async planFull(scope: Scope, note: DreamSnapshotNote, packPath: string, auto: readonly ChangeReceipt[]): Promise<RestoreItem[]> {
     const { store } = this.opts
     const read = await store.readRaw(scope, { includeArchive: true })
+    if (!isCompleteRead(read)) throw unreadError(unreadPlacesOf(read), STOPPED.plan)
     const current = new Map(read.records.map(l => [l.record.id, l.record]))
     const created = new Set(auto.filter(c => c.kind === 'create').map(c => c.memoryId))
     // 包里的每条：在包里时在不在用、写回后和现在一样不一样（只有现在也在这个范围里的才比）、档位留不留现值
@@ -830,7 +842,8 @@ export class DreamSnapshots {
 
   /**
    * 还原一串：清单算好后先给现状拍还原前包、写好还原记录（进行中），再按清单做。调用方已认领这个范围、确认读得全、没有做到一半的还原、没有梦境在跑或没做完。
-   * unavailable：这一串此刻不能还原。signal 断了（认领被接手）在下一笔写之前抛出，还原记录留在进行中。
+   * unavailable：这一串此刻不能还原。signal 断了（认领被接手）在下一笔写之前抛出，还原记录留在进行中；途中有记忆或改前快照读不出时
+   * 也抛错停下，记录留在进行中、各份包都不删，读得出之后能继续，也能回到还原前。
    * 新的还原前包拍成之后，删掉上一次做完的还原记录和换上新包在同一个写入段里，最后写新的记录：拍包失败时上一次的记录和包原样留着
    * （照样能撤回）；拍成之后中途停下时没有记录（上一次不能再撤回），不会出现旧记录配新包、撤回拿错包。
    * note 是用户这次写的意见原文（调用方已去掉首尾空白，空的不传）：记进还原记录，做完时写进所选那一串的说明和下次运行的注意事项。
@@ -923,6 +936,7 @@ export class DreamSnapshots {
    * - rollback（做到一半的还原）：注入档位回到包里的；主题索引换回包里的，包的索引里没有、此刻在索引里的记忆（还原之后新存的）换完后放回原来的主题，
    *   那个主题在包的索引里没有时留在「未整理」。
    * - undo（做完的还原）：注入档位在还原之后又改过的留现值；主题索引按三方比对（见 undoTopicOps），只改回还原之后没人动过的。
+   * 途中有记忆读不出时抛错停下：还原记录和还原前包留着，读得出之后接着做。
    * 最后收掉还原时重新挂出的卡（见 dropReraised），清掉各串的 restoredAt、意见原文和连带的运行，删掉这次还原写下的下次运行的注意事项（还没被用掉时），删掉还原记录和还原前包。
    */
   private async revert(scope: Scope, record: RestoreRecord, mode: 'rollback' | 'undo', signal: AbortSignal | undefined): Promise<void> {
@@ -934,10 +948,11 @@ export class DreamSnapshots {
     const dirs = await store.scopeDirs(scope)
     const dirByName = new Map(dirs.map(d => [basename(d), d]))
     const loc = locOf(scope)
+    const isGone = async (id: string) => (await this.find(scope, id, STOPPED[mode])) === undefined
     for (const id of ids) {
       // 之后彻底删除的不重建；包里已经没有的（彻底删除时清掉了）同样按找不到的跳过
       const packed = before.records.get(id)?.record
-      if (packed === undefined || (await store.locate(id, scope)) === undefined) continue
+      if (packed === undefined || await isGone(id)) continue
       const after = record.afterRecalls?.[id]
       signal?.throwIfAborted()
       await store.update({ id, workspacePath: packed.workspacePath }, current => withKept(packed, current, after !== undefined && fieldDigest(current, 'recall') !== after), scope)
@@ -945,7 +960,7 @@ export class DreamSnapshots {
     const replaced = new Set(record.option === 'full' ? ids : [])
     for (const id of historyIds) {
       // 包里没有这条的（跳过了）不动它的历史版本：包里它的版本也清掉了，按包换就会全删
-      if ((ids.includes(id) && !before.records.has(id)) || (await store.locate(id, scope)) === undefined) continue
+      if ((ids.includes(id) && !before.records.has(id)) || await isGone(id)) continue
       const keep = new Set<string>()
       for (const { version, dirName } of before.history.get(id) ?? []) {
         // 历史版本跟着它在包里的目录写回；那个目录此刻已不属于这个范围（改了名）就没处可写
@@ -1024,6 +1039,34 @@ export class DreamSnapshots {
     return out
   }
 
+  /**
+   * 这个范围里的一条：确实没有时为空，读不出时抛错（stopped 见 STOPPED）。只找到归档里的那份、又有地方读不出，同样算读不出：
+   * 在用的那份可能就在那里。根下缺标记的目录不归哪个项目，和这个范围无关，不算。
+   */
+  private async find(scope: Scope, id: string, stopped: Stopped): Promise<LocatedFile | undefined> {
+    const { value, unread } = await this.opts.store.locateChecked(id, scope)
+    let own = unread
+    if (unread.some(u => u.reason === 'unidentified' && u.path === u.dir)) {
+      const unmarked = new Set((await this.opts.store.listWorkspaceDirs()).directoryNotes.filter(n => n.code === 'marker-missing').map(n => n.path))
+      own = unread.filter(u => !unmarked.has(u.path))
+    }
+    if (own.length > 0) throw unreadError(own, stopped)
+    return value
+  }
+
+  /** 同 find，给这一条此刻的记录。 */
+  private async read(scope: Scope, id: string, stopped: Stopped): Promise<MemoryRecord | undefined> {
+    const found = await this.find(scope, id, stopped)
+    return found && byPosition(found)
+  }
+
+  /** 改前快照里这一条的样子：快照不在了、里面没有它或已经遮掉时为空，快照读不出时抛错。 */
+  private async beforeOp(deps: RestoreDeps, snapshotId: string, id: string, stopped: Stopped): Promise<MemoryRecord | undefined> {
+    const { value, isReadable } = await deps.snapshots.getChecked(snapshotId)
+    if (!isReadable) throw new Error(`改前快照 ${snapshotId} 读不出，${stopped}`)
+    return value?.data.find(r => r.id === id && r.redacted !== true)
+  }
+
   /** 一次还原照着还原的运行前包：清单里最早那一串的。 */
   private packPathOf(scope: Scope, record: RestoreRecord): string {
     return join(this.dirOf(scope), `${record.chains[0]}.tgz`)
@@ -1032,7 +1075,7 @@ export class DreamSnapshots {
   /**
    * 按还原记录做一遍（第一次和「继续还原」共用，能重复执行）：按选项写回和处理主题、历史版本，软删要移进最近删除的，维护一次；
    * 梦境处理掉的矛盾重新挂回待处理；各串写 restoredAt（所选那一串另写意见原文），有意见时写下次运行的注意事项，之后各串的包删掉
-   * （它们拍的是已经不在的状态），记录改成已完成。
+   * （它们拍的是已经不在的状态），记录改成已完成。途中有记忆或改前快照读不出时抛错停下，走不到删包和改记录。
    */
   private async applyRestore(scope: Scope, record: RestoreRecord, deps: RestoreDeps, signal: AbortSignal | undefined): Promise<void> {
     const { store } = this.opts
@@ -1042,7 +1085,7 @@ export class DreamSnapshots {
     if (record.option === 'full') await this.applyFull(scope, record, packPath, guard)
     else await this.applyDefault(scope, record, packPath, deps, guard)
     for (const item of record.items.filter(i => i.action === 'recently-deleted')) {
-      const current = await store.get(item.memoryId, scope)
+      const current = await this.read(scope, item.memoryId, STOPPED.apply)
       // 能重复执行：「继续还原」时已经移进最近删除的不再拍、不再删
       if (current?.status !== 'active') continue
       guard()
@@ -1059,7 +1102,7 @@ export class DreamSnapshots {
     const afterContents: Record<string, string> = {}
     for (const item of record.items) {
       if (item.action === 'skip') continue
-      const current = await store.get(item.memoryId, scope)
+      const current = await this.read(scope, item.memoryId, STOPPED.apply)
       if (current === undefined) continue
       afterRecalls[item.memoryId] = fieldDigest(current, 'recall')
       afterContents[item.memoryId] = contentDigest(current)
@@ -1096,7 +1139,7 @@ export class DreamSnapshots {
     for (const item of located) {
       const base = item.action === 'pack'
         ? pack.records.get(item.memoryId)?.record
-        : (await deps.snapshots.get(item.snapshotId!))?.data.find(r => r.id === item.memoryId && r.redacted !== true)
+        : await this.beforeOp(deps, item.snapshotId!, item.memoryId, STOPPED.apply)
       // 运行前包、改前快照里已经没有的（彻底删除时清掉、遮掉了）同样按找不到的跳过：不写回，主题和历史版本也不动
       if (base !== undefined) bases.set(item.memoryId, base)
     }
@@ -1119,7 +1162,7 @@ export class DreamSnapshots {
     }
     const dreamOps = new Set(record.dreamOps)
     for (const item of writing) {
-      const found = await store.locate(item.memoryId, scope)
+      const found = await this.find(scope, item.memoryId, STOPPED.apply)
       if (found === undefined) continue
       const layer = layerOfFound(found)
       for (const version of (await store.history.list(layer, item.memoryId)).versions) {
@@ -1131,7 +1174,7 @@ export class DreamSnapshots {
       }
     }
     for (const { memoryId, op } of record.recovered) {
-      const found = await store.locate(memoryId, scope)
+      const found = await this.find(scope, memoryId, STOPPED.apply)
       if (found === undefined) continue
       const layer = layerOfFound(found)
       for (const version of (await store.history.list(layer, memoryId)).versions) {
@@ -1189,7 +1232,7 @@ export class DreamSnapshots {
   /** 清单里此刻在这个范围里找得到的那几条。 */
   private async locatable(scope: Scope, items: readonly RestoreItem[]): Promise<RestoreItem[]> {
     const out: RestoreItem[] = []
-    for (const item of items) if ((await this.opts.store.locate(item.memoryId, scope)) !== undefined) out.push(item)
+    for (const item of items) if ((await this.find(scope, item.memoryId, STOPPED.apply)) !== undefined) out.push(item)
     return out
   }
 
@@ -1216,7 +1259,7 @@ export class DreamSnapshots {
   private async reraiseFindings(scope: Scope, record: RestoreRecord, deps: RestoreDeps, guard: () => void): Promise<void> {
     const label = ledgerLabel(scope)
     for (const finding of record.findings ?? []) {
-      const live = await Promise.all(finding.memoryIds.map(id => this.opts.store.get(id, scope)))
+      const live = await Promise.all(finding.memoryIds.map(id => this.read(scope, id, STOPPED.apply)))
       if (live.some(r => r?.status !== 'active')) continue
       const records = live as MemoryRecord[]
       guard()
