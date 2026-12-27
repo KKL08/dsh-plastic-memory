@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { basisOf, type ChangeOp } from '../../src/governance/changeset.ts'
 import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
-import { changeReceiptStep, ledgerSteps } from '../../src/governance/op-steps.ts'
+import { changeReceiptStep, ledgerSteps, resolvedFindingStep } from '../../src/governance/op-steps.ts'
 import type { PendingDecision } from '../../src/governance/schema.ts'
 import { SnapshotStore } from '../../src/governance/snapshots.ts'
 import { FileTable } from '../../src/storage/file-table.ts'
@@ -31,6 +31,7 @@ const LATER = 'test-later-step'
 
 const closing: Array<() => Promise<void>> = []
 afterEach(async () => {
+  vi.restoreAllMocks()
   await clearReadFaults()
   for (const close of closing.splice(0)) await close()
 })
@@ -89,6 +90,43 @@ it('做成的一组：最后一步的回执写进条目的那一次，标记就�
   } }, () => { throw new Error('走不到') })
   expect((await w.apply(ops)).groups).toEqual([{ group: 'g1', state: 'applied' }])
   expect(written).toEqual([{ receipts: 0, openGroups: ['g1'] }, { receipts: 1, openGroups: ['g1'] }, { receipts: 2, openGroups: [] }])
+})
+
+it('开组时读不出条目：整组不写，不留标记，要清的卡还在；读得出之后照常做', async () => {
+  const w = await world()
+  const ops = await w.pair()
+  const { entry: card } = await w.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: ['global', 'global'], summary: '用户写的说明', fingerprint: 'fp' }, T0)
+  const clearing: Partial<ApplyOptions> = { afterCommit: op => (op.memoryId === 'mem_b' ? [resolvedFindingStep({ entryId: card.id })] : []) }
+  let reads: FailingRead | undefined
+  const checked = w.decisions.getChecked.bind(w.decisions)
+  vi.spyOn(w.decisions, 'getChecked').mockImplementation(async (id) => {
+    reads ??= failRead(w.entryPath, 1)
+    return checked(id)
+  })
+  await expect(w.apply(ops, clearing)).rejects.toThrow('读不出')
+  expect(reads?.failed).toBe(1)
+  await reads!.restore()
+  expect(await w.contents()).toEqual(['mem_a 旧', 'mem_b 旧'])
+  expect(await w.entry()).toMatchObject({ changes: [] })
+  expect((await w.entry())?.openGroups).toBeUndefined()
+  expect(await w.decisions.get(card.id)).toMatchObject({ summary: '用户写的说明' })
+  expect((await w.apply(ops, clearing)).groups).toEqual([{ group: 'g1', state: 'applied' }])
+  expect(await w.decisions.get(card.id)).toBeUndefined()
+})
+
+it.each([['两步', 0], ['只有一步', 1]])('标记记上之后第一次读条目读不出（%s的组）：要么整组没写，要么做成了、以后不再撤回', async (_what, skip) => {
+  const w = await world()
+  const ops = (await w.pair()).slice(skip)
+  let reads: FailingRead | undefined
+  breakMidway({ written: path => path === w.entryPath && (JSON.parse(readFileSync(path, 'utf8')) as PendingDecision).openGroups?.length === 1 }, () => (reads = failRead(w.entryPath, 1)))
+  const failure = await w.apply(ops).then(() => undefined, (error: unknown) => error)
+  expect(reads?.failed).toBe(1)
+  await reads!.restore()
+  const after = await w.contents()
+  await settleOpenGroups(w.deps, { by: 'dreams' })
+  expect(await w.contents()).toEqual(after)
+  if (failure !== undefined) expect(after).toEqual(['mem_a 旧', 'mem_b 旧'])
+  expect((await w.entry())?.openGroups).toBeUndefined()
 })
 
 it('最后一步没有可写的：组照常关掉，前一步的改动和回执留着', async () => {

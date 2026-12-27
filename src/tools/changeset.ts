@@ -222,11 +222,16 @@ async function applyGroup(
   const opts: SegmentOptions = { ...batchOpts, groupTargets: new Set(ops.map(copyKey)) }
   const failed = await precheck(ops, opts, deps, progress)
   if (failed !== undefined) return { outcomes: allSkipped(failed), result: { group, state: 'skipped' } }
-  const opened = await deps.store.writeSection(async () => ((await deps.decisions.openGroup(opts.entryId, group)) ? deps.decisions.getChecked(opts.entryId) : undefined))
-  if (opened === undefined) throw new Error(`变更集的条目 ${opts.entryId} 不在账本里，这一组没有做`)
+  // 先读条目再记标记：读不出就分不清它结清没有，这一组不开始
+  const isSettled = await deps.store.writeSection(async () => {
+    const read = await deps.decisions.getChecked(opts.entryId)
+    if (read.kind === 'unreadable') throw new Error(`变更集的条目 ${opts.entryId} 读不出，这一组没有做`)
+    return read.kind === 'found' && (await deps.decisions.openGroup(opts.entryId, group)) ? read.entry.settled !== undefined : undefined
+  })
+  if (isSettled === undefined) throw new Error(`变更集的条目 ${opts.entryId} 不在账本里，这一组没有做`)
   // 还没结清的条目（裁决途中）：改动做成了、裁决还没记上就中断的，要整组撤回、卡照旧等处理，不能留下改动却没有撤销入口。
   // 标记留到裁决结清之后由调用方去掉（closeRuledGroups）
-  const isHeldOpen = opened.kind !== 'found' || opened.entry.settled === undefined
+  const isHeldOpen = !isSettled
   const before = cloneProgress(progress)
   const outcomes: OpOutcome[] = []
   let thrown: { error: unknown } | undefined
