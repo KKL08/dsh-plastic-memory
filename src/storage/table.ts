@@ -296,6 +296,12 @@ export interface RootCensus {
   unverified: string[]
   /** 伴生文件形态的名字、内容却以 frontmatter 开围栏起头的文件：可能是记忆，调用方要核对它确实被读成了记忆。 */
   fencedCompanions: string[]
+  /**
+   * 扫到的记忆文件（各目录顶层和 .archive/，不含伴生文件形态的名字）和历史版本（一条记忆的历史目录一项）。调用方另外列目录、读内容时，
+   * 根下的一个项目可能有一次认不出来（链接的标记一时读不出），那一次不报错、只是少了它：要拿「没读到」当「没有」的，核对这里列的都读到了。
+   */
+  memoryFiles: string[]
+  histories: Array<{ dir: string; memoryId: string; versionIds: string[] }>
 }
 
 /**

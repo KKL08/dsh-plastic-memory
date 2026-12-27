@@ -36,7 +36,7 @@ type CitingRecord = Pick<MemoryRecord, 'premises' | 'scope' | 'workspacePath'>
  *  - not-exclusive：写锁退回了进程内互斥，别的进程的写入拦不住；整次不疏化（不带 dir）。
  *  - layer-incomplete：这一层（记忆目录的顶层和 .archive/）列不出，或有读不出、解析不了的记忆文件，或 `.history/` 列不出；整层这次不疏化。
  *  - history-incomplete：这条记忆自己的历史目录列不出，或有版本文件读不出、解析不了（含缺 versionEndedAt、并入来源写着却解析不了的）。
- *  - links-incomplete：能指向这条记忆的目录没查全（有目录读不了、缺标记，有记忆文件读不出，根目录下有认不出是不是项目目录的条目，
+ *  - links-incomplete：能指向这条记忆的目录没查全（有目录读不了、缺标记，有记忆文件读不出或漏读，根目录下有认不出是不是项目目录的条目，
  *    伴生文件形态的文件读不出），或这条记忆认不出作用域。
  *  - snapshots-incomplete：快照表读不全。
  *  - premise-unrecognized：有前提指向这条记忆、摘要却不是认得出的写法（认不出它指哪一版）。
@@ -73,7 +73,8 @@ const isLive = (l: LocatedRecord) => l.record.status !== 'deleted'
  *     → 读快照表 → 读每个目录里每条记忆的全部历史版本。建一张「前提 → 指向哪个 id、哪个摘要、出自哪个作用域」的表（保护集合），
  *     记下每个作用域读没读全。保护集合按这次疏化之前的内容算：要删的版本里的前提也算。
  *     读不全的形态都记到所在作用域：目录读不了、缺标记（含点开头的目录），记忆文件读不出、解析不了（含伴生文件形态、却像记忆、
- *     没被读成记忆的），历史目录列不出、版本读不出或解析不了、目录名和文件名认不出，名单快照里核实不了的条目。
+ *     没被读成记忆的），历史目录列不出、版本读不出或解析不了、目录名和文件名认不出，名单快照里核实不了的条目，
+ *     名单快照扫到、这一遍却没读到的记忆文件和历史版本（读的那一次没认出一个项目，不会报）。
  *  3. 每条记忆按它的作用域判：项目记忆看本项目的引用，全局记忆看全局和所有项目的引用；快照记录、历史版本同样按各自的作用域算。
  *     要看的目录有读不全的 → links-incomplete；快照表读不全 → snapshots-incomplete；指向它的前提里有认不出的摘要 → premise-unrecognized。
  *     某一版被引用 = 有前提指向这个 id、摘要等于这一版的 premiseDigest（和写入时「被引用的当前版一定留档」同一个摘要函数）。
@@ -183,8 +184,9 @@ async function decide(deps: ThinDeps, plans: readonly Plan[], retention: History
   for (const entry of [...listing.entries, ...(listing.unreadable ?? [])]) scopeOfDir.set(entry.dir, entry.workspacePath)
   const badScopes = new Set<string>()
   let isAllBad = before === undefined
+  const dirs = [...scopeOfDir.keys()]
   const markBad = (path: string) => {
-    const dir = [...scopeOfDir.keys()].find(d => isUnder(path, d))
+    const dir = dirs.find(d => isUnder(path, d))
     if (dir === undefined) isAllBad = true
     else badScopes.add(scopeOfDir.get(dir)!)
   }
@@ -195,6 +197,8 @@ async function decide(deps: ThinDeps, plans: readonly Plan[], retention: History
   // 伴生文件形态、却像记忆的文件，读取层读不出、解析不了时不报（当它不是记忆）：没被读成记忆的，就算没读全
   const readPaths = new Set(everything.records.map(l => l.filePath))
   for (const path of before?.fencedCompanions ?? []) if (!readPaths.has(path)) markBad(path)
+  // 列项目目录、读全部记忆各自认一遍根下的项目，有一次没认出来不会报：名单快照扫到的记忆文件都要读到，所在目录也都要在清单里
+  for (const path of before?.memoryFiles ?? []) if (!readPaths.has(path) || !dirs.some(d => isUnder(path, d))) markBad(path)
 
   // 前提表：目标 id → 摘要和出处作用域（undefined = 认不出作用域，对谁都算）。引用可能出现的位置都算：记忆文件（顶层、.archive/），
   // 快照记录，每个目录里每条记忆的每个历史版本（按这次疏化之前的算，删掉的版本里的前提也算）。同一条里的每个前提都算
@@ -224,6 +228,11 @@ async function decide(deps: ThinDeps, plans: readonly Plan[], retention: History
       versionsOf.set(`${dir}\u0000${memoryId}`, read.versions)
       for (const v of read.versions) addCites(v.record)
     }
+  }
+  // 名单快照扫到的历史版本同样都要读到：没进清单的项目、有一次列成不存在的历史目录，上面都不会报
+  for (const { dir, memoryId, versionIds } of before?.histories ?? []) {
+    const readIds = new Set(versionsOf.get(`${dir}\u0000${memoryId}`)?.map(v => v.versionId))
+    if (!versionIds.every(id => readIds.has(id))) markBad(dir)
   }
 
   const decided: Array<{ plan: Plan; versionIds: string[] }> = []
