@@ -7,15 +7,17 @@ import { indexReceiptStep, ledgerSteps } from '../../src/governance/op-steps.ts'
 import type { PendingDecision } from '../../src/governance/schema.ts'
 import type { Scope } from '../../src/scope.ts'
 import { FileTable } from '../../src/storage/file-table.ts'
+import { OpJournal } from '../../src/storage/op-journal.ts'
+import { createRootLock } from '../../src/storage/root-lock.ts'
 import { SidecarStore, STATE_DIR } from '../../src/storage/sidecar.ts'
 import { MemoryStore } from '../../src/store.ts'
+import { receiptsOfEntry } from '../../src/tools/changeset.ts'
 import { readIndex, UNSORTED_TITLE } from '../../src/topic-index.ts'
 import { record } from '../helpers/record.ts'
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 import { breakMidway, clearReadFaults, failRead, type FailingRead, type MidwayFault } from '../helpers/read-faults.ts'
 
-// 账本里的一条此刻读不出，往它上面记东西：不能当成条目不在，把已有的回执弄丢。真实目录。
-// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
+// 账本里的一条此刻读不出，往它上面记东西：不能当成条目不在，把已有的回执弄丢。真实目录、操作日志和侧表。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
 const quiet = { info() {}, warn() {}, error() {} }
@@ -24,11 +26,17 @@ const RUN = 'pd_run'
 
 async function world() {
   const root = await mkdtemp(join(tmpdir(), 'pm-ledger-write-unreadable-'))
-  const sidecar = new SidecarStore({ root, schemas: sidecarSchemas, log: quiet })
-  const store = new MemoryStore(new FileTable({ root, stats: sidecar.recallStats, log: quiet, lock: sidecar.lock }), quiet, sidecar.recallStats)
+  const journal = new OpJournal({ path: join(root, STATE_DIR, 'op-journal.sqlite'), log: quiet })
+  const lock = createRootLock({ root, log: quiet })
+  const sidecar = new SidecarStore({ root, schemas: sidecarSchemas, log: quiet, lock })
+  const store = new MemoryStore(new FileTable({ root, stats: sidecar.recallStats, log: quiet, lock, journal }), quiet, sidecar.recallStats)
   const decisions = new PendingDecisionsStore(sidecar.pending, sidecar.lock)
   store.registerSteps(ledgerSteps(decisions, quiet))
-  return { root, store, decisions, entryPath: join(root, STATE_DIR, 'pending', `${RUN}.json`) }
+  const close = async () => {
+    journal.close()
+    await rm(root, { recursive: true, force: true })
+  }
+  return { store, decisions, entryPath: join(root, STATE_DIR, 'pending', `${RUN}.json`), close }
 }
 type World = Awaited<ReturnType<typeof world>>
 
@@ -81,7 +89,7 @@ describe.each(RUNS)('$what，主题改动写成之后确认回执时条目读不
   })
   afterAll(async () => {
     await clearReadFaults()
-    await rm(w.root, { recursive: true, force: true })
+    await w.close()
   })
 
   it('前提：回执动手前记下了，主题改动写成了，之后读条目失败过一次', () => {
@@ -92,7 +100,7 @@ describe.each(RUNS)('$what，主题改动写成之后确认回执时条目读不
     expect(reads?.failed).toBe(1)
   })
 
-  it.fails('收尾之后这次改动的回执还在条目上', () => {
+  it('收尾之后这次改动的回执还在条目上', () => {
     expect(entry?.indexRun?.receipts.map(r => r.op)).toEqual([op])
   })
 })
@@ -119,7 +127,7 @@ describe('同一个 id 重复记一条已结清的条目，第二次记的时候
   })
   afterAll(async () => {
     await clearReadFaults()
-    await rm(w.root, { recursive: true, force: true })
+    await w.close()
   })
 
   it('前提：原条目标着已撤销，第二次记的时候读它失败了一次', () => {
@@ -127,7 +135,31 @@ describe('同一个 id 重复记一条已结清的条目，第二次记的时候
     expect(failed).toBe(1)
   })
 
-  it.fails('原条目不变', () => {
+  it('原条目不变', () => {
     expect(after).toEqual(before)
+  })
+})
+
+describe('条目此刻读不出，按它结清、取它的回执', () => {
+  let w: World
+  beforeAll(async () => {
+    w = await world()
+    await w.decisions.addChangeRun(RUN, { kind: 'edit', summary: '整理', workspaces: ['global'], memoryIds: ['mem_a'] }, 'batch-edited', 1)
+  })
+  afterAll(async () => {
+    await clearReadFaults()
+    await w.close()
+  })
+
+  it('结清报错，不答「条目不在」', async () => {
+    failRead(w.entryPath)
+    await expect(w.decisions.settlePlan(RUN, { writes: [], proposal: { source: 'suggestion', action: 'merge' }, snapshotId: 'snap', fingerprint: 'fp' }, 2)).rejects.toThrow(RUN)
+  })
+
+  it('取回执报错；读得出时没有回执、条目不在都是空', async () => {
+    failRead(w.entryPath)
+    await expect(receiptsOfEntry(w.decisions, RUN)).rejects.toThrow(RUN)
+    expect(await receiptsOfEntry(w.decisions, RUN)).toEqual([])
+    expect(await receiptsOfEntry(w.decisions, 'pd_none')).toEqual([])
   })
 })

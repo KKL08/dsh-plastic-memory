@@ -17,7 +17,6 @@ import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 import { clearReadFaults, failRead, type FailingRead } from '../helpers/read-faults.ts'
 
 // 记忆梦境各步做完、给批次条目收尾时条目读不出：结局没记上，不能算做完，算做完了就再没人来收这条条目。真实目录。
-// it.fails 的那条断言的是该有的行为，现在还做不到；做到之后它会变红，改成普通用例。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} }
@@ -78,7 +77,7 @@ describe('收尾时条目读不出', () => {
     expect(r.end).toBeUndefined()
   })
 
-  it.fails('这次不算做完，条目记在没做完的运行里，下次先收它', () => {
+  it('这次不算做完，条目记在没做完的运行里，下次先收它', () => {
     expect(r.unfinished?.entryIds).toEqual([RUN])
   })
 })

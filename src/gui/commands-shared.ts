@@ -9,7 +9,7 @@ import type { CasKvTable } from '../kv-table.ts'
 import type { TypeRegistry } from '../type-registry.ts'
 import type { AgentsMdWriter } from '../storage/agents-md.ts'
 import type { MemoryRecord } from '../record-schema.ts'
-import { detectSecrets } from '../secrets.ts'
+import { detectSecrets, errorLogLine } from '../secrets.ts'
 import type { CopyRef, PendingDecisionsStore } from '../governance/decisions.ts'
 import { editFingerprint, type SnapshotStore } from '../governance/snapshots.ts'
 import { genId, type PendingDecision, type ScanCacheEntry } from '../governance/schema.ts'
@@ -267,10 +267,10 @@ export async function clearDeleted(
 
 /**
  * 一批的结账：删除项按实际删掉的副本清掉指向它们的账本条目（同 forget，keepId 那条留着），再把那条整理记录收尾（补上给旧版本读的整条回执）。
- * 一项都没留下的，整理记录移出账本，返回 undefined。
+ * 一项都没留下的，整理记录移出账本，返回 undefined。整理记录此刻读不出的也返回 undefined：改动已经写下，它和上面的回执没动，只是这次给不出撤销入口。
  */
 export async function settleBatch(
-  runId: string, writes: readonly BatchWrite[], deps: Pick<MemoryCommandDeps, 'decisions' | 'store'>, keepId?: string,
+  runId: string, writes: readonly BatchWrite[], deps: Pick<MemoryCommandDeps, 'decisions' | 'store' | 'log'>, keepId?: string,
 ): Promise<PendingDecision | undefined> {
   try {
     const forgotten = writes.filter(w => w.op === 'forget').map(w => copyRefOf(w.written))
@@ -280,6 +280,10 @@ export async function settleBatch(
     // 收尾抛错时重读账本：整理记录在、回执也在，就算记上了（撤销按回执做，不靠收尾补的那几项）
     const recorded = (await deps.decisions.listSettled().catch(() => [])).find(d => d.id === runId)
     if (recorded?.changes !== undefined && recorded.changes.length > 0) return recorded
+    if ((await deps.decisions.getChecked(runId).catch(() => undefined))?.kind === 'unreadable') {
+      ;(deps.log ?? console).warn(`[plastic-memory] 整理记录 ${runId} 读不出，没有收尾，这次给不出撤销入口：${errorLogLine(error)}`)
+      return undefined
+    }
     throw error
   }
 }

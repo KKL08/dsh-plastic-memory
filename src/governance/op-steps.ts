@@ -1,7 +1,7 @@
 import type { MemoryLogger } from '../store.ts'
 import type { OpStep, OpStepHandler } from '../storage/table.ts'
 import { ledgerLabel, scopeOfMemory } from '../scope.ts'
-import { genId, type LinkIds, type PendingDecision } from './schema.ts'
+import { genId, type IndexReceipt, type LinkIds, type PendingDecision } from './schema.ts'
 import { isScopeLabel, type PendingDecisionsStore } from './decisions.ts'
 import { receiptOf, type ChangeOpKind, type ReceiptField } from './changeset.ts'
 import type { DreamsStore } from './dreams-records.ts'
@@ -25,6 +25,26 @@ interface IndexReceiptUndoneStep extends OpStep { kind: typeof INDEX_RECEIPT_UND
 
 export function indexReceiptStep(entryId: string): IndexReceiptStep {
   return { kind: INDEX_RECEIPT_STEP, entryId }
+}
+
+/** 一个索引操作的回执没记上（那次整理的条目读不出、已不在、写不进去）。没有回执就撤不回来，这个操作不做，索引没动。 */
+export class IndexReceiptUnrecorded extends Error {
+  constructor(entryId: string, cause?: unknown) {
+    super(`整理记录 ${entryId} 记不下这一步的撤销回执，主题索引没有接着改`, { cause })
+    this.name = 'IndexReceiptUnrecorded'
+  }
+}
+
+/** 一个索引操作写第一个文件之前记下它的回执（带撤销要用的改前数据），交回提交之后确认它的步骤。没记上抛 IndexReceiptUnrecorded。 */
+export async function recordIndexReceipt(decisions: Pick<PendingDecisionsStore, 'appendIndexReceipt'>, entryId: string, receipt: Pick<IndexReceipt, 'op' | 'plan'>): Promise<IndexReceiptStep[]> {
+  let isRecorded: boolean
+  try {
+    isRecorded = await decisions.appendIndexReceipt(entryId, receipt)
+  } catch (error) {
+    throw new IndexReceiptUnrecorded(entryId, error)
+  }
+  if (!isRecorded) throw new IndexReceiptUnrecorded(entryId)
+  return [indexReceiptStep(entryId)]
 }
 
 export function indexReceiptUndoneStep(entryId: string, receiptOp: string): IndexReceiptUndoneStep {

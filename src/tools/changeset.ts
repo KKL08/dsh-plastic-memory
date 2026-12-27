@@ -350,7 +350,7 @@ export function hasPendingReceipts(store: Pick<MemoryStore, 'hasPendingStep'>, e
   })
 }
 
-/** 把一条条目上的回执全部按逆序撤掉（调用方结账没成时用）。分类同整批退。 */
+/** 把一条条目上的回执全部按逆序撤掉（调用方结账没成时用）。分类同整批退。条目读不出时抛错，一条都没撤。 */
 export async function rollBackEntry(entryId: string, opts: { by: string }, deps: ChangesetDeps): Promise<{ kept?: string[]; unrecorded?: string[] }> {
   return rollBack(await receiptsOfEntry(deps.decisions, entryId), { entryId, by: opts.by }, deps)
 }
@@ -389,10 +389,11 @@ async function rollBack(receipts: readonly ChangeReceipt[], opts: Pick<ApplyOpti
   return { ...(kept.length > 0 ? { kept } : {}), ...(unrecorded.length > 0 ? { unrecorded } : {}) }
 }
 
-/** 条目上现有的回执（未决、已结清的都读）。 */
+/** 条目上现有的回执（未决、已结清的都读），条目已不在为空。条目读不出时抛错：当成一条回执都没有，调用方会把撤销入口清掉。 */
 export async function receiptsOfEntry(decisions: PendingDecisionsStore, entryId: string): Promise<ChangeReceipt[]> {
-  const entry = (await decisions.get(entryId)) ?? (await decisions.listSettled()).find(d => d.id === entryId)
-  return entry?.changes ?? []
+  const read = await decisions.getChecked(entryId)
+  if (read.kind === 'unreadable') throw new Error(`账本条目 ${entryId} 读不出，它的回执没有动`)
+  return read.kind === 'found' ? read.entry.changes ?? [] : []
 }
 
 /** 一个操作动手过程中攒下的：写方法抛错时凭它判断落没落盘、补出回执。 */

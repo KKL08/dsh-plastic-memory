@@ -94,7 +94,7 @@ export type WarningCode =
   | 'topic-unreadable'        // 只改主题的 update：索引读不出，什么都没动
   | 'topic-not-indexed'       // 只改主题的 update：这条记忆还不在索引里，什么都没动
   | 'topic-only-params-ignored' // 只改主题的 update 带了 scope、confidence、change 这类参数：没有生效
-  | 'topic-skipped'           // 只改主题的 update：索引操作没做成（目标页这时放不进这一行、或一直被别处改着），什么都没动
+  | 'topic-skipped'           // 只改主题的 update：索引操作没做成（目标页这时放不进这一行、一直被别处改着、或撤销用的回执记不上），什么都没动
 
 /** memory_scan 的说明性 note（scan.ts）。 */
 export const SCAN_NOTE_CODES = [

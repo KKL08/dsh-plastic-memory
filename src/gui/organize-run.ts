@@ -4,11 +4,11 @@ import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import { isAbort, type SemanticLlm } from '../governance/semantic-scan.ts'
 import { buildOrganizePrompt, organizeBatches, organizeDirectory, organizeGroups, parseOrganizeOutput, type OrganizeMember } from '../governance/index-organize.ts'
-import { INDEX_RECEIPT_STEP, indexReceiptStep, ledgerSteps } from '../governance/op-steps.ts'
+import { INDEX_RECEIPT_STEP, IndexReceiptUnrecorded, ledgerSteps, recordIndexReceipt } from '../governance/op-steps.ts'
 import { genId } from '../governance/schema.ts'
 import { JSON_RETRY_HINT } from '../json-reply.ts'
 import { logLine, maskDiagnostic } from '../secrets.ts'
-import { isCompleteRead } from '../storage/table.ts'
+import { isCompleteRead, type IndexOpOutcome } from '../storage/table.ts'
 import { ledgerLabel, type Scope } from '../scope.ts'
 import type { IndexFiles } from '../topic-index.ts'
 import type { BusyReason } from '../contract-codes.ts'
@@ -33,11 +33,11 @@ export type OrganizeOutcome =
   | { kind: 'busy'; scope: Scope; reason?: BusyReason }
   /** 这个范围还没有主题索引（没有记忆）。 */
   | { kind: 'empty' }
-  /** 模型没调成，一个操作都没做。 */
+  /** 模型没调成、或回执记不上，一个操作都没做。 */
   | { kind: 'failed'; message: string }
   /**
    * 做完了：applied 是做成的操作数，skipped 是落盘时对不上、跳过的，dropped 是模型给的不合格式、丢掉的，unreadBatches 是输出读不出来的批数。
-   * decisionId 是这次整理的记录（交给 undo 整批撤销），一个操作都没做成时没有。isPartial：中途停下了（模型出错、被取消、认领被接手）。
+   * decisionId 是这次整理的记录（交给 undo 整批撤销），一个操作都没做成时没有。isPartial：中途停下了（模型出错、回执记不上、被取消、认领被接手）。
    */
   | { kind: 'done'; decisionId?: string; applied: number; skipped: number; dropped: number; unreadBatches: number; isPartial?: true }
 
@@ -110,14 +110,16 @@ export async function runOrganize(input: { scope: Scope; llm: SemanticLlm; signa
           await deps.decisions.addIndexRun(entryId, { summary: '整理了一次主题索引', workspace: ledgerLabel(scope) }, deps.now())
           hasEntry = true
         }
-        const r = await deps.store.applyIndexOp(scope, op, {
-          maxTopics: deps.maxTopics,
+        let r: IndexOpOutcome
+        try {
           // 回执在写索引之前先记下（带撤销要用的改前数据），提交后的步骤只负责确认它
-          prepare: async (id, plan) => {
-            await deps.decisions.appendIndexReceipt(entryId, { op: id, plan })
-            return [indexReceiptStep(entryId)]
-          },
-        })
+          r = await deps.store.applyIndexOp(scope, op, { maxTopics: deps.maxTopics, prepare: (id, plan) => recordIndexReceipt(deps.decisions, entryId, { op: id, plan }) })
+        } catch (err) {
+          if (!(err instanceof IndexReceiptUnrecorded)) throw err
+          deps.log.warn('[plastic-memory] 整理主题索引停下：这一步的回执没记上', err)
+          failure = err.message
+          return false
+        }
         if (r.kind === 'applied') tally.applied++
         else tally.skipped++
       }
@@ -138,7 +140,16 @@ export async function runOrganize(input: { scope: Scope; llm: SemanticLlm; signa
       isStopped = true
     }
 
-    const entry = hasEntry ? await deps.store.writeSection(() => deps.decisions.finishIndexRun(entryId, op => deps.store.isOpPending(op))) : undefined
+    let decisionId: string | undefined
+    if (hasEntry) {
+      try {
+        decisionId = (await deps.store.writeSection(() => deps.decisions.finishIndexRun(entryId, op => deps.store.isOpPending(op))))?.id
+      } catch (err) {
+        // 索引已经改完，做成的操作的回执都在条目上，照样可撤：收尾没做成只记日志
+        deps.log.warn('[plastic-memory] 整理主题索引的记录没收尾', err)
+        if (tally.applied > 0) decisionId = entryId
+      }
+    }
     if (tally.applied > 0) await deps.store.maintain(scope)
     if (failure !== undefined && tally.applied === 0) return { kind: 'failed', message: failure }
     if (!isStopped) {
@@ -149,7 +160,7 @@ export async function runOrganize(input: { scope: Scope; llm: SemanticLlm; signa
         deps.log.warn('[plastic-memory] 记不下整理主题索引的时间', err)
       }
     }
-    return { kind: 'done', ...(entry !== undefined ? { decisionId: entry.id } : {}), ...tally, ...(isStopped ? { isPartial: true as const } : {}) }
+    return { kind: 'done', ...(decisionId !== undefined ? { decisionId } : {}), ...tally, ...(isStopped ? { isPartial: true as const } : {}) }
   } finally {
     await held.release()
   }

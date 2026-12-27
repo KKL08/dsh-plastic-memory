@@ -952,14 +952,14 @@ export class PendingDecisionsStore {
   /**
    * 冲突按处理方案改写了记忆（融合、垂直改写）之后结清它（裁决值 plan-applied）：writes 是这次实际提交的每一项（按写入顺序，同整理所选），
    * 回执按它算，记进结清信息；另记改前快照、依据和结论代码、结清前的冲突指纹（撤销时还原），条目指纹换成改后的 fingerprint，
-   * 以后同一对（垂直的同一条）再被扫到时不再挂账。条目不存在或已结清返回 false。调用方持有条目认领。顺手清扫超出保留窗口的条目。
+   * 以后同一对（垂直的同一条）再被扫到时不再挂账。条目不存在或已结清返回 false，读不出时报错。调用方持有条目认领。顺手清扫超出保留窗口的条目。
    */
   async settlePlan(
     id: string,
     input: { writes: readonly PlanWrite[]; proposal: SettledProposal; snapshotId: string; fingerprint: string; memberScanFingerprints?: Record<string, string>; changes?: ChangeReceipt[] },
     now: number,
   ): Promise<boolean> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     if (entry === undefined || entry.settled !== undefined) return false
     await this.table.put(id, {
       ...entry, fingerprint: input.fingerprint,
@@ -1396,8 +1396,8 @@ export class PendingDecisionsStore {
     verdict: SettledVerdict, now: number,
     opts: { snapshotId?: string; isBornSettled?: true; misplacedIgnore?: MisplacedIgnore; id?: string; droppedLinks?: LinkIds } = {},
   ): Promise<PendingDecision> {
-    // 调用方定好 id 的（写入前就定下、中断后补记的）：已经记过就不再记
-    const existing = opts.id === undefined ? undefined : await this.table.get(opts.id)
+    // 调用方定好 id 的（写入前就定下、中断后补记的）：已经记过就不再记；读不出时报错，不拿新的一份盖掉已有的
+    const existing = opts.id === undefined ? undefined : await this.readForWrite(opts.id)
     if (existing !== undefined) return existing
     const settled = {
       verdict, at: now, ...(opts.snapshotId !== undefined ? { snapshotId: opts.snapshotId } : {}), ...(opts.isBornSettled ? { isBornSettled: true as const } : {}),
@@ -1451,18 +1451,18 @@ export class PendingDecisionsStore {
     return this.addSettled({ kind: 'index-organize', memoryIds: [], summary: input.summary, workspaces: [input.workspace], indexRun: { receipts: [] } }, 'index-organized', now, { id })
   }
 
-  /** 一个索引操作动手之前先记下它的回执（还没确认）；条目已不在（整批已撤销）返回 false。在写入段里调用。 */
+  /** 一个索引操作动手之前先记下它的回执（还没确认）；条目已不在（整批已撤销）返回 false，读不出时报错。在写入段里调用。 */
   async appendIndexReceipt(id: string, receipt: Pick<IndexReceipt, 'op' | 'plan'>): Promise<boolean> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     if (entry?.indexRun === undefined) return false
     if (entry.indexRun.receipts.some(r => r.op === receipt.op)) return true
     await this.table.put(id, { ...entry, indexRun: { ...entry.indexRun, receipts: [...entry.indexRun.receipts, { op: receipt.op, plan: receipt.plan }] } })
     return true
   }
 
-  /** 一个索引操作提交了：确认它的回执；条目或回执已不在返回 false。在写入段里调用。 */
+  /** 一个索引操作提交了：确认它的回执；条目或回执已不在返回 false，读不出时报错（确认的步骤留在操作日志里补做）。在写入段里调用。 */
   async confirmIndexReceipt(id: string, op: string): Promise<boolean> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     const receipt = entry?.indexRun?.receipts.find(r => r.op === op)
     if (entry?.indexRun === undefined || receipt === undefined) return false
     if (receipt.isConfirmed === true) return true
@@ -1534,9 +1534,9 @@ export class PendingDecisionsStore {
     await this.table.put(id, { ...entry, indexRun: { ...entry.indexRun, receipts: entry.indexRun.receipts.filter(r => r.op !== op) } })
   }
 
-  /** 一次整理收尾：清掉没确认的回执（没做成的操作留下的；isPending 说还在等补做的留着，补做时确认）；一个操作都没做成的整条移出账本。返回留下的条目。在写入段里调用。 */
+  /** 一次整理收尾：清掉没确认的回执（没做成的操作留下的；isPending 说还在等补做的留着，补做时确认）；一个操作都没做成的整条移出账本。返回留下的条目，读不出时报错。在写入段里调用。 */
   async finishIndexRun(id: string, isPending: (op: string) => boolean = () => false): Promise<PendingDecision | undefined> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     if (entry?.indexRun === undefined) return undefined
     const receipts = entry.indexRun.receipts.filter(r => r.isConfirmed === true || isPending(r.op))
     if (receipts.length === 0) {
@@ -1680,13 +1680,14 @@ export class PendingDecisionsStore {
    * hasPendingChanges 为真：有记忆文件已提交、回执还等着补记，这时收尾会把它的撤销入口丢掉。条目原样留着，抛 RunReceiptsPending，
    * 调用方这次不算收尾完成、下次再收。不传按没有算。
    * dreamsEnd：记忆梦境这次运行的结局，和回执在同一次写入里记上，已有的直接覆盖；原样返回、移出账本、抛错时都不写。
+   * 条目读不出时报错，不当成已经不在。
    * 在写入段里调用：补做确认索引回执和这里的读改写不能交错。
    */
   async finishChangeRun(
     id: string, input: { writes: readonly PlanWrite[]; summary?: string; workspaces?: string[]; dreamsEnd?: DreamsEnd },
     isPending: (op: string) => boolean = () => false, hasPendingChanges: () => boolean = () => false,
   ): Promise<PendingDecision | undefined> {
-    const stored = await this.table.get(id)
+    const stored = await this.readForWrite(id)
     if (stored?.changes === undefined || stored.settled === undefined) return undefined
     // 补记由操作日志在每次进写入段时重做；同一个进程里连着失败到重试上限后就不再试，要等重启（或换一个存储实例）才补得上，
     // 在那之前每次收尾都停在这里，这个范围的梦境按出错收、不会往下跑

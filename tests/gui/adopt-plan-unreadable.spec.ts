@@ -74,7 +74,7 @@ describe('两条都写下、两份回执都记进整理记录之后，这条整�
     expect([r.a, r.b]).toEqual([['融合稿', 'active'], ['用 npm', 'deleted']])
   })
 
-  it.fails('账上还有一条带着这两处改动的回执', async () => {
+  it('账上还有一条带着这两处改动的回执', async () => {
     expect((await run(false)).receipts).toContainEqual(['mem_a', 'mem_b'])
   })
 
@@ -86,7 +86,7 @@ describe('两条都写下、两份回执都记进整理记录之后，这条整�
     expect([r.a, r.b]).toEqual([['融合稿', 'active'], ['用 npm', 'deleted']])
   })
 
-  it.fails('结不了账又没退回去：结果说只做成一部分，不报成什么都没做的失败', async () => {
+  it('结不了账又没退回去：结果说只做成一部分，不报成什么都没做的失败', async () => {
     expect((await run(true)).result).toMatchObject({ ok: true, isPartial: true })
   })
 })

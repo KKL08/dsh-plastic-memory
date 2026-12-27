@@ -414,15 +414,17 @@ export function pendingCommands(context: CommandContext) {
    * 按方案改写的结账：冲突条目结清为 plan-applied，这次的逐操作回执从整理记录挪到它上面（撤销按它们逐个还原），改后指纹按写下的那几份算
    * （垂直改写再加这条记忆对应的指令文件，同体检）；结清之后才清掉引用被删那条的其他条目（冲突条目自己留着；垂直改写没有被删的），
    * 结清不成时那些条目原样留着。结清之后重读被删的那条：已被别处彻底删除就把这条结清也撤掉（彻底删除的连带清理可能正好落在结清的读写之间）；
-   * 改写的那条被别处删掉同理。任一步抛错时重读账本：已结清就算记上了；没有就按回执撤回，撤干净了把错误抛出去，没撤干净的交回调用方如实报「部分完成」。
+   * 改写的那条被别处删掉同理。任一步抛错时重读账本：已结清就算记上了；没有就按回执撤回，撤干净了把错误抛出去，没撤干净的（回执读不出、一条都没撤的也算）
+   * 交回调用方如实报「部分完成」。
    * 结清了返回 undefined。
    */
   const settlePlanned = async (
     entry: PendingDecision, plan: RewritePlan, runId: string, writes: readonly BatchWrite[], baseline: readonly string[] | undefined,
   ): Promise<{ kept: BatchWrite[]; unrecorded: string[] } | undefined> => {
-    const changes = await receiptsOfEntry(deps.decisions, runId)
-    const snapshotId = changes.find(c => c.snapshotId !== undefined)?.snapshotId ?? ''
+    let snapshotId = ''
     try {
+      const changes = await receiptsOfEntry(deps.decisions, runId)
+      snapshotId = changes.find(c => c.snapshotId !== undefined)?.snapshotId ?? ''
       const written = new Map(writes.map(w => [w.memoryId, w.written]))
       const isSettled = await deps.decisions.settlePlan(entry.id, {
         writes, changes,
@@ -460,7 +462,8 @@ export function pendingCommands(context: CommandContext) {
         await deps.decisions.remove(runId).catch(() => {})
         return undefined
       }
-      const left = await rollBackEntry(runId, { by: 'gui' }, deps)
+      // 整理记录读不出：不知道有哪些回执，一条都没退，写下的都还在
+      const left = await rollBackEntry(runId, { by: 'gui' }, deps).catch(() => ({ kept: writes.map(w => w.memoryId), unrecorded: undefined }))
       if (left.kept === undefined && left.unrecorded === undefined) {
         await deps.decisions.finishChangeRun(runId, { writes: [] }).catch(() => {})
         throw error
