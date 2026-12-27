@@ -22,7 +22,8 @@
 # 第三趟独立指定官方路由，不继承替代路由或真实凭据。
 # Never touches ~/.dsh: the host gets an isolated DSH_HOME and an empty fake
 # HOME that must stay empty (scripts/host-common.sh); the first boot reports the
-# home it saw, which must be that fake home.
+# home it saw, which must be that fake home. The relocation boots get a second
+# fake home of their own, where only .dsh and .lightcone may appear.
 #
 #   scripts/host-contract/run.sh              run (temp dir removed on exit)
 #   HOST_SMOKE_KEEP=1 ...                     keep the temp dir (logs, DSH_HOME); the real key
@@ -32,6 +33,8 @@
 #                                             same cases on another provider route
 #   HOST_CONTRACT_ONLY=workspaces ...         run only the workspace cases (project memory follows the
 #                                             workspace); one boot, no model
+#   HOST_CONTRACT_ONLY=relocation ...         run only the relocation cases (an existing memory library
+#                                             moves out of ~/.dsh at startup); two boots, no model
 #   HOST_ISOLATION_STRICT=1 ...               changes under the real ~/.dsh fail the run locally too
 #                                             (the default on CI); quit dsh first
 set -euo pipefail
@@ -42,8 +45,8 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 CREDENTIALS_SCHEMA_VERSION="${CREDENTIALS_SCHEMA_VERSION:-1}"
 HOST_TAG="host-contract"
 case "${HOST_CONTRACT_ONLY:-}" in
-  '' | workspaces) ;;
-  *) echo "$HOST_TAG: HOST_CONTRACT_ONLY must be unset or 'workspaces' (got '$HOST_CONTRACT_ONLY')" >&2; exit 1 ;;
+  '' | workspaces | relocation) ;;
+  *) echo "$HOST_TAG: HOST_CONTRACT_ONLY must be unset, 'workspaces' or 'relocation' (got '$HOST_CONTRACT_ONLY')" >&2; exit 1 ;;
 esac
 . "$REPO/scripts/host-common.sh"
 
@@ -57,6 +60,9 @@ node "$REPO/scripts/host-contract/test-model.ts" check | sed "s/^/$HOST_TAG: /"
 echo "$HOST_TAG: pinned dsh host = @deepseek-ai/dsh@$PINNED"
 echo "$HOST_TAG: temp root       = $TMP"
 host_mark_real_home
+# host_scan_real_home watches ~/.dsh; the relocation boots watch this one too
+REAL_USER_DIR="$HOME/.lightcone/plastic-memory"
+if [ -d "$REAL_USER_DIR" ]; then REAL_USER_DIR_EXISTED=1; else REAL_USER_DIR_EXISTED=0; fi
 
 host_stage_and_pack
 host_ensure
@@ -80,6 +86,59 @@ boot_workspaces() {
     exit 1
   fi
   host_assert_home_seen "$seen"
+}
+
+# Eleventh and twelfth boots: a memory library left under ~/.dsh by an older
+# release moves to the user directory at startup, and stays there after a restart
+# (scripts/host-contract/relocation.ts). The move only happens at the default
+# location, so these boots leave DSH_HOME unset and get a fake home of their own;
+# PLASTIC_MEMORY_HOME is set explicitly, inside that home. No model and no key.
+# HOST_CONTRACT_ONLY=relocation runs these two boots alone.
+RESULTS11="$TMP/results-relocation.json"
+RESULTS12="$TMP/results-relocation-restart.json"
+code11=0
+code12=0
+boot_relocation() {
+  local own_home="$TMP/relocation-home" seen="$TMP/home-seen-relocation.txt" handoff="$TMP/relocation-handoff.json"
+  local own_env=("${HOST_ISOLATION_ENV[@]/=$FAKE_HOME/=$own_home}")
+  # For this function only: every launch below gets the relocation home
+  local HOST_ISOLATION_ENV=("${own_env[@]}")
+  local base=(env -u DSH_HOME -u DEEPSEEK_API_KEY -u TEST_LLM_API_KEY PLASTIC_MEMORY_HOME="$own_home/.lightcone/plastic-memory")
+  mkdir -p "$own_home"
+  host_run relocation-add "${base[@]}" "${HOST_ISOLATION_ENV[@]}" "$DSH" plugin --profile host add "$TGZ"
+  host_run relocation-seed "${base[@]}" "${HOST_ISOLATION_ENV[@]}" node "$REPO/scripts/host-contract/relocation.ts" seed "$handoff" "$TMP/relocation-project"
+  STEP=relocation
+  "${base[@]}" "${HOST_ISOLATION_ENV[@]}" HOST_CONTRACT_HOME_OUT="$seen" HOST_CONTRACT_OUT="$RESULTS11" HOST_CONTRACT_HANDOFF="$handoff" \
+    HOST_CONTRACT_PHASE=relocation "$DSH" --profile host --patch "$PATCH" >"$LOGS/relocation.log" 2>&1 || code11=$?
+  relocation_has_results "$RESULTS11" "$code11"
+  FAKE_HOME="$own_home" host_assert_home_seen "$seen"
+  STEP=relocation-restart
+  "${base[@]}" "${HOST_ISOLATION_ENV[@]}" HOST_CONTRACT_OUT="$RESULTS12" HOST_CONTRACT_HANDOFF="$handoff" \
+    HOST_CONTRACT_PHASE=relocation-restart "$DSH" --profile host --patch "$PATCH" >"$LOGS/relocation-restart.log" 2>&1 || code12=$?
+  relocation_has_results "$RESULTS12" "$code12"
+}
+
+# The host of the current STEP wrote its results file; otherwise show why not.
+relocation_has_results() {
+  [ ! -f "$1" ] || return 0
+  echo "$HOST_TAG: $STEP host exited ($2) without results; $STEP.log errors:" >&2
+  grep -iE "error|fatal" "$LOGS/$STEP.log" | head -n 10 >&2 || true
+  return 1
+}
+
+# Only the two expected directories appeared in the relocation home, and nothing
+# was written under the real user directory (same rule as for the real ~/.dsh).
+relocation_isolated() {
+  local entries
+  STEP=relocation-isolation
+  entries="$(ls -A "$TMP/relocation-home" | sort | tr '\n' ' ')"
+  if [ "$entries" != ".dsh .lightcone " ]; then
+    echo "$HOST_TAG: relocation home holds '${entries% }', expected only '.dsh .lightcone' (isolation breach)" >&2
+    return 1
+  fi
+  local DSH_HOME_REAL="$REAL_USER_DIR" REAL_HOME_EXISTED="$REAL_USER_DIR_EXISTED" REAL_HOME_NOTE
+  host_scan_real_home || { echo "$HOST_TAG: the directory above is the real $REAL_USER_DIR" >&2; return 1; }
+  echo "$HOST_TAG: step relocation-isolation ok (only .dsh and .lightcone in the relocation home)"
 }
 
 # Each results file comes from one boot; a failed case is reported against the
@@ -124,6 +183,20 @@ if [ "${HOST_CONTRACT_ONLY:-}" = workspaces ]; then
   fi
   host_assert_isolated
   echo "$HOST_TAG: PASS (workspace cases only) in ${SECONDS}s — host @$PINNED, $ISOLATION_NOTE"
+  exit 0
+fi
+
+if [ "${HOST_CONTRACT_ONLY:-}" = relocation ]; then
+  boot_relocation
+  report_cases "relocation=$RESULTS11" "relocation-restart=$RESULTS12"
+  if [ "$code11" -ne 0 ] || [ "$code12" -ne 0 ]; then
+    STEP=relocation
+    echo "$HOST_TAG: host exited (first=$code11 restart=$code12) after writing results" >&2
+    exit 1
+  fi
+  relocation_isolated
+  host_assert_isolated
+  echo "$HOST_TAG: PASS (relocation cases only) in ${SECONDS}s — host @$PINNED, $ISOLATION_NOTE"
   exit 0
 fi
 
@@ -300,18 +373,20 @@ if [ ! -f "$RESULTS9" ]; then
   exit 1
 fi
 boot_workspaces
-report_cases "boot=$RESULTS" "restart=$RESULTS2" "bad-key=$RESULTS3" "search-floor=$RESULTS4" "search-no-pruner=$RESULTS5" "on-demand=$RESULTS6" "custom=$RESULTS7" "panel=$RESULTS8" "search-raise=$RESULTS9" "workspaces=$RESULTS10"
+boot_relocation
+report_cases "boot=$RESULTS" "restart=$RESULTS2" "bad-key=$RESULTS3" "search-floor=$RESULTS4" "search-no-pruner=$RESULTS5" "on-demand=$RESULTS6" "custom=$RESULTS7" "panel=$RESULTS8" "search-raise=$RESULTS9" "workspaces=$RESULTS10" "relocation=$RESULTS11" "relocation-restart=$RESULTS12"
 # The verify plugin exits the host with 0 only when every case passed; a host that
 # wrote the results and then died on shutdown must not be reported as PASS.
-if [ "$code" -ne 0 ] || [ "$code2" -ne 0 ] || [ "$code3" -ne 0 ] || [ "$code4" -ne 0 ] || [ "$code5" -ne 0 ] || [ "$code6" -ne 0 ] || [ "$code7" -ne 0 ] || [ "$code8" -ne 0 ] || [ "$code9" -ne 0 ] || [ "$code10" -ne 0 ]; then
+if [ "$code" -ne 0 ] || [ "$code2" -ne 0 ] || [ "$code3" -ne 0 ] || [ "$code4" -ne 0 ] || [ "$code5" -ne 0 ] || [ "$code6" -ne 0 ] || [ "$code7" -ne 0 ] || [ "$code8" -ne 0 ] || [ "$code9" -ne 0 ] || [ "$code10" -ne 0 ] || [ "$code11" -ne 0 ] || [ "$code12" -ne 0 ]; then
   STEP=host-exit
-  echo "$HOST_TAG: host exited (first=$code restart=$code2 bad-key=$code3 search-floor=$code4 search-no-pruner=$code5 on-demand=$code6 custom=$code7 panel=$code8 search-raise=$code9 workspaces=$code10) after writing results; log tails:" >&2
-  for exited in boot:$code restart:$code2 bad-key:$code3 search-floor:$code4 search-no-pruner:$code5 on-demand:$code6 custom:$code7 panel:$code8 search-raise:$code9 workspaces:$code10; do
+  echo "$HOST_TAG: host exited (first=$code restart=$code2 bad-key=$code3 search-floor=$code4 search-no-pruner=$code5 on-demand=$code6 custom=$code7 panel=$code8 search-raise=$code9 workspaces=$code10 relocation=$code11 relocation-restart=$code12) after writing results; log tails:" >&2
+  for exited in boot:$code restart:$code2 bad-key:$code3 search-floor:$code4 search-no-pruner:$code5 on-demand:$code6 custom:$code7 panel:$code8 search-raise:$code9 workspaces:$code10 relocation:$code11 relocation-restart:$code12; do
     [ "${exited#*:}" -ne 0 ] || continue
     echo "----- ${exited%:*}.log (tail) -----" >&2
     tail -n 20 "$LOGS/${exited%:*}.log" >&2
   done
   exit 1
 fi
+relocation_isolated
 host_assert_isolated
 echo "$HOST_TAG: PASS in ${SECONDS}s — host @$PINNED, $ISOLATION_NOTE"
