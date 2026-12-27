@@ -98,13 +98,35 @@ describe('链接是自己起的名字，断了', () => {
 
 describe('链接是自己起的名字，对账途中读它的标记只失败一次', () => {
   // 对账先取一次清单，再按项目读一次，两次各自认一遍目录
-  it.each([['取清单时', 1], ['按项目读时', 2]])('%s：向量留着', async (_when, nth) => {
-    const { link, missing, reconcile } = await linked('my-project')
+  it.each([
+    ['取清单时', 1, '清单里没有的 1 个项目的向量先留着'],
+    ['按项目读时', 2, `${PROJECT} 列得出有记忆、这次却一条都没读到，它的向量先留着`],
+  ])('%s：向量留着，记一条日志', async (_when, nth, text) => {
+    const { link, missing, warnings, reconcile } = await linked('my-project')
     let fault: FailingRead | undefined
     const marker = join(link, WORKSPACE_MARKER)
     breakMidway({ read: marker, nth }, () => (fault = failRead(marker)))
     await reconcile()
     expect(fault?.failed).toBe(1)
+    expect(await missing()).toBe(0)
+    expect(warnings).toEqual([expect.stringContaining(text)])
+  })
+
+  it('连着几次都在按项目读时失败：日志只记一条；读得出之后又失败再记', async () => {
+    const { link, missing, warnings, reconcile } = await linked('my-project')
+    const marker = join(link, WORKSPACE_MARKER)
+    const failSecondRead = async () => {
+      let fault: FailingRead | undefined
+      breakMidway({ read: marker, nth: 2 }, () => (fault = failRead(marker)))
+      await reconcile()
+      expect(fault?.failed).toBe(1)
+    }
+    await failSecondRead()
+    await failSecondRead()
+    expect(warnings).toHaveLength(1)
+    await reconcile()
+    await failSecondRead()
+    expect(warnings).toHaveLength(2)
     expect(await missing()).toBe(0)
   })
 })

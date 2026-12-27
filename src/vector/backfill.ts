@@ -5,6 +5,7 @@ import { GLOBAL_SCOPE_KEY, scopeOfLedger } from '../scope.ts'
 import { isCompleteRead, resolveLiveFirst } from '../storage/table.ts'
 import { isRootSeen } from '../storage/root-seen.ts'
 import type { MemoryLogger, MemoryStore } from '../store.ts'
+import { logLine } from '../secrets.ts'
 import { MESSAGE_INDEX_RULE } from '../search/segments.ts'
 import { DialogueStoreUnavailable } from '../storage/dialogue-records.ts'
 import type { DialogueRecordStore } from '../storage/dialogue-records.ts'
@@ -32,6 +33,8 @@ export class VectorBackfill {
   private readonly log?: Pick<MemoryLogger, 'warn'>
   // 每五分钟对账一次，链接长期断着、向量一直留着时只记一条日志，恢复之后又断才再记。
   private isHoldLogged = false
+  // 同上，按项目记：清单里列得出、按项目读却读成空的。
+  private emptyReadLogged = new Set<string>()
   private nextCheckAt = 0
   private source?: AbortSignal
   private isAdvancing = false
@@ -208,6 +211,7 @@ export class VectorBackfill {
     this.isHoldLogged = !isSeen
     // 清单里顶层有记忆的项目，按项目读时另认一次目录，那一次没认出来会读成空的
     const hasMemories = new Set(listing.entries.filter(e => e.hasActiveTopLevel).map(e => e.workspacePath))
+    const emptyReads = new Set<string>()
     for (const key of scopes) {
       const { records, complete, listedCount } = await this.readScope(key)
       if (signal.aborted) return
@@ -220,8 +224,15 @@ export class VectorBackfill {
         }
         existing?.delete(copyKey)
       }
-      if (existing && complete && (listedCount > 0 || !hasMemories.has(key))) db.removeMemories([...existing.keys()])
+      if (existing?.size && complete) {
+        if (listedCount > 0 || !hasMemories.has(key)) db.removeMemories([...existing.keys()])
+        else {
+          emptyReads.add(key)
+          if (!this.emptyReadLogged.has(key)) this.log?.warn(`[plastic-memory] ${logLine(key)} 列得出有记忆、这次却一条都没读到，它的向量先留着`)
+        }
+      }
       if (pending.size) this.queue.set(key, pending)
     }
+    this.emptyReadLogged = emptyReads
   }
 }
