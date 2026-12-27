@@ -72,15 +72,16 @@ import { adviceIgnoreSchema, memorySnapshotSchema, pendingDecisionSchema, scanCa
 import { readIndexFiles } from '../../src/storage/index-store.ts'
 import { workspaceDirName } from '../../src/storage/paths.ts'
 import { readIndex } from '../../src/topic-index.ts'
-import { dialogueNote } from '../../src/search/dialogue-format.ts'
+import { DIALOGUE_INCOMPLETE_NOTES, dialogueNote } from '../../src/search/dialogue-format.ts'
 import { MESSAGE_INDEX_RULE } from '../../src/search/segments.ts'
 import type { TestModelState } from './test-model.ts'
 import { FIXED_SUGGESTION, fixedAssignments, fixedFinding, httpFixture } from './http-fixture.ts'
 import { CheckupDiagnostics } from './checkup-diagnostics.ts'
 import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
+import { clip, DialogueStage } from './dialogue-stage.ts'
 import { runRelocationCases } from './relocation.ts'
-import { runWorkspaceCases } from './workspaces.ts'
+import { quotedSessions, runWorkspaceCases } from './workspaces.ts'
 import { HOST_SEARCH_PHASES, runHostSearchCases, type HostSearchPhase } from './host-search.ts'
 import { runSessionToolCases, type SessionToolsDeps } from './session-tools.ts'
 
@@ -592,14 +593,14 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     }
     const phase = process.env.HOST_CONTRACT_PHASE ?? ''
     const isHostSearch = (HOST_SEARCH_PHASES as readonly string[]).includes(phase)
+    const dialogueDeps = {
+      ctx: ctx as unknown as SessionToolsDeps['ctx'], call, renderedOf, attempt, mkFolder: mkWs, loader: ctx.get('loader') as SessionToolsDeps['loader'],
+      observe: (id: string, detail: string) => push({ id, ok: true, isObserved: true, detail }),
+      hostVersion: process.env.HOST_CONTRACT_HOST_VERSION ?? '', dataHome: home,
+    }
     if (isHostSearch || phase === 'session-tools') {
-      const deps = {
-        ctx: ctx as unknown as SessionToolsDeps['ctx'], call, renderedOf, attempt, mkFolder: mkWs, loader: ctx.get('loader') as SessionToolsDeps['loader'],
-        observe: (id: string, detail: string) => push({ id, ok: true, isObserved: true, detail }),
-        hostVersion: process.env.HOST_CONTRACT_HOST_VERSION ?? '', dataHome: home,
-      }
-      if (isHostSearch) await runHostSearchCases({ ...deps, phase: phase as HostSearchPhase, handoffPath: handoffPath! })
-      else await runSessionToolCases(deps)
+      if (isHostSearch) await runHostSearchCases({ ...dialogueDeps, phase: phase as HostSearchPhase, handoffPath: handoffPath! })
+      else await runSessionToolCases(dialogueDeps)
       finish()
       return
     }
@@ -1825,9 +1826,12 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
           agent, messages, turn: 1, step, signal: new AbortController().signal,
         }, async () => ({ kind: 'enter', messages })) as Promise<DecisionLike>
         const said = createUserMessage({ content: [{ type: 'text', text: 'H15 用户消息' }], source: { kind: 'user' } })
+        // 照宿主的顺序先开轮、开步：系统提示词记在步外面，这份日志落盘后宿主读不回来，会话索引就一直建不完
+        session.append('turn/start', { turn: 1 })
         const first = await preStep(1, [said])
         const snapshot = first.messages?.find(m => m.source.kind === 'plastic-memory')
         const hasProbe = snapshot?.content.some(b => b.text?.includes(probe)) ?? false
+        session.append('step/start', { turn: 1, step: 1 })
         session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('H15 系统提示词') }, { surfaceOp: 'append' })
         for (const m of first.messages ?? []) session.append('user/message', m, { surfaceOp: 'append' })
         const order = session.deriveMessages().map(m => m.source.kind)
@@ -1860,10 +1864,13 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
           agent, messages, turn: 1, step, signal: new AbortController().signal,
         }, async () => ({ kind: 'enter', messages })) as Promise<DecisionLike>
         const said = createUserMessage({ content: [{ type: 'text', text: '开始' }], source: { kind: 'user' } })
+        // 先开轮、开步，原因同 H15
+        session.append('turn/start', { turn: 1 })
         const first = await preStep(1, [said])
         const sourceOf = (message: { source: unknown }) => message.source as { kind: string; form?: string; notice?: string }
         const snapshot = first.messages?.find(m => sourceOf(m).kind === 'plastic-memory' && sourceOf(m).form === 'snapshot')
         const hasMemory = snapshot?.content.some(b => b.text?.includes(id)) ?? false
+        session.append('step/start', { turn: 1, step: 1 })
         session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('通知检查') }, { surfaceOp: 'append' })
         for (const message of first.messages ?? []) session.append('user/message', message, { surfaceOp: 'append' })
         const changed = await call('memory_save', { action: 'update', ...MEMORY_BASE, type: 'preference', id, change: 'refine', name: 'h37-preference', summary: '新的通知摘要', content: '输出使用中文' }, otherExec) as { kind: string; record?: { id: string } }
@@ -2120,8 +2127,9 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
 
     // H34 对话记录库：从宿主真会话的日志建库，再用同一套分词搜中文双字词。H22 的会话里用户本人发的那条要搜得到，
     // 定时任务发的那条不收；库里的文本和发出去的逐字相同。先在临时库核对，再从同项目的另一会话调用已安装插件的检索工具，用中文查到这条原话。
+    // 宿主有全文搜索服务时，已安装的插件从宿主的索引里找，那里只收落了盘的会话；H22 的会话只在内存里，所以另开一场落盘的来说、来搜。
     await attempt('H34-DIALOGUE-RECORDS', async () => {
-      if (!sq || probeParent === undefined) return { ok: false, detail: '前提缺失：H22 没建出会话' }
+      if (!sq || probeParent?.header.cwd === undefined) return { ok: false, detail: '前提缺失：H22 没建出会话' }
       const pid = probeParent.header.id
       const cwd = probeParent.header.cwd
       const quiet = { info: () => {}, warn: () => {}, error: () => {} }
@@ -2164,12 +2172,30 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const source = ref === undefined ? undefined : await executeSource({ messageRef: ref }, { workspacePath: cwd, session: { id: pid } }, {
           store: memoryStore, host: probeHost, noReview, workspacesOf: async sessions => sessions.map(s => s.cwd), dialogueEvidence: createDialogueEvidence(records), isDialogueEnabled: () => true,
         })
-        const installed = await call('memory_search', { query: '用户本人', source: 'dialogue' }, mkExec(cwd)) as { dialogueText?: string; pathNote?: string }
-        const chineseHit = installed.dialogueText?.includes('H22 用户本人发的消息 dialoguereferenceprobe') === true
+        const searchInMemory = async () => {
+          const installed = await call('memory_search', { query: '用户本人', source: 'dialogue' }, mkExec(cwd)) as { dialogueText?: string; pathNote?: string }
+          return { chineseHit: installed.dialogueText?.includes('H22 用户本人发的消息 dialoguereferenceprobe') === true, returned: installed.dialogueText ?? installed.pathNote ?? '' }
+        }
+        const searchPersisted = async () => {
+          const said = 'H34 用户本人发的消息，这场对话落了盘'
+          const stage = new DialogueStage(dialogueDeps)
+          const speaker = await stage.talk(cwd)
+          try {
+            await speaker.say(said)
+            // 搜到了，而且没有一句「没查全」：索引建完了、每场会话都查成了
+            const { isFound, text } = await stage.waitFor(cwd, '用户本人', found => quotedSessions(found.text).includes(speaker.id) && found.text.includes(said)
+              && !Object.values(DIALOGUE_INCOMPLETE_NOTES).some(note => found.text.includes(note)))
+            return { chineseHit: isFound, returned: text }
+          } finally {
+            await speaker.close()
+          }
+        }
+        const hasHostSearch = (ctx.get('sessionSearch') as { capabilities(): { enabled: boolean } } | undefined)?.capabilities().enabled === true
+        const { chineseHit, returned } = await (hasHostSearch ? searchPersisted : searchInMemory)()
         const expanded = source !== undefined && source.kind === 'ok' && renderSourceResult(source).includes('H22 用户本人发的消息 dialoguereferenceprobe')
         return {
           ok: hitText === 'H22 用户本人发的消息 dialoguereferenceprobe' && hit?.speaker === 'user' && fromSchedule.length === 0 && readiness.isCaughtUp && builtStatus === 'ready' && expanded && chineseHit,
-          detail: `status=${builtStatus} sessions=${listed} caughtUp=${readiness.isCaughtUp} hit=${JSON.stringify(hitText)} speaker=${hit?.speaker} scheduleHits=${fromSchedule.length} degraded=${tokenizer.degraded} referenceExpanded=${expanded} chineseHit=${chineseHit}${chineseHit ? '' : ` returned=${JSON.stringify((installed.dialogueText ?? installed.pathNote)?.slice(0, 200))}`}`,
+          detail: `status=${builtStatus} sessions=${listed} caughtUp=${readiness.isCaughtUp} hit=${JSON.stringify(hitText)} speaker=${hit?.speaker} scheduleHits=${fromSchedule.length} degraded=${tokenizer.degraded} referenceExpanded=${expanded} hostSearch=${hasHostSearch} chineseHit=${chineseHit}${chineseHit ? '' : ` returned=${clip(returned)}`}`,
         }
       } finally {
         catchup.stop()
