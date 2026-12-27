@@ -665,10 +665,10 @@ describe('还原入口和拒绝的情形', () => {
     await Promise.all(claimed.claims.map(c => c.release()))
 
     // 操作日志里有这一串的步骤没补完（文件提交了、记账没做成）
-    const pending = e.store.hasPendingStep.bind(e.store)
-    e.store.hasPendingStep = match => match({ kind: 'ledger-change-receipt', entryId: 'run_1' }) || pending(match)
+    const pending = e.store.hasPendingStepChecked.bind(e.store)
+    e.store.hasPendingStepChecked = match => match({ kind: 'ledger-change-receipt', entryId: 'run_1' }) ? 'pending' : pending(match)
     expect(err(await restore(e, chain)).code).toBe('busy')
-    e.store.hasPendingStep = pending
+    e.store.hasPendingStepChecked = pending
 
     await e.dreams!.begin(G, 'run_next', e.clock.now)
     expect((await runOf(e)).isRestorable).toBeUndefined()
