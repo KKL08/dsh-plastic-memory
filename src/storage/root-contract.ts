@@ -100,7 +100,7 @@ const hostDescriptionSchema = z.looseObject({
 })
 export type HostDescription = z.infer<typeof hostDescriptionSchema>
 
-/** DSH 登记用的宿主名。 */
+/** DSH 的宿主名：宿主自述的文件名、各样里「谁写的」都用它。写成别的，DSH 会被当成另一个宿主。 */
 export const DSH_HOST = 'dsh'
 
 const hostDescriptionPath = (memoryRoot: string, host: string) => join(memoryRoot, STATE_DIR, HOSTS_DIR, `${host}.json`)

@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { RootSync } from '../../src/hosts/dsh/root-sync.ts'
 import { apply, Config } from '../../src/index.ts'
-import { readSharedSettings, sharedSetting } from '../../src/storage/root-contract.ts'
+import { listHosts, readSharedSettings, sharedSetting } from '../../src/storage/root-contract.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { fsTrace } from '../helpers/fs-trace.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
@@ -280,6 +280,33 @@ describe('写不进的时候', () => {
     await t.update({ retention: { days: 40 } })
     await clock.step()
     expect(syncLogs()).toHaveLength(2)
+  })
+})
+
+describe('登记宿主的目录里只有宿主自述', () => {
+  it('写到一半时，临时文件不算一个宿主；写完只有自己这一份', async () => {
+    const memoryRoot = await makeTmpRoot()
+    const t = await boot({ memoryRoot })
+    let during: { files: string[]; hosts: string[] } | undefined
+    fsTrace.hold = call => {
+      if (!call.startsWith(`rename(${hostFile(memoryRoot)}.tmp-`)) return undefined
+      fsTrace.hold = undefined
+      return (async () => { during = { files: await readdir(dirname(hostFile(memoryRoot))), hosts: await listHosts(memoryRoot) } })()
+    }
+    await t.step()
+    expect(during?.files).toHaveLength(1)
+    expect(during?.hosts).toEqual([])
+    expect(await readdir(dirname(hostFile(memoryRoot)))).toEqual(['dsh.json'])
+    expect(await listHosts(memoryRoot)).toEqual(['dsh'])
+  })
+
+  it('一直写不成：目录里没有留下临时文件', async () => {
+    const memoryRoot = await makeTmpRoot()
+    await mkdir(join(hostFile(memoryRoot), '占住'), { recursive: true })
+    const t = await boot({ memoryRoot })
+    for (let i = 0; i < 3; i++) await t.step()
+    expect(t.syncLogs()).toHaveLength(1)
+    expect(await readdir(dirname(hostFile(memoryRoot)))).toEqual(['dsh.json'])
   })
 })
 

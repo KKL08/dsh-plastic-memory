@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
 import type { CoreSettings } from '../../assembly/settings.ts'
-import { assertFormatSupported, instanceId, writeHostDescription, writeSharedSettings } from '../../storage/root-contract.ts'
+import { DSH_HOST, assertFormatSupported, instanceId, writeHostDescription, writeSharedSettings } from '../../storage/root-contract.ts'
 import { localStateDir } from '../../storage/paths.ts'
 import { describeError, errnoCode } from '../../storage/state-files.ts'
 import type { MemoryLogger } from '../../storage/table.ts'
@@ -10,9 +10,6 @@ import {
 import type { TypeRegistryConfig } from '../../type-registry.ts'
 import { defaultDshDataDir, dshDataDir } from './data-dir.ts'
 import { readPluginVersion } from './plugin-version.ts'
-
-/** 本插件在 DSH 上的宿主名：宿主自述的文件名、共享设置和路径指针里「谁写的」都用它。 */
-const HOST = 'dsh'
 
 export interface RootSyncDeps {
   memoryRoot: string
@@ -46,7 +43,7 @@ export class RootSync {
   constructor(deps: RootSyncDeps) {
     this.deps = deps
     const { memoryRoot } = deps
-    this.pointer = { version: 1, memoryRoot: resolve(memoryRoot), localStateDir: resolve(localStateDir(memoryRoot)), writtenBy: HOST }
+    this.pointer = { version: 1, memoryRoot: resolve(memoryRoot), localStateDir: resolve(localStateDir(memoryRoot)), writtenBy: DSH_HOST }
   }
 
   /** 对一遍，把变了的写下。不抛错；上一遍还没完时不另起，返回那一遍。 */
@@ -99,7 +96,7 @@ export class RootSync {
 
   /** 每次启动第一拍写一次，不和盘上的比。内容在一个进程里不变，写成之后不再写。 */
   private async syncHostDescription(): Promise<void> {
-    await this.writeChanged('host', { version: 1 as const, host: HOST, pluginVersion: await this.versionOnce() }, value => writeHostDescription(this.deps.memoryRoot, HOST, value))
+    await this.writeChanged('host', { version: 1 as const, host: DSH_HOST, pluginVersion: await this.versionOnce() }, value => writeHostDescription(this.deps.memoryRoot, DSH_HOST, value))
   }
 
   /** 只发别的宿主存记忆、做带入时决定落盘内容或清理范围的几组。写插件读到的原值，不规整。 */
@@ -107,7 +104,7 @@ export class RootSync {
     const { memoryRoot, settings: { retention, history, governance, index } } = this.deps
     await this.writeChanged('settings', {
       version: 1 as const,
-      writtenBy: { host: HOST, instance: instanceId(this.dataDir), profile: this.deps.profileName(), pluginVersion: await this.versionOnce() },
+      writtenBy: { host: DSH_HOST, instance: instanceId(this.dataDir), profile: this.deps.profileName(), pluginVersion: await this.versionOnce() },
       values: {
         ...this.deps.typeSettings(),
         retention: { days: retention.days.get() },
@@ -137,10 +134,10 @@ export class RootSync {
     if (current.kind === 'missing') return createPointer(pointer)
     if (current.kind === 'valid' && isSamePlace(current.value, pointer)) {
       // 路径不同的候选留着：可能是另一个 Profile 写的，删了用户就看不到那一份
-      const candidate = await readPointerCandidate(HOST)
-      if (candidate.kind === 'valid' && isSamePlace(candidate.value, pointer)) await deletePointerCandidate(HOST)
+      const candidate = await readPointerCandidate(DSH_HOST)
+      if (candidate.kind === 'valid' && isSamePlace(candidate.value, pointer)) await deletePointerCandidate(DSH_HOST)
     } else {
-      await writePointerCandidate(HOST, pointer)
+      await writePointerCandidate(DSH_HOST, pointer)
     }
     return true
   }
