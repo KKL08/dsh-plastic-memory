@@ -1,0 +1,56 @@
+import { expect, it } from 'vitest'
+import { createCordisHostSession } from '../../src/cordis-host-session.ts'
+import type { HostSession } from '../../src/tools/host-session.ts'
+import { fakeExec } from '../helpers/exec.ts'
+import { hostSession } from '../helpers/host-session.ts'
+import { readUserTurn } from '../helpers/session-log.ts'
+
+// 适配器的方法会被单独取出来传给别处（只传一个方法，或摊进另一个对象），离开对象也要照常工作。
+
+const child = hostSession('sess-child', { cwd: '/repo', delegationDepth: 1, parentSession: 'sess-main' })
+const exec = fakeExec({ agent: { session: child, options: { provider: 'p', model: 'm' } } } as never)
+const pruner = { name: 'pruner' }
+const services: Record<string, unknown> = {
+  llm: { stream() {}, listProviders() {}, listModels() {}, resolveModelInfo() {} },
+  agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'default' }) },
+  sessionProjections: { stateOf: (_s: object, key: string) => (key === 'turnBoundary' ? { openTurnStartSeq: 0, lastTurn: 3 } : { identity: { mode: 'continuable' } }) },
+  sessionQuery: {
+    readSession: readUserTurn, readTitle: async () => ({ title: '标题' }),
+    listSessions: async () => [{ header: { id: 'sess-main', cwd: '/repo' }, live: true }],
+    filterSessions: async () => [{ header: { id: 'sess-main', delegationDepth: 0 } }],
+  },
+  sessionPersistence: { list: async () => [{ header: { id: 'sess-main' }, sizeBytes: 12 }] },
+  workspaceRegistry: { archivedSessionIds: ['sess-old'] },
+  toolResultPruner: pruner,
+}
+const boot = () => createCordisHostSession({ lookup: name => services[name], logger: { warn() {} }, resolveCwd: async cwd => cwd })
+
+/** 每个方法一组参数，和宿主服务都在时该得到的结果。 */
+const CASES: { [K in keyof HostSession]: [args: Parameters<HostSession[K]>, expected: unknown] } = {
+  contextOf: [[exec], expect.objectContaining({ workspacePath: '/repo', delegationDepth: 1 })],
+  saveContextOf: [[exec], expect.objectContaining({ delegation: expect.objectContaining({ rootSessionId: 'sess-main' }) })],
+  llmOf: [[exec], expect.objectContaining({ provider: 'p', model: 'm' })],
+  defaultLlm: [[], expect.objectContaining({ model: 'default' })],
+  llmForRoute: [[{ provider: 'p', model: 'picked' }], expect.objectContaining({ model: 'picked' })],
+  modelCatalog: [[], services.llm],
+  modeOf: [[child], 'continuable'],
+  hasEarlierTurns: [[child], true],
+  remember: [[{ id: 'sess-main' as never }], undefined],
+  ownSessionIdOf: [[child], 'sess-child'],
+  workspaceOf: [[child], '/repo'],
+  sessionTitleOf: [['sess-main'], '标题'],
+  readSessionLog: [['sess-main'], expect.objectContaining({ inheritedEventCount: 0 })],
+  listSessions: [[], [{ id: 'sess-main', cwd: '/repo', isSubagent: false, isLive: true }]],
+  sessionLogSizes: [[], new Map([['sess-main', 12]])],
+  archivedSessionIds: [[], new Set(['sess-old'])],
+  toolResultPrunerOf: [[exec], pruner],
+}
+
+it.each(Object.entries(CASES))('%s 单独取出来调用，结果照常', async (name, [args, expected]) => {
+  const detached = boot()[name as keyof HostSession] as (...args: unknown[]) => unknown
+  expect(await detached(...args)).toEqual(expected)
+})
+
+it('上面列全了适配器的方法', () => {
+  expect(Object.keys(CASES).sort()).toEqual(Object.keys(boot()).sort())
+})

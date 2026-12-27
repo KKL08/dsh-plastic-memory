@@ -8,6 +8,7 @@ import { vectorPath } from '../../src/vector/identity.ts'
 import { VectorStore } from '../../src/vector/store.ts'
 import { DIALOGUE_RECORDS_FILE, localStateDir } from '../../src/storage/paths.ts'
 import { overflowLevel } from '../../src/snapshot.ts'
+import { SnapshotCache } from '../../src/runtime.ts'
 import { PRESET_SCENES } from '../../src/type-registry.ts'
 import { STALENESS_NOTE } from '../../src/record-freshness.ts'
 import { EVIDENCE_GUIDANCE, evidenceGuidance } from '../../src/evidence-guidance.ts'
@@ -598,6 +599,44 @@ describe('配置热生效（loader/volatile-update）', () => {
     const pending = await readNow('pending', pendingViewSchema)
     expect([pending.items, pending.dot]).toEqual([[], 'none'])
     expect(await new PendingDecisionsStore(sidecarAt(t.memoryRoot).pending).listOverflow()).toEqual([])
+  })
+
+  it('一次热更新既要重注册工具又改了上限：工具都重注册完，才重算超限提醒', async () => {
+    const t = await setup({ snapshotTokenBudget: 20 })
+    const registered = vi.spyOn(t.defs, 'set')
+    const resynced = vi.spyOn(SnapshotCache.prototype, 'resyncOverflow')
+    try {
+      await t.update({ snapshotTokenBudget: 4000, template: 'coding', governance: { toolLoading: 'eager' }, search: { source: 'memory' } })
+      expect(new Set(registered.mock.calls.map(([name]) => name))).toEqual(new Set([
+        'memory_save', 'memory_search', 'memory_confirm', 'memory_snapshot', 'memory_scan', 'memory_health', 'memory_promote',
+      ]))
+      expect(resynced).toHaveBeenCalledTimes(1)
+      expect(Math.max(...registered.mock.invocationCallOrder)).toBeLessThan(resynced.mock.invocationCallOrder[0]!)
+    } finally {
+      resynced.mockRestore()
+    }
+  })
+
+  it('改体检灵敏度、提升的默认目标后，下一次 memory_health、memory_promote 按新值，工具不重注册', async () => {
+    const t = await setup({ governance: { toolLoading: 'eager' } })
+    for (const id of ['mem_left', 'mem_right']) await t.putGlobal({ id })
+    await new PendingDecisionsStore(sidecarAt(t.memoryRoot).pending)
+      .upsert({ memoryIds: ['mem_left', 'mem_right'], summary: '两条矛盾', workspaces: ['global', 'global'], fingerprint: 'fp' }, Date.now() - 5 * DAY_MS)
+    const [health, promoteTool] = [t.tool('memory_health'), t.tool('memory_promote')]
+    const advice = async () => (await t.tool('memory_health').execute({}, t.exec) as { recommendation: string }).recommendation
+    const promote = async (name: string) => {
+      const { record } = await t.save({ name, type: 'preference', content: `${name}的正文` })
+      return (await t.tool('memory_promote').execute({ ids: [record!.id] }, t.exec) as { promoted: Array<{ target: string }> }).promoted.map(p => p.target)
+    }
+    expect(await advice()).not.toContain('冲突挂起超')
+    expect(await promote('回答风格')).toEqual(['global'])
+
+    expect(await t.update({ governance: { toolLoading: 'eager', health: { sensitivity: 'proactive' }, globalPromoteTarget: 'agents-md' } }))
+      .toEqual([['governance', 'health', 'sensitivity'], ['governance', 'globalPromoteTarget']])
+    expect(await advice()).toContain('1 条冲突挂起超 3 天')
+    expect(await promote('提交信息的写法')).toEqual(['agents-md'])
+    expect(t.tool('memory_health')).toBe(health)
+    expect(t.tool('memory_promote')).toBe(promoteTool)
   })
 
   it('改通用类型的确认周期：带入和检索的可能过时说明、待处理的很久没确认都按新周期', async () => {
