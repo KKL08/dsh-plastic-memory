@@ -16,7 +16,6 @@ import { corruptFile } from '../helpers/read-faults.ts'
 
 // 召回统计按 id 一行，几个作用域里的同 id 副本共用。全局那份物理删掉时，项目里的另一份解析不了，不能当它不在而把统计行删掉。
 // 物理删掉的三条路各测一遍：彻底删除、补做被打断的彻底删除、维护清到期的已删记忆。真实目录、真操作日志。
-// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
 
 const quiet = { info() {}, warn() {}, error() {} }
 const GLOBAL = { kind: 'global' } as const
@@ -91,7 +90,7 @@ describe.each(paths)('%s时，项目里的同 id 副本解析不了', (_name, [r
     expect(healthy).toEqual({ before: ROW, after: ROW, isOtherSeen: true, isGlobalLeft: false })
   })
 
-  it.fails('统计行还在', () => {
+  it('统计行还在', () => {
     expect(broken.after).toEqual(ROW)
   })
 })

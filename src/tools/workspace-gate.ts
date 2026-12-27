@@ -1,5 +1,6 @@
+import { dirname } from 'node:path'
 import type { MemoryRecord } from '../record-schema.ts'
-import { isCompleteRead, pickLiveFirst, type ScopeReadResult } from '../storage/table.ts'
+import { byPosition, isCompleteRead, pickLiveFirst, type CheckedLocate, type ScopeReadResult, type UnreadPlace } from '../storage/table.ts'
 import type { GovernanceRejectCode } from '../contract-codes.ts'
 import type { LocateOptions, MemoryStore } from '../store.ts'
 import { isGlobalHidden, ledgerLabel, scopeAt, scopeKey, scopeOfMemory, sessionScopeOf, type Scope } from '../scope.ts'
@@ -61,6 +62,20 @@ export function isCopyOf(record: Pick<MemoryRecord, 'scope' | 'workspacePath'>, 
 export async function locateCopy(store: Pick<MemoryStore, 'get'>, id: string, target: Scope, opts?: LocateOptions): Promise<MemoryRecord | undefined> {
   const record = await store.get(id, target, opts)
   return record !== undefined && isCopyOf(record, target) ? record : undefined
+}
+
+/**
+ * 同 locateCopy，分开「确认没有」和「读不出」：要拿「没有」去删、清、盖、放行的判断用（见 MemoryTable.locateChecked）。
+ * 有这个 id、却没记在 target 这个作用域（读的途中目录的标记被改过）算读不出。
+ */
+export async function locateCopyChecked(store: Pick<MemoryStore, 'locateChecked'>, id: string, target: Scope): Promise<CheckedLocate<MemoryRecord>> {
+  const found = await store.locateChecked(id, target)
+  if (found.value === undefined) return found
+  const { filePath } = found.value
+  const value = byPosition(found.value)
+  if (isCopyOf(value, target)) return { value, isReadable: true, unread: found.unread } as CheckedLocate<MemoryRecord>
+  const unread: readonly UnreadPlace[] = [...found.unread, { reason: 'same-id', path: filePath, dir: dirname(filePath) }]
+  return { value: undefined, isReadable: false, unread } as CheckedLocate<MemoryRecord>
 }
 
 /**

@@ -3,7 +3,7 @@ import type { MemoryRecord } from '../../src/record-schema.ts'
 import { RecordNotFoundError } from '../../src/errors.ts'
 import {
   byPosition, pickLiveFirst, isScopeTarget, scopesOf,
-  type MemoryTable, type LocatedFile, type LocateTarget, type ScopeReadOptions, type ScopeReadResult,
+  type MemoryTable, type LocatedFile, type LocateTarget, type CheckedLocate, type UnreadPlace, type ScopeReadOptions, type ScopeReadResult,
   type WorkspaceDirListing, type DirectoryNote,
 } from '../../src/storage/table.ts'
 import { ARCHIVE_DIR, GLOBAL_DIR, deriveFileId, isReservedFileName, slugifyName, workspaceDirName } from '../../src/storage/paths.ts'
@@ -83,6 +83,12 @@ export class InMemoryTable implements MemoryTable {
     const firstLevel = all.filter(s => s.dir === this.globalDir
       || (target.workspacePath !== undefined && s.record.scope === 'workspace' && s.record.workspacePath === target.workspacePath))
     return pickLiveFirst(firstLevel.length > 0 ? firstLevel : all, target)
+  }
+
+  /** 内存表没有读不出的文件：没找到就是确实没有。 */
+  async locateChecked(id: string, target: LocateTarget): Promise<CheckedLocate<LocatedFile>> {
+    const unread: readonly UnreadPlace[] = []
+    return { value: await this.locate(id, target), isReadable: true, unread } as CheckedLocate<LocatedFile>
   }
 
   async copiesOf(id: string): Promise<Scope[]> {

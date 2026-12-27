@@ -530,6 +530,16 @@ describe.each(backends)('后端一致性：$name', ({ make }) => {
     expect(await store.copiesOf('mem_m')).toEqual(await table.copiesOf('mem_m'))
   })
 
+  it('locateChecked：都读得出时，找到的那份同 locate，没找到就是确认没有；MemoryStore 透传', async () => {
+    await h.seedFile({ dir: h.wsDir(WS_A), fileName: 'm.md', record: ws(WS_A, { id: 'mem_m', type: 'project' }) })
+    await h.seedFile({ dir: h.globalDir, fileName: 'd.md', record: record({ id: 'mem_d', type: 'project', status: 'deleted' }), archived: true })
+    for (const [id, target] of [['mem_m', {}], ['mem_m', { kind: 'workspace', workspacePath: WS_A }], ['mem_d', { kind: 'global' }]] as const) {
+      expect(await table.locateChecked(id, target)).toEqual({ value: await table.locate(id, target), isReadable: true, unread: [] })
+    }
+    expect(await store.locateChecked('mem_m', { kind: 'global' })).toEqual({ value: undefined, isReadable: true, unread: [] })
+    expect(await store.locateChecked('mem_ghost')).toEqual({ value: undefined, isReadable: true, unread: [] })
+  })
+
   it('readScope.listedCount：范围内顶层文件数，与 types、预筛开关、includeArchive 无关；两个后端同值', async () => {
     await h.seedFile({ dir: h.wsDir(WS_A), fileName: 'k.md', record: ws(WS_A, { id: 'mem_k', type: 'knowledge', content: 'alpha 部署' }) })
     await h.seedFile({ dir: h.wsDir(WS_A), fileName: 'p.md', record: ws(WS_A, { id: 'mem_p', type: 'project', content: 'alpha', status: 'superseded' }) })

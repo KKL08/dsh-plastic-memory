@@ -8,7 +8,7 @@ import { scopeOfMemory, type Scope } from '../scope.ts'
 import {
   byPosition, resolveDuplicates, pickLiveFirst, isCompleteRead, isIncompleteNote, isScopeTarget, scopesOf, newWriteOp, outgoingLinks, sortLinkRefs,
   type LinkQuery, type LinkRef, type MemoryTable, type WriteOp, type TopicIntent, type OpStep, type OpStepHandler, type MemoryLogger, type DirectoryNote, type QuarantineEntry, type LocatedFile, type LocatedRecord,
-  type LocateTarget, type LocateOptions, type ScopeReadOptions, type ScopeReadResult, type WorkspaceDirListing, type KeywordMatch,
+  type LocateTarget, type LocateOptions, type CheckedLocate, type UnreadPlace, type ScopeReadOptions, type ScopeReadResult, type WorkspaceDirListing, type KeywordMatch,
 } from './table.ts'
 import type { KvTable } from '../kv-table.ts'
 import type { RecallStats } from './schema.ts'
@@ -187,8 +187,11 @@ interface LocatedSlot extends Slot { copies: readonly Slot[] }
 interface Claim { path: string; ino: number }
 
 interface ScopeDir { dir: string; loc: FileLocation }
-/** 按 id 找副本的这一轮里，要看的各层是不是都列出来了：给了就由查找记下，有一层列不出就置 false。 */
-interface ListingCheck { isListed: boolean }
+
+/** 记下读不出的一处；几条查找路径会碰到同一处，同一个路径只记一次。 */
+function noteUnread(unread: UnreadPlace[], reason: UnreadPlace['reason'], path: string, dir = path): void {
+  if (!unread.some(u => u.path === path)) unread.push({ reason, path, dir })
+}
 
 function errnoCode(err: unknown): string | undefined {
   return (err as NodeJS.ErrnoException | undefined)?.code
@@ -643,13 +646,53 @@ export class FileTable implements MemoryTable {
     return { dirs: dirs.map(d => d.dir), directoryNotes: [...unreadable, ...(own !== undefined && 'note' in own ? [own.note] : [])] }
   }
 
-  /** 文件里的 id：frontmatter 的 id 行；没有 id 行的手建文件按路径派生。读不出返回 null。 */
+  /**
+   * 按 id 定位时一个项目要看的目录（同 hintDirs）。给了 unread、标准目录又没对上时，记下可能属于这个项目却看不到的地方：
+   * 记忆根、标准目录名那里、标着这个项目的目录列不出来算 unlisted；分不出属于哪个项目的目录算 unidentified；标着别的项目的不算。
+   */
+  private async ownDirs(workspacePath: string, unread?: UnreadPlace[]): Promise<ScopeDir[]> {
+    let listing: WorkspaceDirListing | undefined
+    const dirs = await this.hintDirs(workspacePath, undefined, read => { listing = read })
+    if (unread === undefined || listing === undefined) return dirs
+    const { root } = this.opts
+    const standard = join(root, workspaceDirName(workspacePath))
+    const marked = new Map((listing.unreadable ?? []).map(u => [u.dir, u.workspacePath]))
+    for (const n of listing.directoryNotes.filter(isIncompleteNote)) {
+      const owner = marked.get(n.path)
+      if (owner !== undefined && owner !== workspacePath) continue
+      const isOwn = owner !== undefined || n.path === root || (n.path === standard && n.code === 'dir-unreadable')
+      noteUnread(unread, isOwn ? 'unlisted' : 'unidentified', n.path)
+    }
+    // 记忆根读不出时，根下的路径一律探测不出，不再探测。清单不列的两种靠按路径查：标准目录是断链，标准目录在、标记却没有或标着别的项目
+    if (dirs.some(d => d.dir === standard) || unread.some(u => u.path === root)) return dirs
+    const own = await this.probeDir(standard)
+    if ('note' in own) noteUnread(unread, 'unlisted', standard)
+    else if (own.kind === 'present') noteUnread(unread, 'unidentified', standard)
+    return dirs
+  }
+
+  /** 原文里的 id：frontmatter 的 id 行；没有 id 行的手建文件按路径派生。 */
+  private idInText(raw: string, filePath: string): string {
+    const written = HINT_ID_RE.exec(frontmatterOf(raw))?.[1]
+    return written !== undefined && written !== '' ? written : deriveFileId(relative(this.opts.root, filePath))
+  }
+
+  /** 文件里的 id（见 idInText）。读不出返回 null。 */
   private async idInFile(filePath: string): Promise<string | null> {
     try {
-      const written = HINT_ID_RE.exec(frontmatterOf(await readFile(filePath, 'utf8')))?.[1]
-      return written !== undefined && written !== '' ? written : deriveFileId(relative(this.opts.root, filePath))
+      return this.idInText(await readFile(filePath, 'utf8'), filePath)
     } catch {
       return null
+    }
+  }
+
+  /** 列目录时有、却没读成记录的一项此刻还在不在：列出后被删掉的、是目录的不算在；指向不存在目标的链接、连在不在都查不出的算在。 */
+  private async isStillListed(filePath: string): Promise<boolean> {
+    try {
+      const probe = await probePath(filePath)
+      return probe.kind === 'broken-link' || (probe.kind === 'present' && !probe.stats.isDirectory())
+    } catch {
+      return true
     }
   }
 
@@ -668,21 +711,22 @@ export class FileTable implements MemoryTable {
   }
 
   /**
-   * 这一层里哪些文件记着这个 id，逐个文件读出来；有派生库就顺手把整层的提示重记一遍。目录读不了返回 undefined。
+   * 这一层里哪些文件记着这个 id（names）、哪些读不出 id（nameless），逐个文件读出来；有派生库就顺手把整层的提示重记一遍。目录读不了返回说明。
    * 目录的修改时间在列目录之前取：之后才发生的改动会让它和记下的不一样，下次再补。
    */
-  private async scanLevel(level: string, id: string): Promise<string[] | undefined> {
+  private async scanLevel(level: string, id: string): Promise<{ names: string[]; nameless: string[] } | { note: DirectoryNote }> {
     const prior = this.index?.levelScan(level)
     const scannedAt = Date.now()
     const at = await stat(level).catch(() => undefined)
     const listed = await this.listMemoryFiles(level)
-    if ('note' in listed) return undefined
+    if ('note' in listed) return listed
     const names = listed.names.sort()
     const rows = await this.readHints(level, names)
     if (at !== undefined) {
       this.index?.replaceLevel(level, { mtimeMs: at.mtimeMs, ino: at.ino, scannedAt, listing: listingOf(names) }, rows, prior?.rev)
     }
-    return rows.filter(([, fileId]) => fileId === id).map(([name]) => name)
+    const namesWith = (wanted: string | null) => rows.filter(([, fileId]) => fileId === wanted).map(([name]) => name)
+    return { names: namesWith(id), nameless: namesWith(null) }
   }
 
   /**
@@ -787,25 +831,33 @@ export class FileTable implements MemoryTable {
    *  - 提示指的文件对不上（不在了、id 变了）：那一层逐个读一遍。
    *  - 按提示哪一层都没找到：不算没有，这几层都逐个读一遍。找不到的情形（给错 id、彻底删除后的确认）开销和没有库时一样。
    * isExhaustive：不看提示，每一层都逐个读。要「这个 id 的全部副本」、漏一份就会做错决定的调用方用它（列副本所在的作用域、彻底删除时清副本）。
-   * listing：给了就记下这一轮有没有哪一层列不出（列不出的那层里可能就有这个 id）。
+   * unread：给了就记下逐个读过的那几层里读不出的地方（见 UnreadPlace）；只按提示看过的层不记。没找到时每一层都逐个读过，记的是全的。
    * 按提示找到了就不再逐个读：同 id 的另一份副本若是原地改出来的（文件签名恰好没变），要等快照冻结时的维护点重记提示才看得到。
    */
-  private async scanForId(id: string, dirs: readonly ScopeDir[], isExhaustive = false, listing?: ListingCheck): Promise<Slot[]> {
+  private async scanForId(id: string, dirs: readonly ScopeDir[], isExhaustive = false, unread?: UnreadPlace[]): Promise<Slot[]> {
     const found: Slot[] = []
     const statsRows = new Map(await this.opts.stats.list())
     const hintedOnly: Array<{ level: string; dir: string; loc: FileLocation }> = []
-    const read = async (level: string, dir: string, loc: FileLocation, names: readonly string[]) => {
+    // places：逐个读过 id 行的那一趟才给。按提示来的名字，id 行此刻读不读得出不知道，不能说成 same-id
+    const read = async (level: string, dir: string, loc: FileLocation, names: readonly string[], places?: UnreadPlace[]) => {
       const slots: Slot[] = []
       for (const name of names) {
         const r = await this.readMemoryFile(join(level, name), dir, loc, NO_PREFILTER, statsRows)
-        if (r !== undefined && 'slot' in r && r.slot.record.id === id) slots.push(r.slot)
+        if (isSlot(r) && r.slot.record.id === id) slots.push(r.slot)
+        else if (places !== undefined && !isSlot(r) && await this.isStillListed(join(level, name))) noteUnread(places, 'same-id', join(level, name), level)
       }
       return slots
     }
     const rescan = async (level: string, dir: string, loc: FileLocation) => {
-      const names = await this.scanLevel(level, id)
-      if (names === undefined && listing !== undefined) listing.isListed = false
-      return read(level, dir, loc, names ?? [])
+      const scanned = await this.scanLevel(level, id)
+      if ('note' in scanned) {
+        if (unread !== undefined) noteUnread(unread, 'unlisted', scanned.note.path)
+        return []
+      }
+      if (unread !== undefined) {
+        for (const name of scanned.nameless) if (await this.isStillListed(join(level, name))) noteUnread(unread, 'unidentified', join(level, name), level)
+      }
+      return read(level, dir, loc, scanned.names, unread)
     }
     for (const { dir, loc } of dirs) {
       for (const level of [dir, join(dir, ARCHIVE_DIR)]) {
@@ -838,27 +890,51 @@ export class FileTable implements MemoryTable {
     return slot && this.toLocated(slot)
   }
 
+  async locateChecked(id: string, target: LocateTarget): Promise<CheckedLocate<LocatedFile>> {
+    return this.locked(async () => {
+      let unread: UnreadPlace[] = []
+      let slot = await this.locateSlot(id, target, unread)
+      const isLive = slot !== undefined && byPosition(slot).status === 'active'
+      if (slot !== undefined && !isLive) {
+        // 只找到归档里的：在用的那份可能读不出，不看提示、逐个读一遍才知道
+        unread = []
+        slot = await this.locateSlot(id, target, unread, true)
+      }
+      const places: readonly UnreadPlace[] = isLive ? [] : unread
+      if (slot !== undefined) return { value: this.toLocated(slot), isReadable: true, unread: places } as CheckedLocate<LocatedFile>
+      return { value: undefined, isReadable: places.length === 0, unread: places } as CheckedLocate<LocatedFile>
+    })
+  }
+
   /** locate 的内部形态：带磁盘原文与读到的全部副本，写路径据此在写盘前复核。缺省目标即不带当前项目的会话视角。
-   *  listing：给了就记下这一轮要看的各层是不是都列出来了（只用在缺省目标的全盘查找）。 */
-  private async locateSlot(id: string, target: LocateTarget = {}, listing?: ListingCheck): Promise<LocatedSlot | undefined> {
+   *  unread：给了就记下这一轮读不出的地方；没找到、它又是空的，才是确实没有。isExhaustive 见 scanForId。 */
+  private async locateSlot(id: string, target: LocateTarget = {}, unread?: UnreadPlace[], isExhaustive = false): Promise<LocatedSlot | undefined> {
     const global: ScopeDir = { dir: this.globalDir, loc: { scope: 'global' } }
     if (isScopeTarget(target)) {
-      const own = target.kind === 'global' ? [global] : await this.hintDirs(target.workspacePath)
-      const copies = await this.scanForId(id, own)
+      const own = target.kind === 'global' ? [global] : await this.ownDirs(target.workspacePath, unread)
+      const copies = await this.scanForId(id, own, isExhaustive, unread)
       return copies.length > 0 ? { ...pickLiveFirst(copies)!, copies } : undefined
     }
     // 先挑在用副本：别的作用域里更新的已删副本不遮住它，遗忘、刷新改的才是读路径上看得到的那份
     const pick = (copies: Slot[]) => copies.length > 0 ? { ...pickLiveFirst(copies, target)!, copies } : undefined
-    const hinted = target.workspacePath === undefined ? [] : await this.hintDirs(target.workspacePath)
-    const first = await this.scanForId(id, [global, ...hinted], false, listing)
+    const hinted = target.workspacePath === undefined ? [] : await this.ownDirs(target.workspacePath, unread)
+    const first = await this.scanForId(id, [global, ...hinted], isExhaustive, unread)
     if (first.length > 0) return pick(first)
     const scanned = new Set([this.globalDir, ...hinted.map(d => d.dir)])
     const dirListing = await this.listWorkspaceDirs()
-    if (listing !== undefined && !isListed(dirListing.directoryNotes)) listing.isListed = false
+    if (unread !== undefined) for (const n of dirListing.directoryNotes.filter(isIncompleteNote)) noteUnread(unread, 'unlisted', n.path)
     const rest = dirListing.entries
       .filter(e => !scanned.has(e.dir))
       .map(e => ({ dir: e.dir, loc: { scope: 'workspace', workspacePath: e.workspacePath } as FileLocation }))
-    return pick(await this.scanForId(id, rest, false, listing))
+    return pick(await this.scanForId(id, rest, isExhaustive, unread))
+  }
+
+  /** 物理删掉一份之后清它的召回统计行：按 id 一行、各作用域的同 id 副本共用，哪里都确认没有了才清。有地方读不出就留着，多留一行不碍事。 */
+  private async dropStatsIfGone(id: string): Promise<void> {
+    const unread: UnreadPlace[] = []
+    if ((await this.locateSlot(id, {}, unread)) !== undefined) return
+    if (unread.length === 0) await this.opts.stats.delete(id)
+    else this.log.warn(`[plastic-memory] 有 ${unread.length} 处读不出，分不出记忆 ${id} 在别处还有没有副本，它的召回统计先留着`)
   }
 
   async copiesOf(id: string): Promise<Scope[]> {
@@ -1097,10 +1173,8 @@ export class FileTable implements MemoryTable {
           if (!staying.has(record.id) && !(await this.removeExpiredHistory(record.id, sd.dir, isLayerComplete))) continue
           await this.removeFile(slot.filePath)
           purged.add(slot)
-          // 同 delete：别层还有这个 id 时统计行是它的。只在真删过期文件时全盘找一次，平常的维护不多读；
-          // 找的这一轮有哪一层列不出来时找不到也不算没有，统计行留着
-          const lookup: ListingCheck = { isListed: true }
-          if ((await this.locateSlot(record.id, {}, lookup)) === undefined && lookup.isListed) await this.opts.stats.delete(record.id)
+          // 只在真删过期文件时全盘找一次，平常的维护不多读
+          await this.dropStatsIfGone(record.id)
           continue
         }
         if (digestMismatch(DIGEST_LINE_RE.exec(frontmatterOf(slot.raw))?.[1], record)) {
@@ -2159,7 +2233,7 @@ export class FileTable implements MemoryTable {
           if (row.isCommitted === true || (text !== undefined && stampOf(text) === row.op)) await this.runSteps(row.op, row.steps, undefined)
         } else if (!(await this.hasFileNamed(target.dir, target.nameHash))) {
           // 补做不删文件：名字不在了可能是删成了，也可能是中断后被人改了名，分不出来。同 id 还剩着的副本留给体检报
-          if ((await this.locateSlot(target.memoryId)) === undefined) await this.opts.stats.delete(target.memoryId)
+          await this.dropStatsIfGone(target.memoryId)
           await this.runSteps(row.op, row.steps, undefined)
         }
         this.journal!.done(row.op)
@@ -2305,8 +2379,7 @@ export class FileTable implements MemoryTable {
       for (const level of new Set(removed.map(c => dirname(c.path)))) {
         this.index?.forgetNames(level, removed.filter(c => dirname(c.path) === level).map(c => basename(c.path)))
       }
-      // 召回统计按 id 一行，别的作用域还有副本时是它的，留着
-      if ((await this.locateSlot(id)) === undefined) await this.opts.stats.delete(id)
+      await this.dropStatsIfGone(id)
       // 彻底删除后索引里不留它的名字和摘要：当场整份重写，不等冻结。不按行改：它的摘要带换行时占了几行，
       // 后面几行可以长得像别的记忆的行，按行认不出来
       try { await this.placeIndexRow(indexRow); if (given === undefined) this.endOp(op.id) }

@@ -104,6 +104,8 @@ export class MemoryStore {
     return found === undefined ? undefined : byPosition(found)
   }
   locate(id: string, target: LocateTarget = {}, opts?: LocateOptions) { return this.table.locate(id, target, opts) }
+  /** 同 locate，分开「确认没有」和「读不出」（见 MemoryTable.locateChecked）。 */
+  locateChecked(id: string, target: LocateTarget = {}) { return this.table.locateChecked(id, target) }
   /** 这个 id 在哪些作用域有副本（任何状态，含只在 .archive/ 里的）：全局在前，项目按路径排序。 */
   copiesOf(id: string): Promise<Scope[]> { return this.table.copiesOf(id) }
   /** 同 copiesOf，读不全时为 undefined（见 MemoryTable.completeCopiesOf）。 */
