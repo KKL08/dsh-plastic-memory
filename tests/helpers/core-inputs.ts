@@ -33,7 +33,7 @@ export function coreSettings(): CoreSettings {
 
 /** 什么都给不出的能力：没有会话、模型和项目，没有凭据、指令文件包，也没有旧数据可导。 */
 export const emptyCapabilities = (): CoreCapabilities => {
-  const context = async () => ({ workspacePath: undefined, delegationDepth: 0, session: { id: UNKNOWN_SESSION_ID, lastSeq: 0, turnStartSeq: undefined } })
+  const context = async () => ({ workspacePath: undefined, usesGlobal: true, delegationDepth: 0, session: { id: UNKNOWN_SESSION_ID, lastSeq: 0, turnStartSeq: undefined } })
   const noProject = async () => ({ basis: 'none', isProvisional: false }) as const
   return {
     host: {
@@ -53,6 +53,7 @@ export const emptyCapabilities = (): CoreCapabilities => {
 export const coreInputs = (dir: string): CoreInputs => ({
   environment: { memoryRoot: join(dir, 'memories'), sessionStore: join(dir, 'sessions'), agentsMdFile: join(dir, 'AGENTS.md'), homeDir: join(dir, 'home') },
   settings: coreSettings(),
+  usesGlobal: true,
   log: { info() {}, warn() {}, error() {} },
   capabilities: emptyCapabilities(),
   callbacks: { onFrozen: () => {}, onSaved: () => {}, hasBackgroundTimer: () => false },

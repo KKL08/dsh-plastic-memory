@@ -32,7 +32,7 @@ interface Case { name: string; summary: string; content: string; excludeIds?: re
 /** 同一个输入：两个函数在同一份候选集上的结果，和新建闸判重、只列相近两次的结果。 */
 async function compare(deps: Deps, c: Case) {
   const excludeIds = new Set(c.excludeIds ?? [])
-  const set = await findMemoryCandidates({ query: `${c.name}\n${c.summary}\n${c.content}`, scope: { kind: 'visible', workspacePath: WS }, includesNotYetInEffect: true }, deps)
+  const set = await findMemoryCandidates({ query: `${c.name}\n${c.summary}\n${c.content}`, scope: { kind: 'visible', workspacePath: WS, usesGlobal: true }, includesNotYetInEffect: true }, deps)
   // 主题成员按新建闸的口径读好：项目里在用的主档、没过期、不在排除名单里
   const topicMembers: MemoryRecord[] = []
   for (const id of c.topicMemberIds ?? []) {

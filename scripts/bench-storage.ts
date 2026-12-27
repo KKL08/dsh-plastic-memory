@@ -453,7 +453,7 @@ async function runScale(selected: string): Promise<void> {
       const thinRule = resolveHistoryRetention({ ...HISTORY_RETENTION_DEFAULTS, cleanupOldVersions: true })
       if (!thinRule.ok) throw new Error(thinRule.problem)
       await measure([world], '疏化历史版本（当前项目 + global，没有要删的）', 1, async () => {
-        const outcome = await thinHistory({ store, snapshots }, { kind: 'visible', workspacePath }, thinRule.retention, Date.now(), quietLog)
+        const outcome = await thinHistory({ store, snapshots }, { kind: 'visible', workspacePath, usesGlobal: true }, thinRule.retention, Date.now(), quietLog)
         if (outcome.removed.length > 0 || outcome.deferred.length > 0) throw new Error('疏化删了版本或没做完')
       })
       // 规模不变量：注入的索引区和记忆条数脱钩。冻结已做过维护，这里按冻结的同一套预读和组装量索引区
@@ -863,7 +863,7 @@ try {
     const { ms } = await bench(q.label, async () => {
       const now = Date.now()
       const find = async (keywordMatch: 'all' | 'any') =>
-        (await store.queryScope({ keyword: q.query, keywordMatch, scope: { kind: 'visible', workspacePath: currentWs } }))
+        (await store.queryScope({ keyword: q.query, keywordMatch, scope: { kind: 'visible', workspacePath: currentWs, usesGlobal: true } }))
           .records.filter(r => withinValidity(r, now))
       let found = await find('all')
       if (found.length === 0 && terms.length > 1) found = await find('any')

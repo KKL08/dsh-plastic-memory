@@ -413,7 +413,7 @@ describe('SnapshotCache', () => {
     cache.setWorkspacePath(session, '/repo')
     await cache.assemble(session)
     expect(spy).toHaveBeenCalledTimes(1)
-    expect(spy).toHaveBeenCalledWith({ kind: 'visible', workspacePath: '/repo' })
+    expect(spy).toHaveBeenCalledWith({ kind: 'visible', workspacePath: '/repo', usesGlobal: true })
     await cache.assemble(session)                     // 缓存命中
     expect(spy).toHaveBeenCalledTimes(1)
     cache.markStale(session)
@@ -666,7 +666,7 @@ describe('SnapshotCache 出口是原文', () => {
     await store.put(record({ id: 'mem_vue', type: 'preference', content: 'Vue 模板写 {{ msg }}' }))
     await store.put(record({ id: 'mem_ci', type: 'preference', scope: 'workspace', workspacePath: '/repo', content: 'CI 用 ${{ secrets.NPM_TOKEN }}' }))
     const raw = async (workspacePath: string | undefined) => assembleSnapshot({
-      records: await store.query({ scope: { kind: 'visible', workspacePath } }),
+      records: await store.query({ scope: { kind: 'visible', workspacePath, usesGlobal: true } }),
       registry, budget: 4000, workspacePath, now: Date.now(),
     }).text
     const session = {}

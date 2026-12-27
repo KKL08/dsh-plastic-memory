@@ -12,7 +12,7 @@ describe('MemoryStore.query', () => {
     await store.put(record({ id: 'g', scope: 'global' }))
     await store.put(record({ id: 'w1', scope: 'workspace', workspacePath: '/a' }))
     await store.put(record({ id: 'w2', scope: 'workspace', workspacePath: '/b' }))
-    const ids = (await store.query({ scope: { kind: 'visible', workspacePath: '/a' } })).map(r => r.id)
+    const ids = (await store.query({ scope: { kind: 'visible', workspacePath: '/a', usesGlobal: true } })).map(r => r.id)
     expect(ids.sort()).toEqual(['g', 'w1'])
   })
 
@@ -20,7 +20,7 @@ describe('MemoryStore.query', () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     await store.put(record({ id: 'g', scope: 'global' }))
     await store.put(record({ id: 'w', scope: 'workspace', workspacePath: '/a' }))
-    expect((await store.query({ scope: { kind: 'visible', workspacePath: undefined } })).map(r => r.id)).toEqual(['g'])
+    expect((await store.query({ scope: { kind: 'visible', workspacePath: undefined, usesGlobal: true } })).map(r => r.id)).toEqual(['g'])
   })
 
   it('status 缺省只返回 active（superseded/deleted 排除）', async () => {

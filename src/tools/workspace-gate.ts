@@ -19,6 +19,8 @@ const RECHECKED: LocateOptions = { isMissRechecked: true }
 /** 治理执行器的会话上下文。无工作目录的会话 workspacePath 为 undefined，可见集合只剩 global。 */
 export interface GovernanceContext {
   workspacePath: string | undefined
+  /** 这场会话用不用全局记忆，执行器从调用上下文原样传来；不给按用（见 sessionScopeOf）。 */
+  usesGlobal?: boolean
 }
 
 /** 被门拒绝的记录：单独列出，不影响同批可见记录。 */

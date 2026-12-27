@@ -70,7 +70,7 @@ describe('事实时间与有效期', () => {
     expect(result).toMatchObject({ kind: 'rejected', code: 'validity-format' })
     if (result.kind !== 'rejected') throw new Error(result.kind)
     for (const format of ['YYYY', 'YYYY-MM', 'YYYY-MM-DD', 'ISO 8601']) expect(result.reason).toContain(format)
-    expect(await d.store.query({ scope: { kind: 'visible', workspacePath: '/proj' } })).toEqual([])
+    expect(await d.store.query({ scope: { kind: 'visible', workspacePath: '/proj', usesGlobal: true } })).toEqual([])
   })
   it('只改事实时间遵守改动性质规则并更新指纹、保留历史和其他内容', async () => {
     const d = setup()

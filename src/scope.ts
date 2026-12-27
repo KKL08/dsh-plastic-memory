@@ -44,6 +44,32 @@ export function scopeOfMemory(memory: { scope: 'global' | 'workspace'; workspace
   return memory.workspacePath === undefined ? undefined : { kind: 'workspace', workspacePath: memory.workspacePath }
 }
 
+/** 会话可用范围：这场会话在哪个项目、用不用全局记忆。 */
+export interface SessionScope {
+  /** 当前项目的键；没认出项目时为 undefined。 */
+  readonly workspacePath: string | undefined
+  /** 这场会话用不用全局记忆。DSH 上恒为 true。 */
+  readonly usesGlobal: boolean
+}
+
+/** 开关可以不给的写法（治理上下文、保存流水线、快照缓存）补成会话可用范围：不给按用全局。缺省只在这里补。 */
+export function sessionScopeOf(source: { readonly workspacePath: string | undefined; readonly usesGlobal?: boolean | undefined }): SessionScope {
+  return { workspacePath: source.workspacePath, usesGlobal: source.usesGlobal ?? true }
+}
+
+/** 会话的可见集合，一批读按它展开成目录。src/ 里只在这里构造。 */
+export function visibleScope(session: SessionScope): { kind: 'visible' } & SessionScope {
+  return { kind: 'visible', workspacePath: session.workspacePath, usesGlobal: session.usesGlobal }
+}
+
+/**
+ * 按 id 定位到记录之后，写回和删除它用的目标：按记录自己的项目做会话视角定位，和存储的缺省目标相同。
+ * 入口算好显式传给存储，不靠存储的缺省。
+ */
+export function writeTargetOf(record: { scope: 'global' | 'workspace'; workspacePath?: string | undefined }, _session: SessionScope): { workspacePath: string | undefined } {
+  return { workspacePath: record.workspacePath }
+}
+
 /** 两个作用域是否同一个：都是全局，或同一个项目路径（末尾带不带分隔符都算同一个）。 */
 export function sameScope(a: Scope, b: Scope): boolean {
   if (a.kind === 'global' || b.kind === 'global') return a.kind === b.kind

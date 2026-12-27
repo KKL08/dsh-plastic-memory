@@ -41,6 +41,9 @@ export interface CordisHostSession extends CallerIdentity, SessionLogs, ModelSou
   remember(header: Partial<DelegationHeader> | undefined): void
 }
 
+/** DSH 的会话都用全局记忆。只在这里定：contextOf 填进上下文，装配入口另交给核心。 */
+export const DSH_USES_GLOBAL = true
+
 /** 调用句柄就是宿主给工具的执行上下文，核心原样交回来，这里读它的 agent。 */
 const agentOf = (call: CallHandle): ToolRunContext['agent'] => (call as ToolRunContext).agent
 
@@ -186,6 +189,7 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
       : undefined
     return {
       workspacePath: await projectKeyOf(session),
+      usesGlobal: DSH_USES_GLOBAL,
       delegationDepth,
       ...(delegation ? { delegation } : {}),
       session: {

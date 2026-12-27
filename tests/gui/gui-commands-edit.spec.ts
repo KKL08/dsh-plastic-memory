@@ -129,7 +129,7 @@ describe('edit-memory（建议整理的直接改）', () => {
     const fm = splitFrontmatter(await readFile(path, 'utf8')).data
     expect(fm.digest).toBe(computeDigest('发版步骤', '新摘要', '新正文'))
     expect(fm).not.toHaveProperty('handEdited')
-    await e.store.maintain({ kind: 'visible', workspacePath: SESSION_WS })
+    await e.store.maintain({ kind: 'visible', workspacePath: SESSION_WS, usesGlobal: true })
     expect(await indexedIds(dirname(path))).toEqual(['mem_e'])
     const index = await indexText(dirname(path))
     expect(index).toContain('新摘要')

@@ -1,4 +1,5 @@
 import { isExpired } from './record-freshness.ts'
+import { sessionScopeOf, visibleScope } from './scope.ts'
 import type { MemoryStore } from './store.ts'
 import { isPendingDelegated, type MemoryRecord } from './record-schema.ts'
 import { maskSecretSurface } from './secrets.ts'
@@ -120,6 +121,8 @@ export async function runCreateGate(
   input: {
     name: string; summary: string; content: string
     workspacePath: string
+    /** 这场会话用不用全局记忆；不给按用（见 sessionScopeOf）。 */
+    usesGlobal?: boolean | undefined
     /** 带 force：不判重，只列相近。 */
     skipDuplicate: boolean
     /** 这次要替代的旧记忆，判重和列相近都不算。 */
@@ -137,7 +140,7 @@ export async function runCreateGate(
 ): Promise<CreateGateOutcome> {
   const set = await findMemoryCandidates({
     query: `${input.name}\n${input.summary}\n${input.content}`,
-    scope: { kind: 'visible', workspacePath: input.workspacePath },
+    scope: visibleScope(sessionScopeOf(input)),
     includesNotYetInEffect: true,
   }, deps)
   const members: MemoryRecord[] = []

@@ -24,7 +24,7 @@ import { sourceDefinition } from '../../tool-defs/source.ts'
 import { toRegistrableTool } from '../../tools/dsh-tool.ts'
 import type { WriteGateDeps } from '../../tool-defs/subagent-gate.ts'
 import { UNKNOWN_SESSION_ID } from '../../tools/host-session.ts'
-import { createCordisHostSession } from '../../cordis-host-session.ts'
+import { createCordisHostSession, DSH_USES_GLOBAL } from '../../cordis-host-session.ts'
 import { createDshAttributor } from './attribution.ts'
 import type { Config } from './config.ts'
 import type { ProjectAttributor } from '../../capabilities/project-attribution.ts'
@@ -112,6 +112,7 @@ export async function apply(ctx: Context, config: Config) {
       agentsMdFile: agentsMdPath(),
     },
     settings: config,
+    usesGlobal: DSH_USES_GLOBAL,
     // 纯逻辑层不 import 框架包，日志经 MemoryLogger 注入；ctx.logger 结构上满足该形状，直接注入，宿主按插件名归因
     log: ctx.logger,
     capabilities: {

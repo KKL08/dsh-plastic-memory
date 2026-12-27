@@ -13,7 +13,7 @@ import type { EvidenceLookupLevel } from './evidence-guidance.ts'
 import { assembleSnapshot, overflowLevel, type IndexRead, type OverflowMode, type SnapshotUsage } from './snapshot.ts'
 import type { OverflowLevel, SearchSource } from './contract-codes.ts'
 import { relaxedCap, type FrozenSnapshot, type SnapshotOrigin } from './base/shapes.ts'
-import { ledgerLabel, scopeOfLedger, scopeKey, scopeOfMemory, sameScope, scopeAt, type Scope } from './scope.ts'
+import { ledgerLabel, scopeOfLedger, scopeKey, scopeOfMemory, sameScope, scopeAt, sessionScopeOf, visibleScope, type Scope } from './scope.ts'
 import type { RecentChangeLog, RecentChangeRow } from './storage/recent-changes.ts'
 import type { CallerIdentity } from './capabilities/caller-identity.ts'
 import type { SessionProjectSource } from './capabilities/project-attribution.ts'
@@ -27,12 +27,13 @@ const SNAPSHOT_SWEEP_BATCH = 50
  * 外加 id → 文件路径（相对记忆根目录：`<目录名>/<文件名>`），索引行末尾用它。走 readRaw 是为了拿到文件路径——
  * queryScope 只回记录。同一次读取的读不出的文件数（坏文件加断链等，见 classifyListedUnread）给冷启动文案用；读不出的目录（unreadableNotes）给注入说明和日志用。
  * 再读两个作用域的主题索引（只读，不核对、不写）：读不出的那一层记下原因，注入里这一层不按主题分组。
+ * usesGlobal：会话用不用全局记忆，不给按用。
  */
-export async function prereadSnapshot(store: MemoryStore, workspacePath: string | undefined): Promise<{
+export async function prereadSnapshot(store: MemoryStore, workspacePath: string | undefined, usesGlobal?: boolean): Promise<{
   records: MemoryRecord[]; files: Map<string, string>; quarantinedCount: number; unreadable: boolean; unreadableNotes: DirectoryNote[]
   indexes: { global: IndexRead; workspace?: IndexRead }; indexErrors: unknown[]
 }> {
-  const read = await store.readRaw({ kind: 'visible', workspacePath })
+  const read = await store.readRaw(visibleScope(sessionScopeOf({ workspacePath, usesGlobal })))
   const unreadableNotes = read.directoryNotes.filter(note => note.code === 'dir-unreadable')
   const located = resolveLiveFirst(read.records, { workspacePath }).filter(l => l.record.status === 'active')
   const indexErrors: unknown[] = []
@@ -92,6 +93,9 @@ function overflowSummary(level: OverflowLevel, usage: SnapshotUsage, budget: num
  */
 export type SnapshotHost = Pick<CallerIdentity, 'hasEarlierTurns' | 'ownSessionIdOf'> & SessionProjectSource
 
+/** 冻结时维护和疏化的范围。后台清理，不看会话的开关，全局恒算在内：跟着开关走，不用全局的宿主里全局那层就没人维护。 */
+const cleanupScope = (workspacePath: string | undefined) => visibleScope({ workspacePath, usesGlobal: true })
+
 /** 冻结点疏化同一个范围的最短间隔。 */
 export const THIN_INTERVAL_MS = DAY_MS
 
@@ -123,6 +127,8 @@ export interface SnapshotCacheDeps {
   onFrozen?: (session: object, info: FrozenSnapshotInfo) => void | Promise<void>
   /** 宿主会话。缺省（纯测试场景）时不自愈解析项目、来历按新开、不带本会话的待确认记录。 */
   host?: SnapshotHost
+  /** 会话用不用全局记忆，预读按它（宿主统一定，不随会话变）；不给按用（见 sessionScopeOf）。 */
+  usesGlobal?: boolean
   /** 日志注入口，缺省回退 console（见 store.ts MemoryLogger）。 */
   log?: MemoryLogger
   /** 组装（有效期判定）、超限同步、计召回用的时钟，缺省取当前时间。 */
@@ -263,7 +269,7 @@ export class SnapshotCache {
     if (isResolved) await (isRebuild ? this.maintenanceOf(session, generation) : this.maintainOnce(session, generation, workspacePath))
     // 预读范围：只读 active，global + 当前 workspace（未解析时 global-only）；同一次读取的隔离文件数给冷启动文案用
     const changeStart = isResolved ? deps.recentChanges?.latestChangeSeq() : undefined
-    const preread = await prereadSnapshot(deps.store, workspacePath)
+    const preread = await prereadSnapshot(deps.store, workspacePath, deps.usesGlobal)
     this.reportUnreadable(workspacePath, preread.unreadableNotes)
     this.reportIndexErrors(preread.indexErrors)
     const exceptionNotes = isResolved && !preread.unreadable ? this.exceptionNotesFor(workspacePath, preread.records, now) : undefined
@@ -324,7 +330,7 @@ export class SnapshotCache {
   private maintainOnce(session: object, generation: number, workspacePath: string | undefined): Promise<void> {
     const current = this.maintenance.get(session)
     if (current?.generation === generation) return current.run
-    const scope = { kind: 'visible', workspacePath } as const
+    const scope = cleanupScope(workspacePath)
     const entry = { generation, run: Promise.resolve(), isThinDue: false }
     const run = this.deps.store.maintain(scope).then(() => { entry.isThinDue = true }).catch((err: unknown) => {
       this.log.error('[plastic-memory] 记忆目录维护失败:', err)
@@ -344,7 +350,7 @@ export class SnapshotCache {
     const entry = this.maintenance.get(session)
     if (entry?.generation !== generation || !entry.isThinDue) return
     entry.isThinDue = false
-    const run = this.thinAfterMaintain({ kind: 'visible', workspacePath }).catch((err: unknown) => {
+    const run = this.thinAfterMaintain(cleanupScope(workspacePath)).catch((err: unknown) => {
       this.log.error('[plastic-memory] 疏化历史版本失败:', err)
     })
     this.thinning.add(run)
@@ -376,7 +382,7 @@ export class SnapshotCache {
    * 配置先校验：打开清理而天数坏了，这次不疏化、记 warn；没打开清理（全部保留）什么都不做。这两种和有推迟、中途停下的一样不记节流，下一次冻结再来。
    * 真去疏化时 thinHistory 从头完整核对，不沿用上次的核对结果。快照表没给 listChecked 时按快照读不全算：这次推迟，记 warn。
    */
-  private async thinAfterMaintain(scope: { kind: 'visible'; workspacePath: string | undefined }): Promise<void> {
+  private async thinAfterMaintain(scope: ReturnType<typeof cleanupScope>): Promise<void> {
     const raw = this.deps.historyRetention
     if (raw === undefined) return
     const resolved = resolveHistoryRetention(raw)
@@ -438,7 +444,7 @@ export class SnapshotCache {
       const own = scopeOfLedger(scope)
       const workspacePath = own.kind === 'global' ? undefined : own.workspacePath
       // 同一套组装：只读，不维护
-      const preread = await prereadSnapshot(deps.store, workspacePath)
+      const preread = await prereadSnapshot(deps.store, workspacePath, deps.usesGlobal)
       this.reportUnreadable(workspacePath, preread.unreadableNotes)
       this.reportIndexErrors(preread.indexErrors)
       // 读不出时用量不准：不动这个范围的提醒，等目录恢复后的下一次冻结或重算

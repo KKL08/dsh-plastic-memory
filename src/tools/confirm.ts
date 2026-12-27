@@ -20,7 +20,7 @@ import { charSimilarity } from '../text.ts'
 import type { QueryTokenizerOptions } from '../search/jieba-segmenter.ts'
 import { RecordNotFoundError } from '../errors.ts'
 import { copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, type CrossWorkspaceRejection, type GovernanceContext, type OtherWorkspaceMark } from './workspace-gate.ts'
-import { scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
+import { scopeOfLedger, scopeOfMemory, sessionScopeOf, visibleScope, writeTargetOf, type Scope } from '../scope.ts'
 import { executeForget, purgeDreamPacks, type DeletedCopy, type DreamPackPurgeDeps } from './forget.ts'
 import { memberScanFingerprints } from '../governance/checkup-plan.ts'
 import { errorLogLine, hasCriticalSecret, hasSecret, logLine, maskSecretSurface } from '../secrets.ts'
@@ -223,7 +223,7 @@ export async function executeConfirm(
     // 指明了副本的按同一个作用域写回：别的作用域里同 id 的副本再新也不改到它头上
     if (!(await deps.store.updateIfLive(target, r => ({
       ...r, lastConfirmedAt: now, ...(options.isByUser ? { ruledAt: [...rulingsOf(r), now] } : {}),
-    }), options.target))) {
+    }), options.target ?? writeTargetOf(target, sessionScopeOf(context))))) {
       return { kind: 'error', message: `记忆不存在或已删除：${args.memoryId}` }
     }
     deps.store.noteUsage(target, { kind: 'confirm', key: randomUUID(), at: now })
@@ -384,7 +384,7 @@ async function acceptSubagentGroup(
     try {
       set = await findTopicCandidates({
         query: `${record.name}\n${record.summary}\n${record.content}`,
-        scope: { kind: 'visible', workspacePath: record.workspacePath },
+        scope: visibleScope(sessionScopeOf({ workspacePath: record.workspacePath, usesGlobal: context.usesGlobal })),
         includesNotYetInEffect: true,
       }, { store: deps.store, tokenizer: deps.tokenizer, now: () => now })
     } catch {

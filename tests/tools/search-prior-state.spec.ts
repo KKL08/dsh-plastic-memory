@@ -95,7 +95,7 @@ describe('查询的全部词项都在某一条旧状态里', () => {
     const full = await made(e, { name: '编排工具', summary: '本地编排', content: '本地起服务用 Docker Compose' })
     const partial = await made(e, { name: '镜像', summary: '镜像构建', content: '镜像用 Docker 构建' })
     const old = await migrated(e)
-    const off = await findMemoryCandidates({ query: 'Docker Compose', scope: { kind: 'visible', workspacePath: WS } }, { store: e.store, now: e.now })
+    const off = await findMemoryCandidates({ query: 'Docker Compose', scope: { kind: 'visible', workspacePath: WS, usesGlobal: true } }, { store: e.store, now: e.now })
     expect(off.candidates.map(c => c.record.id)).toEqual([full.id, partial.id])
 
     const r = await search(e, { query: 'Docker Compose' })
@@ -319,7 +319,7 @@ describe('候选函数的选项', () => {
   it('默认不看旧状态，传了选项才补进来，标成单独一类', async () => {
     const e = env()
     const old = await migrated(e)
-    const query = { query: 'Docker Compose', scope: { kind: 'visible' as const, workspacePath: WS } }
+    const query = { query: 'Docker Compose', scope: { kind: 'visible' as const, workspacePath: WS, usesGlobal: true } }
     expect((await findMemoryCandidates(query, { store: e.store, now: e.now })).candidates).toEqual([])
     const on = await findMemoryCandidates({ ...query, includesPriorState: true }, { store: e.store, now: e.now })
     expect(on.candidates.map(c => [c.record.id, c.tier, c.priorState?.previous])).toEqual([[old.id, 'prior-state', '部署用 Docker Compose']])

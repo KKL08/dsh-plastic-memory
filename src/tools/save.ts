@@ -23,6 +23,8 @@ import { checkMessageRef, type QuoteRefDeps } from './quote-ref.ts'
 /** memory_save 运行时需要的会话上下文，由宿主会话适配器的 saveContextOf 提供。 */
 export interface SaveContext {
   workspacePath: string | undefined
+  /** 这场会话用不用全局记忆；不给按用（见 sessionScopeOf）。 */
+  usesGlobal?: boolean
   /** turnStartSeq 是证据锚的起点（当轮 turn/start 的 seq）；宿主读不到时缺省，管线回退整会话锚。 */
   session: { id: string; lastSeq: number; turnStartSeq?: number }
   /** 子 agent 会话（delegationDepth ≥ 1）才有，由宿主 header 与投影填；主会话缺省。 */
@@ -193,6 +195,7 @@ export async function executeSave(
     // 无条件传真实 workspace 上下文：pipeline 要靠它判断 global 是否降级为候选（scope=global 时
     // 也需要知道当前有没有 workspace 作用域）。global 记忆最终不带 workspacePath 由 pipeline 组装时归 undefined。
     workspacePath: context.workspacePath,
+    usesGlobal: context.usesGlobal,
     session: context.session,
     snapshots: deps.snapshots,
     decisions: deps.decisions,

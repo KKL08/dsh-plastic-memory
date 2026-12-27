@@ -6,14 +6,16 @@ import { REDACTED_PLACEHOLDER, genId, type MemorySnapshot, type SnapshotRecord }
 import { RETENTION_MS } from '../retention.ts'
 import { maskSecrets, secretFields } from '../secrets.ts'
 import { roundValidity } from '../validity.ts'
-import { scopeAt } from '../scope.ts'
-import type { MemoryStore } from '../store.ts'
+import { scopeAt, writeTargetOf, type SessionScope } from '../scope.ts'
+import type { LocateTarget, MemoryStore } from '../store.ts'
 
 /** 保留窗口的缺省值：与软删清扫共用 retention.ts 的单一来源（两者必须一致）；运行时按 SnapshotStoreOptions.retentionMs。 */
 export const SNAPSHOT_RETENTION_MS = RETENTION_MS
 
 export interface RestoreOptions {
   target: 'exact' | 'hint'
+  /** 哪场会话在恢复（见 restoreLocationOf）。撤销提升不给：它靠会话视角的目标把全局那份一并清掉。 */
+  session?: SessionScope
   /** 给函数时对锁内现状求值（定位不到时传 undefined），为真才写。 */
   overwrite: boolean | ((current: MemoryRecord | undefined) => boolean)
   /**
@@ -22,6 +24,12 @@ export interface RestoreOptions {
    */
   asWritten?: (rec: SnapshotRecord, current: MemoryRecord) => SnapshotRecord
   now?: () => number
+}
+
+/** 恢复时按哪个目标读现状、写回：exact 是快照里这条自己的作用域；hint 给了会话用写回目标，没给按 workspacePath 提示定位。 */
+export function restoreLocationOf(rec: SnapshotRecord, { target, session }: Pick<RestoreOptions, 'target' | 'session'>): LocateTarget {
+  if (target === 'exact') return scopeAt(rec.workspacePath)
+  return session === undefined ? { workspacePath: rec.workspacePath } : writeTargetOf(rec, session)
 }
 
 export interface SnapshotDiffEntry {
@@ -271,7 +279,7 @@ export class SnapshotStore {
    * 选择性恢复，写回与撤回都在这里做：ids 为 undefined 恢复全部。快照后被修改过的记录默认跳过（冲突保护），
    * overwrite=true 才覆盖（覆盖掉改过的那一版算现在的一次内容改动，见写入处）；给函数时只写它认可的现状（撤销：现状就是那次写下的内容），已删除的、定位不到的也不例外，
    * 否则之后被别处删掉的会被盖回在用、被搬走的会在原处重建旧版。冲突在写入那一刻按锁内最新内容判（put 的 skipIf），判中即按「快照后被修改」跳过。
-   * target：'exact' 写回快照里这条记录自己的作用域；'hint' 按它的 workspacePath 提示定位（当前项目优先），留给 agent 工具。
+   * target：'exact' 写回快照里这条记录自己的作用域；'hint' 按它的 workspacePath 提示定位（当前项目优先），留给 agent 工具（见 restoreLocationOf）。
    * 脱敏记录（密钥硬删）一律跳过，计入 skipped 并单列在 redacted。恢复动作本身只写旧数据，不做二次快照。
    * 密钥硬删先脱敏快照、再删文件（tools/forget.ts），可能发生在别的会话、别的进程，也可能在调用方读出快照之后：
    * 写入前按盘上的这份快照现读一次，已脱敏（或快照已清扫）的不写；全部写完再读一次，仍未脱敏说明对方删文件在后，
@@ -285,7 +293,7 @@ export class SnapshotStore {
     snapshot: MemorySnapshot,
     ids: string[] | undefined,
     store: Pick<MemoryStore, 'get' | 'put' | 'newOp' | 'finishOp' | 'hardDelete' | 'writeSection'>,
-    { target, overwrite, asWritten, now = Date.now }: RestoreOptions,
+    { target, session, overwrite, asWritten, now = Date.now }: RestoreOptions,
   ): Promise<{ restored: string[]; skipped: string[]; redacted: string[] }> {
     const targets = ids ? snapshot.data.filter(r => ids.includes(r.id)) : snapshot.data
     const blocks = (cur: MemoryRecord | undefined, rec: MemoryRecord) => (typeof overwrite === 'function'
@@ -320,7 +328,7 @@ export class SnapshotStore {
           // 现状已和快照里这条完全相同：不写，也不进撤回名单。撤回删的是「刚写回的那一版」，这时删掉的其实是原来那份，
           // 正在删它的那次密钥硬删随后找不到它，回报删了 0 条、待决账本也清不到
           let isAlreadyThere = false
-          const from = target === 'exact' ? scopeAt(rec.workspacePath) : { workspacePath: rec.workspacePath }
+          const from = restoreLocationOf(rec, { target, session })
           // 强制覆盖一条快照之后又被改过、还在用的记录：内容取快照的，但这是现在发生的一次内容改动，状态起点和最近一次内容改动
           // 连同修改时间按现在记，不拿快照里那几项盖回去（那样时间线上这一版会比被它盖掉的版本还早）。其余情况（现状就是要撤的那次写入、
           // 已删除、已不在）回到快照里的值

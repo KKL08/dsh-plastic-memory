@@ -1,3 +1,4 @@
+import { sessionScopeOf, visibleScope } from '../scope.ts'
 import { findMemoryCandidates, type MemoryCandidate, type MemoryCandidateDeps } from '../search/memory-candidates.ts'
 
 /** 只查原话时，语义桥取几条记忆候选（同记忆检索缺省返回的条数）。 */
@@ -18,10 +19,12 @@ export async function memoryBridgeCandidates(
   q: { query: string; types?: readonly string[]; scope?: 'global' | 'workspace' | 'all-visible' },
   workspacePath: string | undefined,
   deps: MemoryCandidateDeps,
+  /** 这场会话用不用全局记忆；不给按用（见 sessionScopeOf）。 */
+  usesGlobal?: boolean,
 ): Promise<readonly MemoryCandidate[]> {
   if (q.scope === 'workspace' && workspacePath === undefined) return []
   const scope = q.scope === 'global' ? { kind: 'global' as const }
     : q.scope === 'workspace' ? { kind: 'workspace' as const, workspacePath: workspacePath! }
-      : { kind: 'visible' as const, workspacePath }
+      : visibleScope(sessionScopeOf({ workspacePath, usesGlobal }))
   return (await findMemoryCandidates({ ...q, scope }, deps)).candidates.slice(0, MEMORY_BRIDGE_LIMIT)
 }

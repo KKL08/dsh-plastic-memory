@@ -21,6 +21,8 @@ export interface SaveDelegation {
 /** 工具执行时的会话上下文：全部来自宿主，不来自工具参数。 */
 export interface CallContext {
   workspacePath: string | undefined
+  /** 这场会话用不用全局记忆（见 SessionScope）。 */
+  usesGlobal: boolean
   delegationDepth: number
   /** 子 agent 会话（深度 ≥ 1）才有；saveContextOf 另带沿父链解析出的根会话。 */
   delegation?: SaveDelegation

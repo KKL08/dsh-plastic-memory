@@ -183,7 +183,7 @@ export async function runOne(q: EvalQuery, source: Source, base: EvalDeps): Prom
     const { lane } = memoryLane(top, q.query, { evidence: retrieval.evidence, tokenizer, allowed: retrieval.allowed })
     if (lane.items.length > 0) input = { memory: lane }
   } else {
-    const found = await findMemoryCandidates({ query: q.query, scope: { kind: 'visible', workspacePath: context.workspacePath } }, deps)
+    const found = await findMemoryCandidates({ query: q.query, scope: { kind: 'visible', workspacePath: context.workspacePath, usesGlobal: true } }, deps)
     top = result.hits.map(hit => {
       const candidate = found.candidates.find(c => c.record.id === hit.id)
       assert(candidate, '展示的记忆应来自同一次候选口径')

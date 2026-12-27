@@ -3,6 +3,7 @@ import { defineMemoryTool } from './tool-definition.ts'
 import { ALLOW_CROSS_WORKSPACE_PARAM, type GovernanceContext } from '../tools/workspace-gate.ts'
 import type { ContextHost } from '../capabilities/caller-identity.ts'
 import { nearestIdHint } from '../nearest-id.ts'
+import { sessionScopeOf, visibleScope } from '../scope.ts'
 
 export interface ForgetToolBindingDeps extends ForgetToolDeps {
   host: ContextHost<GovernanceContext>
@@ -28,7 +29,7 @@ export function forgetDefinition(deps: ForgetToolBindingDeps) {
       const dreamSnapshots = deps.dreamSnapshots
       if (dreamSnapshots !== undefined) await purgeDreamPacks({ store: deps.store, dreamSnapshots, log: deps.log ?? console }, new Set(result.hardDeleted), hardDeletedCopies)
       // 定位不到的逐个附上最接近的 id：只给模型。执行器的 message 界面也直接显示，「用这个 id 重发」不该出现在那里
-      const hint = nearestIdHint(deps.store, { kind: 'visible', workspacePath: context.workspacePath })
+      const hint = nearestIdHint(deps.store, visibleScope(sessionScopeOf(context)))
       let note = ''
       for (const id of result.unlocated) note += `${id}：${await hint(id)}。`
       return { ...result, message: result.message + note }

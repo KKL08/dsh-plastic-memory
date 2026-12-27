@@ -225,7 +225,7 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   }
   if (context.delegationDepth > 0) return await refusedEarly(fail(command.cmd, 'subagent-readonly', '借用的会话是子 agent，记忆只读'))
   const now = deps.now?.() ?? Date.now()
-  const gov = { workspacePath: context.workspacePath }
+  const gov = context
   // 写入段之外才做的后续（彻底删除之后清快照包）：命令在段里登记，段结束后按登记的先后做
   const afterSection: Array<() => Promise<void>> = []
   let result: MemoryCommandResult

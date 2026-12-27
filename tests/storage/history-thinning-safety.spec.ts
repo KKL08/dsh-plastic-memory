@@ -476,7 +476,7 @@ describe('一个项目读不全只挡这个项目', () => {
     await withProject(e, WS2)
     const broken = join(wsDir(WS2), 'broken.md')
     await writeFile(broken, '---\nid: mem_broken\nname: [没闭合\n---\n')
-    await thinHistory(e.deps, { kind: 'visible', workspacePath: WS }, CLEANUP, NOW, log)
+    await thinHistory(e.deps, { kind: 'visible', workspacePath: WS, usesGlobal: true }, CLEANUP, NOW, log)
     expect(await left(e, 'mem_p', wsLayer())).toEqual(CLEANED_LEFT)
     expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
   })

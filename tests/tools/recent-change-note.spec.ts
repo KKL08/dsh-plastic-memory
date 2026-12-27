@@ -79,7 +79,7 @@ async function headOf(e: Env, id: string, args: SearchArgs = { query: '部署' }
 
 /** 按运行时的口径预读可见记录后组装注入。 */
 async function injected(e: Env) {
-  const records = await e.store.query({ scope: { kind: 'visible', workspacePath: undefined } })
+  const records = await e.store.query({ scope: { kind: 'visible', workspacePath: undefined, usesGlobal: true } })
   return assembleSnapshot({ records, registry, workspacePath: undefined, budget: 4000, now: e.now() })
 }
 

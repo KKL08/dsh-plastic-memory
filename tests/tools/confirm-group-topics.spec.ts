@@ -197,7 +197,7 @@ describe('旧状态不参与分组', () => {
     const deps = makeDeps()
     // 对照：普通检索打开旧状态补召回时，同样的查询能补进那条部署记忆
     const query = `${P_LONELY.name}\n${P_LONELY.summary}\n${P_LONELY.content}`
-    const prior = await findMemoryCandidates({ query, scope: { kind: 'visible', workspacePath: WS }, includesPriorState: true }, { store: deps.store, now: () => T0 })
+    const prior = await findMemoryCandidates({ query, scope: { kind: 'visible', workspacePath: WS, usesGlobal: true }, includesPriorState: true }, { store: deps.store, now: () => T0 })
     expect(prior.candidates.map(c => c.record.id)).toContain('w_deploy')
     const r = asGroup(await accept(deps, ['p_lonely']))
     expect(r.groups.map(g => ({ kind: g.kind, ids: g.items.map(i => i.memoryId) }))).toEqual([{ kind: 'unsorted', ids: ['p_lonely'] }])

@@ -11,7 +11,7 @@ import type { BatchKvTable } from './kv-table.ts'
 import type { RecallStats } from './storage/schema.ts'
 import type { UsageSignalCounts, UsageSignalKind, UsageSignalLog } from './storage/usage-signals.ts'
 import { hasSecret } from './secrets.ts'
-import { scopeKey, scopeOfMemory, type Scope } from './scope.ts'
+import { scopeKey, scopeOfMemory, type Scope, type SessionScope } from './scope.ts'
 import type { IndexFiles } from './topic-index.ts'
 import type { IndexOp, IndexPlan } from './topic-ops.ts'
 import { RETENTION_MS } from './retention.ts'
@@ -21,8 +21,8 @@ import type { FileLocation } from './storage/frontmatter.ts'
 
 export type { MemoryLogger, MemoryTable, KeywordMatch, LocateTarget, LocateOptions, SessionTarget } from './storage/table.ts'
 
-/** 查询范围：一个作用域（全局或某个项目），或当前会话的可见集合（global + 当前 workspace）。缺省读全部目录。 */
-export type QueryScope = Scope | { kind: 'visible'; workspacePath: string | undefined }
+/** 查询范围：一个作用域（全局或某个项目），或当前会话的可见集合（global + 当前 workspace，用 visibleScope 构造）。缺省读全部目录。 */
+export type QueryScope = Scope | ({ kind: 'visible' } & SessionScope)
 
 export interface QueryFilter {
   scope?: QueryScope
@@ -45,8 +45,8 @@ export interface QueryResult {
 
 /** 删除类方法的选项。 */
 export interface DeleteOptions {
-  /** 只认这个作用域里的那一份（见 LocateTarget）；缺省按记录自己的 workspace 做会话视角定位。 */
-  at?: Scope
+  /** 删哪一份（见 LocateTarget）：给作用域只认那个作用域里的；缺省按记录自己的 workspace 做会话视角定位。 */
+  at?: LocateTarget
   /** 软删的时刻（updatedAt、deletedAt）：调用方有注入的时钟时传它，缺省取当前时间。 */
   now?: number
   /** 物理删除带去向的记忆时，并成版本的先把它那一版放到去向那条名下（最近删除里的彻底删除）。密钥硬删不给。 */

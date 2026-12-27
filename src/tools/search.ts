@@ -6,6 +6,7 @@ import { createContextFilter, retrieveDialogue, finishDialogue, renderDialogueSe
 import { dialogueNote, renderSearchSections, DIALOGUE_QUERY_REQUIRED, MEMORY_QUOTES_UNAVAILABLE } from '../search/dialogue-format.ts'
 import type { CallContext, CallHandle } from '../capabilities/call.ts'
 import type { MemoryStore, QueryScope } from '../store.ts'
+import { sessionScopeOf, visibleScope } from '../scope.ts'
 import type { SearchNoteCode } from '../contract-codes.ts'
 import type { QueryTokenizerOptions } from '../search/jieba-segmenter.ts'
 import { QUERY_TIMEOUT_MS } from '../vector/embedding.ts'
@@ -38,6 +39,8 @@ export interface SearchContext {
   /** 宿主委派信息；子 agent 只读自己的会话。 */
   delegation?: object
   workspacePath: string | undefined
+  /** 这场会话用不用全局记忆；不给按用（见 sessionScopeOf）。 */
+  usesGlobal?: boolean
   /** 快照缓存与召回去重按 handle 分会话；拿不到 session 时 handle、cwd、inContextSeqs 都缺省。 */
   session: Pick<CallContext['session'], 'id' | 'lastSeq' | 'handle' | 'cwd' | 'inContextSeqs'>
 }
@@ -484,7 +487,7 @@ async function executeMemorySearch(
     ? { kind: 'global' }
     : a.scope === 'workspace' && workspacePath
       ? { kind: 'workspace', workspacePath }
-      : { kind: 'visible', workspacePath }
+      : visibleScope(sessionScopeOf(context))
   const found = await findTopicCandidates({ query: a.query ?? '', types: a.types, scope: scopeFilter, topic: a.topic, includesPriorState: true }, deps)
   const now = found.at
   const { topics } = found
@@ -848,7 +851,7 @@ async function searchSources(args: SearchArgs, exec: CallHandle, deps: SearchToo
       const remainingMs = deadline - (DIALOGUE_PATH_BUDGET_MS - MEMORY_BRIDGE_DEADLINE_MS) - now()
       const bridge = retrieval.allowed.size > 0 && remainingMs > 0
         ? await runPath('bridge', async () => {
-          const top = await memoryBridgeCandidates({ query, types: args.types, scope: args.scope }, ctx.workspacePath, deps)
+          const top = await memoryBridgeCandidates({ query, types: args.types, scope: args.scope }, ctx.workspacePath, deps, ctx.usesGlobal)
           // 取记忆时可能删库或切代，投影读库前先复核。
           if (!retrieval.evidence.isCurrent()) return undefined
           const { lane } = memoryLane(top, query, { evidence: retrieval.evidence, tokenizer, allowed: retrieval.allowed })
