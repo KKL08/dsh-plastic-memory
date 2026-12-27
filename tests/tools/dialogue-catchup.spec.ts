@@ -109,7 +109,7 @@ function rig(w: World, extra: Partial<DialogueCatchupDeps> = {}, storeExtra: Con
   return { catchup, store, batches, warnings }
 }
 
-const CURRENT = { sessionId: 'cur', cwd: APP, isSubagent: false }
+const CURRENT = { sessionId: 'cur', workspacePath: APP, isSubagent: false }
 const ready = (r: DialogueReadiness) => {
   if (r.kind !== 'ready') throw new Error(`预期原话可用，实际是 ${r.kind}`)
   return r
@@ -149,7 +149,7 @@ describe('建库和检索前追赶', () => {
     w.host.add('elsewhere', turn(0, '别的项目里说的话', '嗯。'), { cwd: '/w/unrelated' })
     w.host.add('sibling', turn(0, '同一个新项目的旧会话', '嗯。'), { cwd: OTHER })
     const { catchup, store } = rig(w)
-    const r = ready(await catchup.beforeSearch({ sessionId: 'cur', cwd: OTHER, isSubagent: false }, 1_000, 1_000))
+    const r = ready(await catchup.beforeSearch({ sessionId: 'cur', workspacePath: OTHER, isSubagent: false }, 1_000, 1_000))
     expect(store.sessionIds(r.gen)).toEqual(['cur', 'sibling'])
     expect(find(store, r.gen, '别的项目')).toEqual([])
   })
@@ -333,7 +333,7 @@ describe('对账', () => {
     w.host.add('sibling', turns(1, '同项目'), { cwd: OTHER })
     const front = rig(w, { batchMessages: 1 })
     // 前台只追了当前会话，同项目的旧会话还排在队里
-    const r = ready(await front.catchup.beforeSearch({ sessionId: 'cur', cwd: OTHER, isSubagent: false }, 1_000, 0))
+    const r = ready(await front.catchup.beforeSearch({ sessionId: 'cur', workspacePath: OTHER, isSubagent: false }, 1_000, 0))
     expect(front.store.queued(r.gen, 5)).toContain('sibling')
     const back = rig(w)
     ready(await back.catchup.advance(10_000))
@@ -361,7 +361,7 @@ describe('对账', () => {
     const w = world()
     w.host.add('cur', turn(0, '没有工作目录的会话', '好'), { isLive: true, cwd: undefined })
     const { catchup, store } = rig(w)
-    const r = ready(await catchup.beforeSearch({ sessionId: 'cur', cwd: undefined, isSubagent: false }, 1_000, 1_000))
+    const r = ready(await catchup.beforeSearch({ sessionId: 'cur', workspacePath: undefined, isSubagent: false }, 1_000, 1_000))
     expect(r.isCaughtUp).toBe(false)
     expect(store.sessionIds(r.gen)).toEqual([])
   })

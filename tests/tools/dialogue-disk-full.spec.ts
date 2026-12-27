@@ -174,7 +174,7 @@ describe('建库途中磁盘满了', () => {
     const w = world()
     await partlyBuilt(w)
     const full = rig(w, { loadSqlite: () => fullDisk })
-    const readiness = await full.catchup.beforeSearch({ sessionId: 'cur', cwd: PROJECT, isSubagent: false }, 60_000, 60_000)
+    const readiness = await full.catchup.beforeSearch({ sessionId: 'cur', workspacePath: PROJECT, isSubagent: false }, 60_000, 60_000)
     expect(readiness.kind).toBe('unavailable')
     expect(w.warnings.some(isDiskFullWarning)).toBe(true)
     full.store.close()

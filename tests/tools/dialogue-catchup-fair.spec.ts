@@ -88,7 +88,7 @@ function rig() {
   const context: SearchContext = { workspacePath: PROJECT, session: { id: 'cur', lastSeq: 0 } }
   /** 预热：建完库、对过账，之后几次检索都在对账间隔内，不再对账。 */
   const warmUp = async () => {
-    const r = await catchup.beforeSearch({ sessionId: 'cur', cwd: PROJECT, isSubagent: false }, 1e9, 1e9)
+    const r = await catchup.beforeSearch({ sessionId: 'cur', workspacePath: PROJECT, isSubagent: false }, 1e9, 1e9)
     if (r.kind !== 'ready' || r.coverage.queued !== 0 || !r.isCaughtUp) throw new Error('夹具：预热没建完')
     reads.length = 0
   }

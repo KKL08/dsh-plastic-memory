@@ -60,14 +60,14 @@ it('库已建完但新会话排队时只说明覆盖不完整', async () => {
 })
 it('等待会话表期间删库时暂不可用且不重建文件', async () => {
   const { deps, host } = await setup()
-  await deps.dialogue!.catchup.beforeSearch({ sessionId: 's', cwd: '/proj', isSubagent: false }, 300, 0)
+  await deps.dialogue!.catchup.beforeSearch({ sessionId: 's', workspacePath: '/proj', isSubagent: false }, 300, 0)
   host.listSessions.mockImplementationOnce(async () => { db.destroy(); return [{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }] })
   expect(await search(deps, 'dialogue')).toContain('暂时查不了')
   expect(existsSync(join(dir, 'db'))).toBe(false)
 })
 it('等待会话表期间换代时从新可读代查到原话', async () => {
   const { deps, host, tokenizer } = await setup()
-  await deps.dialogue!.catchup.beforeSearch({ sessionId: 's', cwd: '/proj', isSubagent: false }, 300, 0)
+  await deps.dialogue!.catchup.beforeSearch({ sessionId: 's', workspacePath: '/proj', isSubagent: false }, 300, 0)
   host.listSessions.mockImplementationOnce(async () => {
     const state = db.prepare({ segmentRule: 2, tokenizer: 1, intake: 1 }, tokenizer.dictionaryVersion ?? '', '/sessions')
     if (state.status === 'none') throw new Error('未建库')

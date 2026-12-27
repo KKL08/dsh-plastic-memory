@@ -457,7 +457,7 @@ function rig(path: string, logs: Map<string, RawEvent[]>, use: { tokenizer: Dial
   })
   return { store, catchup }
 }
-const current = { sessionId: 'cur', cwd: '/w/app', isSubagent: false }
+const current = { sessionId: 'cur', workspacePath: '/w/app', isSubagent: false }
 /** 每条消息的行号和整词列。 */
 const wColumns = (path: string) => {
   const db = new DatabaseSync(path)

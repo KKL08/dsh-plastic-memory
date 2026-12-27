@@ -236,7 +236,7 @@ it.each(['加载失败', '查询失败', '任意异常', '超时'])('%s 丢弃�
     deps.dialogue!.candidates = createIndexedCandidates({ store: broken, tokenizer: async () => tokenizer })
     deps.dialogue!.evidence = createDialogueEvidence(broken)
     deps.dialogue!.catchup = new DialogueCatchup({ store: broken, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} } })
-    const readiness = await deps.dialogue!.catchup.beforeSearch({ sessionId: 's', cwd: '/proj', isSubagent: false }, 300, 0)
+    const readiness = await deps.dialogue!.catchup.beforeSearch({ sessionId: 's', workspacePath: '/proj', isSubagent: false }, 300, 0)
     expect(readiness.kind).toBe('unavailable')
   } else if (fault === '任意异常') host.sessionTitleOf.mockRejectedValue(new Error('宿主出错'))
   else { let now = 1000; deps.now = () => now; host.sessionTitleOf.mockImplementation(async () => { now += DIALOGUE_PATH_BUDGET_MS + 1; return '标题' }) }
@@ -388,13 +388,15 @@ it('原话这一路出故障的同时关闭了原话：按关闭说明，不说�
   const text = await search(deps, 'dialogue')
   expect(text).toContain('当前设置是只查记忆'); expect(text).not.toContain('暂时查不了')
 })
-it('追赶接收宿主原始工作目录，放行仍按项目根', async () => {
+it('追当前会话用它这一轮归的项目，不拿目录另问一次', async () => {
   const { deps, host, noReview, tokenizer } = await setup()
   const workspaceOf = vi.fn(async () => '/proj')
   host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, ...readsOf({ header: { cwd: '/proj/sub' }, surface: { nodes: [] } }) } })
-  deps.dialogue!.catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => 1000 })
+  deps.dialogue!.catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => [], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => 1000 })
   expect(await search(deps, 'dialogue')).toContain('s#2')
-  expect(workspaceOf).toHaveBeenCalledWith('/proj/sub')
+  // 这个项目还没有记忆，只有当前会话把它带进收录范围
+  expect(deps.dialogue!.catchup.isOutOfScope('s')).toBe(false)
+  expect(workspaceOf).not.toHaveBeenCalledWith('/proj/sub')
 })
 it('候选最多三百段，关键词说明仍统计范围内全部消息', async () => {
   const { deps, host, add } = await setup()

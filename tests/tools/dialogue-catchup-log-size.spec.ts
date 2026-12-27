@@ -366,7 +366,7 @@ describe('按日志大小同步', () => {
     const raw = secondConnection(join(dir, 'records.sqlite'))
     raw.exec('BEGIN IMMEDIATE')
     try {
-      const result = await r.catchup.beforeSearch({ sessionId: 'unknown', cwd: undefined, isSubagent: false }, 1000, 0)
+      const result = await r.catchup.beforeSearch({ sessionId: 'unknown', workspacePath: undefined, isSubagent: false }, 1000, 0)
       expect(result.kind).toBe('ready')
       expect(w.reads).toBe(2)
       expect(r.recorded()).toBe(r.size())

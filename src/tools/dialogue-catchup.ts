@@ -185,11 +185,11 @@ export class DialogueCatchup {
   }
 
   /**
-   * 检索前调：追当前会话和开着的会话（最多花 focusBudgetMs），再推进待建队列（最多再花 queueBudgetMs，
+   * 检索前调：追当前会话（workspacePath 是它这一轮归的项目）和开着的会话（最多花 focusBudgetMs），再推进待建队列（最多再花 queueBudgetMs，
    * 有后台计时器在推进时传 0）。超时不等，用已有的，返回覆盖情况。
    */
   async beforeSearch(
-    current: { sessionId: string; cwd: string | undefined; isSubagent: boolean }, focusBudgetMs: number, queueBudgetMs: number,
+    current: { sessionId: string; workspacePath: string | undefined; isSubagent: boolean }, focusBudgetMs: number, queueBudgetMs: number,
   ): Promise<DialogueReadiness> {
     this.foreground += 1
     try {
@@ -199,7 +199,7 @@ export class DialogueCatchup {
         const prepared = await this.prepare(alive)
         if (prepared === undefined) return { kind: 'off' }
         const gen = prepared.state.write.gen
-        const workspace = await this.deps.workspaceOf(current.cwd)
+        const workspace = current.workspacePath
         if (workspace !== undefined && !this.currentWorkspaces.has(workspace)) {
           this.currentWorkspaces.add(workspace)
           // 范围多了一个项目：上次对账没算它的会话，这一次重新对
@@ -208,7 +208,7 @@ export class DialogueCatchup {
         const listed = await this.reconcile(prepared, alive)
         const isFocusOver = () => this.now() >= started + focusBudgetMs
         // 当前会话不等对账：对账这一次没做成时，它也要能搜到自己的原话
-        // 当前会话认不出属于哪个项目（没有工作目录）时不在范围里，不收；结果里如实说没追到
+        // 当前会话没有项目时不在范围里，不收；结果里如实说没追到
         // 其余开着的会话按上次开始追的时刻从早到晚排，没追过的最前，同一时刻按宿主清单的顺序
         const focus = new Map<string, CatchupEntry>()
         if (workspace !== undefined) focus.set(current.sessionId, { id: current.sessionId, cwd: workspace, isSubagent: current.isSubagent, isLive: true })

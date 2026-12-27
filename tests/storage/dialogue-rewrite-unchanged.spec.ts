@@ -217,7 +217,7 @@ describe('补算期间的页缓存', () => {
     /** 第 n 次设页缓存的语句（PRAGMA cache_size = …，从 1 数）要不要失败。 */
     failCacheSet?: (n: number) => boolean
   }
-  const current = { sessionId: 'cur', cwd: '/w/app', isSubagent: false }
+  const current = { sessionId: 'cur', workspacePath: '/w/app', isSubagent: false }
 
   /**
    * 降级时收进 450 条短消息（补算要三批，每批 200 条），之后换成能用的分词器。

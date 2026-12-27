@@ -126,7 +126,7 @@ export async function setup(root: string, fixture: { sessions: readonly EvalSess
   const workspaceOf = async (cwd: string | undefined) => cwd
   const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer,
     knownWorkspaces: async () => [root], isEnabled: () => true, sessionStore: join(root, 'sessions'), log })
-  const ready = await catchup.beforeSearch({ sessionId: context.session.id, cwd: root, isSubagent: false }, 60_000, 60_000)
+  const ready = await catchup.beforeSearch({ sessionId: context.session.id, workspacePath: root, isSubagent: false }, 60_000, 60_000)
   assert(ready.kind === 'ready' && ready.coverage.queued === 0 && ready.isCaughtUp, '评测前必须收齐全部日志')
   const store = new MemoryStore(new FileTable({ root: join(root, 'memories'), stats: new InMemoryKvTable<RecallStats>() }), undefined, new InMemoryBatchKvTable())
   for (const m of memories) await store.put(record({

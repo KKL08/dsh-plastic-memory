@@ -119,7 +119,7 @@ async function run(job: Job) {
     let readMs = 0, readMax = 0, reads = 0
     const live = job.mode === 'huge' ? 0 : Math.min(job.count, FOCUS_LIVE_SESSIONS)
     const context = { workspacePath: job.root, session: { id: 's0', lastSeq: 0, ...readsOf({ surface: { nodes: [] } }) } }
-    const current = { sessionId: 's0', cwd: job.root, isSubagent: false }
+    const current = { sessionId: 's0', workspacePath: job.root, isSubagent: false }
     const host = {
       contextOf: async () => context,
       sessionTitleOf: async (id: string) => id,

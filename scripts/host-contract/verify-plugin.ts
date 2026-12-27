@@ -2089,7 +2089,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         sessionStore: 'host-contract',
       })
       try {
-        const readiness = await catchup.beforeSearch({ sessionId: pid, cwd, isSubagent: false }, 5_000, 0)
+        const readiness = await catchup.beforeSearch({ sessionId: pid, workspacePath: cwd, isSubagent: false }, 5_000, 0)
         if (readiness.kind !== 'ready') return { ok: false, detail: `readiness=${readiness.kind}` }
         // 再把待建队列推完：建完的前提是宿主列得出会话清单（列不出就一直停在「在建」），同项目的其他会话也经清单收进来
         let built = await catchup.advance(5_000)
