@@ -165,7 +165,7 @@ describe('宿主服务缺席、未注册、调用抛错时各自退化，同一�
 })
 
 describe('会话归哪个项目', () => {
-  it('取上下文和单问项目时，都把会话头里的四样事实交给项目归属各问一次', async () => {
+  it('把会话头里的四样事实交给项目归属：工具用这一轮认的那一次，记忆页的命令每次现认', async () => {
     const asked: unknown[] = []
     const host = createCordisHostSession({
       lookup: () => undefined, logger: { warn() {} },
@@ -173,10 +173,34 @@ describe('会话归哪个项目', () => {
     })
     const child = session('sess-child', { cwd: '/a', delegationDepth: 2, parentSession: 'sess-main' })
     const facts = { sessionId: 'sess-child', cwd: '/a', parentSessionId: 'sess-main', delegationDepth: 2 }
+    expect(await host.attributionAt(child, 1)).toEqual({ projectKey: '/ws', currentDir: '/moved', basis: 'parent-session', isProvisional: false })
     expect((await host.contextOf(execOf(child))).workspacePath).toBe('/ws')
+    expect((await host.saveContextOf(execOf(child))).workspacePath).toBe('/ws')
     expect(asked).toEqual([facts])
-    expect(await host.workspaceOf(child)).toBe('/ws')
-    expect(asked).toEqual([facts, facts])
+    expect((await host.commandContextOf(execOf(child))).workspacePath).toBe('/ws')
+    expect((await host.commandContextOf(execOf(child))).workspacePath).toBe('/ws')
+    expect(asked).toEqual([facts, facts, facts])
+  })
+
+  it('同一个目录里的两场对话可以归不同的项目', async () => {
+    const host = createCordisHostSession({
+      lookup: () => undefined, logger: { warn() {} },
+      attribution: { ofSession: async ({ sessionId }) => ({ projectKey: `/ws/${sessionId}`, basis: 'host-membership', isProvisional: false }) },
+    })
+    const [a, b] = [session('sess-a', { cwd: '/a' }), session('sess-b', { cwd: '/a' })]
+    for (const contextOf of [host.contextOf, host.commandContextOf]) {
+      expect((await contextOf(execOf(a))).workspacePath).toBe('/ws/sess-a')
+      expect((await contextOf(execOf(b))).workspacePath).toBe('/ws/sess-b')
+    }
+  })
+
+  it('记忆页命令有自己的上下文入口：除了项目怎么定，和模型工具的一样', async () => {
+    const { host } = boot({ sessionProjections: projections({ turnBoundary: { openTurnStartSeq: 3 }, subagent: {} }) })
+    for (const s of [undefined, session('sess-a', { cwd: '/a' }), session('sess-child', { cwd: '/a', delegationDepth: 1, parentSession: 'sess-a' })]) {
+      const [command, tool] = [await host.commandContextOf(execOf(s)), await host.contextOf(execOf(s))]
+      expect(JSON.stringify(command)).toBe(JSON.stringify(tool))
+      expect(command.session.handle).toBe(s)
+    }
   })
 
   it('没有会话、会话没有工作目录：缺的事实留空，委派深度为 0', async () => {
@@ -186,7 +210,7 @@ describe('会话归哪个项目', () => {
       attribution: { ofSession: async facts => { asked.push(facts); return { basis: 'none', isProvisional: false } } },
     })
     await host.contextOf(execOf())
-    await host.workspaceOf(session('sess-main'))
+    await host.attributionAt(session('sess-main'), 1)
     expect(asked).toStrictEqual([
       { sessionId: undefined, cwd: undefined, parentSessionId: undefined, delegationDepth: 0 },
       { sessionId: 'sess-main', cwd: undefined, parentSessionId: undefined, delegationDepth: 0 },
@@ -306,10 +330,22 @@ describe('子 agent 的保存上下文沿父链解析到根会话；父链读不
     expect(oneShot.host.ownSessionIdOf(session('sess-child', { delegationDepth: 1 }))).toBeUndefined()
   })
 
-  it('会话所属项目按 cwd 解析，没有工作目录为 undefined', async () => {
-    const { host } = boot()
-    expect(await host.workspaceOf(session('sess-a', { cwd: '/a' }))).toBe('/ws/a')
-    expect(await host.workspaceOf(session('sess-b'))).toBeUndefined()
+  it('按 id 读会话 header：读不到为 undefined', async () => {
+    const { host } = boot({ sessionQuery: fakeQuery([{ id: 'sess-main' }]) })
+    expect(await host.headerOf('sess-main')).toMatchObject({ id: 'sess-main' })
+    expect(await host.headerOf('sess-gone')).toBeUndefined()
+  })
+})
+
+describe('列会话', () => {
+  it('每一项带上直接父对话和委派深度：用户分叉的有父对话、深度是 0，没写的按主会话', async () => {
+    const headers = [{ id: 'sess-main' }, { id: 'sess-fork', cwd: '/a', parentSession: 'sess-main' }, { id: 'sess-child', cwd: '/a', parentSession: 'sess-main', delegationDepth: 2 }]
+    const { host } = boot({ sessionQuery: { listSessions: async () => headers.map(header => ({ header })) } })
+    expect(await host.listSessions()).toStrictEqual([
+      { id: 'sess-main', cwd: undefined, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false },
+      { id: 'sess-fork', cwd: '/a', parentSessionId: 'sess-main', delegationDepth: 0, isSubagent: false, isLive: false },
+      { id: 'sess-child', cwd: '/a', parentSessionId: 'sess-main', delegationDepth: 2, isSubagent: true, isLive: false },
+    ])
   })
 })
 

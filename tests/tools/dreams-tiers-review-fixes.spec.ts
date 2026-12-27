@@ -141,7 +141,7 @@ function confident(user: string) {
 /** 宿主替身：会话清单就是 sessions 里的会话，没有存档的。 */
 const hostOf = (readSessionLog: ResolveFindingsDeps['host']['readSessionLog']): ResolveFindingsDeps['host'] => ({
   readSessionLog,
-  listSessions: async () => [...sessions.keys()].map(id => ({ id, cwd: undefined, isSubagent: false, isLive: false })),
+  listSessions: async () => [...sessions.keys()].map(id => ({ id, cwd: undefined, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })),
   archivedSessionIds: async () => new Set<string>(),
 })
 

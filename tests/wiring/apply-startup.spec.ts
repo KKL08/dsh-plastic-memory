@@ -1,11 +1,13 @@
 import { mkdir, readFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
+import { createSystemMessage } from '@deepseek-ai/dsh-llm'
 import { apply, Config } from '../../src/index.ts'
 import { HISTORY_STEP } from '../../src/commit-change.ts'
 import * as opSteps from '../../src/governance/op-steps.ts'
 import { GUI_VIEW_DIR, GUI_WORKSPACE_MAP_FILE, workspaceMapViewSchema } from '../../src/gui/contract.ts'
 import { MemoryStore } from '../../src/store.ts'
+import { hostSession } from '../helpers/host-session.ts'
 import { makeTmpRoot, mockCtx, registerPluginCleanup, startupViewsWritten } from '../helpers/plugin-host.ts'
 
 // 启动时的先后：宿主不等 apply 返回的 promise，也不在 apply 里就给可选的服务。
@@ -37,12 +39,10 @@ it('apply 同步跑完：调用返回时工具、事件监听都已注册，补�
   await applied
 })
 
-it('可选的宿主服务晚于 apply 才给：先开的会话补记归属，之后开的会话触发第一遍视图', async () => {
+it('可选的宿主服务晚于 apply 才给：先走过一轮的会话补记归属，之后开的会话触发第一遍视图', async () => {
   const memoryRoot = await makeTmpRoot()
   const base = mockCtx(services())
-  let markAsked!: () => void
-  const asked = new Promise<void>(resolve => { markAsked = resolve })
-  const workspaceRegistry = { resolveByPath: async (path: string) => { markAsked(); return { path } } }
+  const workspaceRegistry = { resolveByPath: async (path: string) => ({ path }) }
   const requested: string[][] = []
   const deliver: Array<() => void> = []
   const ctx = {
@@ -55,15 +55,16 @@ it('可选的宿主服务晚于 apply 才给：先开的会话补记归属，之
     },
   }
   await apply(ctx as never, new Config({ memoryRoot } as never))
-  expect(requested).toEqual([['connection', 'webServer', 'typert'], ['commands'], ['timer'], ['std:timer']])
+  expect(requested).toEqual([['connection', 'webServer', 'typert'], ['commands'], ['timer'], ['std:timer'], ['workspaceRegistry']])
 
   const cwd = join(await makeTmpRoot(), 'early')
   await mkdir(cwd)
   const created = ctx.listeners.get('session/created')!
-  // 视图写入器还没有：归属先留着，解析走完再给服务
-  created({ header: { id: 'sess-early', cwd } })
-  await asked
-  await new Promise<void>(resolve => { setImmediate(resolve) })
+  // 视图写入器还没有：第一轮开头认出的归属先留着，再给服务
+  const session = hostSession('sess-early', { cwd })
+  session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('系统提示词') }, { surfaceOp: 'append' })
+  created(session)
+  await ctx.listeners.get('agent/pre-step')!({ agent: { session }, messages: [], turn: 1, step: 2, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [] }))
   for (const give of deliver) give()
   await startupViewsWritten(memoryRoot, () => created({ header: { id: 'sess-late' } }))
   const map = workspaceMapViewSchema.parse(JSON.parse(await readFile(join(memoryRoot, GUI_VIEW_DIR, GUI_WORKSPACE_MAP_FILE), 'utf8')))

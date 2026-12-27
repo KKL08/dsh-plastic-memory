@@ -45,7 +45,7 @@ function env() {
     resolveCheckupLlm: async () => ({ llm: null, isSelected: false, fellBack: false }),
     memoryRoot: root, store, decisions, snapshots, cache, checkups: new CheckupRecordStore(sidecar.checkups), autoCheckups: new AutoCheckupSettingStore(sidecar.autoCheckups), ignores, holds, registry, views,
     agentsMd: createAgentsMdWriter(join(root, 'AGENTS.md')),
-    host: { contextOf: async () => ({ workspacePath: WS, delegationDepth: 0, session: { id: 'sess-1' } }), llmOf: () => null },
+    host: { commandContextOf: async () => ({ workspacePath: WS, delegationDepth: 0, session: { id: 'sess-1' } }), llmOf: () => null },
     instructions: noInstructions, now: () => NOW,
   })
   const run = async (c: MemoryCommand): Promise<MemoryCommandResult> =>

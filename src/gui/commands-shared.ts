@@ -1,6 +1,6 @@
 import { isAbsolute } from 'node:path'
 import type { CallHandle } from '../capabilities/call.ts'
-import type { ContextHost } from '../capabilities/caller-identity.ts'
+import type { CommandContextHost } from '../capabilities/caller-identity.ts'
 import type { ModelSource } from '../capabilities/models.ts'
 import type { SessionLogs } from '../capabilities/session-logs.ts'
 import type { ToolResultLimit } from '../capabilities/tool-result-limit.ts'
@@ -83,15 +83,15 @@ export interface MemoryCommandDeps {
   views: Pick<ViewWriter, 'request' | 'rewriteAll' | 'collectViews' | 'requestCheckups'>
   /** 宿主会话（与工具共用同一个适配器，exec 只带 agent）：借来的会话 → workspace、子 agent 深度、会话 id；
    *  在它的 agent 上解析模型（null = 拿不到）；list-models 经它取宿主的模型目录（缺省当宿主没有，列出空表）。 */
-  host: ContextHost<{ workspacePath: string | undefined; delegationDepth: number; session: { id: string } }> & Pick<ModelSource, 'llmOf'> & Partial<Pick<ModelSource, 'modelCatalog'>>
+  host: CommandContextHost<{ workspacePath: string | undefined; delegationDepth: number; session: { id: string } }> & Pick<ModelSource, 'llmOf'> & Partial<Pick<ModelSource, 'modelCatalog'>>
     // timeline 经它取出处会话的标题；缺省当宿主不给标题
     & Partial<Pick<SessionLogs, 'sessionTitleOf'>>
     // search-output-state 经它取宿主裁剪服务；缺省回 failed
     & Partial<ToolResultLimit>
   /** 按作用域取指令文件（AGENTS.md / CLAUDE.md）：体检、垂直冲突的建议与采纳都按记忆对应的那份，和借来的会话在哪个项目无关。 */
   instructions: ReadInstructions
-  /** 增量体检：体检结果库和整次的 token 上限（见 tools/scan.ts ScanToolDeps）。缺省每次整批重查、用默认上限。 */
-  incremental?: Pick<ScanCoreDeps, 'checkupCache' | 'vectors' | 'tokenCap' | 'sources' | 'isRelatedRecheckEnabled'>
+  /** 增量体检：体检结果库、整次的 token 上限和收尾的清理口径（见 tools/scan.ts ScanToolDeps）。缺省每次整批重查、用默认上限。 */
+  incremental?: Pick<ScanCoreDeps, 'checkupCache' | 'vectors' | 'tokenCap' | 'sources' | 'isRelatedRecheckEnabled' | 'isProjectGone'>
   /** 体检开关（用时读配置）；关闭时治理类子命令返回 governance-disabled。缺省视为开启。 */
   isGovernanceEnabled?: () => boolean
   /** 旧 KV 导入是否已结清（导完且旧行已删）；缺省视为已结清。没结清时彻底删除回 failed：续传会把旧快照里的明文放回来。 */
@@ -113,8 +113,8 @@ export interface MemoryCommandDeps {
   dreamsRunner?: () => DreamsRunner | undefined
   /** 「不回看」清单（mark-no-review）：mark 写完标记就经构造时接上的 onMarked 清掉这个会话的对话记录，命令不另清。缺省时回 failed。 */
   noReview?: Pick<NoReviewList, 'mark' | 'unmark'>
-  /** list-review-sessions 列会话要用的（会话列表、存档名单、不回看清单、工作目录解析）；缺省时回 failed。 */
-  reviewSessions?: Pick<SessionReviewDeps, 'host' | 'noReview' | 'workspaceOf'>
+  /** list-review-sessions 列会话要用的（会话列表、存档名单、不回看清单、各场会话归哪个项目）；缺省时回 failed。 */
+  reviewSessions?: Pick<SessionReviewDeps, 'host' | 'noReview' | 'workspacesOf'>
   /** 沿关联发复查信号的钩子，随变更集交给落盘原语（见 commit-change.ts）；不给就不发。 */
   relatedRecheck?: RelatedRecheckHook
   log?: MemoryLogger

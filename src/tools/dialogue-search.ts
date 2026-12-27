@@ -12,6 +12,7 @@ import type { DialogueWindow, DialogueWindowMessage, DialogueWindowFill, MergeLi
 import { judgeTopHit } from '../search/coverage.ts'
 import { estimateTokens } from '../snapshot.ts'
 import type { SearchContext } from './search.ts'
+import type { ProjectAttributor } from '../capabilities/project-attribution.ts'
 import type { HostSessionEntry, SessionLogs } from '../capabilities/session-logs.ts'
 import { sessionTable, sessionReadPolicy, type SessionTable } from './session-access.ts'
 import { CATCHUP_FOCUS_BUDGET_MS, CATCHUP_QUEUE_BUDGET_MS } from './dialogue-catchup.ts'
@@ -31,7 +32,7 @@ export interface DialogueSearchDeps {
   catchup: Pick<DialogueCatchup, 'beforeSearch' | 'isOutOfScope'>
   host: Pick<SessionLogs, 'listSessions' | 'sessionTitleOf'>
   noReview: { sessionIds(): Promise<Set<string>> }
-  workspaceOf(cwd: string | undefined): Promise<string | undefined>
+  workspacesOf: ProjectAttributor['ofListed']
   /** 记忆记到出处轮、附原话时给记忆正文重新打分用；查候选用的由提供方自己取。 */
   tokenizer(): Promise<DialogueTokenizer>
   hasBackgroundTimer?(): boolean
@@ -93,9 +94,9 @@ export function createContextFilter(context: SearchContext): DialogueContextFilt
 }
 
 /** 现查一次会话表，留下宿主列出的清单。 */
-export async function listSessionTable(deps: Pick<DialogueSearchDeps, 'host' | 'noReview' | 'workspaceOf'>): Promise<ListedSessions> {
+export async function listSessionTable(deps: Pick<DialogueSearchDeps, 'host' | 'noReview' | 'workspacesOf'>): Promise<ListedSessions> {
   let entries: HostSessionEntry[] = []
-  const table = await sessionTable({ listSessions: async () => { const listed = await deps.host.listSessions(); entries = listed ?? []; return listed } }, deps.noReview, deps.workspaceOf)
+  const table = await sessionTable({ listSessions: async () => { const listed = await deps.host.listSessions(); entries = listed ?? []; return listed } }, deps.noReview, deps.workspacesOf)
   return { table, entries }
 }
 
@@ -106,8 +107,7 @@ async function allowedSessions(context: SearchContext, deps: DialogueSearchDeps)
 
 /** 检索前追库：当前会话先追，没有后台计时器时顺带推进待建队列。原话检索和附原话走同一个入口。 */
 export function catchUpFor(context: SearchContext, deps: Pick<DialogueSearchDeps, 'catchup' | 'hasBackgroundTimer'>): Promise<DialogueReadiness> {
-  const cwd = context.session.cwd ?? context.workspacePath
-  return deps.catchup.beforeSearch({ sessionId: context.session.id, cwd, isSubagent: context.delegation !== undefined }, CATCHUP_FOCUS_BUDGET_MS, deps.hasBackgroundTimer?.() ? 0 : CATCHUP_QUEUE_BUDGET_MS)
+  return deps.catchup.beforeSearch({ sessionId: context.session.id, workspacePath: context.workspacePath, isSubagent: context.delegation !== undefined }, CATCHUP_FOCUS_BUDGET_MS, deps.hasBackgroundTimer?.() ? 0 : CATCHUP_QUEUE_BUDGET_MS)
 }
 
 /**

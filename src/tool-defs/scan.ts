@@ -13,8 +13,8 @@ export function scanDefinition(deps: ScanToolDeps) {
       + '全部项目都查，还是只查其中几个。'
       + '体检不改记忆：要清理时，先把发现交给用户确认，再用 memory_forget、memory_save、memory_confirm 执行。',
     parameters: {
-      scope: { type: 'string', description: '缺省=当前 workspace（含全局）；"all"=全库体检（须先经用户确认范围）；也可传 workspace 的绝对路径（项目目录路径，如 /path/to/proj——记忆存储目录名不是合法值）' },
-      scopes: { type: 'array', items: { type: 'string' }, description: '体检范围：用户经 ask_user_question 勾选的 workspace 绝对路径列表（合法路径可先用 memory_health scope="all" 查看，不调用模型）；给出时忽略 scope' },
+      scope: { type: 'string', description: '不填就是当前项目（含全局）；"all"=全库体检（须先经用户确认范围）；要指定别的项目，用工具结果里列出的项目键' },
+      scopes: { type: 'array', items: { type: 'string' }, description: '体检范围：用户经 ask_user_question 勾选的项目，用工具结果里列出的项目键（可先用 memory_health scope="all" 查看，不调用模型）；给出时忽略 scope' },
       layers: { type: 'string', enum: ['rule', 'semantic', 'full'], description: '默认 full。rule 只做规则检查，不调用模型；semantic 只做内容检查，能沿用的结果直接复用，需要新查或刷新时调用模型' },
     },
     execute: (args: ScanArgs, call) => executeScan(args, deps, call),

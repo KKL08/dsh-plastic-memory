@@ -10,7 +10,8 @@ import {
 import type { TypeRegistryConfig } from '../../type-registry.ts'
 import { defaultDshDataDir, dshDataDir } from './data-dir.ts'
 import { readPluginVersion } from './plugin-version.ts'
-import type { RegistryManifest } from './registry-manifest.ts'
+import type { RegistryManifest, SyncedRegistry } from './registry-manifest.ts'
+import type { WorkspaceBindings } from './workspace-bindings.ts'
 
 export interface RootSyncDeps {
   memoryRoot: string
@@ -21,11 +22,13 @@ export interface RootSyncDeps {
   profileName(): string | undefined
   /** 登记清单由它自己写，这里每一拍调一次；卸载时由接线等它。 */
   registryManifest: Pick<RegistryManifest, 'sync' | 'readError'>
+  /** 清单写好的那一拍，给清单里还没有对照的工作区建对照。 */
+  bindings: Pick<WorkspaceBindings, 'bindMissing'>
   log: MemoryLogger
 }
 
 /**
- * 根的例行同步：把别的宿主要读的几样写到位，由接线挂在五秒计时器上，加载时不写。DSH 自己不读这几样。
+ * 根的例行同步：把别的宿主要读的几样写到位，由接线挂在五秒计时器上，加载时不写。
  * 每样各自接住自己的错：一样写不进不挡别的，也不影响插件的其他功能，下一拍再试。
  */
 export class RootSync {
@@ -64,8 +67,11 @@ export class RootSync {
     if (!await this.attempt('看格式版本', () => { assertFormatSupported(this.deps.memoryRoot) })) return
     await this.attempt('写宿主自述', () => this.syncHostDescription())
     await this.attempt('写共享设置', () => this.syncSettings())
-    await this.attempt('写登记清单', () => this.syncRegistryManifest())
+    let published: SyncedRegistry | undefined
+    await this.attempt('写登记清单', async () => { published = await this.syncRegistryManifest() })
     if (!this.isPointerSettled) await this.attempt('写路径指针', async () => { this.isPointerSettled = await this.settlePointer() })
+    // 只有这一样要等写锁，放在最后，不拖住别的
+    await this.attempt('建工作区对照', async () => { if (published !== undefined) await this.deps.bindings.bindMissing(published) })
   }
 
   /** 做一样，返回做没做成。同一种错只记第一次，做成之后再出错重新记。 */
@@ -104,10 +110,11 @@ export class RootSync {
   }
 
   /** 读登记表抛错时 sync 不抛，在这里抛出去，好记进日志。 */
-  private async syncRegistryManifest(): Promise<void> {
+  private async syncRegistryManifest(): Promise<SyncedRegistry | undefined> {
     const { registryManifest } = this.deps
-    await registryManifest.sync()
+    const published = await registryManifest.sync()
     if (registryManifest.readError !== undefined) throw registryManifest.readError
+    return published
   }
 
   /** 只发别的宿主存记忆、做带入时决定落盘内容或清理范围的几组。写插件读到的原值，不规整。 */

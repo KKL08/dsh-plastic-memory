@@ -9,6 +9,7 @@ import { CATCHUP_FOCUS_BUDGET_MS, DialogueCatchup } from '../../src/tools/dialog
 import { catchUpFor } from '../../src/tools/dialogue-search.ts'
 import type { HostSessionEntry } from '../../src/tools/host-session.ts'
 import type { SearchContext } from '../../src/tools/search.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 
 // 检索前追赶轮到每个开着的会话：时钟是手动的，只有读会话日志会让它往前走（每个会话一个读取耗时），
 // 按读日志的次数和顺序断言。检索走生产入口 catchUpFor 和生产的时限常量，库和分词器是真的。
@@ -52,7 +53,7 @@ function rig() {
   const reads: Array<{ id: string; at: number }> = []
   const host = {
     async listSessions(): Promise<HostSessionEntry[]> {
-      return [...sessions].map(([id, s]) => ({ id, cwd: PROJECT, isSubagent: false, isLive: s.isLive }))
+      return [...sessions].map(([id, s]) => ({ id, cwd: PROJECT, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: s.isLive }))
     },
     async readSessionLog(id: string): Promise<SessionLog | null> {
       const s = sessions.get(id)
@@ -69,7 +70,7 @@ function rig() {
     store, host, log,
     noReview: { isMarkedNoReview: async () => false, sessionIds: async () => new Set<string>() },
     tokenizer: async () => tokenizer,
-    workspaceOf: async cwd => cwd,
+    workspacesOf: ownDirectory,
     knownWorkspaces: async () => [PROJECT],
     isEnabled: () => true,
     sessionStore: '/sessions',
@@ -88,7 +89,7 @@ function rig() {
   const context: SearchContext = { workspacePath: PROJECT, session: { id: 'cur', lastSeq: 0 } }
   /** 预热：建完库、对过账，之后几次检索都在对账间隔内，不再对账。 */
   const warmUp = async () => {
-    const r = await catchup.beforeSearch({ sessionId: 'cur', cwd: PROJECT, isSubagent: false }, 1e9, 1e9)
+    const r = await catchup.beforeSearch({ sessionId: 'cur', workspacePath: PROJECT, isSubagent: false }, 1e9, 1e9)
     if (r.kind !== 'ready' || r.coverage.queued !== 0 || !r.isCaughtUp) throw new Error('夹具：预热没建完')
     reads.length = 0
   }

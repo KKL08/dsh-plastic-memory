@@ -23,6 +23,7 @@ import type { HostSessionEntry, SessionLogs } from '../../src/capabilities/sessi
 import type { RawEvent, SessionLog } from '../../src/session-log.ts'
 import type { MemoryRecord, SourceAnchor } from '../../src/record-schema.ts'
 import { executeUndo } from '../../src/tools/undo.ts'
+import { ownDirectory } from './attribution.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from './in-memory-kv.ts'
 import { record } from './record.ts'
 import { messageFrom } from './session-log.ts'
@@ -198,13 +199,13 @@ export async function dropWorld(w: ReviewWorld): Promise<void> {
 
 /** 宿主会话列表里的一项：缺省属于项目 /proj/a、不是子 agent。 */
 export function entry(id: string, extra: Partial<HostSessionEntry> = {}): HostSessionEntry {
-  return { id, cwd: '/proj/a', isSubagent: false, isLive: false, ...extra }
+  return { id, cwd: '/proj/a', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false, ...extra }
 }
 
 export function reviewDeps(w: ReviewWorld): SessionReviewDeps {
   return {
     store: w.stepStore, dreams: w.stepDreams, host: w.host, noReview: w.noReviewView,
-    workspaceOf: async (cwd: string | undefined) => cwd, types: () => BUILTIN_TYPES, tier: () => 'gatekeep', focusTypes: () => [], config: () => w.config, now: () => NOW,
+    workspacesOf: ownDirectory, types: () => BUILTIN_TYPES, tier: () => 'gatekeep', focusTypes: () => [], config: () => w.config, now: () => NOW,
   }
 }
 

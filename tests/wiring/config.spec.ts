@@ -15,6 +15,7 @@ import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
 import { searchDialogue, renderDialogueSearch } from '../../src/tools/dialogue-search.ts'
 import { executeSource, renderSourceResult } from '../../src/tools/source.ts'
 import { MemoryStore } from '../../src/store.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog, user, assistant } from '../helpers/source-host.ts'
@@ -276,15 +277,15 @@ describe('原话工具共用解析后的工具结果配置', () => {
       ...messageBatch(texts.map((text, i) => ({ seq: i + 1, turnSeq: 0, segment: 0, speaker: ['user', 'assistant', 'tool'][i]!, text })), tokenizer), turns: [{ turnSeq: 0 }] })
     db.completeBuild(gen)
     const host = { ...sourceHost({ s: sessionLog([user(1, texts[0]!), assistant(2, texts[1]!)]) }),
-      listSessions: async () => [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }] }
+      listSessions: async () => [{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }] }
     const noReview = new NoReviewList(dir)
-    const workspaceOf = async (cwd: string | undefined) => cwd
-    const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => 1000 })
+    const workspacesOf = ownDirectory
+    const catchup = new DialogueCatchup({ store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => 1000 })
     const context = { workspacePath: '/proj', session: { id: 's', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) } }
     return { config, context,
-      dialogue: { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+      dialogue: { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
         budget: () => config.search.dialogueTokenBudget.get(), includeTools: () => config.search.dialogueToolResults.get() },
-      source: { store: new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()), host, noReview, workspaceOf, dialogueEvidence: createDialogueEvidence(db),
+      source: { store: new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()), host, noReview, workspacesOf, dialogueEvidence: createDialogueEvidence(db),
         isDialogueEnabled: () => true, dialogueToolResults: () => config.search.dialogueToolResults.get() },
     }
   }

@@ -18,6 +18,7 @@ import {
   DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_NO_HIT, DIALOGUE_QUOTE_TAG, DIALOGUE_REREAD_EMPTY_NOTE, MEMORY_SECTION_HEADING, dialogueNote, relatedMemoryNote,
 } from '../../src/search/dialogue-format.ts'
 import { MEMORY_BRIDGE_DEADLINE_MS, memoryBridgeCandidates } from '../../src/tools/memory-bridge.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
@@ -89,7 +90,7 @@ async function setup(opts: SetupOptions = {}) {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
   const all = logs()
   const listed = opts.sessions ?? ['a', 'b', 'c', 'e', 'd', 'cur', 'other', 'hidden']
-  const entry = (id: string) => ({ id, cwd: id === 'other' ? '/other' : '/proj', isSubagent: false, isLive: id === 'cur' })
+  const entry = (id: string) => ({ id, cwd: id === 'other' ? '/other' : '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: id === 'cur' })
   const context: SearchContext = { workspacePath: '/proj', ...opts.context, session: { id: 'cur', lastSeq: 102, ...readsOf({ surface: { nodes: [] } }), ...opts.context?.session } }
   const host = {
     readSessionLog: vi.fn(async (id: string) => all[id] ?? null),
@@ -99,9 +100,9 @@ async function setup(opts: SetupOptions = {}) {
   }
   const noReview = new NoReviewList(dir)
   await noReview.mark('hidden', 1000)
-  const workspaceOf = async (cwd: string | undefined) => cwd
+  const workspacesOf = ownDirectory
   const catchup = new DialogueCatchup({
-    store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj', '/other'],
+    store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj', '/other'],
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000,
   })
   await catchup.advance(60_000)
@@ -113,7 +114,7 @@ async function setup(opts: SetupOptions = {}) {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => opts.source ?? 'both', memoryQuotes: () => opts.quotes ?? false,
     dialogue: {
-      candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+      candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
     },
   }
   host.readSessionLog.mockClear(); host.listSessions.mockClear()

@@ -20,7 +20,7 @@ export interface SyncedRegistry {
 type RegistryContent = Pick<RegistryFile, 'bindsWorkspaces' | 'workspaces'>
 
 /**
- * 登记清单的生成：把宿主登记的工作区写成一份清单，给别的宿主认项目用。例行同步每一拍调一次 sync，别处要等清单落盘时也可以随时调。
+ * 登记清单的生成：把宿主登记的工作区写成一份清单，给别的宿主认项目用。例行同步每一拍调一次 sync，建工作区对照之前也先调。
  * 不经写入段，拿不拿得到写锁都照写。
  */
 export class RegistryManifest {

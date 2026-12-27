@@ -19,6 +19,7 @@ import { searchDialogue } from '../../src/tools/dialogue-search.ts'
 import { executeSearch, type SearchContext, type SearchToolDeps } from '../../src/tools/search.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'
 import { dialogueTokenizer as previousTokenizer } from '../fixtures/dialogue-tokenizer-v2.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
@@ -305,13 +306,13 @@ async function world({ loader, isDegraded }: IntakeMode, logs: Record<string, Se
   const host = {
     readSessionLog: vi.fn(async (id: string) => logs[id] ?? null),
     sessionTitleOf: vi.fn(async (id: string) => `会话${id}`),
-    listSessions: vi.fn(async () => Object.keys(logs).map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: false }))),
+    listSessions: vi.fn(async () => Object.keys(logs).map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }))),
     contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } })),
   }
   const noReview = new NoReviewList(dir)
-  const workspaceOf = async (cwd: string | undefined) => cwd
+  const workspacesOf = ownDirectory
   const catchup = new DialogueCatchup({
-    store, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
+    store, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000,
   })
   await catchup.advance(60_000)
@@ -320,7 +321,7 @@ async function world({ loader, isDegraded }: IntakeMode, logs: Record<string, Se
   const deps: SearchToolDeps = {
     store: memories, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }),
     host, now: () => 1000, searchSource: () => source, memoryQuotes: () => source === 'memory',
-    dialogue: { candidates: createIndexedCandidates({ store, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(store), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
+    dialogue: { candidates: createIndexedCandidates({ store, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(store), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
   }
   return deps
 }

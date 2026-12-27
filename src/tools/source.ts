@@ -9,6 +9,7 @@ import { UNKNOWN_SESSION_ID } from '../session-id.ts'
 import { byPosition } from '../storage/table.ts'
 import { layerOf, byVersionEnd, REPLACED_VERSION } from '../storage/history.ts'
 import { formatValidity } from '../validity.ts'
+import type { ProjectAttributor } from '../capabilities/project-attribution.ts'
 import type { SessionLogs } from '../capabilities/session-logs.ts'
 import { UNVERIFIED_VERSION_NOTE } from './search-history.ts'
 import { DialogueStoreUnavailable } from '../storage/dialogue-records.ts'
@@ -38,7 +39,7 @@ export interface SourceToolDeps {
   store: MemoryStore
   host: Pick<SessionLogs, 'readSessionLog' | 'sessionTitleOf'> & Partial<Pick<SessionLogs, 'listSessions'>>
   noReview?: { sessionIds(): Promise<Set<string>> }
-  workspaceOf?: (cwd: string | undefined) => Promise<string | undefined>
+  workspacesOf?: ProjectAttributor['ofListed']
   dialogueEvidence?: DialogueEvidence
   isDialogueEnabled?: () => boolean
   dialogueToolResults?: () => boolean
@@ -263,8 +264,8 @@ async function quoteSessionProblem(sessionId: string, context: SourceContext, de
 > {
   const { listSessions } = deps.host
   const unavailable = { kind: 'unavailable' as const, reason: '这次读不到会话信息，稍后再试' }
-  if (listSessions === undefined || deps.noReview === undefined || deps.workspaceOf === undefined) return unavailable
-  const policy = sessionReadPolicy(await sessionTable({ listSessions: () => listSessions() }, deps.noReview, deps.workspaceOf), sessionId, context)
+  if (listSessions === undefined || deps.noReview === undefined || deps.workspacesOf === undefined) return unavailable
+  const policy = sessionReadPolicy(await sessionTable({ listSessions: () => listSessions() }, deps.noReview, deps.workspacesOf), sessionId, context)
   if (policy.ok) return undefined
   if (policy.kind === 'unavailable') return unavailable
   if (policy.kind === 'forbidden') return { kind: 'forbidden', isQuoteSession: true }
@@ -584,8 +585,8 @@ async function readReference(target: Extract<SourceTarget, { via: 'reference' }>
   if (!deps.dialogueEvidence) return unavailable('原话暂不可用')
   try {
     if (deps.dialogueEvidence.open().status === 'none') return unavailable('原话暂不可用')
-    if (!deps.host.listSessions || !deps.noReview || !deps.workspaceOf) return unavailable('这次读不到会话信息，稍后再试')
-    const table = await sessionTable({ listSessions: () => deps.host.listSessions!() }, deps.noReview, deps.workspaceOf)
+    if (!deps.host.listSessions || !deps.noReview || !deps.workspacesOf) return unavailable('这次读不到会话信息，稍后再试')
+    const table = await sessionTable({ listSessions: () => deps.host.listSessions!() }, deps.noReview, deps.workspacesOf)
     const policy = sessionReadPolicy(table, target.sessionId, context)
     if (!policy.ok) {
       const { ok: _ok, ...failure } = policy

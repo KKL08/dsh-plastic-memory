@@ -5,6 +5,11 @@ export interface ContextHost<C> {
   contextOf(call: CallHandle): Promise<C>
 }
 
+/** 记忆页的命令取上下文走这个入口，和模型调用的工具分开：两边认项目的时机不一样。 */
+export interface CommandContextHost<C> {
+  commandContextOf(call: CallHandle): Promise<C>
+}
+
 /**
  * 调用方身份：是哪个会话在调用、它的上下文和来历。会话对象不透明，只用来分会话、交回给这里。
  * 宿主服务缺席、读取抛错时各方法自己退化，调用方不处理宿主异常。

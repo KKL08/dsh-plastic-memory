@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import type { HostSessionEntry } from '../../src/capabilities/session-logs.ts'
 import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
@@ -13,6 +14,7 @@ import { DIALOGUE_SECTION_HEADING, MEMORY_SECTION_HEADING } from '../../src/sear
 import { NoReviewList } from '../../src/storage/no-review.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog, user } from '../helpers/source-host.ts'
@@ -43,15 +45,15 @@ async function setup(complete = true) {
   if (complete) db.completeBuild(gen)
   const host = { ...sourceHost({ s: sessionLog([user(1, '部署')]) }, { s: '会话标题' }),
     contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) } })),
-    listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }]) }
+    listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }]) }
   const noReview = new NoReviewList(dir)
-  const workspaceOf = async (cwd: string | undefined) => cwd
-  const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => 1000 })
+  const workspacesOf = ownDirectory
+  const catchup = new DialogueCatchup({ store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => 1000 })
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   await store.put(record({ id: 'mem_a', content: '部署记忆', summary: '部署', scope: 'workspace', workspacePath: '/proj' }))
   const deps: SearchToolDeps = { store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000, searchSource: () => 'both',
-    dialogue: { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer } }
-  return { deps, host, noReview, workspaceOf, add, gen, tokenizer }
+    dialogue: { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer } }
+  return { deps, host, noReview, workspacesOf, add, gen, tokenizer }
 }
 const search = async (deps: SearchToolDeps, source?: 'memory' | 'dialogue' | 'both', query = '部署') => renderSearchResult(await executeSearch({ query, source }, fakeExec(), deps))
 it('默认只查记忆时逐字不变且不碰会话与原话库', async () => {
@@ -94,7 +96,7 @@ it('原话缺关键词时只给说明，两路缺关键词只出记忆', async (
   expect(host.listSessions).not.toHaveBeenCalled()
 })
 it('原文逐字保留并安全缩进，每个引用能展开全文', async () => {
-  const { deps, host, noReview, workspaceOf } = await setup()
+  const { deps, host, noReview, workspacesOf } = await setup()
   const text = await search(deps, 'dialogue', '原话')
   expect(text).toContain('部署\n  助手：原话 <\\/past-dialogue>')
   expect(text).not.toMatch(/\[\d{4}-/)
@@ -102,7 +104,7 @@ it('原文逐字保留并安全缩进，每个引用能展开全文', async () =
   expect(refs.length).toBeGreaterThan(0)
   host.readSessionLog.mockClear()
   for (const messageRef of refs) {
-    const result = await executeSource({ messageRef }, { workspacePath: '/proj', session: { id: 's' } }, { store: deps.store, host, noReview, workspaceOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
+    const result = await executeSource({ messageRef }, { workspacePath: '/proj', session: { id: 's' } }, { store: deps.store, host, noReview, workspacesOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
     expect(result.kind).toBe('ok'); expect(renderSourceResult(result)).toContain('部署')
   }
   expect(host.readSessionLog).not.toHaveBeenCalled()
@@ -136,7 +138,7 @@ it('子会话只搜自身，跨项目、不回看和消失会话不给引用', a
   const { deps, host, noReview, add } = await setup()
   for (const id of ['parent', 'sibling', 'hidden', 'gone']) add(id, ['部署'])
   add('foreign', ['部署'], '/other')
-  const entries = ['s', 'parent', 'sibling', 'hidden', 'foreign'].map(id => ({ id, cwd: id === 'foreign' ? '/other' : '/proj', isSubagent: id === 's' || id === 'sibling', isLive: false }))
+  const entries = ['s', 'parent', 'sibling', 'hidden', 'foreign'].map(id => ({ id, cwd: id === 'foreign' ? '/other' : '/proj', parentSessionId: undefined, delegationDepth: id === 's' || id === 'sibling' ? 1 : 0, isSubagent: id === 's' || id === 'sibling', isLive: false }))
   host.listSessions.mockResolvedValue(entries)
   await noReview.mark('hidden', 1000)
   host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) }, delegation: {} })
@@ -144,7 +146,7 @@ it('子会话只搜自身，跨项目、不回看和消失会话不给引用', a
   expect(text).toContain('s#2')
   for (const id of ['parent', 'sibling', 'hidden', 'gone', 'foreign']) {
     expect(text).not.toContain(`${id}#`)
-    const result = await executeSource({ messageRef: `${id}#1` }, { workspacePath: '/proj', session: { id: 's' }, delegation: {} }, { store: deps.store, host, noReview, workspaceOf: async cwd => cwd, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
+    const result = await executeSource({ messageRef: `${id}#1` }, { workspacePath: '/proj', session: { id: 's' }, delegation: {} }, { store: deps.store, host, noReview, workspacesOf: ownDirectory, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
     expect(result.kind).not.toBe('ok')
   }
 })
@@ -155,8 +157,8 @@ it.each([
   const { deps, host, add } = await setup()
   add('other', ['部署方案'], cwd)
   host.listSessions.mockResolvedValue([
-    { id: 's', cwd: '/proj', isSubagent: false, isLive: false },
-    { id: 'other', cwd, isSubagent: false, isLive: false },
+    { id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false },
+    { id: 'other', cwd, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false },
   ])
   const text = await search(deps, 'dialogue')
   expect(text).toContain('s#2')
@@ -198,7 +200,7 @@ it.each(['会话表', '不回看清单'])('%s 读不出时只有一句失败说�
 it('工具开关同时过滤命中和邻居，切换不改代数', async () => {
   const { deps, host, add, gen } = await setup()
   add('tools', ['部署'], '/proj', 'tool')
-  host.listSessions.mockResolvedValue([{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }, { id: 'tools', cwd: '/proj', isSubagent: false, isLive: false }])
+  host.listSessions.mockResolvedValue([{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }, { id: 'tools', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }])
   expect(await search(deps, 'dialogue')).not.toContain('工具：')
   deps.dialogue!.includeTools = () => true
   expect(await search(deps, 'dialogue')).toContain('工具：部署')
@@ -216,7 +218,7 @@ it('追赶没完成时只给覆盖说明，完整覆盖零命中才说没有找�
   const { deps, host, noReview, tokenizer } = await setup()
   expect(await search(deps, 'dialogue', '不存在词')).toContain('过往对话里没有找到')
   let clock = 0
-  deps.dialogue!.catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf: async cwd => cwd, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => { clock += 400; return clock } })
+  deps.dialogue!.catchup = new DialogueCatchup({ store: db, host, noReview, workspacesOf: ownDirectory, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => { clock += 400; return clock } })
   host.readSessionLog.mockClear()
   const text = await search(deps, 'dialogue', '不存在词')
   expect(text).toContain('覆盖时间暂不可用'); expect(text).not.toContain('没有找到')
@@ -226,7 +228,7 @@ it('追赶没完成时只给覆盖说明，完整覆盖零命中才说没有找�
   expect(await search(deps, 'dialogue', '不存在词')).toContain('覆盖到 1970-01-01')
 })
 it.each(['加载失败', '查询失败', '任意异常', '超时'])('%s 丢弃原话且完整回退记忆，说明只出现一次', async fault => {
-  const { deps, host, noReview, tokenizer, workspaceOf } = await setup()
+  const { deps, host, noReview, tokenizer, workspacesOf } = await setup()
   let broken: DialogueRecordStore | undefined
   if (fault === '查询失败') {
     const connection = secondConnection(join(dir, 'db'))
@@ -235,8 +237,8 @@ it.each(['加载失败', '查询失败', '任意异常', '超时'])('%s 丢弃�
     broken = new DialogueRecordStore({ path: join(dir, 'broken'), log: { info() {}, warn() {}, error() {} }, loadSqlite: () => undefined })
     deps.dialogue!.candidates = createIndexedCandidates({ store: broken, tokenizer: async () => tokenizer })
     deps.dialogue!.evidence = createDialogueEvidence(broken)
-    deps.dialogue!.catchup = new DialogueCatchup({ store: broken, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} } })
-    const readiness = await deps.dialogue!.catchup.beforeSearch({ sessionId: 's', cwd: '/proj', isSubagent: false }, 300, 0)
+    deps.dialogue!.catchup = new DialogueCatchup({ store: broken, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} } })
+    const readiness = await deps.dialogue!.catchup.beforeSearch({ sessionId: 's', workspacePath: '/proj', isSubagent: false }, 300, 0)
     expect(readiness.kind).toBe('unavailable')
   } else if (fault === '任意异常') host.sessionTitleOf.mockRejectedValue(new Error('宿主出错'))
   else { let now = 1000; deps.now = () => now; host.sessionTitleOf.mockImplementation(async () => { now += DIALOGUE_PATH_BUDGET_MS + 1; return '标题' }) }
@@ -255,13 +257,13 @@ it('只有原话时不计记忆召回', async () => {
   await search(deps, 'dialogue'); expect(markRecalled).not.toHaveBeenCalled()
 })
 it.each([[undefined, 12], [600, 2], [900, 3], [1500, 6], [3000, 12], [1000, 3]] as const)('预算配置 %s 按三百取整、没写时不限，分段按序拼回，引用展开整条消息', async (configured, expectedSegments) => {
-  const { deps, host, noReview, workspaceOf, gen, tokenizer } = await setup()
+  const { deps, host, noReview, workspacesOf, gen, tokenizer } = await setup()
   const id = 'long'
   const parts = Array.from({ length: 12 }, (_, i) => `部署${i}` + '甲'.repeat(398))
   const state = db.startSession(gen, id, { cwd: '/proj', isSubagent: false })!
   db.commitBatch({ gen, sessionId: id, revision: state.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 12,
     ...messageBatch(parts.map((text, segment) => ({ seq: 1, turnSeq: 0, segment, speaker: 'user', at: 1000, text })), tokenizer), turns: [{ turnSeq: 0, at: 1000 }] })
-  host.listSessions.mockResolvedValue([{ id, cwd: '/proj', isSubagent: false, isLive: false }])
+  host.listSessions.mockResolvedValue([{ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }])
   deps.dialogue!.budget = () => configured
   const { searchDialogue } = await import('../../src/tools/dialogue-search.ts')
   const result = await searchDialogue({ query: '部署' }, { workspacePath: '/proj', session: { id: 's', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) } }, deps.dialogue!)
@@ -278,19 +280,19 @@ it.each([[undefined, 12], [600, 2], [900, 3], [1500, 6], [3000, 12], [1000, 3]] 
     expect(text).toContain('（节选：这条消息共 12 段，这里只给了一部分，其余没有给出；memory_source 带上这个引用读整条）')
     expect(text).not.toContain('另有')
   }
-  const expanded = await executeSource({ messageRef: `${message.sessionId}#${message.seq}` }, { workspacePath: '/proj', session: { id: 's' } }, { store: deps.store, host, noReview, workspaceOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
+  const expanded = await executeSource({ messageRef: `${message.sessionId}#${message.seq}` }, { workspacePath: '/proj', session: { id: 's' } }, { store: deps.store, host, noReview, workspacesOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
   expect(renderSourceResult(expanded)).toContain(parts.join(''))
 })
 it('超过八千字符的检索引用仍读得到且明确说明截断', async () => {
-  const { deps, host, noReview, workspaceOf, gen, tokenizer } = await setup()
+  const { deps, host, noReview, workspacesOf, gen, tokenizer } = await setup()
   const id = 'oversized'
   const state = db.startSession(gen, id, { cwd: '/proj', isSubagent: false })!
   const texts = Array.from({ length: 30 }, () => '部署' + '甲'.repeat(280))
   db.commitBatch({ gen, sessionId: id, revision: state.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 2,
     ...messageBatch(texts.map((text, segment) => ({ seq: 1, turnSeq: 0, segment, speaker: 'user', text })), tokenizer), turns: [{ turnSeq: 0 }] })
-  host.listSessions.mockResolvedValue([{ id, cwd: '/proj', isSubagent: false, isLive: false }])
+  host.listSessions.mockResolvedValue([{ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }])
   expect(await search(deps, 'dialogue')).toContain('oversized#1')
-  const result = await executeSource({ messageRef: 'oversized#1' }, { workspacePath: '/proj', session: { id: 's' } }, { store: deps.store, host, noReview, workspaceOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
+  const result = await executeSource({ messageRef: 'oversized#1' }, { workspacePath: '/proj', session: { id: 's' } }, { store: deps.store, host, noReview, workspacesOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
   expect(result.kind).toBe('ok')
   const rendered = renderSourceResult(result)
   // 截断说明在引用块外单独一行，引用块里的正文切点只有「…」
@@ -316,12 +318,12 @@ it('首条不到一半时给出弱命中和缺词提示', async () => {
 })
 it('两千个放行会话通过宿主表下推后照常命中', async () => {
   const { deps, host } = await setup()
-  host.listSessions.mockResolvedValue(Array.from({ length: 2000 }, (_, i) => ({ id: i === 0 ? 's' : `allowed-${i}`, cwd: '/proj', isSubagent: false, isLive: false })))
+  host.listSessions.mockResolvedValue(Array.from({ length: 2000 }, (_, i) => ({ id: i === 0 ? 's' : `allowed-${i}`, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })))
   expect(await search(deps, 'dialogue')).toContain('s#2')
 })
 it('追赶开关关闭时退回记忆并说明原话未开启', async () => {
   const { deps, host, noReview, tokenizer } = await setup()
-  deps.dialogue!.catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf: async cwd => cwd, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => false, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} } })
+  deps.dialogue!.catchup = new DialogueCatchup({ store: db, host, noReview, workspacesOf: ownDirectory, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => false, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} } })
   const text = await search(deps, 'dialogue')
   expect(text).toContain('当前设置是只查记忆'); expect(text).toContain('部署记忆')
   expect(host.listSessions).not.toHaveBeenCalled(); expect(host.readSessionLog).not.toHaveBeenCalled()
@@ -337,7 +339,7 @@ it('命中只给匹配段和相邻用户消息，工具邻居不随工具命中�
     { seq: 21, turnSeq: 20, segment: 0, speaker: 'tool', text: '工具邻轮' },
   ]
   db.commitBatch({ gen, sessionId: 'neighbors', revision: state.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 30, ...messageBatch(rows, tokenizer), turns: [0, 10, 20].map(turnSeq => ({ turnSeq })) })
-  host.listSessions.mockResolvedValue([{ id: 'neighbors', cwd: '/proj', isSubagent: false, isLive: false }])
+  host.listSessions.mockResolvedValue([{ id: 'neighbors', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }])
   const text = await search(deps, 'dialogue')
   expect(text).toContain('助手：部署 命中：部署〔引用 neighbors#11〕（节选：这条消息共 3 段，这里只给了一部分，其余没有给出；memory_source 带上这个引用读整条）')
   expect(text.match(/〔引用 neighbors#11〕/g)).toHaveLength(1)
@@ -348,7 +350,7 @@ it('命中只给匹配段和相邻用户消息，工具邻居不随工具命中�
 it.each([['foo_bar', 'bar'], ['café', 'cafe']])('原文 %s 的全文索引命中按查询 %s 正确分档', async (raw, query) => {
   const { deps, host, add } = await setup()
   add('unicode', [raw])
-  host.listSessions.mockResolvedValue([{ id: 'unicode', cwd: '/proj', isSubagent: false, isLive: false }])
+  host.listSessions.mockResolvedValue([{ id: 'unicode', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }])
   const text = await search(deps, 'dialogue', query)
   expect(text).toContain(raw)
   expect(text).not.toContain('没有过往对话同时含全部关键词')
@@ -365,7 +367,7 @@ it('取会话表期间关闭原话：不再开库查候选', async () => {
   const { deps, host } = await setup()
   const { retrieveDialogue, createContextFilter } = await import('../../src/tools/dialogue-search.ts')
   let isOn = true
-  host.listSessions.mockImplementation(async () => { isOn = false; return [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }] })
+  host.listSessions.mockImplementation(async () => { isOn = false; return [{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }] })
   const queried = vi.spyOn(db, 'search')
   const context = await host.contextOf()
   expect(await retrieveDialogue({ query: '部署' }, context, { ...deps.dialogue!, isEnabled: () => isOn }, createContextFilter(context))).toEqual({ kind: 'off', notes: [], windows: [] })
@@ -388,18 +390,21 @@ it('原话这一路出故障的同时关闭了原话：按关闭说明，不说�
   const text = await search(deps, 'dialogue')
   expect(text).toContain('当前设置是只查记忆'); expect(text).not.toContain('暂时查不了')
 })
-it('追赶接收宿主原始工作目录，放行仍按项目根', async () => {
+it('追当前会话用它这一轮归的项目，不拿目录另问一次', async () => {
   const { deps, host, noReview, tokenizer } = await setup()
-  const workspaceOf = vi.fn(async () => '/proj')
+  const workspacesOf = vi.fn(async (sessions: readonly HostSessionEntry[]) => sessions.map(() => '/proj'))
   host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, ...readsOf({ header: { cwd: '/proj/sub' }, surface: { nodes: [] } }) } })
-  deps.dialogue!.catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => 1000 })
+  deps.dialogue!.catchup = new DialogueCatchup({ store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => [], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => 1000 })
   expect(await search(deps, 'dialogue')).toContain('s#2')
-  expect(workspaceOf).toHaveBeenCalledWith('/proj/sub')
+  // 这个项目还没有记忆，只有当前会话把它带进收录范围；认项目只为对账列到的会话
+  expect(deps.dialogue!.catchup.isOutOfScope('s')).toBe(false)
+  const listed = await host.listSessions()
+  expect(workspacesOf.mock.calls.every(([sessions]) => sessions.every(({ id }) => listed.some(e => e.id === id)))).toBe(true)
 })
 it('候选最多三百段，关键词说明仍统计范围内全部消息', async () => {
   const { deps, host, add } = await setup()
   add('many', Array.from({ length: 301 }, () => 'alpha'))
-  host.listSessions.mockResolvedValue([{ id: 'many', cwd: '/proj', isSubagent: false, isLive: false }])
+  host.listSessions.mockResolvedValue([{ id: 'many', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }])
   const text = await search(deps, 'dialogue', 'alpha beta')
   expect(text).toContain('各关键词在范围内出现的消息条数：alpha 301 条、beta 0 条。')
   expect(text).toContain('范围内一条都没命中的：beta。')
@@ -414,15 +419,15 @@ it('路径异步调用一直未结束时在预算到期返回失败', async () =
   } finally { vi.useRealTimers() }
 })
 it.each(['hidden', 'gone'])('主会话搜不到受限会话 %s 且引用也拒绝', async id => {
-  const { deps, host, noReview, add, workspaceOf } = await setup()
+  const { deps, host, noReview, add, workspacesOf } = await setup()
   add(id, ['部署保密片段'])
   if (id === 'hidden') {
-    host.listSessions.mockResolvedValue(['s', id].map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: false })))
+    host.listSessions.mockResolvedValue(['s', id].map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })))
     await noReview.mark(id, 1000)
   }
   const text = await search(deps, 'dialogue')
   expect(text).not.toContain(`${id}#`); expect(text).not.toContain('部署保密片段')
-  expect(await executeSource({ messageRef: `${id}#1` }, { workspacePath: '/proj', session: { id: 's' } }, { store: deps.store, host, noReview, workspaceOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })).toMatchObject({ kind: 'forbidden' })
+  expect(await executeSource({ messageRef: `${id}#1` }, { workspacePath: '/proj', session: { id: 's' } }, { store: deps.store, host, noReview, workspacesOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })).toMatchObject({ kind: 'forbidden' })
 })
 it('有全词命中时不混入缺词会话，完整命中会话头使用首条消息日期', async () => {
   const { deps, host, add } = await setup()
@@ -430,7 +435,7 @@ it('有全词命中时不混入缺词会话，完整命中会话头使用首条�
   add('strong', ['部署 alpha'])
   const connection = secondConnection(join(dir, 'db'))
   connection.prepare('UPDATE segments SET at = ?').run(Date.UTC(2020, 0, 2)); connection.close()
-  host.listSessions.mockResolvedValue(['weak', 'strong'].map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: false })))
+  host.listSessions.mockResolvedValue(['weak', 'strong'].map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })))
   host.sessionTitleOf.mockImplementation(async id => id === 'strong' ? '完整命中会话' : '部分命中会话')
   const text = await search(deps, 'dialogue', '部署 alpha')
   expect(text).toContain('完整命中会话 · 2020-01-02')
@@ -443,7 +448,7 @@ it('预算放不下命中消息时在原话末尾说明省略条数', async () =
   const texts = Array.from({ length: 3 }, (_, i) => `部署${i}` + '甲'.repeat(498))
   db.commitBatch({ gen, sessionId: 'omitted', revision: state.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 30,
     ...messageBatch(texts.map((text, i) => ({ seq: i * 10 + 1, turnSeq: i * 10, segment: 0, speaker: 'user', text })), tokenizer), turns: [0, 10, 20].map(turnSeq => ({ turnSeq })) })
-  host.listSessions.mockResolvedValue([{ id: 'omitted', cwd: '/proj', isSubagent: false, isLive: false }])
+  host.listSessions.mockResolvedValue([{ id: 'omitted', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }])
   deps.dialogue!.budget = () => 600
   const text = await search(deps, 'dialogue')
   expect(text).toContain('另有 2 条命中没有列出')

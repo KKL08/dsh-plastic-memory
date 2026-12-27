@@ -4,12 +4,14 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { DialogueRecordStore, type DialogueSegmentInput } from '../../src/storage/dialogue-records.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
+import type { HostSessionEntry } from '../../src/capabilities/session-logs.ts'
 import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
 import { createContextFilter, retrieveDialogue, finishDialogue, searchDialogue } from '../../src/tools/dialogue-search.ts'
 import { executeSearch, renderSearchResult, type SearchContext, type SearchToolDeps } from '../../src/tools/search.ts'
 import { NoReviewList } from '../../src/storage/no-review.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog } from '../helpers/source-host.ts'
@@ -36,9 +38,9 @@ async function setup(handle: object = { surface: { nodes: [11, 21] } }, onRead =
   const state = db.prepare({ segmentRule: 1, tokenizer: tokenizer.tokenizerVersion, intake: 1 }, tokenizer.dictionaryVersion ?? '', '/sessions')
   if (state.status === 'none') throw new Error('未建库')
   const gen = state.write.gen
-  const entries: Array<{ id: string; cwd: string; isSubagent: boolean; isLive: boolean }> = []
+  const entries: HostSessionEntry[] = []
   const add = (id: string, rows: Array<Pick<DialogueSegmentInput, 'seq' | 'turnSeq' | 'text'> & Partial<DialogueSegmentInput>>, isSubagent = false) => {
-    entries.push({ id, cwd: '/proj', isSubagent, isLive: false })
+    entries.push({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: isSubagent ? 1 : 0, isSubagent, isLive: false })
     const session = db.startSession(gen, id, { cwd: '/proj', isSubagent })!
     db.commitBatch({ gen, sessionId: id, revision: session.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 1000,
       ...messageBatch(rows.map(row => ({ segment: 0, speaker: 'user', ...row })), tokenizer),
@@ -57,9 +59,9 @@ async function setup(handle: object = { surface: { nodes: [11, 21] } }, onRead =
   const context: SearchContext = { workspacePath: '/proj', session: { id: 'cur', lastSeq: 1000, ...readsOf(handle) } }
   const host = { ...sourceHost({ cur: sessionLog([]), other: sessionLog([]) }), listSessions: vi.fn(async () => entries), contextOf: async () => context }
   const noReview = new NoReviewList(dir)
-  const workspaceOf = async (cwd: string | undefined) => cwd
-  const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
-  const dialogue = { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer }
+  const workspacesOf = ownDirectory
+  const catchup = new DialogueCatchup({ store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
+  const dialogue = { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer }
   class Table extends InMemoryTable {
     override async readScope(...args: Parameters<InMemoryTable['readScope']>) {
       onRead()
@@ -228,7 +230,7 @@ it('放宽后的排除计数只用保留词的 OR 查询，单独查候选不重
 
 it('当前会话不在放行范围时不计数，也不透露上下文命中条数', async () => {
   const { context, dialogue, host } = await setup()
-  host.listSessions.mockResolvedValue([{ id: 'other', cwd: '/proj', isSubagent: false, isLive: false }])
+  host.listSessions.mockResolvedValue([{ id: 'other', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }])
   const count = vi.spyOn(db, 'countExcluded')
   const result = await searchDialogue({ query: 'alpha beta' }, context, dialogue)
   expect(count).not.toHaveBeenCalled()

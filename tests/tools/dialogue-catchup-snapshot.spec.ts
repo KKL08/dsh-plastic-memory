@@ -9,6 +9,7 @@ import { DialogueRecordStore, type DialogueBatch } from '../../src/storage/dialo
 import type { SqliteModule } from '../../src/storage/root-lock.ts'
 import { DialogueCatchup, RECONCILE_INTERVAL_MS, type DialogueCatchupDeps, type DialogueReadiness } from '../../src/tools/dialogue-catchup.ts'
 import type { HostSessionEntry } from '../../src/tools/host-session.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 
 // 后台推进分多次建一个大会话：读日志的次数不随推进次数涨，结果和每次都整份重读相同。
 // 库、分词器是真的；宿主是内存里的假清单。时钟是手动的：读一次日志走 READ_MS，批与批之间让出一次走 PAUSE_MS，
@@ -83,7 +84,7 @@ function rig(w: World, name: string, extra: Partial<DialogueCatchupDeps> = {}, p
   opened.push(store)
   const host = {
     async listSessions(): Promise<HostSessionEntry[]> {
-      return [...w.sessions].map(([id, s]) => ({ id, cwd: APP, isSubagent: false, isLive: s.isLive }))
+      return [...w.sessions].map(([id, s]) => ({ id, cwd: APP, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: s.isLive }))
     },
     async readSessionLog(id: string): Promise<SessionLog | null> {
       const s = w.sessions.get(id)
@@ -97,7 +98,7 @@ function rig(w: World, name: string, extra: Partial<DialogueCatchupDeps> = {}, p
     store, host, log,
     noReview: { isMarkedNoReview: async id => w.marked.has(id), sessionIds: async () => new Set(w.marked) },
     tokenizer: async () => tokenizer,
-    workspaceOf: async cwd => cwd,
+    workspacesOf: ownDirectory,
     knownWorkspaces: async () => [APP],
     isEnabled: () => true,
     sessionStore: '/sessions',
@@ -438,7 +439,7 @@ describe('留在内存里的批什么时候清掉', () => {
     interleave = async () => {
       w.marked.add('big')
       w.clock.now += RECONCILE_INTERVAL_MS
-      await p1.catchup.beforeSearch({ sessionId: 'cur', cwd: APP, isSubagent: false }, 1_000, 0)
+      await p1.catchup.beforeSearch({ sessionId: 'cur', workspacePath: APP, isSubagent: false }, 1_000, 0)
     }
     await p1.catchup.advance(BUDGET_MS)
     const state = p1.store.state()
@@ -480,7 +481,7 @@ describe('留在内存里的批什么时候清掉', () => {
 })
 
 describe('留着的批只在会话仍在这一代的待建队列里时放进槽', () => {
-  const CURRENT = { sessionId: 'cur', cwd: APP, isSubagent: false }
+  const CURRENT = { sessionId: 'cur', workspacePath: APP, isSubagent: false }
   const withInterleave = (w: World) => {
     const slot: { run: (() => Promise<void>) | undefined } = { run: undefined }
     const pause = async () => { w.clock.now += PAUSE_MS; const run = slot.run; slot.run = undefined; await run?.() }
@@ -567,7 +568,7 @@ describe('留着的批只在会话仍在这一代的待建队列里时放进槽'
     const p1 = rig(w, 'p1')
     await firstAdvance(p1)
     const finisher = isPeer ? rig(w, 'p2') : p1
-    await finisher.catchup.beforeSearch({ sessionId: 'big', cwd: APP, isSubagent: false }, 100_000, 0)
+    await finisher.catchup.beforeSearch({ sessionId: 'big', workspacePath: APP, isSubagent: false }, 100_000, 0)
     // 前提：留着批的会话已经出队，下一次对账还没到
     expect(p1.store.isQueued(genOf(p1.store), 'big')).toBe(false)
     const started = w.clock.now

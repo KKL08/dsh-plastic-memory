@@ -109,6 +109,8 @@ export class MemoryStore {
   /** 同 copiesOf，读不全时为 undefined（见 MemoryTable.completeCopiesOf）。 */
   completeCopiesOf(ids: readonly string[]): Promise<Map<string, Scope[]> | undefined> { return this.table.completeCopiesOf(ids) }
   listWorkspaceDirs() { return this.table.listWorkspaceDirs() }
+  /** 给还没存过记忆的项目建好目录和标记（见 MemoryTable.ensureWorkspaceDir）。 */
+  ensureWorkspaceDir(workspacePath: string) { return this.table.ensureWorkspaceDir(workspacePath) }
   /** 一条记忆的一次改动整段在一个写入段里：中途拿锁超时不会只做一半，同进程别的写入也插不进中间。 */
   writeSection<T>(fn: () => Promise<T>): Promise<T> { return this.table.inSection !== undefined ? this.table.inSection(fn) : fn() }
   /** 写锁此刻是否跨进程互斥（见 MemoryTable.isExclusive），在写入段里问才准；表不提供时按互斥算。 */

@@ -23,6 +23,7 @@ import type { RawEvent, SessionLog } from '../../src/session-log.ts'
 import {
   DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_QUOTE_TAG, QUOTE_PENDING, SAME_AS_MEMORY_NOTE, DIALOGUE_SECTION_HEADING, MEMORY_SECTION_HEADING, dialogueNote, memoryQuoteStatus, omittedNote,
 } from '../../src/search/dialogue-format.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
@@ -97,7 +98,7 @@ async function setup(records: MemoryRecord[], opts: SetupOptions = {}) {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
   const all = logs()
   const listed = opts.sessions ?? ['a', 'b', 'c']
-  const entry = (id: string) => ({ id, cwd: '/proj', isSubagent: false, isLive: false })
+  const entry = (id: string) => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })
   const host = {
     readSessionLog: vi.fn(async (id: string) => all[id] ?? null),
     sessionTitleOf: vi.fn(async (id: string) => `会话${id}`),
@@ -105,10 +106,10 @@ async function setup(records: MemoryRecord[], opts: SetupOptions = {}) {
     contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } })),
   }
   const noReview = new NoReviewList(dir)
-  const workspaceOf = async (cwd: string | undefined) => cwd
+  const workspacesOf = ownDirectory
   const library = opts.isBroken ? new DialogueRecordStore({ path: join(dir, 'broken'), log: LOG, loadSqlite: () => undefined }) : db
   const catchup = new DialogueCatchup({
-    store: library, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
+    store: library, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000,
   })
   if (opts.isBuilt !== false && !opts.isBroken) await catchup.advance(60_000)
@@ -118,7 +119,7 @@ async function setup(records: MemoryRecord[], opts: SetupOptions = {}) {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => opts.source ?? 'both', memoryQuotes: () => opts.quotes ?? true,
     dialogue: {
-      candidates: createIndexedCandidates({ store: library, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(library), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+      candidates: createIndexedCandidates({ store: library, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(library), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
       ...(opts.budget === undefined ? {} : { budget: () => opts.budget! }),
     },
   }
@@ -231,7 +232,7 @@ describe('默认设置', () => {
 describe('每次检索前的追库', () => {
   it('开着的会话这次没有新事件：不写库、不动待建队列', async () => {
     const { deps, host } = await setup([])
-    host.listSessions.mockResolvedValue(['a', 'b', 'c'].map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: id === 'a' })))
+    host.listSessions.mockResolvedValue(['a', 'b', 'c'].map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: id === 'a' })))
     await run(deps)
     const commits = vi.spyOn(db, 'commitBatch'); const dequeues = vi.spyOn(db, 'dequeue')
     host.readSessionLog.mockClear()
@@ -256,7 +257,7 @@ describe('每次检索前的追库', () => {
     const hostWithSizes = { ...host, sessionLogSizes: async () => new Map([['a', 100]]) }
     const tokenizer = await dialogueTokenizer({ log: LOG })
     const catchup = new DialogueCatchup({
-      store: db, host: hostWithSizes, noReview: new NoReviewList(dir), workspaceOf: async cwd => cwd,
+      store: db, host: hostWithSizes, noReview: new NoReviewList(dir), workspacesOf: ownDirectory,
       tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true,
       sessionStore: '/sessions', log: LOG, now: () => now,
     })
@@ -284,7 +285,7 @@ describe('每次检索前的追库', () => {
       expect(writes).toHaveBeenCalledTimes(1)
 
       // 内存里有新消息、落盘大小还没变时，提交新消息也不必重记大小。
-      host.listSessions.mockResolvedValue(['a', 'b', 'c'].map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: id === 'a' })))
+      host.listSessions.mockResolvedValue(['a', 'b', 'c'].map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: id === 'a' })))
       const all = logs()
       all.a!.events.push(turn(50), user(51, '写锁新增消息'))
       host.readSessionLog.mockImplementation(async id => all[id] ?? null)
@@ -307,7 +308,7 @@ describe('每次检索前的追库', () => {
     const hostWithSizes = { ...host, sessionLogSizes: async () => new Map([['a', 100]]) }
     const tokenizer = await dialogueTokenizer({ log: LOG })
     const catchup = new DialogueCatchup({
-      store: db, host: hostWithSizes, noReview: new NoReviewList(dir), workspaceOf: async cwd => cwd,
+      store: db, host: hostWithSizes, noReview: new NoReviewList(dir), workspacesOf: ownDirectory,
       tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true,
       sessionStore: '/sessions', log: LOG, now: () => 1000,
     })

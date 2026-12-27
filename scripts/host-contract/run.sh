@@ -30,6 +30,8 @@
 #   DEEPSEEK_API_KEY=... ...                  enable the real-model semantic-layer cases
 #   TEST_LLM_PROVIDER=... TEST_LLM_MODEL=... TEST_LLM_API_KEY=... ...
 #                                             same cases on another provider route
+#   HOST_CONTRACT_ONLY=workspaces ...         run only the workspace cases (project memory follows the
+#                                             workspace); one boot, no model
 #   HOST_ISOLATION_STRICT=1 ...               changes under the real ~/.dsh fail the run locally too
 #                                             (the default on CI); quit dsh first
 set -euo pipefail
@@ -39,6 +41,10 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 # boot; bump alongside the pinned host if it changes.
 CREDENTIALS_SCHEMA_VERSION="${CREDENTIALS_SCHEMA_VERSION:-1}"
 HOST_TAG="host-contract"
+case "${HOST_CONTRACT_ONLY:-}" in
+  '' | workspaces) ;;
+  *) echo "$HOST_TAG: HOST_CONTRACT_ONLY must be unset or 'workspaces' (got '$HOST_CONTRACT_ONLY')" >&2; exit 1 ;;
+esac
 . "$REPO/scripts/host-common.sh"
 
 host_init host-contract
@@ -54,6 +60,73 @@ host_mark_real_home
 
 host_stage_and_pack
 host_ensure
+PATCH="$TMP/verify.cordis.patch.yml"
+sed "s#__VERIFY_URL__#file://$REPO/scripts/host-contract/verify-plugin.ts#" "$REPO/scripts/host-contract/verify.cordis.patch.yml" > "$PATCH"
+
+# Tenth boot: project memory follows the workspace (scripts/host-contract/workspaces.ts).
+# It moves, deletes and recreates workspaces, so it gets its own DSH_HOME; no
+# model and no key. HOST_CONTRACT_ONLY=workspaces runs this boot alone.
+RESULTS10="$TMP/results-workspaces.json"
+code10=0
+boot_workspaces() {
+  local seen="$TMP/home-seen-workspaces.txt" ws_env=(env -u DEEPSEEK_API_KEY -u TEST_LLM_API_KEY)
+  host_run workspaces-add "${ws_env[@]}" "${HOST_ISOLATION_ENV[@]}" DSH_HOME="$TMP/workspaces" "$DSH" plugin --profile host add "$TGZ"
+  STEP=workspaces
+  "${ws_env[@]}" "${HOST_ISOLATION_ENV[@]}" DSH_HOME="$TMP/workspaces" HOST_CONTRACT_HOME_OUT="$seen" HOST_CONTRACT_OUT="$RESULTS10" \
+    HOST_CONTRACT_PHASE=workspaces HOST_CONTRACT_HOST_VERSION="$PINNED" "$DSH" --profile host --patch "$PATCH" >"$LOGS/workspaces.log" 2>&1 || code10=$?
+  if [ ! -f "$RESULTS10" ]; then
+    echo "$HOST_TAG: workspaces host exited ($code10) without results; workspaces.log errors:" >&2
+    grep -iE "error|fatal" "$LOGS/workspaces.log" | head -n 10 >&2 || true
+    exit 1
+  fi
+  host_assert_home_seen "$seen"
+}
+
+# Each results file comes from one boot; a failed case is reported against the
+# boot that ran it, with that boot's log tail, not against the last boot started.
+# H17 在第三趟计入通过或失败，不再算作第一趟无 key 时的跳过；H18 同趟计数。
+# Arguments: STEP=RESULTS_FILE for every boot.
+report_cases() {
+  STEP=results
+  FAILED_STEPS="$TMP/failed-steps"
+  set +e
+  node -e '
+const fs = require("fs");
+const [out, ...pairs] = process.argv.slice(1);
+const runs = pairs.map(p => p.split(/=(.*)/s)).filter(([, f]) => fs.existsSync(f));
+const r = runs.flatMap(([step, f]) => JSON.parse(fs.readFileSync(f, "utf8")).map(o => ({ ...o, step })));
+for (const o of r) console.log(`${o.ok ? (o.skipped ? "SKIP" : "PASS") : "FAIL"}  ${o.id}  ${o.detail}`);
+const fails = r.filter(o => !o.ok).length, skips = r.filter(o => o.skipped).length;
+console.log(`host-contract: ${r.length - fails - skips} passed, ${skips} skipped, ${fails} failed`);
+fs.writeFileSync(out, [...new Set(r.filter(o => !o.ok).map(o => o.step))].map(s => `${s}\n`).join(""));
+process.exit(fails ? 1 : 0);
+' "$FAILED_STEPS" "$@"
+  local summary=$? step
+  set -e
+  if [ "$summary" -ne 0 ]; then
+    [ ! -f "$FAILED_STEPS" ] || while read -r step; do
+      [ -n "$step" ] || continue
+      echo "$HOST_TAG: failed case(s) ran in step: $step" >&2
+      echo "----- $step.log (tail) -----" >&2
+      tail -n 40 "$LOGS/$step.log" >&2
+    done < "$FAILED_STEPS"
+    exit 1
+  fi
+}
+
+if [ "${HOST_CONTRACT_ONLY:-}" = workspaces ]; then
+  boot_workspaces
+  report_cases "workspaces=$RESULTS10"
+  if [ "$code10" -ne 0 ]; then
+    STEP=workspaces
+    echo "$HOST_TAG: host exited ($code10) after writing results" >&2
+    exit 1
+  fi
+  host_assert_isolated
+  echo "$HOST_TAG: PASS (workspace cases only) in ${SECONDS}s — host @$PINNED, $ISOLATION_NOTE"
+  exit 0
+fi
+
 # Which model the model-backed checks use: the state file tells the verify
 # plugin; on the alternate route a second overlay adds that route and points
 # the default model at it. The alternate route's key stays in the environment
@@ -76,8 +149,6 @@ fi
 host_run plugin-add "${HOST_ENV[@]}" DSH_HOME="$HOMEDIR" "$DSH" plugin --profile host add "$TGZ"
 host_verify_client
 
-PATCH="$TMP/verify.cordis.patch.yml"
-sed "s#__VERIFY_URL__#file://$REPO/scripts/host-contract/verify-plugin.ts#" "$REPO/scripts/host-contract/verify.cordis.patch.yml" > "$PATCH"
 RESULTS="$TMP/results.json"
 HANDOFF="$TMP/handoff.json"
 HOME_SEEN="$TMP/home-seen.txt"
@@ -228,40 +299,14 @@ if [ ! -f "$RESULTS9" ]; then
   echo "$HOST_TAG: search-raise host exited ($code9) without results" >&2
   exit 1
 fi
-# Each results file comes from one boot; a failed case is reported against the
-# boot that ran it, with that boot's log tail, not against the last boot started.
-# H17 在第三趟计入通过或失败，不再算作第一趟无 key 时的跳过；H18 同趟计数。
-STEP=results
-FAILED_STEPS="$TMP/failed-steps"
-set +e
-node -e '
-const fs = require("fs");
-const [out, ...pairs] = process.argv.slice(1);
-const runs = pairs.map(p => p.split(/=(.*)/s)).filter(([, f]) => fs.existsSync(f));
-const r = runs.flatMap(([step, f]) => JSON.parse(fs.readFileSync(f, "utf8")).map(o => ({ ...o, step })));
-for (const o of r) console.log(`${o.ok ? (o.skipped ? "SKIP" : "PASS") : "FAIL"}  ${o.id}  ${o.detail}`);
-const fails = r.filter(o => !o.ok).length, skips = r.filter(o => o.skipped).length;
-console.log(`host-contract: ${r.length - fails - skips} passed, ${skips} skipped, ${fails} failed`);
-fs.writeFileSync(out, [...new Set(r.filter(o => !o.ok).map(o => o.step))].map(s => `${s}\n`).join(""));
-process.exit(fails ? 1 : 0);
-' "$FAILED_STEPS" "boot=$RESULTS" "restart=$RESULTS2" "bad-key=$RESULTS3" "search-floor=$RESULTS4" "search-no-pruner=$RESULTS5" "on-demand=$RESULTS6" "custom=$RESULTS7" "panel=$RESULTS8" "search-raise=$RESULTS9"
-summary=$?
-set -e
-if [ "$summary" -ne 0 ]; then
-  [ ! -f "$FAILED_STEPS" ] || while read -r step; do
-    [ -n "$step" ] || continue
-    echo "$HOST_TAG: failed case(s) ran in step: $step" >&2
-    echo "----- $step.log (tail) -----" >&2
-    tail -n 40 "$LOGS/$step.log" >&2
-  done < "$FAILED_STEPS"
-  exit 1
-fi
+boot_workspaces
+report_cases "boot=$RESULTS" "restart=$RESULTS2" "bad-key=$RESULTS3" "search-floor=$RESULTS4" "search-no-pruner=$RESULTS5" "on-demand=$RESULTS6" "custom=$RESULTS7" "panel=$RESULTS8" "search-raise=$RESULTS9" "workspaces=$RESULTS10"
 # The verify plugin exits the host with 0 only when every case passed; a host that
 # wrote the results and then died on shutdown must not be reported as PASS.
-if [ "$code" -ne 0 ] || [ "$code2" -ne 0 ] || [ "$code3" -ne 0 ] || [ "$code4" -ne 0 ] || [ "$code5" -ne 0 ] || [ "$code6" -ne 0 ] || [ "$code7" -ne 0 ] || [ "$code8" -ne 0 ] || [ "$code9" -ne 0 ]; then
+if [ "$code" -ne 0 ] || [ "$code2" -ne 0 ] || [ "$code3" -ne 0 ] || [ "$code4" -ne 0 ] || [ "$code5" -ne 0 ] || [ "$code6" -ne 0 ] || [ "$code7" -ne 0 ] || [ "$code8" -ne 0 ] || [ "$code9" -ne 0 ] || [ "$code10" -ne 0 ]; then
   STEP=host-exit
-  echo "$HOST_TAG: host exited (first=$code restart=$code2 bad-key=$code3 search-floor=$code4 search-no-pruner=$code5 on-demand=$code6 custom=$code7 panel=$code8 search-raise=$code9) after writing results; log tails:" >&2
-  for exited in boot:$code restart:$code2 bad-key:$code3 search-floor:$code4 search-no-pruner:$code5 on-demand:$code6 custom:$code7 panel:$code8 search-raise:$code9; do
+  echo "$HOST_TAG: host exited (first=$code restart=$code2 bad-key=$code3 search-floor=$code4 search-no-pruner=$code5 on-demand=$code6 custom=$code7 panel=$code8 search-raise=$code9 workspaces=$code10) after writing results; log tails:" >&2
+  for exited in boot:$code restart:$code2 bad-key:$code3 search-floor:$code4 search-no-pruner:$code5 on-demand:$code6 custom:$code7 panel:$code8 search-raise:$code9 workspaces:$code10; do
     [ "${exited#*:}" -ne 0 ] || continue
     echo "----- ${exited%:*}.log (tail) -----" >&2
     tail -n 20 "$LOGS/${exited%:*}.log" >&2

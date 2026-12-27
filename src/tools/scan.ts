@@ -38,14 +38,15 @@ import {
 } from '../governance/instructions.ts'
 import type { ContextHost } from '../capabilities/caller-identity.ts'
 import type { ModelSource } from '../capabilities/models.ts'
+import type { ProjectAttributor } from '../capabilities/project-attribution.ts'
 import { checkupKey, isCoverageClear, isFullyCovered, uncheckedCount, type CheckupCause, type CheckupCoverage } from '../base/shapes.ts'
 import { copyAt, scoreScope, scopeView, validateScopePaths, crossScopeConflicts, checkupRowBase, coverageText, ignoredNote, findingFingerprints, GLOBAL_CACHE_KEY, TIER_LABEL } from '../governance/scope-health.ts'
 import { applyIgnores, type AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import { dropMisreportedSecrets, type PendingHoldStore } from '../governance/pending-holds.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
-import { prereadScopes, listingNotes, checkupScanWorkspaces, isScopeUnread as isScopeUnreadIn, renderDirectoryNotes, uniqueNotes } from './scope-preread.ts'
+import { prereadScopes, listingNotes, requestedProjects, checkupScanWorkspaces, isScopeUnread as isScopeUnreadIn, renderDirectoryNotes, uniqueNotes } from './scope-preread.ts'
 import { isIncompleteNote, type DirectoryNote, type WorkspaceDirListing } from '../storage/table.ts'
-import { isWorkspaceGone } from '../storage/project-folder.ts'
+import { isWorkspaceGone, type ProjectGoneCheck } from '../storage/project-folder.ts'
 import { buildCrossWsPrompt, runCrossWsScan, findEntityDuplicates, summaryLine, CROSS_WS_PROMPT_VERSION, type CrossWsDuplicate } from '../governance/cross-ws.ts'
 import { decisionWorkspaces, decisionWorkspacesNote, locateCopy, locateCopyEvidence, readCopyEvidenceForDeletion, readScopeEvidence, workspaceLabel } from './workspace-gate.ts'
 import { syncGlobalDefaults } from './global-defaults.ts'
@@ -97,15 +98,19 @@ export interface ScanToolDeps {
    * 沿关联发的、还没结清的条目（见 tools/related-recheck.ts 的 dropRelatedRechecks）。不给时不碰这些条目。
    */
   isRelatedRecheckEnabled?: () => boolean
+  /** 项目是不是真的删掉了：全库体检收尾按它清跟着项目走的数据。缺省不看工作区对照。 */
+  isProjectGone?: ProjectGoneCheck
+  /** 显式给的范围不是已知的项目键时，问这个文件夹上现在是哪个项目；缺省按给的值用。 */
+  projectAt?: ProjectAttributor['projectAt']
 }
 
-/** 扫描核心的依赖：工具依赖去掉宿主会话（模型、当前项目由调用方解析好传进 ScanInput）。 */
-export type ScanCoreDeps = Omit<ScanToolDeps, 'host'>
+/** 扫描核心的依赖：工具依赖去掉宿主会话和认范围用的（模型、当前项目、要查的项目由调用方解析好传进 ScanInput）。 */
+export type ScanCoreDeps = Omit<ScanToolDeps, 'host' | 'projectAt'>
 
 export interface ScanArgs {
-  /** 缺省=当前 workspace；'all'=全库体检（调用前须经 ask_user_question 确认范围）；具体路径=该 workspace。 */
+  /** 缺省=当前 workspace；'all'=全库体检（调用前须经 ask_user_question 确认范围）；其余是项目键，填项目里的文件夹也认得。 */
   scope?: string
-  /** 用户勾选的体检范围（workspace 路径列表）；给出时忽略 scope。 */
+  /** 用户勾选的体检范围（项目键，写法同 scope）；给出时忽略 scope。 */
   scopes?: string[]
   layers?: 'rule' | 'semantic' | 'full'
 }
@@ -885,9 +890,9 @@ async function clearRuleEntries(input: {
 
 /**
  * 全库体检收尾：归属的项目不在了的未决对规则条条目清掉（已结清的不动）。目录清单读全（没有缺标记、读不了的目录）、记忆根的名单快照没有核实不了的路径，
- * 项目按 isWorkspaceGone 判为不在，才清；锁内重新取目录清单、名单快照再判一次。不看这一轮输入里有没有这份记忆。
+ * 项目按 isProjectGone 判为不在，才清；锁内重新取目录清单、名单快照再判一次。不看这一轮输入里有没有这份记忆。
  */
-async function dropGoneProjectEntries(deps: Pick<ScanCoreDeps, 'store' | 'decisions'>, listing: WorkspaceDirListing, checkpoint: () => void, log: MemoryLogger): Promise<void> {
+async function dropGoneProjectEntries(deps: Pick<ScanCoreDeps, 'store' | 'decisions' | 'isProjectGone'>, listing: WorkspaceDirListing, checkpoint: () => void, log: MemoryLogger): Promise<void> {
   const listedOf = (l: WorkspaceDirListing) => new Set([...l.entries.map(e => e.workspacePath), ...(l.unreadable ?? []).map(e => e.workspacePath)])
   const isRootSeen = async (l: WorkspaceDirListing) => {
     if (l.directoryNotes.some(isIncompleteNote)) return false
@@ -895,13 +900,14 @@ async function dropGoneProjectEntries(deps: Pick<ScanCoreDeps, 'store' | 'decisi
     return census !== undefined && census.unverified.length === 0
   }
   if (!(await isRootSeen(listing))) return
+  const isGone = deps.isProjectGone ?? isWorkspaceGone
   const ownerOf = (e: RuleEntrySnapshot['entry']) => verticalOwner(e.workspaces[0]!, e.baselineTarget.layer)
   for (const snap of await deps.decisions.ruleEntrySnapshots(e => ownerOf(e) !== GLOBAL_SCOPE_KEY)) {
     const ws = ownerOf(snap.entry)
-    if (!(await isWorkspaceGone(listedOf(listing), ws))) continue
+    if (!(await isGone(listedOf(listing), ws))) continue
     const isDropped = await deps.decisions.dropRuleEntry(snap, async () => {
       const fresh = await deps.store.listWorkspaceDirs()
-      return await isRootSeen(fresh) && await isWorkspaceGone(listedOf(fresh), ws)
+      return await isRootSeen(fresh) && await isGone(listedOf(fresh), ws)
     }, checkpoint)
     if (isDropped) log.info(`[plastic-memory] 体检清掉了一条规则条冲突 ${snap.entry.id}：项目 ${ws} 已不在`)
   }
@@ -1052,11 +1058,14 @@ export async function executeScan(args: ScanArgs, deps: ScanToolDeps, exec: Call
   const startedAt = deps.now?.() ?? Date.now()
   const llm = deps.host.llmOf(exec)
   const currentWorkspace = exec !== undefined ? (await deps.host.contextOf(exec)).workspacePath : undefined
-  const isCheckup = !run.isGlobalOnly && (args.scope === 'all' || (args.scopes !== undefined && args.scopes.length > 0))
-  // 单个作用域的目标：只查全局 > 显式路径 > 当前会话 workspace > 全局（无 workspace 会话）
-  const wsPath = run.isGlobalOnly ? undefined : args.scope ?? currentWorkspace
+  const list = args.scopes !== undefined && args.scopes.length > 0 ? args.scopes : undefined
+  const isCheckup = !run.isGlobalOnly && (args.scope === 'all' || list !== undefined)
+  const given = run.isGlobalOnly ? [] : list ?? (args.scope === undefined || isCheckup ? [] : [args.scope])
+  const requested = given.length === 0 ? [] : await requestedProjects(given, await deps.store.listWorkspaceDirs(), currentWorkspace, deps.projectAt)
+  // 单个作用域的目标：只查全局 > 显式给的项目 > 当前会话 workspace > 全局（无 workspace 会话）
+  const wsPath = run.isGlobalOnly ? undefined : requested[0] ?? currentWorkspace
   const target: ScanInput['target'] = isCheckup
-    ? { kind: 'checkup', ...(args.scopes !== undefined && args.scopes.length > 0 ? { workspaces: args.scopes } : {}) }
+    ? { kind: 'checkup', ...(list !== undefined ? { workspaces: requested } : {}) }
     : { kind: 'scope', scope: wsPath !== undefined ? { kind: 'workspace', workspacePath: wsPath } : { kind: 'global' } }
   const result = await runScan({
     target,
@@ -1635,16 +1644,17 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     // 记忆全在最近删除、还没有自己记忆、列完目录才建的项目都留着；不是项目路径的历史遗留键照旧清
     signal?.throwIfAborted()
     const listed = new Set([...listing.entries.map(e => e.workspacePath), ...unlistedWs])
+    const isGone = deps.isProjectGone ?? isWorkspaceGone
     for (const key of scored.cache.keys()) {
       if (key === GLOBAL_CACHE_KEY) continue
       const workspacePath = key.slice(scopeCacheKey({ kind: 'workspace', workspacePath: '' }).length)
       const isProjectKey = isAbsolute(workspacePath) && scopeCacheKey({ kind: 'workspace', workspacePath }) === key
-      if (!isProjectKey || await isWorkspaceGone(listed, workspacePath)) await deps.cache.delete(key)
+      if (!isProjectKey || await isGone(listed, workspacePath)) await deps.cache.delete(key)
     }
     // layers=rule 不碰体检结果库（同单个作用域）
     for (const round of (layers !== 'rule' ? resultsDb?.rounds() : undefined) ?? []) {
       if (round === GLOBAL_SCOPE_KEY || round === CROSS_WS_ROUND) continue
-      if (!isAbsolute(round) || await isWorkspaceGone(listed, round)) resultsDb?.dropRound(round)
+      if (!isAbsolute(round) || await isGone(listed, round)) resultsDb?.dropRound(round)
     }
 
     signal?.throwIfAborted()

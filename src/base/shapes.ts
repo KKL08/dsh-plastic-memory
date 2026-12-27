@@ -363,3 +363,22 @@ export const SEMANTIC_FAILURES = ['unreachable', 'timeout', 'auth', 'model', 'ht
 /** 测试连接和后台失败记录共用的类别与状态码。 */
 export const semanticFailureSchema = z.object({ kind: z.enum(SEMANTIC_FAILURES), code: z.number().int().optional() })
 export type SemanticFailure = z.infer<typeof semanticFailureSchema>
+
+// —— 工作区对照 ——
+
+const projectUsageSchema = z.object({ projectKey: z.string(), mainFolder: z.string() })
+
+/** 每个工作区一条，id 是工作区 id。当前项目键和主文件夹可以变，使用记录和对话归属只追加。 */
+export const workspaceBindingSchema = projectUsageSchema.extend({
+  id: z.string(),
+  usage: z.array(projectUsageSchema),
+  sessions: z.array(z.object({ sessionId: z.string(), recordedAt: z.number() })),
+  /** 没有提示时省略。已答时 projectKey 为 null 表示用户选择不接回。 */
+  reconnect: z.discriminatedUnion('status', [
+    z.object({ status: z.literal('pending') }),
+    z.object({ status: z.literal('answered'), projectKey: z.string().nullable(), answeredAt: z.number() }),
+  ]).optional(),
+  updatedAt: z.number(),
+})
+/** 工作区对照的存盘内容，时间均为毫秒时间戳。 */
+export type WorkspaceBinding = z.infer<typeof workspaceBindingSchema>

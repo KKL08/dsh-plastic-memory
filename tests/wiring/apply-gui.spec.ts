@@ -9,10 +9,12 @@ import { readUserTurn } from '../helpers/session-log.ts'
 import { equalEmbeddings } from '../helpers/vector.ts'
 import { encodeRecord } from '../../src/storage/frontmatter.ts'
 import { record } from '../helpers/record.ts'
-import type { StreamChunk } from '@deepseek-ai/dsh-llm'
+import { createSystemMessage, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_WORKSPACE_MAP_FILE, deletedViewSchema, libraryViewSchema, pendingViewSchema, workspaceMapViewSchema, type PendingView } from '../../src/gui/contract.ts'
+import { ViewWriter } from '../../src/gui/view-writer.ts'
 import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
 import { fsTrace } from '../helpers/fs-trace.ts'
+import { hostSession } from '../helpers/host-session.ts'
 import { registerPluginCleanup, mockCtx, makeTmpRoot, seedProjectMemory, sidecarAt, startupViewsWritten, workspaceMapWritten } from '../helpers/plugin-host.ts'
 import { dialogueTimer, setup, globalView, libraryIds } from '../helpers/plugin-setup.ts'
 
@@ -190,14 +192,22 @@ describe('GUI 命令接线', () => {
     expect(workspaceMapViewSchema.parse(JSON.parse(await readFile(file, 'utf8'))).cwds).toEqual({ [sub]: await realpath(sub) })
   })
 
-  it('会话归属对照：session/created 预热解析时也记下', async () => {
+  it('会话归属对照：第一轮开头认项目时也记下；对话刚建出来时按目录认的只是暂定，不记', async () => {
     const memoryRoot = await makeTmpRoot()
     const ctx = mockCtx({ commands: { register: () => () => {} } })
     await apply({ ...ctx, logger: { info() {}, warn() {}, error() {} } } as never, new Config({ memoryRoot } as never))
     const real = await makeTmpRoot()
     const link = join(await makeTmpRoot(), 'link')
     await symlink(real, link)
-    await workspaceMapWritten(link, () => ctx.listeners.get('session/created')!({ header: { id: 'sess-link', cwd: link } }))
+    const session = hostSession('sess-link', { cwd: link })
+    session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('系统提示词') }, { surfaceOp: 'append' })
+    const requested = vi.spyOn(ViewWriter.prototype, 'requestWorkspace')
+    ctx.listeners.get('session/created')!(session)
+    await workspaceMapWritten(link, () => ctx.listeners.get('agent/pre-step')!(
+      { agent: { session }, messages: [], turn: 1, step: 2, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [] }),
+    ))
+    expect(requested).toHaveBeenCalledTimes(1)
+    requested.mockRestore()
     const file = join(memoryRoot, GUI_VIEW_DIR, GUI_WORKSPACE_MAP_FILE)
     expect(workspaceMapViewSchema.parse(JSON.parse(await readFile(file, 'utf8'))).cwds).toEqual({ [link]: await realpath(real) })
   })

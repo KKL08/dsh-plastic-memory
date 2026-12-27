@@ -34,6 +34,7 @@ import { executeSource, renderSourceResult } from '../../src/tools/source.ts'
 import type { HostSessionEntry, SessionLogs } from '../../src/capabilities/session-logs.ts'
 import type { RawEvent, SessionLog } from '../../src/session-log.ts'
 import type { MemoryRecord, SourceAnchor } from '../../src/record-schema.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { interleaveRuns, interleaveSeed } from '../helpers/interleave.ts'
 import { record } from '../helpers/record.ts'
@@ -92,7 +93,7 @@ const host: Pick<SessionLogs, 'readSessionLog' | 'listSessions' | 'archivedSessi
     readCalls.push(id)
     return logFails.has(id) ? null : sessions.get(id) ?? null
   },
-  listSessions: async () => (listCalls++, listed === null ? null : [...listed].map((id): HostSessionEntry => ({ id, cwd: undefined, isSubagent: false, isLive: false }))),
+  listSessions: async () => (listCalls++, listed === null ? null : [...listed].map((id): HostSessionEntry => ({ id, cwd: undefined, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }))),
   archivedSessionIds: async () => (archived === null ? null : new Set(archived)),
 }
 
@@ -770,8 +771,8 @@ describe('从原话出处锚下钻补回的版本', () => {
   }
   /** 在项目 /proj/a 的会话里按记忆回查（宿主会话列表里的会话都在这个项目下）。 */
   const sourceOf = (anchorIndex: number) => executeSource({ memoryId: 'mem_p', anchor: anchorIndex }, { workspacePath: '/proj/a', session: { id: 'cur' } }, {
-    store, noReview, workspaceOf: async cwd => cwd,
-    host: { ...host, sessionTitleOf: async () => undefined, listSessions: async () => [...listed!].map(id => ({ id, cwd: '/proj/a', isSubagent: false, isLive: false })) },
+    store, noReview, workspacesOf: ownDirectory,
+    host: { ...host, sessionTitleOf: async () => undefined, listSessions: async () => [...listed!].map(id => ({ id, cwd: '/proj/a', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })) },
   })
 
   it('直接写：锚标成原话出处；那个会话标了不回看后，按记忆回查这个锚被拒', async () => {

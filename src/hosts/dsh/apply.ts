@@ -25,13 +25,16 @@ import { sourceDefinition } from '../../tool-defs/source.ts'
 import { toRegistrableTool } from '../../tools/dsh-tool.ts'
 import type { WriteGateDeps } from '../../tool-defs/subagent-gate.ts'
 import { UNKNOWN_SESSION_ID } from '../../tools/host-session.ts'
-import { createCordisHostSession, DSH_USES_GLOBAL } from '../../cordis-host-session.ts'
-import { createDshAttributor } from './attribution.ts'
+import { createCordisHostSession, DSH_USES_GLOBAL, factsOf } from '../../cordis-host-session.ts'
+import { createDshAttributor, createProjectLookup } from './attribution.ts'
 import { RegistryManifest } from './registry-manifest.ts'
 import { RootSync } from './root-sync.ts'
+import { createListedAttribution } from './listed-attribution.ts'
+import { createSessionAttribution } from './session-attribution.ts'
+import { createWorkspaceBindings } from './workspace-bindings.ts'
 import { createDshWorkspaces } from './workspaces.ts'
 import type { Config } from './config.ts'
-import type { ProjectAttributor } from '../../capabilities/project-attribution.ts'
+import type { ProjectAttribution, ProjectAttributor } from '../../capabilities/project-attribution.ts'
 import type { ReadEventFn } from '../../tools/source.ts'
 import { changeNoticeMessageBody, lastVisibleSnapshot, shouldSendSnapshot, snapshotMessageBody } from '../../snapshot-message.ts'
 import { createBackgroundLlmResolver } from '../../governance/background-llm.ts'
@@ -72,25 +75,23 @@ export async function apply(ctx: Context, config: Config) {
   let dreamsScheduler: DreamsScheduler | undefined
   // 活动表：和梦境调度器一起在计时服务里建，界面的立即运行用它查这个范围有没有会话在跑
   let activityBoard: ActivityBoard | undefined
-  // 项目归属：认项目都经它，它自己不往会话归属对照里记
-  const attributor = createDshAttributor(ctx)
-  // 会话归属对照（契约 GUI_WORKSPACE_MAP_FILE）：宿主会话适配器每次认一场对话，都记一笔原始 cwd → 项目；
+  // 会话归属对照（契约 GUI_WORKSPACE_MAP_FILE）：宿主会话适配器每认一场对话，都记一笔原始 cwd → 项目，暂定的不记；
   // 写入器就位前认到的先留着，就位时补记
   const earlyWorkspaces = new Map<string, string>()
-  const recordedAttribution: Pick<ProjectAttributor, 'ofSession'> = {
-    ofSession: async facts => {
-      const attribution = await attributor.ofSession(facts)
-      const { cwd } = facts
-      const { projectKey } = attribution
-      if (cwd && projectKey !== undefined) {
-        if (views) void views.requestWorkspace(cwd, projectKey)
-        else earlyWorkspaces.set(cwd, projectKey)
-      }
-      return attribution
-    },
+  const recordWorkspace = (cwd: string | undefined, { projectKey, isProvisional }: ProjectAttribution) => {
+    if (!cwd || projectKey === undefined || isProvisional) return
+    if (views) void views.requestWorkspace(cwd, projectKey)
+    else earlyWorkspaces.set(cwd, projectKey)
   }
+  // 项目归属：认项目都经它。按对话认要用工作区对照和归属记录，它们用核心建出的存储，在装配之后才建；装配期间没有对话来问
+  const { ofDirectory } = createDshAttributor(ctx)
+  const ofSession: ProjectAttributor['ofSession'] = facts => attributeSession(facts)
   // 宿主会话的读取集中在适配器：探测、退化、同一会话只警告一次是它的内部规则
-  const host = createCordisHostSession({ lookup: name => ctx.get(name), logger: ctx.logger, attribution: recordedAttribution })
+  const host = createCordisHostSession({
+    lookup: name => ctx.get(name), logger: ctx.logger, attribution: { ofSession }, onAttributed: recordWorkspace,
+    // 活动表跟着这一轮定下的项目走：它在对话开始跑时只查一次，之后每一轮归的项目可能变
+    onTurnSettled: (session, { projectKey }) => { activityBoard?.rekey(agent => (agent as { session?: object }).session === session, projectKey ?? GLOBAL_SCOPE_KEY) },
+  })
   // memory_source、体检回查出处、生成处理建议都用它读事件。sessionQuery 是 base bundle 默认服务，
   // 但按 llm 同款惯例 per-call 探测 + try/catch——某些 profile 缺席时工具内优雅降级，不挂载失败
   const getReadEvent = (): ReadEventFn | null => {
@@ -123,8 +124,8 @@ export async function apply(ctx: Context, config: Config) {
     log: ctx.logger,
     capabilities: {
       host,
-      // 不给 recordedAttribution：建库、回看列到的会话不该进会话归属对照
-      attribution: attributor,
+      // 经它认的不进会话归属对照：建库、回看会列到大批会话。装配期间不列会话、不读指令文件、不跑工具，问不到这几个
+      attribution: { ofListed: sessions => attributeListed(sessions), folderOf: projectKey => bindings.folderOf(projectKey), projectAt: folder => projectAt(folder) },
       resolveCredential: async ref => {
         const credentials = ctx.get('credentials') as { resolve(ref: string): Promise<{ value: string } | undefined> } | undefined
         return (await credentials?.resolve(ref))?.value
@@ -162,8 +163,26 @@ export async function apply(ctx: Context, config: Config) {
   const {
     rootLock, sidecar, store, registry, decisions, snapshots, dreamSnapshots, relatedRecheck, scanCache, ignores, holds, checkups, autoCheckups,
     dreams, dreamsConfig, selections, instructions, agentsMd, vectors, resolveEmbeddingKey, retentionMs, historyRetention,
-    workspaceOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental, toolDeps, settingChanges,
+    workspacesOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental, isProjectGone, toolDeps, settingChanges,
   } = core
+  // 工作区对照：每个工作区用哪份项目记忆，项目现在在哪个文件夹
+  const workspaces = createDshWorkspaces(ctx)
+  // 登记清单：例行同步和建对照共用这一个，同时只写一份
+  const registryManifest = new RegistryManifest({ memoryRoot, workspaces })
+  let isUnloading = false
+  const bindings = createWorkspaceBindings({
+    // 卸载之后还在跑的解析不再写清单，免得盖掉重载后新实例写的；拿不到清单，对照也就不建
+    workspaces, registryManifest: { sync: async () => (isUnloading ? undefined : registryManifest.sync()) },
+    table: sidecar.workspaceBindings, store, lock: rootLock, log: ctx.logger,
+  })
+  ctx.effect(() => async () => {
+    isUnloading = true
+    await registryManifest.dispose()
+  }, 'plastic-memory: registry manifest')
+  const attributionDeps = { workspaces, bindings, records: sidecar.workspaceBindings, ofDirectory, headerOf: host.headerOf, log: ctx.logger }
+  const attributeSession = createSessionAttribution({ ...attributionDeps, turnAttributionOf: host.turnAttributionOf })
+  const attributeListed = createListedAttribution(attributionDeps)
+  const projectAt = createProjectLookup(ctx, { workspaces, bindings, table: sidecar.workspaceBindings })
 
   // 工具从定义投影；定义上写着要过写入门的一并套上：子 agent 会话（delegationDepth ≥ 1）调用即拒，定义带放行条件的才放行。
   // 门内的执行结束后请求重写全局视图：模型改了记忆或账本，记忆页跟着变。
@@ -233,7 +252,7 @@ export async function apply(ctx: Context, config: Config) {
   // 四个全局视图的收集：视图写入器与自动体检（体检前后比出新增）共用
   const collectViews = () => collectGlobalViews({
     dreams, dreamsConfig: () => dreamsConfig().config, store, decisions, snapshots, cache: scanCache, ignores, holds, checkups, autoCheckups, registry, memoryRoot, isGovernanceEnabled: () => config.governance.enabled.get(), bootedAt, log: ctx.logger,
-    generatingSuggestions: () => checkupSuggestions.generatingIds(), retentionMs, dreamSnapshots,
+    generatingSuggestions: () => checkupSuggestions.generatingIds(), retentionMs, dreamSnapshots, isProjectGone,
   })
   // 面板动作的通道：宿主有连接服务（挂在 web 服务上）时才有。面板经它调命令处理器，不借会话执行命令，会话日志里不留记录
   let guiCommand: MemoryCommandDefinition['handler'] | undefined
@@ -297,7 +316,7 @@ export async function apply(ctx: Context, config: Config) {
       },
       // 标上不回看时清掉对话记录由清单构造时接上的回调做，命令只调 mark
       noReview,
-      reviewSessions: { host, noReview, workspaceOf },
+      reviewSessions: { host, noReview, workspacesOf },
     })
     commands.register(command)
     guiCommand = command.handler
@@ -346,15 +365,15 @@ export async function apply(ctx: Context, config: Config) {
           const agents = ctx.get('agents') as { list?(): Array<{ status: string }> } | undefined
           return agents?.list?.().map(agent => ({ agent, status: agent.status }))
         },
-        // 不经 recordedAttribution：这里只为判空闲，不往会话归属对照里记
-        workspaceKeyOf: async agent => (await workspaceOf((agent as { session?: { header?: { cwd?: string } } }).session?.header?.cwd)) ?? GLOBAL_SCOPE_KEY,
+        // 不经会话适配器：这里只为判空闲，不往会话归属对照里记
+        workspaceKeyOf: async agent => (await attributeSession(factsOf((agent as { session?: SessionLike }).session?.header))).projectKey ?? GLOBAL_SCOPE_KEY,
       },
     })
     activityBoard = board
     void board.start().catch((err: unknown) => { ctx.logger.warn('[plastic-memory] 活动表启动失败，记忆梦境不会自动运行', err) })
-    // 回看补记（记忆梦境的一步）和它的未回看计数共用：不经 recordedAttribution，列会话不往会话归属对照里记
+    // 回看补记（记忆梦境的一步）和它的未回看计数共用：不经会话适配器，列会话不往会话归属对照里记
     const reviewDeps: SessionReviewDeps = {
-      store, dreams, host, noReview, workspaceOf, types: () => registry.all(),
+      store, dreams, host, noReview, workspacesOf, types: () => registry.all(),
       tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get(),
       config: () => dreamsConfig().config, now: () => Date.now(),
     }
@@ -405,10 +424,9 @@ export async function apply(ctx: Context, config: Config) {
     dreamsScheduler = dreamsCreated
     dreamsCreated.start()
     created.start()
-    // 把别的宿主要读的几样（宿主自述、共享设置、登记清单、路径指针）写到位，第一次写在加载五秒后的第一拍
-    const registryManifest = new RegistryManifest({ memoryRoot, workspaces: createDshWorkspaces(ctx) })
+    // 把别的宿主要读的几样（宿主自述、共享设置、登记清单、路径指针）写到位，再给新登记的工作区建对照，第一次在加载五秒后的第一拍
     const rootSync = new RootSync({
-      memoryRoot, settings: config, typeSettings: core.typeSettings, registryManifest, log: ctx.logger,
+      memoryRoot, settings: config, typeSettings: core.typeSettings, registryManifest, bindings, log: ctx.logger,
       profileName: () => (ctx.get('profileContext') as { name: string } | undefined)?.name,
     })
     // 三项工作共用宿主的五秒计时器，各自单飞。只查记忆也能回填，检索本身不触发回填。
@@ -431,12 +449,15 @@ export async function apply(ctx: Context, config: Config) {
       if (dreamsScheduler === dreamsCreated) dreamsScheduler = undefined
       if (activityBoard === board) activityBoard = undefined
       await rootSync.dispose()
-      await registryManifest.dispose()
       await created.dispose()
       await dreamsCreated.dispose()
       await board.dispose()
     }
   })
+
+  // 登记表挂上（宿主读完登记才算挂上，可能晚于本插件）就给全部工作区建好对照，不等有对话。用户之后先换主文件夹、再开第一个对话，
+  // 也还认得出原来那份记忆。没有登记表的入口（命令行、ACP）不触发
+  ctx.inject(['workspaceRegistry'], () => { void bindings.bindAll() })
 
   // 配置热生效：宿主只在 volatile 字段变化时发本事件（载荷是变化路径，如 [['governance', 'enabled']]），已提交的新值经 .get() 读到。
   // 所有会话的快照标过期（宿主每一步都组装，同一轮的下一步就按新配置重建），按变化项重注册工具，最后重写视图。
@@ -481,17 +502,17 @@ export async function apply(ctx: Context, config: Config) {
   // 宿主发这个事件不等监听器返回的 promise：它 reject 就成了未处理的 rejection，宿主会整个退出。在这里接住，只记日志
   loaderEvents.on('loader/volatile-update', paths => onVolatileUpdate(paths).catch((err: unknown) => { ctx.logger.error('[plastic-memory] 处理配置热更新出错:', err) }))
 
-  // frozen snapshot：按 session 隔离缓存，session/created 异步解析 workspace，compaction 结束标过期、下一次组装重建。
+  // frozen snapshot：按 session 隔离缓存，compaction 结束标过期、这一轮归的项目变了，都在下一次组装重建。
   // session/* 事件由常驻的 @deepseek-ai/dsh-session 提供，但其 cordis Events 增广不在本插件的
   // 类型图内（该包非直接依赖），故按最小结构签名订阅；运行时事件名只是字符串，行为不受影响。
   const lifecycle = ctx as unknown as {
-    on(name: 'session/created', fn: (session: SessionLike) => void): () => void
+    on(name: 'session/created' | 'session/disposed', fn: (session: SessionLike) => void): () => void
     on(name: 'session/event', fn: (session: object, event: { type: string; time?: number; data?: unknown }) => void): () => void
   }
   lifecycle.on('session/created', session => {
-    // eager 预热：新 session 不必等首次组装才解析 workspace（HMR 后存量 session 由组装入口自愈）。
-    // 与组装入口的解析等待同一份 memoize，不重复解析；只解析不组装，快照仍在首个发送点冻结。
-    snapshotCache.prewarm(session)
+    // 已经挂在工作区上的对话，早些建好对照、补上归属记录，不组装。新对话这时多半还没挂上，归哪个项目以每一轮开头认的为准，
+    // 所以这次认不出来也不用管
+    host.prewarm(session).catch(() => {})
     host.remember(session.header)
     // 第一个会话出现时写一遍全局视图（不 await）：浏览器半侧首次打开记忆页要有内容；此时宿主已挂好 storageDomain。
     if (startupViewsPending && views) {
@@ -499,8 +520,11 @@ export async function apply(ctx: Context, config: Config) {
       void views.request()
     }
   })
+  lifecycle.on('session/disposed', session => { host.endTurn(session) })
   lifecycle.on('session/event', (session, event) => {
     callCap.observe(session, event)
+    // 这一轮定下的项目只给这一轮派出的子 agent 跟着用，结束后会话对象可能还留着
+    if (event.type === 'turn/end') host.endTurn(session)
     // 快照按 session 冻结，压缩结束后由下一个发送点重建。
     // 带 error 的结束是失败的压缩（如摘要不比被遮蔽内容小），什么都没遮蔽：旧快照还在可见面上，
     // 这时重建会让下一个发送点再发一份；阈值附近它几乎每步失败一次，所以只在成功时标过期。
@@ -516,8 +540,8 @@ export async function apply(ctx: Context, config: Config) {
   // 发送点只有下面两处，组装（冻结、计召回、会话视图）也只在这里发生，所以冻结即模型可见。
   // 发不发看会话里模型最后能看到的那份快照：组装出的文本与它逐字相同就不发，前缀不动；
   // 压缩遮蔽了旧快照、记忆改过、配置热更新后，文本不同才补发一份，取代句告诉模型以最新这份为准。
-  const snapshotMessages = async (session: Session): Promise<UserMessage[]> => {
-    const text = await snapshotCache.assemble(session)
+  const snapshotMessages = async (session: Session, turnNumber?: number): Promise<UserMessage[]> => {
+    const text = await snapshotCache.assemble(session, turnNumber)
     const messages = shouldSendSnapshot(text, lastVisibleSnapshot(session.deriveMessages())) ? [createUserMessage(snapshotMessageBody(text))] : []
     try {
       const notice = await snapshotCache.changeNotice(session, session.header.id)
@@ -541,11 +565,11 @@ export async function apply(ctx: Context, config: Config) {
   // 第 1 步且 decision 为空：宿主这一步本来就不调模型，塞快照会凭空发起一次只有快照的调用，不组装也不发；
   // 之后的空 decision：系统提示词已在 node 0，直接追加到会话尾部。
   // prepend 让本监听排在最外层，不依赖插件加载顺序。
-  ctx.on('agent/pre-step', async ({ agent, step, signal }, next) => {
+  ctx.on('agent/pre-step', async ({ agent, turn, step, signal }, next) => {
     const decision = await next()
     if (decision.kind !== 'enter' || signal.aborted) return decision
     if (decision.messages.length === 0 && step === 1) return decision
-    const messages = await snapshotMessages(agent.session)
+    const messages = await snapshotMessages(agent.session, turn)
     if (messages.length === 0) return decision
     if (decision.messages.length > 0) return { ...decision, messages: [...messages, ...decision.messages] }
     for (const message of messages) appendSnapshot(agent.session, message)

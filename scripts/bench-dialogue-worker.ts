@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { setImmediate as yieldLoop } from 'node:timers/promises'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { ProjectAttributor } from '../src/capabilities/project-attribution.ts'
 import { DialogueRecordStore, type DialogueMessageHit } from '../src/storage/dialogue-records.ts'
 import { DialogueCatchup, CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_FOCUS_BUDGET_MS } from '../src/tools/dialogue-catchup.ts'
 import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
@@ -119,11 +120,11 @@ async function run(job: Job) {
     let readMs = 0, readMax = 0, reads = 0
     const live = job.mode === 'huge' ? 0 : Math.min(job.count, FOCUS_LIVE_SESSIONS)
     const context = { workspacePath: job.root, session: { id: 's0', lastSeq: 0, ...readsOf({ surface: { nodes: [] } }) } }
-    const current = { sessionId: 's0', cwd: job.root, isSubagent: false }
+    const current = { sessionId: 's0', workspacePath: job.root, isSubagent: false }
     const host = {
       contextOf: async () => context,
       sessionTitleOf: async (id: string) => id,
-      listSessions: async () => Array.from({ length: job.count }, (_, i) => ({ id: `s${i}`, cwd: job.root, isLive: i < live, isSubagent: false })),
+      listSessions: async () => Array.from({ length: job.count }, (_, i) => ({ id: `s${i}`, cwd: job.root, parentSessionId: undefined, delegationDepth: 0, isLive: i < live, isSubagent: false })),
       readSessionLog: async (id: string) => {
         const start = performance.now()
         const events = (await readFile(join(job.logs, `${id}.jsonl`), 'utf8')).split('\n').map(line => JSON.parse(line))
@@ -133,11 +134,11 @@ async function run(job: Job) {
       },
     }
     const noReview = { sessionIds: async () => new Set<string>(), isMarkedNoReview: async () => false }
-    const workspaceOf = async (cwd: string | undefined) => cwd
-    const newCatchup = () => new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer,
+    const workspacesOf: ProjectAttributor['ofListed'] = async sessions => sessions.map(s => s.cwd)
+    const newCatchup = () => new DialogueCatchup({ store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer,
       knownWorkspaces: async () => [job.root], isEnabled: () => true, sessionStore: job.logs, log })
     let catchup = newCatchup()
-    const dialogue = { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, tokenizer: async () => tokenizer, includeTools: () => true, hasBackgroundTimer: () => true }
+    const dialogue = { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, tokenizer: async () => tokenizer, includeTools: () => true, hasBackgroundTimer: () => true }
     const ready = (r: Awaited<ReturnType<DialogueCatchup['advance']>>) => {
       if (r.kind === 'unavailable' && r.isBusy && job.mode === 'concurrent') return false
       assert.equal(r.kind, 'ready', '追赶应可用')

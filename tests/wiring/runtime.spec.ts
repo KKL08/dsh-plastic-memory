@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SnapshotCache, resolveWorkspacePath, type FrozenSnapshotInfo, type SnapshotHost } from '../../src/runtime.ts'
+import { createTurnAttribution } from '../../src/turn-attribution.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'
 import { COLD_START_TEXT, assembleSnapshot } from '../../src/snapshot.ts'
@@ -11,6 +12,7 @@ import { record as baseRecord } from '../helpers/record.ts'
 import { workspaceDirName } from '../../src/storage/paths.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
+import { manualTimers, type ManualTimers } from '../helpers/manual-timers.ts'
 
 const registry = buildTypeRegistry({ template: 'coding', customTypes: {} })
 
@@ -30,10 +32,22 @@ const frozenCore = (cache: SnapshotCache, session: object) => {
   return core && [...core.keys()].sort()
 }
 
-/** 宿主会话替身：只给要用的方法，其余按没有项目、没有更早的轮、不是持久型子会话。 */
+/** 宿主会话替身：只给要用的方法，其余按归属由用例喂（setWorkspacePath）、没有更早的轮、不是持久型子会话。 */
 const snapshotHost = (partial: Partial<SnapshotHost>): SnapshotHost => ({
-  workspaceOf: async () => undefined, hasEarlierTurns: () => false, ownSessionIdOf: () => undefined, ...partial,
+  attributionAt: async () => undefined, hasEarlierTurns: () => false, ownSessionIdOf: () => undefined, ...partial,
 })
+
+/** 每一轮认一次项目的宿主会话：认归属的那一层是真的，keyOf 给出这一刻的项目键。 */
+const attributingHost = (keyOf: (session: object) => Promise<string | undefined>, timers: ManualTimers = manualTimers()) => snapshotHost({
+  attributionAt: createTurnAttribution({
+    resolve: async session => {
+      const projectKey = await keyOf(session)
+      return projectKey === undefined ? { basis: 'none', isProvisional: false } : { projectKey, basis: 'session-folder', isProvisional: false }
+    },
+    idOf: () => undefined, log: { warn: () => {} }, timers,
+  }).at,
+})
+const cwdOf = (session: object) => (session as { header?: { cwd?: string } }).header?.cwd
 
 describe('SnapshotCache', () => {
   it('首次组装才冻结，不先计召回；之后再组装命中缓存，不读盘，回同一份文本', async () => {
@@ -288,14 +302,17 @@ describe('SnapshotCache', () => {
     let calls = 0
     let release!: () => void
     const gate = new Promise<void>(r => { release = r })
+    const timers = manualTimers()
     const cache = new SnapshotCache({
       store, registry, budget: 4000,
-      host: snapshotHost({ workspaceOf: async (s: object) => { calls++; await gate; return (s as { header?: { cwd?: string } }).header?.cwd } }),
+      host: attributingHost(async s => { calls++; await gate; return cwdOf(s) }, timers),
     })
     const session = { header: { cwd: '/repo' } }
 
     // 首次组装触发解析；解析未落定（超时放行），global-only 临时文本补上，不含 workspace 记忆、不计召回
-    const first = await cache.assemble(session, 0)
+    const assembling = cache.assemble(session, 1)
+    timers.fire()
+    const first = await assembling
     expect(first).toContain('不要 mock 数据库')
     expect(first).not.toContain('仅本仓库生效的偏好')
     expect(spy).not.toHaveBeenCalled()
@@ -306,11 +323,16 @@ describe('SnapshotCache', () => {
     expect(calls).toBe(1)
 
     // 解析完成后组装：完整版含 workspace 记忆，冻结并计召回一次
-    const second = await cache.assemble(session)
+    const second = await cache.assemble(session, 1)
     expect(second).toContain('仅本仓库生效的偏好')
     expect(spy).toHaveBeenCalledTimes(1)
-    // 冻结：后续组装返回同一快照，不再计召回
-    expect(await cache.assemble(session)).toBe(second)
+    expect(calls).toBe(1)
+    // 冻结：后续组装返回同一快照，不再计召回；下一轮重新认一次，项目没变就不重新组装
+    expect(await cache.assemble(session, 1)).toBe(second)
+    const reads = vi.spyOn(store, 'readRaw')
+    expect(await cache.assemble(session, 2)).toBe(second)
+    expect(calls).toBe(2)
+    expect(reads).not.toHaveBeenCalled()
     expect(spy).toHaveBeenCalledTimes(1)
   })
 
@@ -325,29 +347,17 @@ describe('SnapshotCache', () => {
     const gate = new Promise<void>(r => { release = r })
     const cache = new SnapshotCache({
       store, registry, budget: 4000,
-      host: snapshotHost({
-        workspaceOf: async (s: object) => {
-          entered()
-          await gate
-          return (s as { header?: { cwd?: string } }).header?.cwd
-        },
+      host: attributingHost(async s => {
+        entered()
+        await gate
+        return cwdOf(s)
       }),
     })
     const session = { header: { cwd: '/repo' } }
-    const assembled = cache.assemble(session)
+    const assembled = cache.assemble(session, 1)
     await inResolve // 首轮组装已开始，解析挂在闸门上
     release()
     expect(await assembled).toContain('仅本仓库生效的偏好')
-  })
-
-  it('awaitResolved 只等解析：落定后不组装、不冻结', async () => {
-    const { store } = makeCache()
-    const spy = vi.spyOn(store, 'readRaw')
-    const cache = new SnapshotCache({ store, registry, budget: 4000, host: snapshotHost({ workspaceOf: async () => '/repo' }) })
-    const session = { header: { cwd: '/repo' } }
-    await cache.awaitResolved(session)
-    expect(spy).not.toHaveBeenCalled()
-    expect(frozenCore(cache, session)).toBeUndefined()
   })
 
   it('assemble：解析悬挂时超时放行，走 global-only 临时文本，不冻结、不计召回', async () => {
@@ -355,12 +365,15 @@ describe('SnapshotCache', () => {
     const spy = vi.spyOn(store, 'markRecalled')
     await store.put(record({ content: '全局条目', type: 'preference' }))
     await store.put(record({ content: '仅本仓库生效的偏好', type: 'preference', scope: 'workspace', workspacePath: '/repo' }))
+    const timers = manualTimers()
     const cache = new SnapshotCache({
       store, registry, budget: 4000,
-      host: snapshotHost({ workspaceOf: () => new Promise<string | undefined>(() => {}) }), // 永不落定
+      host: attributingHost(() => new Promise<string | undefined>(() => {}), timers), // 永不落定
     })
     const session = { header: { cwd: '/repo' } }
-    const text = await cache.assemble(session, 30)
+    const assembling = cache.assemble(session, 1)
+    timers.fire()
+    const text = await assembling
     expect(text).toContain('全局条目')
     expect(text).not.toContain('仅本仓库生效的偏好')
     expect(frozenCore(cache, session)).toBeUndefined()
@@ -390,17 +403,71 @@ describe('SnapshotCache', () => {
     expect(frozenCore(cache, session)).toEqual(['mem_core'])
   })
 
-  it('在途解析去重：同一 session 连续两次预热只问一次所属项目', () => {
+  it('在途解析去重：同一轮里并发的几次组装只解析一次所属项目、只维护一次', async () => {
     const { store } = makeCache()
     let calls = 0
-    const cache = new SnapshotCache({
-      store, registry, budget: 4000,
-      host: snapshotHost({ workspaceOf: async () => { calls++; return '/repo' } }),
-    })
+    const maintained = vi.spyOn(store, 'maintain')
+    const cache = new SnapshotCache({ store, registry, budget: 4000, host: attributingHost(async () => { calls++; return '/repo' }) })
     const session = { header: { cwd: '/repo' } }
-    cache.prewarm(session)
-    cache.prewarm(session)
+    await Promise.all([cache.assemble(session, 1), cache.assemble(session, 1), cache.assemble(session)])
     expect(calls).toBe(1)
+    expect(maintained).toHaveBeenCalledTimes(1)
+  })
+
+  describe('这一轮的项目和冻结的那份不一样', () => {
+    /** 两个项目各一条偏好；move 换掉之后每一轮认到的项目。 */
+    async function twoProjects() {
+      const { store } = makeCache()
+      for (const name of ['a', 'b']) await store.put(record({ id: `mem_${name}`, type: 'preference', scope: 'workspace', workspacePath: `/${name}`, content: `项目 ${name} 的偏好` }))
+      let key = '/a'
+      const frozen: FrozenSnapshotInfo[] = []
+      const cache = new SnapshotCache({ store, registry, budget: 4000, host: attributingHost(async () => key), onFrozen: (_session, info) => { frozen.push(info) } })
+      return { store, cache, frozen, session: {}, move: (to: string) => { key = to } }
+    }
+
+    it('按新的项目重新组装、维护并冻结，来历是对话中重新带入；轮中的步不换', async () => {
+      const { store, cache, frozen, session, move } = await twoProjects()
+      const maintained = vi.spyOn(store, 'maintain')
+      const first = await cache.assemble(session, 1)
+      move('/b')
+      expect(await cache.assemble(session, 1)).toBe(first)
+      const second = await cache.assemble(session, 2)
+      expect(second).toContain('项目 b 的偏好')
+      expect(second).not.toContain('项目 a 的偏好')
+      expect(frozenCore(cache, session)).toEqual(['mem_b'])
+      expect(frozen.map(({ workspacePath, origin }) => ({ workspacePath, origin }))).toEqual([{ workspacePath: '/a', origin: 'start' }, { workspacePath: '/b', origin: 'refreshed' }])
+      expect(maintained.mock.calls.map(([scope]) => scope)).toMatchObject([{ workspacePath: '/a' }, { workspacePath: '/b' }])
+    })
+
+    it('并发的几次组装：都给出新项目的那份，共用冻结结果', async () => {
+      const { store, cache, session, move } = await twoProjects()
+      await cache.assemble(session, 1)
+      move('/b')
+      const reads = vi.spyOn(store, 'readRaw')
+      const texts = await Promise.all([cache.assemble(session, 2), cache.assemble(session, 2), cache.assemble(session)])
+      expect(new Set(texts).size).toBe(1)
+      expect(texts[0]).toContain('项目 b 的偏好')
+      expect(frozenCore(cache, session)).toEqual(['mem_b'])
+      expect(reads.mock.calls.length).toBeLessThanOrEqual(3)
+    })
+
+    it('上一轮的组装还没做完就换了项目：冻结下来的是新项目的，不是照旧项目读到的那份', async () => {
+      const { store, cache, session, move } = await twoProjects()
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      let entered!: () => void
+      const inMaintain = new Promise<void>(resolve => { entered = resolve })
+      vi.spyOn(store, 'maintain').mockImplementationOnce(async () => { entered(); await gate })
+      const late = cache.assemble(session, 1)
+      await inMaintain
+      move('/b')
+      const second = cache.assemble(session, 2)
+      await vi.waitFor(() => { expect(frozenCore(cache, session)).toEqual(['mem_b']) })
+      release()
+      expect(await late).toContain('项目 b 的偏好')
+      expect(await second).toContain('项目 b 的偏好')
+      expect(frozenCore(cache, session)).toEqual(['mem_b'])
+    })
   })
 
   it('快照冻结是维护点：冻结后对 global + 当前 workspace 调一次 store.maintain；缓存命中与未解析的临时文本不调', async () => {

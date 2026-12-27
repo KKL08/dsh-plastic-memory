@@ -391,7 +391,7 @@ describe('体检视图里的记忆梦境', () => {
 })
 
 describe('list-review-sessions', () => {
-  const session = (id: string, cwd = WS) => ({ id, cwd, isSubagent: false, isLive: false })
+  const session = (id: string, cwd = WS) => ({ id, cwd, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })
 
   it('读得出：列本项目可回看的会话，带标题和是否标了不回看；子 agent 会话也能读、体检关着也能读', async () => {
     const noReview = new NoReviewList(root)
@@ -438,7 +438,7 @@ describe('mark-no-review', () => {
   it('标上只调清单的 mark：经它构造时接上的回调清掉这个会话的对话记录；取消标记后清单里不再标着', async () => {
     const dropped: string[] = []
     const noReview = new NoReviewList(root, id => { dropped.push(id) })
-    const e = env({ noReview, reviewHost: { sessions: [{ id: 's1', cwd: WS, isSubagent: false, isLive: false }] } })
+    const e = env({ noReview, reviewHost: { sessions: [{ id: 's1', cwd: WS, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }] } })
     expect(ok(await e.run({ cmd: 'mark-no-review', sessionIds: ['s1'], isMarked: true })).noReview).toEqual({ changed: ['s1'], failed: [] })
     expect(dropped).toEqual(['s1'])
     expect(await noReview.isMarkedNoReview('s1')).toBe(true)

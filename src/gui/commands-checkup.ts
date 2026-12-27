@@ -45,7 +45,7 @@ export function checkupCommands(context: CommandContext, grants: RuleEditGrants)
       if (fellBack) (deps.log ?? console).warn('[plastic-memory] 体检选的模型现在用不了，这次改用默认模型', reason)
       const target = command.layer !== undefined ? { kind: 'global' as const }
         : command.workspacePath !== undefined ? { kind: 'workspace' as const, workspacePath: command.workspacePath } : { kind: 'all' as const }
-      const { workspacePath: currentWorkspace } = await deps.host.contextOf(exec)
+      const { workspacePath: currentWorkspace } = await deps.host.commandContextOf(exec)
       // 开跑前认领要查的范围（和自动体检共用一套认领）：正在体检就回 busy；「全部」要认领全局和每个项目，有一个认领不到整个回 busy
       const r = await runCheckup({
         target, by: 'manual', llm,

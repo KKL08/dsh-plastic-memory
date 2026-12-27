@@ -15,6 +15,7 @@ import { executeSearch, renderSearchResult, type SearchContext, type SearchToolD
 import type { HostSessionEntry } from '../../src/tools/host-session.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { fakeExec } from '../helpers/exec.ts'
@@ -82,7 +83,7 @@ function rig(w: World, opts: { path?: string; loadSqlite?: () => SqliteModule | 
   const log = { info() {}, warn: (m: string) => { w.warnings.push(m) }, error: (m: string) => { w.warnings.push(m) } }
   const store = new DialogueRecordStore({ path: opts.path ?? storePath(), log, ...(opts.loadSqlite ? { loadSqlite: opts.loadSqlite } : {}) })
   opened.push(store)
-  const entries = (): HostSessionEntry[] => [...w.logs.keys()].map(id => ({ id, cwd: PROJECT, isSubagent: false, isLive: id === 'cur' }))
+  const entries = (): HostSessionEntry[] => [...w.logs.keys()].map(id => ({ id, cwd: PROJECT, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: id === 'cur' }))
   const host = {
     readSessionLog: async (id: string) => w.logs.get(id) ?? null,
     listSessions: async () => entries(),
@@ -90,12 +91,12 @@ function rig(w: World, opts: { path?: string; loadSqlite?: () => SqliteModule | 
     contextOf: async (): Promise<SearchContext> => ({ workspacePath: PROJECT, session: { id: 'cur', lastSeq: 100 } }),
   }
   const noReview = { isMarkedNoReview: async () => false, sessionIds: async () => new Set<string>() }
-  const workspaceOf = async (cwd: string | undefined) => cwd
+  const workspacesOf = ownDirectory
   const catchup = new DialogueCatchup({
-    store, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => [PROJECT],
+    store, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => [PROJECT],
     isEnabled: () => true, sessionStore: '/sessions', log, now: () => 1_000,
   })
-  return { store, catchup, host, noReview, workspaceOf }
+  return { store, catchup, host, noReview, workspacesOf }
 }
 
 async function memories(): Promise<MemoryStore> {
@@ -117,7 +118,7 @@ async function depsOf(r: ReturnType<typeof rig>, opts: { source: 'memory' | 'bot
   return {
     store: await memories(), registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host: r.host, now: () => 1_000,
     searchSource: () => opts.source, memoryQuotes: () => opts.quotes,
-    dialogue: { candidates: createIndexedCandidates({ store: r.catchup.readStore, tokenizer: async () => tokenizer }), evidence: r.catchup.evidence, catchup: r.catchup, host: r.host, noReview: r.noReview, workspaceOf: r.workspaceOf, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
+    dialogue: { candidates: createIndexedCandidates({ store: r.catchup.readStore, tokenizer: async () => tokenizer }), evidence: r.catchup.evidence, catchup: r.catchup, host: r.host, noReview: r.noReview, workspacesOf: r.workspacesOf, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
   }
 }
 
@@ -174,7 +175,7 @@ describe('建库途中磁盘满了', () => {
     const w = world()
     await partlyBuilt(w)
     const full = rig(w, { loadSqlite: () => fullDisk })
-    const readiness = await full.catchup.beforeSearch({ sessionId: 'cur', cwd: PROJECT, isSubagent: false }, 60_000, 60_000)
+    const readiness = await full.catchup.beforeSearch({ sessionId: 'cur', workspacePath: PROJECT, isSubagent: false }, 60_000, 60_000)
     expect(readiness.kind).toBe('unavailable')
     expect(w.warnings.some(isDiskFullWarning)).toBe(true)
     full.store.close()

@@ -1,5 +1,6 @@
 import type { CallHandle } from '../capabilities/call.ts'
 import type { ContextHost } from '../capabilities/caller-identity.ts'
+import type { ProjectAttributor } from '../capabilities/project-attribution.ts'
 import type { ToolResultLimit } from '../capabilities/tool-result-limit.ts'
 import { lowSearchBudgetOf, readPrunerThreshold, PRUNE_MARKER_CHARS, SUGGESTED_THRESHOLD_CHARS, type LowSearchBudget } from './search-budget.ts'
 import type { MemoryStore } from '../store.ts'
@@ -18,7 +19,7 @@ import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
 import { isCoverageClear, resolveAutoCheckup, type CheckupCoverage } from '../base/shapes.ts'
 import type { DirectoryNote } from '../storage/table.ts'
-import { prereadScopes, listingNotes, checkupWorkspaces, checkupScanWorkspaces, isScopeUnread, renderDirectoryNotes, uniqueNotes } from './scope-preread.ts'
+import { prereadScopes, listingNotes, requestedProjects, checkupWorkspaces, checkupScanWorkspaces, isScopeUnread, renderDirectoryNotes, uniqueNotes } from './scope-preread.ts'
 import { decisionWorkspaces, decisionWorkspacesNote } from './workspace-gate.ts'
 import { ledgerLabel, scopeKey, type Scope } from '../scope.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
@@ -48,13 +49,15 @@ export interface HealthToolDeps {
   thresholds: HealthThresholds
   /** 当前会话的 workspace（默认口径"当前项目"的来源）；带裁剪服务读取入口时报告检索输出上限是否偏低。 */
   host: ContextHost<{ workspacePath: string | undefined }> & Partial<ToolResultLimit>
+  /** 显式给的范围不是已知的项目键时，问这个文件夹上现在是哪个项目；缺省按给的值用。 */
+  projectAt?: ProjectAttributor['projectAt']
   /** 配置里检索输出上限的原值（每次现读），和 memory_search 同一个 getter；没传按默认 7500。 */
   outputBudget?: () => number
   now?: () => number
 }
 
 export interface HealthArgs {
-  /** 缺省=当前 workspace（无 workspace 会话退到全局）；'all'=全库按作用域体检；具体路径=该 workspace。 */
+  /** 缺省=当前 workspace（无 workspace 会话退到全局）；'all'=全库按作用域体检；其余是项目键，填项目里的文件夹也认得。 */
   scope?: string
 }
 
@@ -256,13 +259,14 @@ export async function executeHealth(rawArgs: HealthArgs, deps: HealthToolDeps, e
     }
   }
 
-  // 单个作用域：显式路径 > 当前会话 workspace > 全局（无 workspace 会话）
+  // 单个作用域：显式给的项目 > 当前会话 workspace > 全局（无 workspace 会话）
   const currentWs = exec !== undefined ? (await deps.host.contextOf(exec)).workspacePath : undefined
-  if (args.scope !== undefined) {
-    const invalid = validateScopePaths(checkupWorkspaces(listing), currentWs, [args.scope])
+  const requested = args.scope === undefined ? [] : await requestedProjects([args.scope], listing, currentWs, deps.projectAt)
+  if (requested.length > 0) {
+    const invalid = validateScopePaths(checkupWorkspaces(listing), currentWs, requested)
     if (invalid !== null) return { kind: 'error', message: invalid }
   }
-  const wsPath = args.scope ?? currentWs
+  const wsPath = requested[0] ?? currentWs
   const scope: Scope = wsPath !== undefined ? { kind: 'workspace', workspacePath: wsPath } : { kind: 'global' }
   // 单个作用域：目标作用域 + global（workspace 视图要兜住 global 的密钥，待决项也看 global 一侧）
   const data = await prereadScopes(deps, scope.kind === 'workspace' ? [scope, { kind: 'global' }] : [scope], wsPath)

@@ -1,5 +1,6 @@
 import type { MemoryRecord } from '../record-schema.ts'
 import type { SessionLog } from '../session-log.ts'
+import type { ProjectAttributor } from '../capabilities/project-attribution.ts'
 import type { SessionLogs } from '../capabilities/session-logs.ts'
 import { isVisible } from './workspace-gate.ts'
 
@@ -65,11 +66,11 @@ export interface SessionTable {
   isMarkedNoReview(sessionId: string): boolean
 }
 
-/** 每次现查会话和不回看清单，同一工作目录只解析一次项目根。 */
+/** 每次现查会话和不回看清单，各场对话归哪个项目也是现认的。 */
 export async function sessionTable(
   host: Pick<SessionLogs, 'listSessions'>,
   noReview: { sessionIds(): Promise<Set<string>> },
-  workspaceOf: (cwd: string | undefined) => Promise<string | undefined>,
+  workspacesOf: ProjectAttributor['ofListed'],
 ): Promise<SessionTable> {
   const entries = new Map<string, { workspacePath: string | undefined; isSubagent: boolean }>()
   let marked = new Set<string>()
@@ -78,12 +79,8 @@ export async function sessionTable(
     const [listed, ids] = await Promise.all([host.listSessions(), noReview.sessionIds()])
     marked = ids
     if (listed !== null) {
-      const workspaces = new Map<string | undefined, Promise<string | undefined>>()
-      for (const entry of listed) {
-        let workspace = workspaces.get(entry.cwd)
-        if (workspace === undefined) workspaces.set(entry.cwd, workspace = workspaceOf(entry.cwd))
-        entries.set(entry.id, { workspacePath: await workspace, isSubagent: entry.isSubagent })
-      }
+      const workspacePaths = await workspacesOf(listed)
+      for (const [i, entry] of listed.entries()) entries.set(entry.id, { workspacePath: workspacePaths[i], isSubagent: entry.isSubagent })
       isComplete = true
     }
   } catch { /* 清单或项目归属读不出，这次不放行。 */ }

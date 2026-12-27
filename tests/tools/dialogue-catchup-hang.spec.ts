@@ -9,6 +9,7 @@ import { DialogueRecordStore, type DialogueBatch } from '../../src/storage/dialo
 import type { SqliteModule } from '../../src/storage/root-lock.ts'
 import { CATCHUP_LOG_READ_TIMEOUT_MS, DialogueCatchup, type DialogueReadiness } from '../../src/tools/dialogue-catchup.ts'
 import type { HostSessionEntry } from '../../src/tools/host-session.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 
 // 宿主读会话日志一直不返回时，追赶照样往下走。库、分词器是真的；宿主是内存里的假清单，
 // 点名「挂住」的会话读日志时拿到一个由测试决定何时完成的 Promise。超时计时器是假的，业务时钟手动走。
@@ -65,7 +66,7 @@ function rig() {
     listSessions(): Promise<HostSessionEntry[] | null> {
       listCalls += 1
       if (isListHung) return new Promise((resolve, reject) => { pendingLists.push({ resolve, reject }) })
-      return Promise.resolve([...sessions].map(([id, s]) => ({ id, cwd: APP, isSubagent: false, isLive: s.isLive })))
+      return Promise.resolve([...sessions].map(([id, s]) => ({ id, cwd: APP, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: s.isLive })))
     },
     readSessionLog(id: string): Promise<SessionLog | null> {
       reads.push(id)
@@ -78,7 +79,7 @@ function rig() {
     store, host, log,
     noReview: { isMarkedNoReview: async () => false, sessionIds: async () => new Set() },
     tokenizer: async () => tokenizer,
-    workspaceOf: async cwd => cwd,
+    workspacesOf: ownDirectory,
     knownWorkspaces: async () => [APP],
     isEnabled: () => true,
     sessionStore: '/sessions',
@@ -113,7 +114,7 @@ describe('宿主读日志一直不返回', () => {
     r.sessions.set('cur', { events: turn(0, '当前问', '当前答'), isLive: true })
     r.sessions.set('other', { events: turn(0, '别处问', '别处答'), isLive: false })
     r.hang('cur')
-    const search = track(r.catchup.beforeSearch({ sessionId: 'cur', cwd: APP, isSubagent: false }, 300, 0))
+    const search = track(r.catchup.beforeSearch({ sessionId: 'cur', workspacePath: APP, isSubagent: false }, 300, 0))
     await vi.advanceTimersByTimeAsync(CATCHUP_LOG_READ_TIMEOUT_MS)
     expect(search.result).toMatchObject({ kind: 'ready', isCaughtUp: false })
     // 检索已经不在等结果：后台不再让路
@@ -180,7 +181,7 @@ describe('同一会话同时有两笔读取都超时', () => {
     const r = rig()
     r.sessions.set('cur', { events: turn(0, '当前问', '当前答'), isLive: true })
     r.hang('cur')
-    const current = { sessionId: 'cur', cwd: APP, isSubagent: false }
+    const current = { sessionId: 'cur', workspacePath: APP, isSubagent: false }
     const first = track(r.catchup.beforeSearch(current, 300, 0))
     const second = track(r.catchup.beforeSearch(current, 300, 0))
     await vi.advanceTimersByTimeAsync(CATCHUP_LOG_READ_TIMEOUT_MS)
@@ -230,7 +231,7 @@ describe('宿主列会话清单一直不返回', () => {
       expect(next.result).toMatchObject({ kind: 'ready' })
     }
     for (let i = 0; i < 3; i++) {
-      const search = track(r.catchup.beforeSearch({ sessionId: 'cur', cwd: APP, isSubagent: false }, 300, 0))
+      const search = track(r.catchup.beforeSearch({ sessionId: 'cur', workspacePath: APP, isSubagent: false }, 300, 0))
       await vi.advanceTimersByTimeAsync(0)
       expect(search.result).toMatchObject({ kind: 'ready' })
     }

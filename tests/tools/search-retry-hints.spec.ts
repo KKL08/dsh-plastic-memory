@@ -23,6 +23,7 @@ import { DIALOGUE_PATH_BUDGET_MS } from '../../src/tools/dialogue-search.ts'
 import { createSearchTool } from '../../src/tools/search-tool.ts'
 import { executeSearch, renderSearchResult, type SearchArgs, type SearchContext, type SearchToolDeps } from '../../src/tools/search.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { fakeExec, sessionOf } from '../helpers/exec.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { record } from '../helpers/record.ts'
@@ -76,17 +77,17 @@ async function library(texts: string[]) {
   const host = {
     readSessionLog: async (id: string) => id === 'past' ? log : null,
     sessionTitleOf: async () => '以前的会话',
-    listSessions: async () => [{ id: 'past', cwd: '/proj', isSubagent: false, isLive: false }],
+    listSessions: async () => [{ id: 'past', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }],
     contextOf: async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } }),
   }
   const noReview = new NoReviewList(dir)
-  const workspaceOf = async (cwd: string | undefined) => cwd
+  const workspacesOf = ownDirectory
   const catchup = new DialogueCatchup({
-    store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
+    store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000,
   })
   await catchup.advance(60_000)
-  return { host, tokenizer, dialogue: { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true } }
+  return { host, tokenizer, dialogue: { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true } }
 }
 const libraryOf = shared({
   // 四十四条消息各一段：一次给不完

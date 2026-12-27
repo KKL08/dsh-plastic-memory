@@ -20,6 +20,7 @@ import {
   DIALOGUE_QUOTE_TAG, MEMORY_QUOTES_UNAVAILABLE, dialogueNote, QUOTE_NOT_COLLECTED, QUOTE_NO_REVIEW, QUOTE_PENDING, QUOTE_SESSIONS_UNAVAILABLE,
   QUOTE_SESSION_GONE, QUOTE_UNLOCATED, TURN_NOT_INDEXED_NOTE,
 } from '../../src/search/dialogue-format.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
@@ -77,7 +78,7 @@ async function setup(records: MemoryRecord[], opts: { context?: Partial<SearchCo
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
   const all = logs()
   const cwdOf: Record<string, string> = { foreign: '/other', outside: '/elsewhere' }
-  const entry = (id: string) => ({ id, cwd: cwdOf[id] ?? '/proj', isSubagent: false, isLive: false })
+  const entry = (id: string) => ({ id, cwd: cwdOf[id] ?? '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })
   const listed = ['s1', 'foreign', 'hidden', 'gone', 'late', 'outside', 'big', 'seeded']
   const host = {
     readSessionLog: vi.fn(async (id: string): Promise<SessionLog | null> => all[id] ?? null),
@@ -86,12 +87,12 @@ async function setup(records: MemoryRecord[], opts: { context?: Partial<SearchCo
     contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 's1', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) }, ...opts.context })),
   }
   const noReview = new NoReviewList(dir)
-  const workspaceOf = async (cwd: string | undefined) => cwd
+  const workspacesOf = ownDirectory
   const clock = { t: 1000 }
   // 库打不开：拿不到 node:sqlite
   const library = opts.isBroken ? new DialogueRecordStore({ path: join(dir, 'broken'), log: LOG, loadSqlite: () => undefined }) : db
   const catchup = new DialogueCatchup({
-    store: library, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj', '/other'],
+    store: library, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj', '/other'],
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => clock.t,
   })
   // 建库：late 不在会话清单里，第一次建库时没收；outside 在清单里但不在收录范围
@@ -104,7 +105,7 @@ async function setup(records: MemoryRecord[], opts: { context?: Partial<SearchCo
   const deps: SearchToolDeps = {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => opts.source ?? 'memory', memoryQuotes: () => opts.quotes ?? true,
-    dialogue: { candidates: createIndexedCandidates({ store: library, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(library), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => opts.hasTimer ?? true, tokenizer: async () => tokenizer },
+    dialogue: { candidates: createIndexedCandidates({ store: library, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(library), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => opts.hasTimer ?? true, tokenizer: async () => tokenizer },
   }
   host.readSessionLog.mockClear(); host.listSessions.mockClear()
   return { deps, host, noReview, catchup, store, clock }
@@ -236,7 +237,7 @@ describe('长消息和引用', () => {
     expect(block).not.toContain('第1段')
     expect(block).toContain('助手：写锁的长消息看过了〔引用 s1#42〕')
     const full = await executeSource({ messageRef: 's1#41' }, { workspacePath: '/proj', session: { id: 's1' } },
-      { store: deps.store, host, noReview, workspaceOf: async cwd => cwd, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
+      { store: deps.store, host, noReview, workspacesOf: ownDirectory, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
     const shown = renderSourceResult(full)
     expect(shown).toContain('第1段'); expect(shown).toContain('最后一段讲写锁')
   })
@@ -334,7 +335,7 @@ describe('取不到', () => {
     ]
     const { deps, host, noReview } = await setup(records, { context: CURRENT })
     await noReview.mark('hidden', 1000)
-    host.listSessions.mockResolvedValue(['s1', 'hidden', 'late', 'outside', 'foreign'].map(id => ({ id, cwd: id === 'outside' ? '/elsewhere' : '/proj', isSubagent: false, isLive: false })))
+    host.listSessions.mockResolvedValue(['s1', 'hidden', 'late', 'outside', 'foreign'].map(id => ({ id, cwd: id === 'outside' ? '/elsewhere' : '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })))
     const { result } = await run(deps)
     expect(quoteOf(result, 'mem_gone')).toContain(QUOTE_SESSION_GONE)
     expect(quoteOf(result, 'mem_hidden')).toContain(QUOTE_NO_REVIEW)
@@ -379,7 +380,7 @@ describe('取不到', () => {
     const { deps, host } = await setup([r], { context: CURRENT })
     // 先检索一次进入稳态：当前项目已在范围里，下次对账还没到
     await run(deps)
-    host.listSessions.mockResolvedValue(['s1', 'cur2'].map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: true })))
+    host.listSessions.mockResolvedValue(['s1', 'cur2'].map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: true })))
     host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 'cur2', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) } })
     expect(quoteOf((await run(deps)).result, 'mem_c2')).toContain(QUOTE_PENDING)
   })
@@ -388,7 +389,7 @@ describe('取不到', () => {
     const r = withAnchors([anchor('fresh', [10, 12])], { id: 'mem_f', content: '写锁' })
     const { deps, host, catchup, clock } = await setup([r], { context: CURRENT })
     await run(deps)
-    host.listSessions.mockResolvedValue([{ id: 'fresh', cwd: '/proj', isSubagent: false, isLive: true }])
+    host.listSessions.mockResolvedValue([{ id: 'fresh', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: true }])
     host.readSessionLog.mockImplementation(async (id: string) => id === 'fresh' ? logOf('fresh', []) : null)
     // 下次对账：空会话排进队、收了一次（还没有自己的事件），出队
     clock.t += 10 * 60_000

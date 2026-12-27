@@ -299,7 +299,7 @@ const tierDeps = (): ResolveFindingsDeps => ({
       const read = onLogRead(id)
       return read !== undefined ? read : sessions.get(id) ?? null
     },
-    listSessions: async () => (isListBroken ? null : [...sessions.keys()].map(id => ({ id, cwd: undefined, isSubagent: false, isLive: false }))),
+    listSessions: async () => (isListBroken ? null : [...sessions.keys()].map(id => ({ id, cwd: undefined, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }))),
     archivedSessionIds: async () => archived,
   },
   noReview: { isMarkedNoReview: async (id) => { await beforeNoReview(id); if (isNoReviewBroken) throw new Error('名单读不出'); return marked.has(id) } },

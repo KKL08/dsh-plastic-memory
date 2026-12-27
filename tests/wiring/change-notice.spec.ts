@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import fc from 'fast-check'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { chmod, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { AsyncResource } from 'node:async_hooks'
 import { join } from 'node:path'
@@ -9,6 +9,7 @@ import { FileTable } from '../../src/storage/file-table.ts'
 import { OpJournal } from '../../src/storage/op-journal.ts'
 import { DerivedIndex } from '../../src/storage/derived-index.ts'
 import { createRootLock, type SqliteModule } from '../../src/storage/root-lock.ts'
+import { workspaceDirName } from '../../src/storage/paths.ts'
 import { RECENT_CHANGES_PER_SCOPE, withWriteSession, type RecentChangeKind } from '../../src/storage/recent-changes.ts'
 import type { RecallStats } from '../../src/storage/schema.ts'
 import { MemoryStore } from '../../src/store.ts'
@@ -20,6 +21,7 @@ import { TOPIC_MEMBER_LIMIT } from '../../src/snapshot-index.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { interleaveRuns, interleaveSeed } from '../helpers/interleave.ts'
+import { canDenyAccess } from '../helpers/platform.ts'
 import { record } from '../helpers/record.ts'
 import { FAKE_SECRET, generatePrivateKeyPem } from '../helpers/secrets.ts'
 
@@ -347,6 +349,28 @@ describe('改了注入过的记忆', () => {
     // 多走一步：重新冻结之后再改照常通知
     await edit(r.store, x, { summary: '冻结后改的' }, OTHER)
     expect(linesOf((await r.cache.changeNotice(r.session, SELF))!.text)).toEqual(['- [mem_x] 名mem_x（冻结后改的）'])
+  })
+
+  it.skipIf(!canDenyAccess)('会话换了项目、新项目的目录读不出，新快照没冻结成：不再按旧项目通知；读得出之后按新项目通知', async () => {
+    const r = await rig()
+    const [mine, theirs] = [inWs('mem_a'), inWs('mem_b', { workspacePath: OTHER_WS })]
+    await r.store.create(mine)
+    await r.store.create(theirs)
+    await r.cache.assemble(r.session)
+    await edit(r.store, mine, { summary: '旧项目的新摘要' }, OTHER)
+    r.cache.setWorkspacePath(r.session, OTHER_WS)
+    const dir = join(r.root, workspaceDirName(OTHER_WS))
+    await chmod(dir, 0o000)
+    try {
+      expect(await r.cache.assemble(r.session)).not.toContain('正文mem_b')
+      expect(r.frozen).toHaveLength(1)
+      expect(await r.cache.changeNotice(r.session, SELF)).toBeUndefined()
+    } finally {
+      await chmod(dir, 0o700)
+    }
+    expect(await r.cache.assemble(r.session)).toContain('正文mem_b')
+    await edit(r.store, theirs, { summary: '新项目的新摘要' }, OTHER)
+    expect(linesOf((await r.cache.changeNotice(r.session, SELF))!.text)).toEqual(['- [mem_b] 名mem_b（新项目的新摘要）'])
   })
 
   it('发送点只读：不写记忆目录', async () => {

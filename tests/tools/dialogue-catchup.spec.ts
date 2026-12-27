@@ -8,6 +8,7 @@ import { dialogueTokenizer, type DialogueTokenizer } from '../../src/search/dial
 import { DialogueRecordStore, type DialogueBatch } from '../../src/storage/dialogue-records.ts'
 import { DialogueCatchup, RECONCILE_INTERVAL_MS, type DialogueCatchupDeps, type DialogueReadiness } from '../../src/tools/dialogue-catchup.ts'
 import type { HostSessionEntry } from '../../src/tools/host-session.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 
 // 追赶编排：真的对话记录库（临时目录里的 node:sqlite）、真的分词器，宿主会话用内存里的假清单。
 // 「另一个进程」是同一个库文件上的第二个连接加第二个编排对象。时钟是手动的，交错靠批与批之间的让出点安排。
@@ -48,7 +49,7 @@ function fakeHost() {
   return {
     sessions,
     add(id: string, events: RawEvent[], extra: Partial<HostSessionEntry> = {}) {
-      sessions.set(id, { entry: { id, cwd: APP, isSubagent: false, isLive: false, ...extra }, events })
+      sessions.set(id, { entry: { id, cwd: APP, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false, ...extra }, events })
     },
     setListable(value: boolean) { isListable = value },
     async listSessions() { return isListable ? [...sessions.values()].map(s => s.entry) : null },
@@ -98,7 +99,7 @@ function rig(w: World, extra: Partial<DialogueCatchupDeps> = {}, storeExtra: Con
     store, host: w.host, log,
     noReview: { isMarkedNoReview: async id => w.marked.has(id), sessionIds: async () => new Set(w.marked) },
     tokenizer: () => w.tokenizer(),
-    workspaceOf: async cwd => cwd,
+    workspacesOf: ownDirectory,
     knownWorkspaces: async () => w.known,
     isEnabled: () => w.isEnabled,
     sessionStore: '/sessions/home',
@@ -109,7 +110,7 @@ function rig(w: World, extra: Partial<DialogueCatchupDeps> = {}, storeExtra: Con
   return { catchup, store, batches, warnings }
 }
 
-const CURRENT = { sessionId: 'cur', cwd: APP, isSubagent: false }
+const CURRENT = { sessionId: 'cur', workspacePath: APP, isSubagent: false }
 const ready = (r: DialogueReadiness) => {
   if (r.kind !== 'ready') throw new Error(`预期原话可用，实际是 ${r.kind}`)
   return r
@@ -149,7 +150,7 @@ describe('建库和检索前追赶', () => {
     w.host.add('elsewhere', turn(0, '别的项目里说的话', '嗯。'), { cwd: '/w/unrelated' })
     w.host.add('sibling', turn(0, '同一个新项目的旧会话', '嗯。'), { cwd: OTHER })
     const { catchup, store } = rig(w)
-    const r = ready(await catchup.beforeSearch({ sessionId: 'cur', cwd: OTHER, isSubagent: false }, 1_000, 1_000))
+    const r = ready(await catchup.beforeSearch({ sessionId: 'cur', workspacePath: OTHER, isSubagent: false }, 1_000, 1_000))
     expect(store.sessionIds(r.gen)).toEqual(['cur', 'sibling'])
     expect(find(store, r.gen, '别的项目')).toEqual([])
   })
@@ -333,7 +334,7 @@ describe('对账', () => {
     w.host.add('sibling', turns(1, '同项目'), { cwd: OTHER })
     const front = rig(w, { batchMessages: 1 })
     // 前台只追了当前会话，同项目的旧会话还排在队里
-    const r = ready(await front.catchup.beforeSearch({ sessionId: 'cur', cwd: OTHER, isSubagent: false }, 1_000, 0))
+    const r = ready(await front.catchup.beforeSearch({ sessionId: 'cur', workspacePath: OTHER, isSubagent: false }, 1_000, 0))
     expect(front.store.queued(r.gen, 5)).toContain('sibling')
     const back = rig(w)
     ready(await back.catchup.advance(10_000))
@@ -361,7 +362,7 @@ describe('对账', () => {
     const w = world()
     w.host.add('cur', turn(0, '没有工作目录的会话', '好'), { isLive: true, cwd: undefined })
     const { catchup, store } = rig(w)
-    const r = ready(await catchup.beforeSearch({ sessionId: 'cur', cwd: undefined, isSubagent: false }, 1_000, 1_000))
+    const r = ready(await catchup.beforeSearch({ sessionId: 'cur', workspacePath: undefined, isSubagent: false }, 1_000, 1_000))
     expect(r.isCaughtUp).toBe(false)
     expect(store.sessionIds(r.gen)).toEqual([])
   })
@@ -406,6 +407,19 @@ describe('对账', () => {
     const r2 = ready(await catchup.advance(1_000))
     expect(find(store, r2.gen, '不想被回看')).toEqual([])
     expect(r2.coverage).toMatchObject({ sessions: 1, queued: 0 })
+  })
+
+  it('清单里夹着标了不回看的：后面的会话仍各算自己的项目，只收范围里的', async () => {
+    const w = world()
+    w.known = [APP]
+    w.host.add('hidden', turn(0, '不回看', '好'))
+    w.host.add('mine', turn(0, '本项目的话', '好'))
+    w.host.add('other', turn(0, '别的项目的话', '好'), { cwd: OTHER })
+    w.marked.add('hidden')
+    const { catchup, store } = rig(w)
+    const r = ready(await catchup.advance(1_000))
+    expect(['hidden', 'mine', 'other'].filter(id => store.session(r.gen, id) !== undefined)).toEqual(['mine'])
+    expect(catchup.isOutOfScope('other')).toBe(true)
   })
 
   it('别的进程标了不回看、这边还没对账：追到这个会话时现查到，清掉不收', async () => {

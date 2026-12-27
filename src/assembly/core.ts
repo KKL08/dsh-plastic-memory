@@ -35,6 +35,7 @@ import { FileTable } from '../storage/file-table.ts'
 import type { LegacyKvTables } from '../storage/legacy-kv-import.ts'
 import { NoReviewList } from '../storage/no-review.ts'
 import { OpJournal } from '../storage/op-journal.ts'
+import { createProjectGoneCheck } from '../storage/project-folder.ts'
 import { CHECKUP_CACHE_FILE, DERIVED_INDEX_FILE, DIALOGUE_RECORDS_FILE, DREAM_SNAPSHOTS_DIR, OP_JOURNAL_FILE, STATE_DIR, localStateDir } from '../storage/paths.ts'
 import { createRootLock } from '../storage/root-lock.ts'
 import { SidecarStore } from '../storage/sidecar.ts'
@@ -75,8 +76,8 @@ export interface CoreEnvironment {
 export interface CoreCapabilities {
   /** 会话、模型和工具结果上限，一个对象满足全部几组：整个往下传，不挑方法另拼。 */
   host: CallerIdentity & SessionLogs & ModelSource & ToolResultLimit & SessionProjectSource
-  /** 核心用它按目录认项目，建库、回看列到的会话也经它：给不往会话归属对照里记的那个。 */
-  attribution: ProjectAttributor
+  /** 核心用它认列出来的会话各归哪个项目、在项目键和文件夹之间互查：给不往会话归属对照里记的那个。 */
+  attribution: Pick<ProjectAttributor, 'ofListed' | 'folderOf' | 'projectAt'>
   /** 按引用名取凭据的值；没有为 undefined。 */
   resolveCredential(ref: string): Promise<string | undefined>
   /** 加载宿主的指令文件包，用到时才调；加载不了就抛错，垂直冲突检测跳过，体检打 baseline-missing。 */
@@ -232,9 +233,10 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   const selections = new ModelSelectionStore(sidecar.modelSelections)
   // 指令文件（AGENTS.md / CLAUDE.md）按作用域现读，用宿主自己的指令文件包：
   // 体检、垂直冲突的建议与采纳都按记忆对应的那份，不随会话
-  const instructions = createInstructionReader(capabilities.loadInstructions)
+  const instructions = createInstructionReader(capabilities.loadInstructions, projectKey => capabilities.attribution.folderOf(projectKey))
 
-  const workspaceOf = async (cwd: string | undefined) => (await capabilities.attribution.ofDirectory(cwd)).projectKey
+  const workspacesOf = capabilities.attribution.ofListed
+  const { projectAt } = capabilities.attribution
   const tokenizer = { userDictionaryPath: () => settings.search.userDictionaryPath.get(), log }
   const loadTokenizer = () => dialogueTokenizer(tokenizer)
   // 对话记录库：过往对话的本地副本，在记忆根之外、每台机器一份，能从会话日志整份重建。检索来源含原话或记忆带原话时才建、才读会话日志。
@@ -247,7 +249,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
     host,
     noReview,
     tokenizer: loadTokenizer,
-    workspaceOf,
+    workspacesOf,
     knownWorkspaces: async () => [...new Set((await fileTable.listWorkspaceDirs()).entries.map(e => e.workspacePath))],
     isEnabled: isDialogueEnabled,
     sessionStore: environment.sessionStore,
@@ -286,10 +288,12 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   // 检索和设置页共用一个：没调成宿主阈值时，同一种原因只记一次日志
   const onRaiseFailed = thresholdRaiseWarner(log)
   const outputBudget = () => settings.search.outputCharBudget.get()
-  // 体检、手动和自动共用：结果库、近邻、token 上限和回查出处
+  // 「项目还在不在」只有这一个判断：体检收尾和视图的清理都用它
+  const isProjectGone = createProjectGoneCheck(sidecar.workspaceBindings, projectKey => capabilities.attribution.folderOf(projectKey))
+  // 体检、手动和自动共用：结果库、近邻、token 上限、回查出处和收尾的清理口径
   const incremental = {
     checkupCache, vectors, tokenCap: () => settings.governance.scan.tokenCap.get(), sources: { readEvent: getReadEvent, noReview },
-    isRelatedRecheckEnabled: () => settings.governance.relatedRecheck.get(),
+    isRelatedRecheckEnabled: () => settings.governance.relatedRecheck.get(), isProjectGone,
   }
 
   // 各工具执行器的依赖。带 getter 的几份用到时才读设置：接线原样传给工具定义，不展开、不复制
@@ -300,7 +304,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
     saveHintsIn, tokenizer,
     mergeWindowMinutes: () => settings.history.mergeWindowMinutes.get(),
     // 核对 messageRef：和 memory_source 按引用读接同一组
-    noReview, workspaceOf, dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled,
+    noReview, workspacesOf, dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled,
   }
   const search: SearchToolDeps = {
     store, registry, host, sessionRecall: snapshotCache, callCap, fullTextLedger, vectors,
@@ -309,7 +313,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
     outputBudget, onRaiseFailed,
     dialogue: {
       candidates: createIndexedCandidates({ store: dialogueCatchup.readStore, tokenizer: loadTokenizer }), evidence: dialogueCatchup.evidence, catchup: dialogueCatchup, host, noReview,
-      workspaceOf,
+      workspacesOf,
       tokenizer: loadTokenizer,
       hasBackgroundTimer: callbacks.hasBackgroundTimer,
       budget: () => settings.search.dialogueTokenBudget.get(), includeTools: () => settings.search.dialogueToolResults.get(),
@@ -318,7 +322,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   }
   const forget: ForgetToolBindingDeps = { store, snapshots, decisions, dreamSnapshots, log, host }
   const source: SourceToolBindingDeps = {
-    store, host, noReview, workspaceOf,
+    store, host, noReview, workspacesOf,
     dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled, dialogueToolResults: () => settings.search.dialogueToolResults.get(),
   }
   const snapshot: SnapshotToolBindingDeps = { store, snapshots, host }
@@ -326,13 +330,13 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   const scan: ScanToolDeps = {
     dreams, dreamsConfig: () => dreamsConfig().config,
     store, registry, decisions, cache: scanCache, ignores, holds, checkups, instructions, ...incremental, log,
-    host,
+    host, projectAt,
   }
   const health: HealthToolDeps = {
     dreams, dreamsConfig: () => dreamsConfig().config,
     store, registry, decisions, cache: scanCache, ignores, holds, checkups, autoCheckups,
     get thresholds() { return resolveHealthThresholds(settings.governance.health.sensitivity.get()) },
-    host, outputBudget,
+    host, projectAt, outputBudget,
   }
   const promote: PromoteToolDeps = {
     store, agentsMd, snapshots, host,
@@ -379,7 +383,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   return {
     rootLock, sidecar, store, registry, decisions, snapshots, dreamSnapshots, relatedRecheck, scanCache, ignores, holds, checkups, autoCheckups,
     dreams, dreamsConfig, selections, instructions, agentsMd, vectors, resolveEmbeddingKey, retentionMs, historyRetention,
-    workspaceOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental,
+    workspacesOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental, isProjectGone,
     toolDeps: { save, search, forget, source, snapshot, scan, health, promote, confirm },
     /** 按创建顺序排，卸载时倒着跑。 */
     cleanups,

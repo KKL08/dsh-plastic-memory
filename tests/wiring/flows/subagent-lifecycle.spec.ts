@@ -98,7 +98,7 @@ describe('子 agent 记忆的生命周期', () => {
       holds: new PendingHoldStore(sidecar.pendingHolds),
       registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), agentsMd: createAgentsMdWriter(join(memoryRoot, 'AGENTS.md')),
       views: { request: async () => undefined, rewriteAll: async () => undefined, collectViews: async () => { throw new Error('不收集视图') }, requestCheckups: async () => {} },
-      instructions: noInstructions, host: { contextOf: async () => ({ workspacePath: ws, delegationDepth: 0, session: { id: 'sess-main' } }), llmOf: () => null },
+      instructions: noInstructions, host: { commandContextOf: async () => ({ workspacePath: ws, delegationDepth: 0, session: { id: 'sess-main' } }), llmOf: () => null },
 
     })
     const session = (id: string, header: { delegationDepth?: number; parentSession?: string } = {}) =>

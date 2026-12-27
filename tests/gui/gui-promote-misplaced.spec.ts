@@ -46,7 +46,7 @@ function env() {
     resolveCheckupLlm: async () => ({ llm: misplacedLlm, isSelected: false, fellBack: false }),
     memoryRoot: root, store, decisions, snapshots, cache, checkups, autoCheckups, ignores, holds, registry, views,
     agentsMd: createAgentsMdWriter(join(root, 'AGENTS.md')),
-    instructions: noInstructions, host: { contextOf: async () => ({ workspacePath: WS, delegationDepth: 0, session: { id: 'sess-1' } }), llmOf: () => misplacedLlm },
+    instructions: noInstructions, host: { commandContextOf: async () => ({ workspacePath: WS, delegationDepth: 0, session: { id: 'sess-1' } }), llmOf: () => misplacedLlm },
     now: () => clock.now,
   })
   const run = async (c: MemoryCommand): Promise<MemoryCommandResult> => memoryCommandResultSchema.parse(JSON.parse(

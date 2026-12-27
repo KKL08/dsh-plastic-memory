@@ -13,6 +13,7 @@ import {
 import type { SqliteModule } from '../../src/storage/root-lock.ts'
 import { DialogueCatchup, RECONCILE_INTERVAL_MS } from '../../src/tools/dialogue-catchup.ts'
 import type { HostSessionEntry } from '../../src/tools/host-session.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 
 // 「库这一次用不了」的告警：同一种原因连续出现只告警一次，库再写进去一次（恢复）之后再出现，再告警一次。
 // 盘满、只读在加载 node:sqlite 这道进程边界上注入：换成打开后就把库封顶在当前大小的连接（PRAGMA max_page_count），
@@ -193,11 +194,11 @@ it('后台连续推进时盘满：只告警一次；腾出空间收进去之后�
   // 假时钟：每加一批会话就拨过一个对账间隔，让下一次推进去对账、把它们排进队
   let clock = 1_000
   const logs = new Map<string, SessionLog>([['cur', logOf('cur', 3)], ['old', logOf('old', 3)]])
-  const entries = (): HostSessionEntry[] => [...logs.keys()].map(id => ({ id, cwd: PROJECT, isSubagent: false, isLive: false }))
+  const entries = (): HostSessionEntry[] => [...logs.keys()].map(id => ({ id, cwd: PROJECT, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }))
   const catchup = new DialogueCatchup({
     store, host: { readSessionLog: async id => logs.get(id) ?? null, listSessions: async () => entries() },
     noReview: { isMarkedNoReview: async () => false, sessionIds: async () => new Set<string>() },
-    workspaceOf: async cwd => cwd, tokenizer: async () => tokenizer, knownWorkspaces: async () => [PROJECT],
+    workspacesOf: ownDirectory, tokenizer: async () => tokenizer, knownWorkspaces: async () => [PROJECT],
     isEnabled: () => true, sessionStore: '/sessions', log, now: () => clock,
   })
   const settle = async () => {

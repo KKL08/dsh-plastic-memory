@@ -160,9 +160,9 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   // 取任务的结果：在业务门禁、写入段和视图处理之前分流
   if (command.cmd === 'await-job') return await jobs.await(command.jobId)
   const exec: CallHandle & { agent: unknown } = { agent: invocation.agent }
-  let context: Awaited<ReturnType<typeof deps.host.contextOf>>
+  let context: Awaited<ReturnType<typeof deps.host.commandContextOf>>
   try {
-    context = await deps.host.contextOf(exec)
+    context = await deps.host.commandContextOf(exec)
   } catch (error) {
     if (command.cmd !== 'raise-conflict') throw error
     // 同建卡前的其余失败：「这两条互相矛盾」的每个出口都重写视图

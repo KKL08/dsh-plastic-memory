@@ -8,6 +8,7 @@ import {
   DialogueStoreUnavailable, type DialogueCoverage, type DialogueRecordStore, type DialogueStoreState, type DialogueVersions,
 } from '../storage/dialogue-records.ts'
 import type { MemoryLogger } from '../storage/table.ts'
+import type { ProjectAttributor } from '../capabilities/project-attribution.ts'
 import type { HostSessionEntry, SessionLogs } from '../capabilities/session-logs.ts'
 
 /**
@@ -92,8 +93,8 @@ export interface DialogueCatchupDeps {
   host: Pick<SessionLogs, 'readSessionLog' | 'listSessions'> & Partial<Pick<SessionLogs, 'sessionLogSizes'>>
   noReview: { isMarkedNoReview(sessionId: string): Promise<boolean>; sessionIds(): Promise<Set<string>> }
   tokenizer(): Promise<DialogueTokenizer>
-  /** 会话的工作目录属于哪个项目；没有工作目录或解析不出为 undefined。 */
-  workspaceOf(cwd: string | undefined): Promise<string | undefined>
+  /** 对账列到的会话各归哪个项目。 */
+  workspacesOf: ProjectAttributor['ofListed']
   /** 这个记忆根见过的项目。 */
   knownWorkspaces(): Promise<readonly string[]>
   /** 原话功能现在是不是开着（检索来源含原话，或记忆带原话）。每次现读。 */
@@ -107,7 +108,7 @@ export interface DialogueCatchupDeps {
   batchMessages?: number
 }
 
-type CatchupEntry = HostSessionEntry & { logSize?: number }
+type CatchupEntry = Pick<HostSessionEntry, 'id' | 'cwd' | 'isSubagent' | 'isLive'> & { logSize?: number }
 
 type SessionOutcome = 'done' | 'partial' | 'superseded' | 'unreadable' | 'removed' | 'stopped'
 
@@ -185,11 +186,11 @@ export class DialogueCatchup {
   }
 
   /**
-   * 检索前调：追当前会话和开着的会话（最多花 focusBudgetMs），再推进待建队列（最多再花 queueBudgetMs，
+   * 检索前调：追当前会话（workspacePath 是它这一轮归的项目）和开着的会话（最多花 focusBudgetMs），再推进待建队列（最多再花 queueBudgetMs，
    * 有后台计时器在推进时传 0）。超时不等，用已有的，返回覆盖情况。
    */
   async beforeSearch(
-    current: { sessionId: string; cwd: string | undefined; isSubagent: boolean }, focusBudgetMs: number, queueBudgetMs: number,
+    current: { sessionId: string; workspacePath: string | undefined; isSubagent: boolean }, focusBudgetMs: number, queueBudgetMs: number,
   ): Promise<DialogueReadiness> {
     this.foreground += 1
     try {
@@ -199,7 +200,7 @@ export class DialogueCatchup {
         const prepared = await this.prepare(alive)
         if (prepared === undefined) return { kind: 'off' }
         const gen = prepared.state.write.gen
-        const workspace = await this.deps.workspaceOf(current.cwd)
+        const workspace = current.workspacePath
         if (workspace !== undefined && !this.currentWorkspaces.has(workspace)) {
           this.currentWorkspaces.add(workspace)
           // 范围多了一个项目：上次对账没算它的会话，这一次重新对
@@ -208,7 +209,7 @@ export class DialogueCatchup {
         const listed = await this.reconcile(prepared, alive)
         const isFocusOver = () => this.now() >= started + focusBudgetMs
         // 当前会话不等对账：对账这一次没做成时，它也要能搜到自己的原话
-        // 当前会话认不出属于哪个项目（没有工作目录）时不在范围里，不收；结果里如实说没追到
+        // 当前会话没有项目时不在范围里，不收；结果里如实说没追到
         // 其余开着的会话按上次开始追的时刻从早到晚排，没追过的最前，同一时刻按宿主清单的顺序
         const focus = new Map<string, CatchupEntry>()
         if (workspace !== undefined) focus.set(current.sessionId, { id: current.sessionId, cwd: workspace, isSubagent: current.isSubagent, isLive: true })
@@ -367,17 +368,12 @@ export class DialogueCatchup {
     ])
     if (listed === null || listed === TIMED_OUT) return undefined
     const scope = new Set([...known, ...this.currentWorkspaces])
-    const workspaces = new Map<string | undefined, Promise<string | undefined>>()
-    const workspaceOf = (cwd: string | undefined) => {
-      let found = workspaces.get(cwd)
-      if (found === undefined) workspaces.set(cwd, found = this.deps.workspaceOf(cwd))
-      return found
-    }
+    const unmarked = listed.filter(entry => !marked.has(entry.id))
+    const workspaces = await this.deps.workspacesOf(unmarked)
     const eligible = new Map<string, CatchupEntry>()
     const present = new Map<string, CatchupEntry>()
-    for (const entry of listed) {
-      if (marked.has(entry.id)) continue
-      const workspace = await workspaceOf(entry.cwd)
+    for (const [i, entry] of unmarked.entries()) {
+      const workspace = workspaces[i]
       // 每次对账另建条目，在途读取仍用它开始之前观察到的大小。
       const current = { ...entry, cwd: workspace, logSize: sizes === null || sizes === TIMED_OUT ? undefined : sizes.get(entry.id) }
       present.set(entry.id, current)

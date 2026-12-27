@@ -8,6 +8,7 @@ import type { RawEvent, SessionLog } from '../../src/session-log.ts'
 import { dialogueTokenizer, type DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import { CATCHUP_LOG_READ_TIMEOUT_MS, DialogueCatchup, RECONCILE_INTERVAL_MS, type DialogueCatchupDeps } from '../../src/tools/dialogue-catchup.ts'
+import { ownDirectory } from '../helpers/attribution.ts'
 import { removeTree } from '../helpers/remove-tree.ts'
 import { secondConnection } from '../helpers/second-connection.ts'
 
@@ -36,7 +37,7 @@ function rig(w: ReturnType<typeof world>, isLive = false, extra: Partial<Dialogu
   stores.push(store)
   const size = () => w.events.reduce((n, e) => n + Buffer.byteLength(JSON.stringify(e)), 0)
   const host = {
-    async listSessions() { return [{ id: 's', cwd: '/project', isSubagent: false, isLive }] },
+    async listSessions() { return [{ id: 's', cwd: '/project', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive }] },
     async sessionLogSizes() { return w.sizes === 'null' ? null : new Map(w.sizes === 'missing' ? [] : [['s', size()]]) },
     async readSessionLog(): Promise<SessionLog | null> {
       w.reads += 1
@@ -49,7 +50,7 @@ function rig(w: ReturnType<typeof world>, isLive = false, extra: Partial<Dialogu
     },
   }
   const deps: DialogueCatchupDeps = {
-    store, host, log, tokenizer: async () => tokenizer, workspaceOf: async cwd => cwd,
+    store, host, log, tokenizer: async () => tokenizer, workspacesOf: ownDirectory,
     knownWorkspaces: async () => ['/project'], sessionStore: '/sessions', isEnabled: () => true,
     noReview: { isMarkedNoReview: async () => w.marked, sessionIds: async () => new Set(w.marked ? ['s'] : []) },
     now: () => w.now, pause: async () => {}, ...extra,
@@ -143,7 +144,7 @@ describe('按日志大小同步', () => {
   it.each(['未提供大小方法', '大小始终未知'] as const)('%s时本进程刚关闭的会话再收一次，之后不再重读', async kind => {
     const w = world(); const r = rig(w)
     let isLive = true
-    r.host.listSessions = async () => [{ id: 's', cwd: '/project', isSubagent: false, isLive }]
+    r.host.listSessions = async () => [{ id: 's', cwd: '/project', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive }]
     if (kind === '未提供大小方法') Object.assign(r.host, { sessionLogSizes: undefined })
     else w.sizes = 'null'
     await r.catchup.advance(1000)
@@ -166,7 +167,7 @@ describe('按日志大小同步', () => {
   it('有大小且大小未变时，本进程刚关闭的会话不重读', async () => {
     const w = world(); const r = rig(w)
     let isLive = true
-    r.host.listSessions = async () => [{ id: 's', cwd: '/project', isSubagent: false, isLive }]
+    r.host.listSessions = async () => [{ id: 's', cwd: '/project', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive }]
     r.host.sessionLogSizes = async () => new Map([['s', 100]])
     await r.catchup.advance(1000)
     expect(r.texts()).toEqual(['alpha'])
@@ -366,7 +367,7 @@ describe('按日志大小同步', () => {
     const raw = secondConnection(join(dir, 'records.sqlite'))
     raw.exec('BEGIN IMMEDIATE')
     try {
-      const result = await r.catchup.beforeSearch({ sessionId: 'unknown', cwd: undefined, isSubagent: false }, 1000, 0)
+      const result = await r.catchup.beforeSearch({ sessionId: 'unknown', workspacePath: undefined, isSubagent: false }, 1000, 0)
       expect(result.kind).toBe('ready')
       expect(w.reads).toBe(2)
       expect(r.recorded()).toBe(r.size())
