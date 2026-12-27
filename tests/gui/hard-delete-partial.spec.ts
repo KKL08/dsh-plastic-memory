@@ -50,10 +50,23 @@ describe.each<[string, Partial<MemoryRecord>, boolean]>([
     expect(result).not.toHaveProperty('isPartial')
   })
 
-  it('一份快照读不出：记忆删掉了，报只做成一部分', async () => {
+  it('都处理到了：不记警告', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await deleted(partial, isArchived)
+    expect(warn.mock.calls.map(c => String(c[0])).filter(m => m.includes('没处理到'))).toEqual([])
+    warn.mockRestore()
+  })
+
+  it('一份快照读不出：记忆删掉了，报只做成一部分，没处理到的地方记一行警告', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const { e, result, isLeft } = await deleted(partial, isArchived, breakSnapshot)
+    const warned = warn.mock.calls.map(c => String(c[0])).filter(m => m.includes('没处理到'))
+    warn.mockRestore()
     expect(isLeft).toBe(false)
     expect(result).toMatchObject({ memoryIds: ['mem_a'], isPartial: true })
+    expect(warned).toHaveLength(1)
+    expect(warned[0]).toContain('快照未能确认脱敏')
+    expect(warned[0]).not.toContain(FAKE_SECRET.sk)
     expect((await e.snapshots.list()).flatMap(s => s.data.map(r => r.content))).toContain(partial.content)
   })
 

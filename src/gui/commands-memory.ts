@@ -5,7 +5,7 @@ import { editFingerprint } from '../governance/snapshots.ts'
 import { kindOf, type SnapshotRecord } from '../governance/schema.ts'
 import { executeConfirm } from '../tools/confirm.ts'
 import { executeForget, purgeDreamPacks, type DeletedCopy } from '../tools/forget.ts'
-import { snapshotLeftovers, undecidedSnapshots, type Leftover } from '../tools/leftovers.ts'
+import { leftoverSentences, snapshotLeftovers, undecidedSnapshots, type Leftover } from '../tools/leftovers.ts'
 import { unreadableAtDelete, unreadableTarget, type UnreadableTarget } from '../tools/unreadable-target.ts'
 import { unreadPlacesOf, type UnprocessedPlace, type UnreadPlace } from '../storage/table.ts'
 import { executeUndo, restoreDeleted, type UndoOutcome } from '../tools/undo.ts'
@@ -111,8 +111,12 @@ function withUserEdits(cur: MemoryRecord, fields: { content: string; name: strin
   return { ...cur, content, name, summary, tags, updatedAt: now, lastConfirmedAt: now, lastChange: { kind: 'refine', at: now, op, by: 'gui' }, ...delegation }
 }
 
-/** 彻底删除有没处理到的地方时，成功结果带的标记（见契约的 isPartial）。 */
-const partialIf = (leftovers: readonly Leftover[]): { isPartial?: true } => (leftovers.length > 0 ? { isPartial: true } : {})
+/** 彻底删除有没处理到的地方时，成功结果带的标记（见契约的 isPartial）。记忆页不为它另出提示，没处理到的地方记一行警告。 */
+function partialIf(leftovers: readonly Leftover[], log: { warn(message: string): void } = console): { isPartial?: true } {
+  if (leftovers.length === 0) return {}
+  log.warn(`[plastic-memory] 彻底删除有地方没处理到：${leftoverSentences(leftovers).join('；')}`)
+  return { isPartial: true }
+}
 
 /** 改记忆本身这一类命令的处理函数：撤销、恢复、删除、确认、直接改与合并、整理所选、迁移类型。afterSection 收写入段结束后才做的后续。 */
 export function memoryCommands(context: CommandContext, afterSection: AfterSectionJob[]) {
@@ -121,7 +125,7 @@ export function memoryCommands(context: CommandContext, afterSection: AfterSecti
   /** 彻底删除之后清记忆梦境快照包里这几条的原文（见 purgeDreamPacks，deleted 是实际删掉的各份）：登记到写入段之后做；没接梦境快照时不清。有没清成的，结果改成只做成一部分。 */
   const purgePacksAfterSection = (ids: readonly string[], deleted: readonly DeletedCopy[]) => {
     const dreamSnapshots = deps.dreamSnapshots
-    if (dreamSnapshots !== undefined) afterSection.push(async () => partialIf(await purgeDreamPacks({ store: deps.store, dreamSnapshots, log: deps.log ?? console }, new Set(ids), deleted)))
+    if (dreamSnapshots !== undefined) afterSection.push(async () => partialIf(await purgeDreamPacks({ store: deps.store, dreamSnapshots, log: deps.log ?? console }, new Set(ids), deleted), deps.log))
   }
   // 撤销与最近删除的恢复：时钟现读，恢复收尾要判快照是不是途中刚过期被清扫，用命令开头的时刻判不出来
   const undoDeps = {
@@ -208,7 +212,7 @@ export function memoryCommands(context: CommandContext, afterSection: AfterSecti
           // 清掉这一份副本的条目，指向它的裁决撤销随之找不到；别的作用域里同 id 那一份的条目留着
           await clearDeleted(deps, [copyRefOf(rec)])
           purgePacksAfterSection([rec.id], target !== undefined ? [{ id: rec.id, scope: target }] : [])
-          return { ok: true, cmd, memoryIds: [rec.id], ...partialIf([...leftovers, ...unprocessed]) }
+          return { ok: true, cmd, memoryIds: [rec.id], ...partialIf([...leftovers, ...unprocessed], deps.log) }
         }
         // 在用的只给密钥条目用：不含密钥的记忆 forget 会软删，与「彻底删除」的承诺不符
         if (!hasSecret(rec)) return fail(cmd, 'failed', `记忆 ${command.memoryId} 不含密钥，彻底删除只用于密钥条目，未做任何改动`)
@@ -226,7 +230,7 @@ export function memoryCommands(context: CommandContext, afterSection: AfterSecti
       // 读到之后被别处改过或搬走：没删，不能报成功
       if (r.skipped.length > 0) return { ...fail(cmd, 'stale', `记忆 ${command.memoryId} 刚在别处被改过或移动，没有删除`), memoryIds: [command.memoryId] }
       purgePacksAfterSection(r.hardDeleted, r.hardDeletedCopies)
-      return { ok: true, cmd, memoryIds: r.forgotten, ...(r.snapshotId !== null ? { snapshotId: r.snapshotId } : {}), ...partialIf(r.leftovers) }
+      return { ok: true, cmd, memoryIds: r.forgotten, ...(r.snapshotId !== null ? { snapshotId: r.snapshotId } : {}), ...partialIf(r.leftovers, deps.log) }
     },
 
     async confirmMemories(command: CommandOf<'confirm-memories'>): Promise<MemoryCommandResult> {
