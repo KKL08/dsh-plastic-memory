@@ -40,32 +40,95 @@ export interface MemoryCommandDefinition {
   handler: (invocation: MemoryCommandInvocation) => Promise<HostCommandResult>
 }
 
-/** 依赖体检开关的子命令（对应四个治理工具的能力）；forget / restore / hard-delete / confirm / edit-memory / merge-memories /
- *  refresh-views 不受开关影响，撤销直接改、直接合并、模型改写与替代的 undo 也不受（见 isEditUndo）。 */
-// dismiss-overflow 不在此列：超限提醒在体检关闭时照样入账，忽略它不属于治理动作；
-// ignore-advice / unignore-advice 同理：规则类建议在体检关闭时照样列出，忽略只是用户的处置
-const GOVERNANCE_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set([
-  'resolve', 'apply-proposal', 'undo', 'promote', 'promote-memory', 'move-memory', 'keep-local', 'keep-local-memory', 'scan', 'suggest', 'draft-proposal', 'prepare-rule-edit', 'apply-rule-edit', 'raise-conflict',
-])
+/** 一条动作命令怎么过门、怎么执行、做完重不重写视图。门的先后和少数命令的特例写在 run 里，不在这里。 */
+export interface CommandRule {
+  /** 体检关闭时拒绝。 */
+  needsGovernance: boolean
+  /**
+   * claim：改待决项的，先认领条目再执行，同一条同时只跑一个（命令要带 decisionId）。
+   * section：一次改一条记忆（合并是一次改两条）的，整条命令在一个写入段里：快照、记忆文件、账本之间拿锁超时不会只做一半
+   * （比如改了文件却没留撤销），同进程别的写入也插不进中间。这类命令都不调模型、不等视图写入（视图在命令返回后才重写）。
+   * plain：直接执行，要认领、要写入段的由命令自己处理；批量命令逐项各占一段，也算这种。
+   */
+  run: 'claim' | 'section' | 'plain'
+  /** 成功之后：all 重写全部视图；none 不重写（命令不写任何东西）；self 命令自己写。 */
+  views: 'all' | 'none' | 'self'
+}
 
-/** 不写任何东西的子命令：成功后也不重写视图。 */
-const READ_ONLY_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set(['draft-edit', 'plan-edits', 'draft-plan', 'draft-proposal', 'prepare-rule-edit'])
+/** 在各道门之前就返回的查询命令，没有规则可登记。 */
+export const QUERY_COMMANDS = [
+  'info', 'model-info', 'list-models', 'dialogue-records-state', 'semantic-test', 'semantic-ollama', 'semantic-state', 'search-output-state',
+  'memory-detail', 'read-version', 'topic-groups', 'topic-graph', 'timeline', 'list-review-sessions', 'dreams-report', 'await-job',
+] as const satisfies ReadonlyArray<MemoryCommand['cmd']>
 
-/** 自己写视图的子命令：成功后不再按常规重写全部视图。 */
-const SELF_WRITING_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set(['scan', 'refresh-views', 'set-auto-checkup', 'set-model-selection', 'set-dreams', 'set-session-review'])
-// organize-index 不在 SECTION_COMMANDS 里：调模型在锁外，每个操作各进一次写入段
+/** 要过各道门的动作命令：全部命令去掉查询命令。 */
+type ActionCommand = Exclude<MemoryCommand, { cmd: (typeof QUERY_COMMANDS)[number] }>
 
-/** 改待决项的子命令，先认领条目再执行，同一条同时只跑一个（resolve、undo 由执行器 executeConfirm、executeUndo 自己认领）。 */
-const CLAIMED_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set(['promote', 'keep-local', 'dismiss-overflow'])
+/** 每条动作命令的规则。新命令要么登记在这里，要么列进 QUERY_COMMANDS，都没有就编译不过。 */
+export const COMMAND_RULES: Readonly<Record<ActionCommand['cmd'], CommandRule>> = {
+  // 处理待决项和建议
+  // resolve 由执行器 executeConfirm 自己认领
+  'resolve': { needsGovernance: true, run: 'plain', views: 'all' },
+  'apply-proposal': { needsGovernance: true, run: 'plain', views: 'all' },
+  'promote': { needsGovernance: true, run: 'claim', views: 'all' },
+  'promote-memory': { needsGovernance: true, run: 'section', views: 'all' },
+  'keep-local': { needsGovernance: true, run: 'claim', views: 'all' },
+  'keep-local-memory': { needsGovernance: true, run: 'section', views: 'all' },
+  'move-memory': { needsGovernance: true, run: 'section', views: 'all' },
+  // 超限提醒在体检关闭时照样入账，忽略它不属于治理动作
+  'dismiss-overflow': { needsGovernance: false, run: 'claim', views: 'all' },
+  // 规则类建议在体检关闭时照样列出，忽略和取消忽略只是用户的处置
+  'ignore-advice': { needsGovernance: false, run: 'plain', views: 'all' },
+  'unignore-advice': { needsGovernance: false, run: 'plain', views: 'all' },
+  'hold-unreadable': { needsGovernance: false, run: 'plain', views: 'all' },
+  'misreport-secret': { needsGovernance: false, run: 'plain', views: 'all' },
+  'suggest': { needsGovernance: true, run: 'plain', views: 'all' },
+  'raise-conflict': { needsGovernance: true, run: 'plain', views: 'all' },
+  'draft-proposal': { needsGovernance: true, run: 'plain', views: 'none' },
+  'review-drafts': { needsGovernance: false, run: 'plain', views: 'all' },
 
-/**
- * 一次改一条记忆（合并是一次改两条）的子命令，整条命令在一个写入段里：快照、记忆文件、账本之间拿锁超时不会只做一半
- * （比如改了文件却没留撤销），同进程别的写入也插不进中间。认领的命令已在认领段里；批量命令逐项各占一段，不在这里。
- * 这些命令都不调模型、不等视图写入（视图在命令返回后才重写）。
- */
-const SECTION_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set([
-  'restore', 'promote-memory', 'keep-local-memory', 'move-memory', 'forget', 'hard-delete', 'confirm', 'edit-memory', 'merge-memories',
-])
+  // 直接改记忆：不受体检开关影响
+  'restore': { needsGovernance: false, run: 'section', views: 'all' },
+  'forget': { needsGovernance: false, run: 'section', views: 'all' },
+  'hard-delete': { needsGovernance: false, run: 'section', views: 'all' },
+  'confirm': { needsGovernance: false, run: 'section', views: 'all' },
+  'confirm-memories': { needsGovernance: false, run: 'plain', views: 'all' },
+  'edit-memory': { needsGovernance: false, run: 'section', views: 'all' },
+  'merge-memories': { needsGovernance: false, run: 'section', views: 'all' },
+  'apply-edits': { needsGovernance: false, run: 'plain', views: 'all' },
+  'draft-edit': { needsGovernance: false, run: 'plain', views: 'none' },
+  'plan-edits': { needsGovernance: false, run: 'plain', views: 'none' },
+  'draft-plan': { needsGovernance: false, run: 'plain', views: 'none' },
+  'migrate-type': { needsGovernance: false, run: 'plain', views: 'all' },
+  // 撤销直接改、直接合并、模型改写与替代等不受体检开关影响，由门里的 isEditUndo 放行；执行器 executeUndo 自己认领
+  'undo': { needsGovernance: true, run: 'plain', views: 'all' },
+
+  // 体检、整理索引、改指令文件
+  // 自己做全量重写
+  'scan': { needsGovernance: true, run: 'plain', views: 'self' },
+  // 不占写入段：调模型在锁外，每个操作各进一次写入段
+  'organize-index': { needsGovernance: false, run: 'plain', views: 'all' },
+  // 这两条只重写体检视图
+  'set-auto-checkup': { needsGovernance: false, run: 'plain', views: 'self' },
+  'set-model-selection': { needsGovernance: false, run: 'plain', views: 'self' },
+  'prepare-rule-edit': { needsGovernance: true, run: 'plain', views: 'none' },
+  'apply-rule-edit': { needsGovernance: true, run: 'plain', views: 'all' },
+
+  // 记忆梦境、回看补记
+  // 体检开关由命令自己查
+  'run-dreams': { needsGovernance: false, run: 'plain', views: 'all' },
+  'restore-dreams-run': { needsGovernance: false, run: 'plain', views: 'all' },
+  'resume-dreams-restore': { needsGovernance: false, run: 'plain', views: 'all' },
+  'undo-dreams-restore': { needsGovernance: false, run: 'plain', views: 'all' },
+  'set-dreams': { needsGovernance: false, run: 'plain', views: 'self' },
+  'set-session-review': { needsGovernance: false, run: 'plain', views: 'self' },
+  'mark-no-review': { needsGovernance: false, run: 'plain', views: 'all' },
+
+  // 其余：不受体检开关影响
+  // 自己做全量重写
+  'refresh-views': { needsGovernance: false, run: 'plain', views: 'self' },
+  'delete-dialogue-records': { needsGovernance: false, run: 'plain', views: 'all' },
+}
 
 export function createMemoryCommand(deps: MemoryCommandDeps): MemoryCommandDefinition {
   const grants: RuleEditGrants = new Map()
@@ -156,7 +219,8 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
     if (command.cmd === 'raise-conflict') await requestViewsSafely(deps)
     return refused
   }
-  if (GOVERNANCE_COMMANDS.has(command.cmd) && deps.isGovernanceEnabled?.() === false && !(await isEditUndo(deps.decisions, command))) {
+  const rule = COMMAND_RULES[command.cmd]
+  if (rule.needsGovernance && deps.isGovernanceEnabled?.() === false && !(await isEditUndo(deps.decisions, command))) {
     return await refusedEarly(fail(command.cmd, 'governance-disabled', '体检已关闭，可在配置文件里把 governance.enabled 改成 true 打开'))
   }
   if (context.delegationDepth > 0) return await refusedEarly(fail(command.cmd, 'subagent-readonly', '借用的会话是子 agent，记忆只读'))
@@ -165,11 +229,11 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   // 写入段之外才做的后续（彻底删除之后清快照包）：命令在段里登记，段结束后按登记的先后做
   const afterSection: Array<() => Promise<void>> = []
   let result: MemoryCommandResult
-  if ('decisionId' in command && CLAIMED_COMMANDS.has(command.cmd)) {
+  if ('decisionId' in command && rule.run === 'claim') {
     // 两个标签页或两个宿主进程同时处理同一条（提升与留在本项目）：只让一条执行，另一条什么都不动
     const claimed = await deps.decisions.withClaim(command.decisionId, () => dispatch(deps, command, gov, exec, now, grants, afterSection))
     result = claimed.isClaimed ? claimed.value : fail(command.cmd, 'claimed', `待处理发现 ${command.decisionId} 正在被另一次操作处理，未做任何改动`)
-  } else if (SECTION_COMMANDS.has(command.cmd)) {
+  } else if (rule.run === 'section') {
     result = await deps.store.writeSection(() => dispatch(deps, command, gov, exec, now, grants, afterSection))
   } else if (command.cmd === 'raise-conflict') {
     // 条目建了以后的失败都在 dispatch 里接住了；这里接住的只会在业务写入之前
@@ -196,8 +260,7 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
     if (result.ok ? command.cmd !== 'prepare-rule-edit' : isViewRewrittenAfterFailure(command.cmd, result.code)) await requestViewsSafely(deps)
     return result
   }
-  // scan / refresh-views 自己做全量重写，set-auto-checkup、set-model-selection 只重写体检视图
-  if (result.ok && !SELF_WRITING_COMMANDS.has(command.cmd) && !READ_ONLY_COMMANDS.has(command.cmd)) await deps.views.request()
+  if (result.ok && rule.views === 'all') await deps.views.request()
   // 卡片版本对不上、或要动的已经不在：界面落后于磁盘（多半是外面改过文件，视图没有文件监听），重写一次让界面换成现状；
   // 还原的两条命令任何失败都重写（见 isViewRewrittenAfterFailure）
   else if (!result.ok && isViewRewrittenAfterFailure(command.cmd, result.code)) await deps.views.request()
@@ -221,7 +284,7 @@ async function isEditUndo(decisions: PendingDecisionsStore, command: MemoryComma
 
 async function dispatch(
   deps: MemoryCommandDeps,
-  command: Exclude<MemoryCommand, { cmd: 'info' | 'model-info' | 'list-models' | 'dialogue-records-state' | 'semantic-test' | 'semantic-ollama' | 'semantic-state' | 'search-output-state' | 'memory-detail' | 'read-version' | 'topic-groups' | 'topic-graph' | 'timeline' | 'list-review-sessions' | 'dreams-report' | 'await-job' }>,
+  command: ActionCommand,
   gov: GovernanceContext,
   exec: CallHandle,
   now: number,
