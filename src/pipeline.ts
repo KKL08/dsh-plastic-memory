@@ -15,7 +15,7 @@ import { isQuickCorrection } from './storage/usage-signals.ts'
 import { INDEX_RECEIPT_STEP, indexReceiptStep, LINK_CHANGE_STEP, MODEL_CHANGE_STEP, ledgerSteps, linkChangeStep, modelChangeStep } from './governance/op-steps.ts'
 import { linkShapeProblem, mergeLinks, resolveLinks, type ResolvedLinks } from './links.ts'
 import { nearestIdHint } from './nearest-id.ts'
-import { ledgerLabel, scopeAt, scopeOfMemory, sessionScopeOf, visibleScope, writeTargetOf, type Scope } from './scope.ts'
+import { isGlobalHidden, ledgerLabel, scopeAt, scopeOfMemory, sessionScopeOf, visibleScope, writeTargetOf, type Scope } from './scope.ts'
 import type { TypeRegistry } from './type-registry.ts'
 import type { PendingDecisionsStore } from './governance/decisions.ts'
 import type { SnapshotStore } from './governance/snapshots.ts'
@@ -263,7 +263,7 @@ type Rejection = { code: RejectCode; subcode?: SaveRejectSubcode; reason: string
 
 /**
  * update 目标能不能改，能改时原样交回：不存在、已删除回 target-missing，定位不到的附上最接近的 id（见 nearestIdHint）；workspace 记忆只能在其所属项目里更新（deps.workspacePath 为 undefined
- * 的无 cwd 会话也落此拦截），global 目标不受限——例行维护全局记忆是设计意图（快照先行兜底）。
+ * 的无 cwd 会话也落此拦截），global 目标不受限——例行维护全局记忆是设计意图（快照先行兜底）；会话不用全局记忆时，global 目标同样回 cross-workspace。
  * 已被取代的也回 target-missing：它不再带入，改了用不上、也撤不了，原因指出取代它的那条。只有这一支和定位不到的那一支多读一次存储。
  * 子 agent 会话不走这一支：它改不了别人的记录，指路也照做不了，交给归属检查和写入段里的复核。
  */
@@ -273,6 +273,9 @@ async function checkUpdateTarget(id: string | undefined, target: MemoryRecord | 
     const reason = `更新目标不存在或已删除：${id ?? '(缺 id)'}`
     if (target !== undefined || id === undefined) return { code: 'target-missing', reason }
     return { code: 'target-missing', reason: `${reason}。${await nearestIdHint(deps.store, visibleScope(sessionScopeOf(deps)))(id)}。` }
+  }
+  if (isGlobalHidden(target, sessionScopeOf(deps))) {
+    return { code: 'cross-workspace', reason: '不能修改全局记忆：目标是全局记忆，当前会话不使用全局记忆。' }
   }
   if (target.scope === 'workspace' && target.workspacePath !== workspacePath) {
     return { code: 'cross-workspace', reason: `不能跨项目修改其他 workspace 的记忆：目标属于 ${target.workspacePath ?? '(未知项目)'}，当前会话在 ${workspacePath ?? '(无工作目录)'}。请在该项目的会话里更新。` }

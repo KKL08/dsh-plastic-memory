@@ -143,6 +143,19 @@ describe('语义桥', () => {
     expect(recalled).not.toHaveBeenCalled()
   })
 
+  it('只查原话、会话不用全局记忆：全局记忆不参与候选，不影响原话的先后', async () => {
+    const { deps, host, store } = await setup({ sessions: ['a', 'b', 'c', 'e', 'cur'], source: 'dialogue', context: { usesGlobal: false } })
+    const ids = ['a', 'b', 'c', 'e']
+    const base = sessionOrder((await run(deps, WEAK)).text, ids)
+    const last = base.at(-1)!
+    await store.put(anchored(last, [10, 11], { id: 'mem_global', name: '写锁和部署的约定', content: '写锁 部署 约定', scope: 'global', workspacePath: undefined }))
+    expect(sessionOrder((await run(deps, WEAK)).text, ids)).toEqual(base)
+    // 对照：用全局的会话里，这条把它的出处轮带到最前面
+    const context = await host.contextOf()
+    host.contextOf.mockResolvedValue({ ...context, usesGlobal: true })
+    expect(sessionOrder((await run(deps, WEAK)).text, ids)[0]).toBe(last)
+  })
+
   it.each(['dialogue', 'both'] as const)('记忆候选在一次检索里只取一次（来源 %s）', async source => {
     const records = [record({ id: 'mem_lock', name: '写锁约定', tags: ['并发'], content: '写锁要在提交前拿', scope: 'workspace', workspacePath: '/proj' })]
     const { deps, store } = await setup({ records, source })

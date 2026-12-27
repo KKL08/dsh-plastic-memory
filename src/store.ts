@@ -21,7 +21,7 @@ import type { FileLocation } from './storage/frontmatter.ts'
 
 export type { MemoryLogger, MemoryTable, KeywordMatch, LocateTarget, LocateOptions, SessionTarget } from './storage/table.ts'
 
-/** 查询范围：一个作用域（全局或某个项目），或当前会话的可见集合（global + 当前 workspace，用 visibleScope 构造）。缺省读全部目录。 */
+/** 查询范围：一个作用域（全局或某个项目），或当前会话的可见集合（global + 当前 workspace，会话不用全局记忆时没有 global；用 visibleScope 构造）。缺省读全部目录。 */
 export type QueryScope = Scope | ({ kind: 'visible' } & SessionScope)
 
 export interface QueryFilter {
@@ -262,7 +262,7 @@ export class MemoryStore {
     if (scope.kind === 'global') return { dirs: [this.table.globalDir], directoryNotes: [] }
     if (scope.kind === 'workspace') return this.table.workspaceDirs(scope.workspacePath)
     const own = scope.workspacePath === undefined ? { dirs: [], directoryNotes: [] } : await this.table.workspaceDirs(scope.workspacePath)
-    return { dirs: [this.table.globalDir, ...own.dirs], directoryNotes: own.directoryNotes }
+    return { dirs: [...(scope.usesGlobal ? [this.table.globalDir] : []), ...own.dirs], directoryNotes: own.directoryNotes }
   }
 
   /** 按范围原样读目录：记录含非 active、同 id 不取舍。health / scan 按作用域预读用它。

@@ -13,7 +13,7 @@ export const MEMORY_BRIDGE_DEADLINE_MS = 2500
 /**
  * 只查原话时语义桥用的记忆候选：按记忆检索同一套关键词规则取，只取前 MEMORY_BRIDGE_LIMIT 条。
  * 只读记忆、不读主题索引、不记召回；范围同记忆检索（scope 为 global 查全局，workspace 查本项目，其余查可见的），
- * scope 为 workspace 而当前会话没有工作目录时不读，返回空。出错照常抛，由调用方丢掉这一路。
+ * scope 为 workspace 而当前会话没有工作目录、或为 global 而会话不用全局记忆时不读，返回空。出错照常抛，由调用方丢掉这一路。
  */
 export async function memoryBridgeCandidates(
   q: { query: string; types?: readonly string[]; scope?: 'global' | 'workspace' | 'all-visible' },
@@ -22,9 +22,11 @@ export async function memoryBridgeCandidates(
   /** 这场会话用不用全局记忆；不给按用（见 sessionScopeOf）。 */
   usesGlobal?: boolean,
 ): Promise<readonly MemoryCandidate[]> {
+  const session = sessionScopeOf({ workspacePath, usesGlobal })
   if (q.scope === 'workspace' && workspacePath === undefined) return []
+  if (q.scope === 'global' && !session.usesGlobal) return []
   const scope = q.scope === 'global' ? { kind: 'global' as const }
     : q.scope === 'workspace' ? { kind: 'workspace' as const, workspacePath: workspacePath! }
-      : visibleScope(sessionScopeOf({ workspacePath, usesGlobal }))
+      : visibleScope(session)
   return (await findMemoryCandidates({ ...q, scope }, deps)).candidates.slice(0, MEMORY_BRIDGE_LIMIT)
 }

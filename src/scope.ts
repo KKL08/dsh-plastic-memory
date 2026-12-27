@@ -62,12 +62,22 @@ export function visibleScope(session: SessionScope): { kind: 'visible' } & Sessi
   return { kind: 'visible', workspacePath: session.workspacePath, usesGlobal: session.usesGlobal }
 }
 
+/** 这条记忆是全局的、而这场会话不用全局记忆：对它按别的项目的记忆处理。各处判可见都先问这里，再比项目。 */
+export function isGlobalHidden(record: { scope: 'global' | 'workspace' }, session: SessionScope): boolean {
+  return record.scope === 'global' && !session.usesGlobal
+}
+
 /**
- * 按 id 定位到记录之后，写回和删除它用的目标：按记录自己的项目做会话视角定位，和存储的缺省目标相同。
- * 入口算好显式传给存储，不靠存储的缺省。
+ * 按 id 定位到记录之后，写回和删除它用的目标。入口算好显式传给存储，不靠存储的缺省。
+ * - 会话用全局记忆：按记录自己的项目做会话视角定位，和存储的缺省目标相同，写和删会连带清掉全局的同 id 副本；
+ * - 不用：只认记录自己所在的作用域，全局的同 id 副本和它的历史不动。项目记忆缺 workspacePath 的给一个定位不到的项目，
+ *   不能退回会话视角：那样会动到全局那份。
  */
-export function writeTargetOf(record: { scope: 'global' | 'workspace'; workspacePath?: string | undefined }, _session: SessionScope): { workspacePath: string | undefined } {
-  return { workspacePath: record.workspacePath }
+export function writeTargetOf(
+  record: { scope: 'global' | 'workspace'; workspacePath?: string | undefined }, session: SessionScope,
+): Scope | { kind?: never; workspacePath: string | undefined } {
+  if (session.usesGlobal) return { workspacePath: record.workspacePath }
+  return scopeOfMemory(record) ?? { kind: 'workspace', workspacePath: '' }
 }
 
 /** 两个作用域是否同一个：都是全局，或同一个项目路径（末尾带不带分隔符都算同一个）。 */

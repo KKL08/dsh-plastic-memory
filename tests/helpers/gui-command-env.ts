@@ -52,6 +52,8 @@ interface EnvOpts {
   /** Wrap the ledger table to interleave operations between reads and writes. */
   wrapPending?: (table: PendingTable) => PendingTable
   workspacePath?: string
+  /** 借来的会话用不用全局记忆；缺省不给，命令按用处理。 */
+  usesGlobal?: boolean
   delegationDepth?: number
   /** 读借来的会话时抛这个错（宿主取不到会话）。 */
   contextError?: Error
@@ -174,7 +176,7 @@ function env(opts: EnvOpts = {}) {
     ...(opts.log !== undefined ? { log: opts.log } : {}),
     ...(opts.heartbeat !== undefined ? { heartbeat: opts.heartbeat } : {}),
     agentsMd: createAgentsMdWriter(join(root, 'AGENTS.md')),
-    host: { contextOf: async () => { if (opts.contextError !== undefined) throw opts.contextError; return { workspacePath: 'workspacePath' in opts ? opts.workspacePath : SESSION_WS, delegationDepth: opts.delegationDepth ?? 0, session: { id: 'sess-1' } } }, llmOf: () => (opts.llm === undefined ? null : opts.llm), modelCatalog: () => opts.catalog, sessionTitleOf, ...(opts.searchOutput !== undefined ? { toolResultPrunerOf: opts.searchOutput.toolResultPrunerOf } : {}) },
+    host: { contextOf: async () => { if (opts.contextError !== undefined) throw opts.contextError; return { workspacePath: 'workspacePath' in opts ? opts.workspacePath : SESSION_WS, ...(opts.usesGlobal !== undefined ? { usesGlobal: opts.usesGlobal } : {}), delegationDepth: opts.delegationDepth ?? 0, session: { id: 'sess-1' } } }, llmOf: () => (opts.llm === undefined ? null : opts.llm), modelCatalog: () => opts.catalog, sessionTitleOf, ...(opts.searchOutput !== undefined ? { toolResultPrunerOf: opts.searchOutput.toolResultPrunerOf } : {}) },
     instructions,
     resolveCheckupLlm: opts.resolveCheckupLlm ?? (async () => opts.checkupLlm ?? { llm: opts.llm ?? null, isSelected: false, fellBack: false }),
     ...(opts.governanceEnabled !== undefined ? { isGovernanceEnabled: () => opts.governanceEnabled! } : {}),

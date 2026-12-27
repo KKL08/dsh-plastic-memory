@@ -104,7 +104,7 @@ export interface CommitChangeInput<Stop = never> {
   /** 本次写入之后归主题的要求。 */
   topic?: TopicIntent
   /**
-   * 按它定位、按它写回。给作用域只动那一份，别的作用域里同 id 的副本不碰；给会话视角的目标（会话里的保存按 writeTargetOf 给）时
+   * 按它定位、按它写回。给作用域只动那一份，别的作用域里同 id 的副本不碰；给会话视角的目标（用全局记忆的会话，保存按 writeTargetOf 给的就是它）时
    * 当前项目优先，写回时顺带清掉另一层的同 id 副本（会话里它们是同一条的重复）。不给时按 target 自己的项目做会话视角。
    */
   scope?: LocateTarget
