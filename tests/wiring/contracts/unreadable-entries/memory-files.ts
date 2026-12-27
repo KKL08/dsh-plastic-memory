@@ -9,6 +9,8 @@ import { createRootLock } from '../../../../src/storage/root-lock.ts'
 import { SidecarStore } from '../../../../src/storage/sidecar.ts'
 import { newWriteOp, type UnprocessedPlace } from '../../../../src/storage/table.ts'
 import { MemoryStore } from '../../../../src/store.ts'
+import { SnapshotStore } from '../../../../src/governance/snapshots.ts'
+import { executeSnapshotTool } from '../../../../src/tools/snapshot.ts'
 import { UNSORTED_TITLE } from '../../../../src/topic-index.ts'
 import type { MemoryRecord } from '../../../../src/record-schema.ts'
 import { root } from '../../../helpers/gui-command-env.ts'
@@ -250,6 +252,33 @@ export const MEMORY_FILE_ENTRIES: UnreadableEntry[] = [
           await open().table.maintain([globalDir()])
           expect(await w.table.history.memoryIds(wsDir())).toEqual(['mem_a'])
           expect(await w.table.history.memoryIds(globalDir())).toEqual([])
+        } },
+      }
+    },
+  },
+  {
+    entry: '按快照恢复，把一条写回去', fault: '盘上现在的那一份解析不了',
+    async run() {
+      const w = open()
+      await w.table.create(record({ id: 'mem_a', name: '原来的名字' }))
+      const snapshots = new SnapshotStore(new SidecarStore({ root: memories(), schemas: sidecarSchemas, log: console }).snapshots)
+      const snapshot = await snapshots.capture({ operation: 'manual', description: '改名之前', records: [(await w.store.get('mem_a'))!] }, 1)
+      await w.store.update({ id: 'mem_a' }, r => ({ ...r, name: '改过的名字', content: '之后改的正文' }), GLOBAL)
+      const path = (await w.table.locate('mem_a', GLOBAL))!.filePath
+      const original = await readFile(path, 'utf8')
+      const broken = await corruptKeepingId(path)
+      const restore = () => executeSnapshotTool({ action: 'restore', snapshotId: snapshot.id, overwriteChanged: true }, { workspacePath: undefined }, { store: w.store, snapshots, now: () => 2 })
+      const result = await restore()
+      return {
+        isHit: await w.table.locate('mem_a', GLOBAL) === undefined,
+        expectKept: async () => {
+          await broken.restore()
+          expect(await readFile(path, 'utf8')).toBe(original)
+        },
+        expectReported: () => { expect(result.message).toContain('1 条现在的文件或所在目录读不出（mem_a），没有恢复') },
+        after: { redone: async () => {
+          expect(await restore()).toMatchObject({ restored: ['mem_a'] })
+          expect(await w.store.copiesOf('mem_a')).toHaveLength(1)
         } },
       }
     },

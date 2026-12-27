@@ -91,6 +91,8 @@ const changed = (id: string, reason: 'changed' | 'kept-third-party' | 'redacted'
   ...error('stale', `记忆 ${id} 在这次操作之后又被改过、删除或搬走，撤销会冲掉之后的改动，${reason === 'kept-third-party' ? '已写回的一条停在之后的版本' : '未做任何改动'}`, reason),
   undoBlock: { memoryId: id, reason: reason === 'kept-third-party' ? 'kept-third-party' : 'changed' },
 })
+/** 按快照写回时，这条现在的文件或所在目录读不出，写了会多出一份。 */
+const unreadableTarget = (id: string): UndoError => ({ ...error('stale', `记忆 ${id} 现在的文件或所在目录读不出，修好之前不能撤销，未做任何改动`, 'unreadable'), undoBlock: { memoryId: id, reason: 'unreadable' } })
 const inRecentlyDeleted = (id: string): UndoError => ({ ...error('stale', `记忆 ${id} 在最近删除里，恢复后才能撤销，未做任何改动`, 'deleted'), undoBlock: { memoryId: id, reason: 'deleted' } })
 /** 撤不了时按目标此刻的样子给原因：在最近删除里（期望状态不是已删的）回 deleted，其余回 changed。 */
 const blockedOn = (id: string, current: MemoryRecord | undefined, expected?: MemoryRecord['status']) =>
@@ -682,7 +684,7 @@ async function restoreOwnWrites(entry: UndoableEntry, rule: UndoRule, allow: boo
       }
       if (r.restored.length === 0) {
         const isAnyKept = await withdraw(written, seen, deps.store)
-        return changed(rec.id, r.redacted.length > 0 ? 'redacted' : isAnyKept ? 'kept-third-party' : 'changed')
+        return r.unreadable !== undefined && !isAnyKept ? unreadableTarget(rec.id) : changed(rec.id, r.redacted.length > 0 ? 'redacted' : isAnyKept ? 'kept-third-party' : 'changed')
       }
       // 退回时按实际写下的那一份认「刚写回的那一版」
       written.push(asWritten(rec, seen.get(rec.id)))
@@ -801,6 +803,7 @@ async function restoreVerdict(entry: UndoableEntry, rule: UndoRule, allow: boole
       return deps.snapshots.restore(back, targets, deps.store, { target, overwrite, ...(asWritten !== undefined ? { asWritten } : {}), now: deps.now ?? Date.now })
     })
     if ('kind' in r) return r
+    if (r.unreadable !== undefined) return unreadableTarget(r.unreadable[0]!)
     if (r.skipped.length > 0) return changed(r.skipped[0]!, r.redacted.length > 0 ? 'redacted' : 'changed')
     restored = r.restored
   }
@@ -961,6 +964,7 @@ async function restoreMergedLoser(
     const rejected = await gateRestore(snapshot.data.filter(r => r.id === memoryId), { target: 'exact' }, allow, context, deps.store)
     if (rejected.length > 0) return crossWorkspace(rejected)
     const r = await deps.snapshots.restore(snapshot, [memoryId], deps.store, { target: 'exact', overwrite: cur => cur?.status === 'deleted', now: deps.now ?? Date.now })
+    if (r.unreadable !== undefined) return unreadableTarget(memoryId)
     if (r.restored.length === 0) return changed(memoryId, r.redacted.length > 0 ? 'redacted' : 'changed')
     await deps.decisions.remove(decisionId)
     return { kind: 'restored', restored: r.restored, snapshotId: snapshot.id }
@@ -1010,7 +1014,7 @@ export async function restoreDeleted(
   if (rejected.length > 0) return crossWorkspace(rejected)
   const r = await deps.snapshots.restore(snapshot, [memoryId], deps.store, { ...at, overwrite: false, now })
   if (r.skipped.length > 0) {
-    const why = r.redacted.length > 0 ? '含密钥已物理删除，快照里只剩脱敏副本' : '快照后被修改过'
+    const why = r.redacted.length > 0 ? '含密钥已物理删除，快照里只剩脱敏副本' : r.unreadable !== undefined ? '现在的文件或所在目录读不出' : '快照后被修改过'
     return { kind: 'error', code: 'failed', message: `记忆 ${memoryId} ${why}，没有恢复` }
   }
   return { kind: 'restored', restored: r.restored, snapshotId: snapshot.id }

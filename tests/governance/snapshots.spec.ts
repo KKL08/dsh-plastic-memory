@@ -177,15 +177,21 @@ describe('SnapshotStore.diff / restore', () => {
 })
 
 describe('SnapshotStore.restore：盘上快照的读取次数不随条数增长', () => {
+  /** 从此刻起单条读取的次数，两种读法合在一起数。 */
+  const readsOf = (kv: InMemoryKvTable<MemorySnapshot>) => {
+    const spies = [vi.spyOn(kv, 'get'), vi.spyOn(kv, 'getChecked')]
+    return () => spies.reduce((n, spy) => n + spy.mock.calls.length, 0)
+  }
+
   it('恢复途中快照没变：20 条也只在写前、写后各读一次，逐条只比对版本标记', async () => {
     const kv = new InMemoryKvTable<MemorySnapshot>()
     const s = new SnapshotStore(kv)
     const records = Array.from({ length: 20 }, (_, i) => record({ id: `mem_${String(i).padStart(2, '0')}` }))
     const snap = await s.capture({ operation: 'manual', description: '大快照', records }, 100)
     const store = await memoryStore()
-    const reads = vi.spyOn(kv, 'get')
+    const reads = readsOf(kv)
     const r = await s.restore(snap, undefined, store, restoring)
-    expect(reads).toHaveBeenCalledTimes(2)
+    expect(reads()).toBe(2)
     expect(r.restored).toEqual(records.map(x => x.id))
   })
 
@@ -197,9 +203,9 @@ describe('SnapshotStore.restore：盘上快照的读取次数不随条数增长'
     const store = await memoryStore()
     // 写入的同时别的会话把它彻底删除
     duringPut(store, async rec => { if (rec.id === 'mem_03' || rec.id === 'mem_11') await s.redact(new Set([rec.id])) })
-    const reads = vi.spyOn(kv, 'get')
+    const reads = readsOf(kv)
     const r = await s.restore(snap, undefined, store, restoring)
-    expect(reads).toHaveBeenCalledTimes(4)
+    expect(reads()).toBe(4)
     expect(r.redacted).toEqual(['mem_03', 'mem_11'])
     expect(r.skipped).toEqual(['mem_03', 'mem_11'])
     expect(r.restored).toEqual(records.map(x => x.id).filter(id => id !== 'mem_03' && id !== 'mem_11'))

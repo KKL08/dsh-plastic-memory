@@ -9,6 +9,7 @@ import { maskSecrets, secretFields } from '../secrets.ts'
 import { roundValidity } from '../validity.ts'
 import { scopeAt, writeTargetOf, type SessionScope } from '../scope.ts'
 import type { LocateTarget, MemoryLogger, MemoryStore } from '../store.ts'
+import { isScopeTarget, type UnprocessedPlace } from '../storage/table.ts'
 
 /** 保留窗口的缺省值：与软删清扫共用 retention.ts 的单一来源（两者必须一致）；运行时按 SnapshotStoreOptions.retentionMs。 */
 export const SNAPSHOT_RETENTION_MS = RETENTION_MS
@@ -113,6 +114,19 @@ const maskDescription = (text: string) => maskSecrets(text, { severity: 'suspect
 
 /** 快照里一条记录的身份：id 加所在作用域。同一份快照里可能有同 id 的几个副本（不同层），按身份才分得开。 */
 const recordIdentity = (r: SnapshotRecord) => JSON.stringify([r.id, r.scope, r.workspacePath ?? null])
+
+const recordsById = (snapshot: MemorySnapshot) => new Map(snapshot.data.map(r => [r.id, r]))
+
+/**
+ * 写回这条之前：盘上有没有同 id、却解析不了的一份，要写进去的作用域是不是有目录列不出。
+ * 按会话视角定位没找到时会把所有项目找一遍，别的项目的目录列不出不算，只看这条自己的作用域。
+ */
+async function isTargetUnreadable(store: Pick<MemoryStore, 'locateChecked'>, rec: SnapshotRecord, from: LocateTarget): Promise<boolean> {
+  const { unread } = await store.locateChecked(rec.id, from)
+  if (unread.some(u => u.reason === 'same-id')) return true
+  if (!unread.some(u => u.reason === 'unlisted')) return false
+  return isScopeTarget(from) || (await store.locateChecked(rec.id, scopeAt(rec.workspacePath))).unread.some(u => u.reason === 'unlisted')
+}
 
 /**
  * 记忆快照：只管记忆数据的可恢复性，操作审计走 dsh session log。
@@ -324,23 +338,26 @@ export class SnapshotStore {
    * 也撤回，计入 skipped。撤回只删仍是刚写回那一版的：写回之后被改过的不是这次写的，留着、照样算恢复。
    * 中途某条写入抛错时，已写入的照样复核完再抛。盘上快照只读这两次，条数多也不逐条重读。
    * 收尾时整份快照都不在了：已过保留窗口的是被清扫掉的，刚写回的留着；还在窗口内的只可能是彻底删除抹空后整份删掉，照样撤回。
+   * 收尾那次读不出不等于不在了：说不准有没有被彻底删除，刚写回的都留着，记日志。
+   * 盘上已有同 id 的一份却解析不了、或要写进去的目录列不出的不写（写了会多出一份）：计入 skipped，单列在 unreadable，一条都没有时不给。
+   * 内容都读不出、认不出是谁的文件不挡，原样留着。
    * now 在收尾读完快照之后取，别处清扫用的时刻不会比它晚。
    */
   async restore(
     snapshot: MemorySnapshot,
     ids: string[] | undefined,
-    store: Pick<MemoryStore, 'get' | 'put' | 'newOp' | 'finishOp' | 'hardDelete' | 'writeSection'>,
+    store: Pick<MemoryStore, 'get' | 'put' | 'newOp' | 'finishOp' | 'hardDelete' | 'writeSection' | 'locateChecked'>,
     { target, session, overwrite, asWritten, now = Date.now }: RestoreOptions,
-  ): Promise<{ restored: string[]; skipped: string[]; redacted: string[] }> {
+  ): Promise<{ restored: string[]; skipped: string[]; redacted: string[]; unreadable?: string[] }> {
     const targets = ids ? snapshot.data.filter(r => ids.includes(r.id)) : snapshot.data
     const blocks = (cur: MemoryRecord | undefined, rec: MemoryRecord) => (typeof overwrite === 'function'
       ? !overwrite(cur)
       : !overwrite && isConflicting(cur, rec))
-    const outcomes: Array<'restored' | 'skipped' | 'redacted'> = []
+    const outcomes: Array<'restored' | 'skipped' | 'redacted' | 'unreadable'> = []
     const written = new Map<number, MemoryRecord>()
     const onDisk = async () => {
       const snap = await this.table.get(snapshot.id)
-      return snap === undefined ? undefined : new Map(snap.data.map(r => [r.id, r]))
+      return snap && recordsById(snap)
     }
     // 版本标记先取后读：读之前就变了的，下面比对时照样重读
     let seen = { revision: await this.table.revision?.(snapshot.id), records: await onDisk() }
@@ -366,6 +383,7 @@ export class SnapshotStore {
           // 正在删它的那次密钥硬删随后找不到它，回报删了 0 条、待决账本也清不到
           let isAlreadyThere = false
           const from = restoreLocationOf(rec, { target, session })
+          if (latest !== undefined && await isTargetUnreadable(store, rec, from)) return 'unreadable'
           // 强制覆盖一条快照之后又被改过、还在用的记录：内容取快照的，但这是现在发生的一次内容改动，状态起点和最近一次内容改动
           // 连同修改时间按现在记，不拿快照里那几项盖回去（那样时间线上这一版会比被它盖掉的版本还早）。其余情况（现状就是要撤的那次写入、
           // 已删除、已不在）回到快照里的值
@@ -390,9 +408,11 @@ export class SnapshotStore {
       }
     } finally {
       // 后面某条写入抛错也要跑：前面已写回的可能正赶上别处的密钥硬删
-      const after = written.size > 0 ? await onDisk() : undefined
+      const last = written.size > 0 ? await this.table.getChecked(snapshot.id) : undefined
+      if (last?.isReadable === false) this.log.warn(`[plastic-memory] 快照 ${snapshot.id} 读不出，分不清恢复途中有没有记忆被彻底删除，刚写回的都留着`)
+      const after = last?.value && recordsById(last.value)
       // 整份快照过期被清扫：不是彻底删除，刚写回的都留着
-      if (written.size > 0 && !(after === undefined && snapshot.createdAt < now() - this.retentionMs())) {
+      if (last?.isReadable === true && !(after === undefined && snapshot.createdAt < now() - this.retentionMs())) {
         for (const [i, put] of written) {
           // 开头还在、收尾不在了：恢复途中被彻底删除（快照条目先清、文件后删），刚写回的同样撤回
           const settled = after?.get(put.id)
@@ -400,13 +420,19 @@ export class SnapshotStore {
           // 已被对方删掉的照样按撤回计；写回之后被改过的不是这次写的，留着
           const fingerprint = editFingerprint(put)
           let isChanged = false
-          await store.hardDelete(put, { at: scopeAt(put.workspacePath) }, cur => (isChanged = editFingerprint(cur) !== fingerprint))
+          const unprocessed: UnprocessedPlace[] = []
+          await store.hardDelete(put, { at: scopeAt(put.workspacePath), unprocessed }, cur => (isChanged = editFingerprint(cur) !== fingerprint))
+          if (unprocessed.length > 0) this.log.warn(`[plastic-memory] 撤回刚写回的记忆 ${put.id} 时有 ${unprocessed.length} 处没处理：${[...new Set(unprocessed.map(u => u.dir))].join('、')}`)
           if (isChanged) continue
           outcomes[i] = settled === undefined ? 'skipped' : 'redacted'
         }
       }
     }
     const idsWhere = (keep: (outcome: (typeof outcomes)[number]) => boolean) => targets.filter((_, i) => keep(outcomes[i]!)).map(r => r.id)
-    return { restored: idsWhere(o => o === 'restored'), skipped: idsWhere(o => o !== 'restored'), redacted: idsWhere(o => o === 'redacted') }
+    const unreadable = idsWhere(o => o === 'unreadable')
+    return {
+      restored: idsWhere(o => o === 'restored'), skipped: idsWhere(o => o !== 'restored'), redacted: idsWhere(o => o === 'redacted'),
+      ...(unreadable.length > 0 ? { unreadable } : {}),
+    }
   }
 }

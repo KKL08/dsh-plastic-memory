@@ -127,7 +127,7 @@ export async function executeSnapshotTool(
   }
 
   // restore
-  const { restored, skipped, redacted } = await deps.snapshots.restore(snap, [...allowedIds], deps.store, {
+  const { restored, skipped, redacted, unreadable = [] } = await deps.snapshots.restore(snap, [...allowedIds], deps.store, {
     target: 'hint',
     session,
     overwrite: args.overwriteChanged ?? false,
@@ -138,15 +138,16 @@ export async function executeSnapshotTool(
     const before = snap.data.find(r => r.id === id)
     if (before !== undefined) await deps.store.writeSection(() => withdrawVersion(deps.store, before, snap.id))
   }
-  const changedCount = skipped.length - redacted.length
+  const changedCount = skipped.length - redacted.length - unreadable.length
   const skippedNote = changedCount > 0
     ? `；${changedCount} 条因快照后被修改而跳过（确认覆盖请带 overwriteChanged: true）`
     : ''
   const redactedNote = redacted.length > 0
     ? `；${redacted.length} 条因含密钥已物理删除而跳过（${redacted.join('、')}），快照里只剩脱敏副本，不可恢复`
     : ''
+  const unreadableNote = unreadable.length > 0 ? `；${unreadable.length} 条现在的文件或所在目录读不出（${unreadable.join('、')}），没有恢复` : ''
   return {
     kind: 'restored', restored, skipped, redacted, rejected, otherWorkspaces,
-    message: `已恢复 ${restored.length} 条记忆（${restored.join('、')}）${skippedNote}${redactedNote}。${wsNote}`,
+    message: `已恢复 ${restored.length} 条记忆（${restored.join('、')}）${skippedNote}${redactedNote}${unreadableNote}。${wsNote}`,
   }
 }
