@@ -1,0 +1,53 @@
+import { mkdir, readdir, readFile, realpath } from 'node:fs/promises'
+import { join } from 'node:path'
+import { expect, it, vi } from 'vitest'
+import { GUI_VIEW_DIR, GUI_WORKSPACE_MAP_FILE, workspaceMapViewSchema } from '../../src/gui/contract.ts'
+import { apply, Config } from '../../src/index.ts'
+import { makeTmpRoot, mockCtx, registerPluginCleanup, sidecarAt, startupViewsWritten, workspaceMapWritten } from '../helpers/plugin-host.ts'
+import { fakeWorkspaceHost, type FakeWorkspaceHost } from '../helpers/workspace-host.ts'
+
+// 启动时给宿主登记的工作区建对照：登记表可能晚于插件挂上，也可能一直没有。
+
+registerPluginCleanup()
+
+/** 装好插件；宿主的登记表先不挂，mount 时才像 cordis 那样回调。 */
+async function pluginOn(host: FakeWorkspaceHost) {
+  const memoryRoot = join(await makeTmpRoot(), 'memories')
+  const base = mockCtx({ commands: { register: () => () => {} } })
+  let isMounted = false
+  const waiting: Array<() => unknown> = []
+  const ctx = {
+    ...base, logger: { info() {}, warn() {}, error() {} },
+    get: (name: string) => (name === 'workspaceRegistry' ? (isMounted ? host.ctx.get(name) : undefined) : base.get(name)),
+    inject: (deps: string[], callback: (child: Record<string, unknown>) => unknown) => {
+      if (deps.includes('workspaceRegistry')) waiting.push(() => callback({}))
+      else base.inject(deps, callback)
+      return () => {}
+    },
+  }
+  await apply(ctx as never, new Config({ memoryRoot } as never))
+  return { ctx, memoryRoot, mount: () => { isMounted = true; for (const callback of waiting.splice(0)) callback() } }
+}
+
+it('登记表挂上之后，不等有对话就给每个工作区建好对照', async () => {
+  const host = fakeWorkspaceHost('0.4.0')
+  const ids = [host.createWorkspace('/work/a'), host.createWorkspace('/work/b')]
+  const { memoryRoot, mount } = await pluginOn(host)
+  mount()
+  const { workspaceBindings } = sidecarAt(memoryRoot)
+  await vi.waitFor(async () => { expect(await workspaceBindings.list()).toHaveLength(2) })
+  expect((await Promise.all(ids.map(id => workspaceBindings.get(id)))).map(row => row?.projectKey)).toEqual(['/work/a', '/work/b'])
+})
+
+it('宿主一直没有登记表：加载时不碰记忆根，第一个对话照常写出视图、按目录认项目，不建对照', async () => {
+  const { ctx, memoryRoot } = await pluginOn(fakeWorkspaceHost('unmounted'))
+  await expect(readdir(memoryRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+  const created = ctx.listeners.get('session/created')!
+  await startupViewsWritten(memoryRoot, () => created({ header: { id: 'sess-first' } }))
+  const cwd = join(await realpath(await makeTmpRoot()), 'project')
+  await mkdir(cwd)
+  await workspaceMapWritten(cwd, () => created({ header: { id: 'sess-project', cwd } }))
+  const map = workspaceMapViewSchema.parse(JSON.parse(await readFile(join(memoryRoot, GUI_VIEW_DIR, GUI_WORKSPACE_MAP_FILE), 'utf8')))
+  expect(map.cwds).toEqual({ [cwd]: cwd })
+  expect(await readdir(join(memoryRoot, '.state'))).not.toContain('workspace-bindings')
+})

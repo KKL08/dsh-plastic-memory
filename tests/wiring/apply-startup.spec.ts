@@ -55,7 +55,7 @@ it('可选的宿主服务晚于 apply 才给：先开的会话补记归属，之
     },
   }
   await apply(ctx as never, new Config({ memoryRoot } as never))
-  expect(requested).toEqual([['connection', 'webServer', 'typert'], ['commands'], ['timer'], ['std:timer']])
+  expect(requested).toEqual([['connection', 'webServer', 'typert'], ['commands'], ['timer'], ['std:timer'], ['workspaceRegistry']])
 
   const cwd = join(await makeTmpRoot(), 'early')
   await mkdir(cwd)

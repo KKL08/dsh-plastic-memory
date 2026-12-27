@@ -29,6 +29,7 @@ import { createCordisHostSession, DSH_USES_GLOBAL } from '../../cordis-host-sess
 import { createDshAttributor } from './attribution.ts'
 import { RegistryManifest } from './registry-manifest.ts'
 import { RootSync } from './root-sync.ts'
+import { createWorkspaceBindings } from './workspace-bindings.ts'
 import { createDshWorkspaces } from './workspaces.ts'
 import type { Config } from './config.ts'
 import type { ProjectAttributor } from '../../capabilities/project-attribution.ts'
@@ -437,6 +438,11 @@ export async function apply(ctx: Context, config: Config) {
       await board.dispose()
     }
   })
+
+  // 工作区对照：登记表挂上（宿主读完登记才算挂上，可能晚于本插件）就给全部工作区建好，不等有对话。用户之后先换主文件夹、再开第一个对话，
+  // 也还认得出原来那份记忆。没有登记表的入口（命令行、ACP）不触发
+  const bindings = createWorkspaceBindings({ workspaces: createDshWorkspaces(ctx), table: sidecar.workspaceBindings, store, lock: rootLock, log: ctx.logger })
+  ctx.inject(['workspaceRegistry'], () => { void bindings.bindAll() })
 
   // 配置热生效：宿主只在 volatile 字段变化时发本事件（载荷是变化路径，如 [['governance', 'enabled']]），已提交的新值经 .get() 读到。
   // 所有会话的快照标过期（宿主每一步都组装，同一轮的下一步就按新配置重建），按变化项重注册工具，最后重写视图。
