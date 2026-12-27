@@ -10,7 +10,7 @@ import { groupTopics, usableMembers, topicDisplayName, topicDisplayAbout } from 
 export { SAME_NAME_TOPIC_MARK } from './topic-members.ts'
 import { INDEX_AREA_TOKEN_CAP, TOPIC_MEMBER_LIMIT, estimateTokens, indexAreaLimit, planIndexArea, type PlanScope } from './snapshot-index.ts'
 import type { OverflowLevel, OverflowMode, SearchSource } from './contract-codes.ts'
-import { relaxedTier } from './gui/contract.ts'
+import { relaxedTier } from './base/shapes.ts'
 import { SNAPSHOT_MESSAGE_PREFIX } from './snapshot-message.ts'
 
 export type { OverflowMode }

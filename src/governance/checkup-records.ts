@@ -7,7 +7,7 @@ import type { ClaimHolder } from '../contract-codes.ts'
 import type { RootLock } from '../root-lock.ts'
 import type { MemoryLogger } from '../store.ts'
 import { autoCheckupRetryAt } from './auto-checkups.ts'
-import { checkupKey, type CheckupCause, type CheckupResult, type ModelUnavailableCause } from '../gui/contract.ts'
+import { checkupKey, type CheckupCause, type CheckupResult, type ModelUnavailableCause } from '../base/shapes.ts'
 
 /**
  * 体检记录表：每个范围一条，记这个范围最近一次做完的体检（完成记录），即「上次体检」。

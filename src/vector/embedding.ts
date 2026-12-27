@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { SemanticFailure } from '../gui/contract.ts'
+import type { SemanticFailure } from '../base/shapes.ts'
 import { jsonObjectIn } from '../json-reply.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { maskSecrets } from '../secrets.ts'

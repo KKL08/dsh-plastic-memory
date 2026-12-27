@@ -15,7 +15,7 @@ export interface HostModelRoute {
   sessionId?: string
 }
 
-export { MODEL_UNAVAILABLE_HOST_CODES, isModelUnavailableCode } from '../gui/contract.ts'
+export { MODEL_UNAVAILABLE_HOST_CODES, isModelUnavailableCode } from '../base/shapes.ts'
 
 /**
  * 宿主 llm 服务 → 语义层用的模型调用。provider、model 由调用方解析好（借用会话的模型，或无会话时宿主的默认模型），

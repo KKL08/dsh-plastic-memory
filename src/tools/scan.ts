@@ -37,7 +37,7 @@ import {
   cacheInstructions, isFileClearable, isFileGone, isRuleReadComplete, isRuleVerifiable, sourceOf, type InstructionFiles, type ReadInstructions,
 } from '../governance/instructions.ts'
 import type { ContextHost, HostSession } from './host-session.ts'
-import { checkupKey, isCoverageClear, isFullyCovered, uncheckedCount, type CheckupCause, type CheckupCoverage } from '../gui/contract.ts'
+import { checkupKey, isCoverageClear, isFullyCovered, uncheckedCount, type CheckupCause, type CheckupCoverage } from '../base/shapes.ts'
 import { copyAt, scoreScope, scopeView, validateScopePaths, crossScopeConflicts, checkupRowBase, coverageText, ignoredNote, findingFingerprints, GLOBAL_CACHE_KEY, TIER_LABEL } from '../governance/scope-health.ts'
 import { applyIgnores, type AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import { dropMisreportedSecrets, type PendingHoldStore } from '../governance/pending-holds.ts'

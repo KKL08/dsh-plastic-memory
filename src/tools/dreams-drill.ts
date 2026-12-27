@@ -24,7 +24,7 @@ import { CHANGE_RECEIPT_STEP, drillProposalAdoptedStep, ledgerSteps } from '../g
 import type { DrillDownReport, PendingDecision, RecoveredVersionReceipt } from '../governance/schema.ts'
 import { ask } from './dreams-tidy.ts'
 import type { HostSession } from './host-session.ts'
-import type { RevisedDraft } from '../gui/contract.ts'
+import type { RevisedDraft } from '../base/shapes.ts'
 
 /**
  * 记忆梦境整理中的下钻补全（执行器）：读锚指向的会话，和运行计划里的下钻一步。

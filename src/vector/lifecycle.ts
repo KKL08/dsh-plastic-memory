@@ -1,5 +1,5 @@
 import { setImmediate } from 'node:timers/promises'
-import type { SemanticFailure } from '../gui/contract.ts'
+import type { SemanticFailure } from '../base/shapes.ts'
 import type { MemoryLogger } from '../storage/table.ts'
 import { EmbeddingClient, EmbeddingPaused, EmbeddingUnavailable, QUERY_TIMEOUT_MS, embeddingInput, nextRetryAt, textHash } from './embedding.ts'
 import { vectorSource } from './identity.ts'

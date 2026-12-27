@@ -12,7 +12,7 @@ import { DAY_MS, resolveHistoryRetention, type RawHistoryRetention } from './ret
 import type { EvidenceLookupLevel } from './evidence-guidance.ts'
 import { assembleSnapshot, overflowLevel, type IndexRead, type OverflowMode, type SnapshotUsage } from './snapshot.ts'
 import type { OverflowLevel, SearchSource } from './contract-codes.ts'
-import { relaxedCap, type SessionView, type SnapshotOrigin } from './gui/contract.ts'
+import { relaxedCap, type FrozenSnapshot, type SnapshotOrigin } from './base/shapes.ts'
 import { ledgerLabel, scopeOfLedger, scopeKey, scopeOfMemory, sameScope, scopeAt, type Scope } from './scope.ts'
 import type { RecentChangeLog, RecentChangeRow } from './storage/recent-changes.ts'
 import { formatChangeNotice, NOTICE_ITEM_LIMIT, type ChangeNotice, type ChangeNoticeItem } from './snapshot-message.ts'
@@ -75,7 +75,7 @@ export interface OverflowLedger {
 }
 
 /** 快照冻结时交给 onFrozen 的信息：会话视图除 sessionId、savedIds 外的全部字段，外加超限账本这次有没有变（变了要重写待处理 / 健康视图）。 */
-export type FrozenSnapshotInfo = Omit<SessionView, 'version' | 'sessionId' | 'savedIds'> & { overflowChanged: boolean }
+export type FrozenSnapshotInfo = FrozenSnapshot & { overflowChanged: boolean }
 
 /** 写进账本的超限说明（给 agent 和日志看；界面文案由客户端按结构渲染）。 */
 function overflowSummary(level: OverflowLevel, usage: SnapshotUsage, budget: number): string {

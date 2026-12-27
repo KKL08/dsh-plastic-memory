@@ -32,7 +32,7 @@ import {
 import { applyChangeset, type ChangesetDeps } from './changeset.ts'
 import { copyRefOf, locateCopy } from './workspace-gate.ts'
 import type { HostSession, HostSessionEntry } from './host-session.ts'
-import type { RevisedDraft } from '../gui/contract.ts'
+import type { RevisedDraft } from '../base/shapes.ts'
 import { DreamsRunTakenOver, withRestoreNote, type RecoverVersionInput, type DreamsStep, type DreamsStepContext } from './dreams-run.ts'
 
 /**

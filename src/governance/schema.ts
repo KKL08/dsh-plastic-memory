@@ -4,7 +4,7 @@ import { GLOBAL_SCOPE_KEY } from '../scope.ts'
 import { linkIdsSchema, memoryRecordSchema, optionalInstant, sourceAnchorSchema } from '../record-schema.ts'
 import type { IndexPlan } from '../topic-ops.ts'
 import { MODEL_CHANGE_KINDS, PROPOSAL_ACTIONS, PROPOSAL_SOURCES, SUGGESTION_FAILURE_KINDS, SUGGESTION_PARSE_STAGES } from '../contract-codes.ts'
-import { dreamsCauseSchema } from '../gui/contract.ts'
+import { dreamsCauseSchema } from '../base/shapes.ts'
 import { changeOpSchema, changeReceiptSchema, copyKey, fieldPatchSchema, opBasisSchema } from './changeset.ts'
 
 /** 前缀 + 毫秒时间 base36 + 随机段，不引入 nanoid。新建记忆的 id 不走这里，用 record-schema.ts 的 newMemoryId。 */
@@ -214,7 +214,7 @@ export type DreamsResult = z.infer<typeof dreamsResultSchema>
 /**
  * 记忆梦境一次运行的结局（批次条目上）：state 是 finished 做完、partial 中途停下（开放取值，同运行报告的 state）；
  * reason 只在 partial 时有，取值同运行结果的停止类（yielded、failed、lost、model-unavailable，开放取值）；at 是结局的时刻；
- * cause 见 gui/contract.ts dreamsCauseSchema。
+ * cause 见 base/shapes.ts dreamsCauseSchema。
  * 两层 catch：账本一条解析不过就整张读不全，梦境收尾按出错收、报告写没列全；cause 写坏只丢 cause，整个结局写坏只丢结局。
  */
 const dreamsEndSchema = z.object({

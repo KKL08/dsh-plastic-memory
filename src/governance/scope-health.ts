@@ -12,7 +12,7 @@ import type { DirectoryNote, LocatedRecord, QuarantineEntry } from '../storage/t
 import type { CheckupRecord, PendingHold } from '../storage/schema.ts'
 import { scopeKey } from '../scope.ts'
 import { lastCheckupAt } from './checkup-records.ts'
-import { checkupKey, isFullyCovered, latestCoverage, uncheckedCount, type CheckupCoverage } from '../gui/contract.ts'
+import { checkupKey, isFullyCovered, latestCoverage, uncheckedCount, type CheckupCoverage } from '../base/shapes.ts'
 import { sameScope, scopeCacheKey, scopeOfMemory, type Scope } from '../scope.ts'
 import { dreamsScopeStatus, DREAMS_DEFAULTS, type DreamsConfig } from './dreams-gate.ts'
 import type { DreamsState } from './dreams-records.ts'

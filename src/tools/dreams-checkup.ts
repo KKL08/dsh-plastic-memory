@@ -1,6 +1,6 @@
 import { ModelSelectionUnreadable } from '../governance/background-llm.ts'
 import type { SemanticLlm } from '../governance/semantic-scan.ts'
-import { isFullyCovered } from '../gui/contract.ts'
+import { isFullyCovered } from '../base/shapes.ts'
 import { DreamsModelUnavailable } from './dreams-run.ts'
 import { isAbort } from '../governance/semantic-scan.ts'
 import { scopeKey } from '../scope.ts'

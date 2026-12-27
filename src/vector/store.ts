@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { semanticFailureSchema, type SemanticFailure } from '../gui/contract.ts'
+import { semanticFailureSchema, type SemanticFailure } from '../base/shapes.ts'
 import { inTransaction, isSqliteBusy, isSqliteCorrupt, loadSqliteQuietly } from '../storage/root-lock.ts'
 import { describeError } from '../storage/state-files.ts'
 import { vectorPath } from './identity.ts'

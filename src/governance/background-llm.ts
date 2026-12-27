@@ -1,6 +1,6 @@
 import type { CheckedGetKvTable } from '../kv-table.ts'
 import type { ModelSelectionRow } from '../storage/schema.ts'
-import type { ModelChoices, ModelSelection, ModelSelectionKey, SelectionRead } from '../gui/contract.ts'
+import type { ModelChoices, ModelSelection, ModelSelectionKey, SelectionRead } from '../base/shapes.ts'
 import type { SemanticLlm } from './semantic-scan.ts'
 
 /**

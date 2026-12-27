@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { isLoopbackHost, parseEmbeddingUrl } from '../gui/contract.ts'
+import { isLoopbackHost, parseEmbeddingUrl } from '../base/shapes.ts'
 
 /** 启动时就能确定的来源。实测维度只在库内参与身份比对。 */
 export interface VectorSource {
