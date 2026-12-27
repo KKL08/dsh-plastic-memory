@@ -683,8 +683,8 @@ async function restoreOwnWrites(entry: UndoableEntry, rule: UndoRule, allow: boo
         if (premise !== undefined) return premise
         if (rec === main) putVersionBack = await withdrawVersion(deps.store, rec, snapshot.id, deps.log)
         const restored = await deps.snapshots.restore(snapshot, [rec.id], deps.store, { target: 'exact', overwrite: isOwn(rec), asWritten, now })
-        // 没恢复成：版本在同一段里放回去，别的写入看不到缺了它的那一刻
-        if (rec === main && restored.restored.length === 0) {
+        // 没恢复成，或收尾读不出快照、说不准恢复算不算数（isSettled 为假）：版本在同一段里放回去，别的写入看不到缺了它的那一刻
+        if (rec === main && (restored.restored.length === 0 || restored.isSettled === false)) {
           await putVersionBack()
           putVersionBack = async () => {}
         }
