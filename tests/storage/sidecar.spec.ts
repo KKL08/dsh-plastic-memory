@@ -1,9 +1,9 @@
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat, symlink } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, readdir, readlink, rm, stat, symlink } from 'node:fs/promises'
 import { rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { workspaceDirName } from '../../src/storage/paths.ts'
@@ -714,7 +714,7 @@ describe('带完整性的列举（listChecked）', () => {
 
   it('目录还不存在：空、完整；条目都读得出：完整', async () => {
     const s = new SidecarStore({ root, schemas })
-    expect(await s.dreams.listChecked()).toEqual({ entries: [], isComplete: true })
+    expect(await s.dreams.listChecked()).toEqual({ entries: [], isComplete: true, unread: [] })
     await s.dreams.put('all', { id: 'all', enabled: true })
     await s.dreams.put('/proj/a', { id: '/proj/a', enabled: false })
     const read = await s.dreams.listChecked()
@@ -728,7 +728,7 @@ describe('带完整性的列举（listChecked）', () => {
     await s.dreams.put('all', { id: 'all', enabled: true })
     await s.dreams.put('/proj/a', { id: '/proj/a', enabled: false })
     await writeFile(fileOf('dreams', '/proj/a'), '{ 坏的', 'utf8')
-    expect(await s.dreams.listChecked()).toEqual({ entries: [['all', { id: 'all', enabled: true }]], isComplete: false })
+    expect(await s.dreams.listChecked()).toEqual({ entries: [['all', { id: 'all', enabled: true }]], isComplete: false, unread: [basename(fileOf('dreams', '/proj/a'))] })
     expect((await s.dreams.list()).map(([key]) => key)).toEqual(['all'])
     await writeFile(fileOf('dreams', '/proj/a'), JSON.stringify({ id: '/proj/a', enabled: 'yes' }), 'utf8')
     expect((await s.dreams.listChecked()).isComplete).toBe(false)
@@ -738,7 +738,7 @@ describe('带完整性的列举（listChecked）', () => {
     const s = new SidecarStore({ root, schemas, log: quietLog })
     await mkdir(state, { recursive: true })
     await writeFile(join(state, 'activity'), '不是目录', 'utf8')
-    expect(await s.activity.listChecked()).toEqual({ entries: [], isComplete: false })
+    expect(await s.activity.listChecked()).toEqual({ entries: [], isComplete: false, unread: [] })
   })
 
   it('梦境记录表的读改写碰到读不出的条目：抛错、原文件不动；条目不存在时照常新建', async () => {
@@ -751,14 +751,25 @@ describe('带完整性的列举（listChecked）', () => {
     expect(await s.dreams.update('usage', cur => ({ ...cur, id: 'usage', runs: [] }))).toBe(true)
   })
 
+  it('条目文件是指向不存在目标的链接时读改写：抛错、不调更新函数，链接原样不动', async () => {
+    const s = new SidecarStore({ root, schemas })
+    await s.snapshots.put('snap_a', snap('snap_a'))
+    const path = join(state, 'snapshots', 'snap_b.json')
+    await symlink(join(state, 'nowhere.json'), path)
+    const update = vi.fn(() => snap('snap_b'))
+    await expect(s.snapshots.update('snap_b', update)).rejects.toThrow('读不出，不覆盖')
+    expect(update).not.toHaveBeenCalled()
+    expect(await readlink(path)).toBe(join(state, 'nowhere.json'))
+  })
+
   it('条目文件是指向不存在目标的链接：目录项在、读不出，列举不完整，按键读也是读不出', async () => {
     const s = new SidecarStore({ root, schemas, log: quietLog })
     await s.dreams.put('all', { id: 'all', enabled: true })
     await symlink(join(state, 'nowhere.json'), fileOf('dreams', '/proj/a'))
-    expect(await s.dreams.listChecked()).toEqual({ entries: [['all', { id: 'all', enabled: true }]], isComplete: false })
+    expect(await s.dreams.listChecked()).toEqual({ entries: [['all', { id: 'all', enabled: true }]], isComplete: false, unread: [basename(fileOf('dreams', '/proj/a'))] })
     await mkdir(join(state, 'model-selections'), { recursive: true })
     await symlink(join(state, 'nowhere.json'), fileOf('model-selections', 'sel'))
-    expect(await s.modelSelections.getChecked('sel')).toEqual({ value: undefined, isReadable: false })
+    expect(await s.modelSelections.getChecked('sel')).toEqual({ value: undefined, isReadable: false, reason: 'read-failed' })
   })
 
   it('读不出之后、核对之前文件被删掉：算没有，列举仍完整，按键读是确认没有', async () => {
@@ -769,7 +780,7 @@ describe('带完整性的列举（listChecked）', () => {
     await s.dreams.put('all', { id: 'all', enabled: true })
     doomed = fileOf('dreams', '/proj/a')
     await writeFile(doomed, '{ 坏的', 'utf8')
-    expect(await s.dreams.listChecked()).toEqual({ entries: [['all', { id: 'all', enabled: true }]], isComplete: true })
+    expect(await s.dreams.listChecked()).toEqual({ entries: [['all', { id: 'all', enabled: true }]], isComplete: true, unread: [] })
     await mkdir(join(state, 'model-selections'), { recursive: true })
     doomed = fileOf('model-selections', 'sel')
     await writeFile(doomed, '{ 坏的', 'utf8')
@@ -780,7 +791,7 @@ describe('带完整性的列举（listChecked）', () => {
     const s = new SidecarStore({ root, schemas })
     await s.dreamMarks.put('global', { id: 'global', runId: 'r1', takenAt: 1, marks: { mem_a: 'f' } })
     await writeFile(`${fileOf('dream-marks', 'global')}.tmp-1-abc`, '{', 'utf8')
-    expect(await s.dreamMarks.listChecked()).toEqual({ entries: [['global', { id: 'global', runId: 'r1', takenAt: 1, marks: { mem_a: 'f' } }]], isComplete: true })
+    expect(await s.dreamMarks.listChecked()).toEqual({ entries: [['global', { id: 'global', runId: 'r1', takenAt: 1, marks: { mem_a: 'f' } }]], isComplete: true, unread: [] })
   })
 })
 
@@ -956,7 +967,7 @@ describe('工作区对照', () => {
     const broken = Buffer.from('{"id":"b"')
     await writeFile(file('b'), broken)
     expect(await table.list()).toEqual([['a', row]])
-    expect(await table.getChecked('b')).toEqual({ value: undefined, isReadable: false })
+    expect(await table.getChecked('b')).toEqual({ value: undefined, isReadable: false, reason: 'corrupt' })
     await expect(table.update('b', () => binding('b', 't', 2))).rejects.toThrow('读不出')
     expect(await readFile(file('b'))).toEqual(broken)
   })

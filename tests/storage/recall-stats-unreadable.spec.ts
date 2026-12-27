@@ -6,13 +6,16 @@ import { FileTable } from '../../src/storage/file-table.ts'
 import { RECALL_STATS_FILE, STATE_DIR, SidecarStore } from '../../src/storage/sidecar.ts'
 import type { RecallStats } from '../../src/storage/schema.ts'
 import { MemoryStore } from '../../src/store.ts'
+import { SnapshotCache } from '../../src/runtime.ts'
+import { executeSearch } from '../../src/tools/search.ts'
+import { buildTypeRegistry } from '../../src/type-registry.ts'
+import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 import { clearReadFaults, corruptFile, failRead, type FailingRead } from '../helpers/read-faults.ts'
 
 // 召回统计整张表一个文件，记一次召回要读出整表再整份写回：文件一时读取失败，不能拿空表盖掉原有的行。
 // 内容已经解析不了的是另一回事，回不来，照旧重建。真实目录。
-// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
 const quiet = { info() {}, warn() {}, error() {} }
@@ -37,7 +40,7 @@ async function recalledWorld() {
   await before.markRecalled(IDS, 100)
   const path = join(root, STATE_DIR, RECALL_STATS_FILE)
   const rows = async () => JSON.parse(await readFile(path, 'utf8')) as Record<string, RecallStats>
-  return { store: open(root), path, rows }
+  return { root, store: open(root), path, rows }
 }
 
 describe('记召回的那一刻统计文件读取失败', () => {
@@ -57,7 +60,7 @@ describe('记召回的那一刻统计文件读取失败', () => {
     expect(fault.failed).toBe(1)
   })
 
-  it.fails('这次不记，文件内容不变', () => {
+  it('这次不记，文件内容不变', () => {
     expect(after).toEqual(before)
   })
 })
@@ -86,9 +89,30 @@ describe('先有一次查询时统计文件读取失败，恢复后再记召回'
     expect(Object.keys(before).sort()).toEqual(IDS)
   })
 
-  it.fails('别的行内容不变，召回的那条在原来的次数上加一', () => {
+  it('别的行内容不变，召回的那条在原来的次数上加一', () => {
     expect(after).toEqual({ ...before, mem_a: { id: 'mem_a', recallCount: before.mem_a!.recallCount + 1, lastRecalledAt: 200 } })
   })
+})
+
+it('统计文件一直读取失败：组装注入和搜索照常给出这些记忆，文件内容不变', async () => {
+  const w = await recalledWorld()
+  const before = await w.rows()
+  const fault = failRead(w.path, Infinity)
+  const registry = buildTypeRegistry({ template: 'coding', customTypes: {} })
+  const cache = new SnapshotCache({
+    store: w.store, registry, budget: 4000, memoryRoot: w.root, now: () => 200, log: quiet,
+  })
+  const session = {}
+  cache.setWorkspacePath(session, undefined)
+  const injected = await cache.assemble(session)
+  const found = await executeSearch({ query: '内容' }, fakeExec(), { store: w.store, registry, now: () => 200, host: { contextOf: async () => ({ workspacePath: undefined, session: { id: 's', lastSeq: 0 } }) } })
+  expect(fault.failed).toBeGreaterThan(0)
+  await fault.restore()
+  for (const id of IDS) {
+    expect(injected).toContain(id)
+    expect(JSON.stringify(found)).toContain(id)
+  }
+  expect(await w.rows()).toEqual(before)
 })
 
 it('统计文件内容解析不了：按空表重建，只剩这次召回的行', async () => {

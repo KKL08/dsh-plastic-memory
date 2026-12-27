@@ -1,8 +1,12 @@
 import type { ClaimHolder } from '../../src/contract-codes.ts'
-import type { BatchKvTable, CasKvTable, CheckedGetKvTable, CheckedListKvTable, ClaimKvTable, RefreshableClaimKvTable } from '../../src/kv-table.ts'
+import type { BatchKvTable, CasKvTable, CheckedGet, CheckedGetKvTable, CheckedList, ClaimKvTable, RefreshableClaimKvTable } from '../../src/kv-table.ts'
+
+/** 造带完整性标记的读取结果，只给手写的测试表用；产品代码只能从表里读到。 */
+export const checkedList = <T>(read: Pick<CheckedList<T>, 'entries' | 'isComplete'> & { unread?: string[] }) => ({ unread: [] as string[], ...read }) as CheckedList<T>
+export const checkedGet = <T>(read: { value: T | undefined; isReadable: true } | { value: undefined; isReadable: false; reason: 'read-failed' | 'corrupt' }) => read as CheckedGet<T>
 
 /** 内存 KV：侧表与治理各表的测试替身，不进发布包。认领只在本进程内排他。 */
-export class InMemoryKvTable<T> implements ClaimKvTable<T>, CasKvTable<T>, RefreshableClaimKvTable<T>, CheckedListKvTable<T>, CheckedGetKvTable<T> {
+export class InMemoryKvTable<T> implements ClaimKvTable<T>, CasKvTable<T>, RefreshableClaimKvTable<T>, CheckedGetKvTable<T> {
   /** 测试用：置成 false 模拟有条目读不出。 */
   isComplete = true
   /**
@@ -11,13 +15,18 @@ export class InMemoryKvTable<T> implements ClaimKvTable<T>, CasKvTable<T>, Refre
    * 不模拟文件一时读取失败（EIO 这类）：那种要用真实侧表加 failRead。梦境记录表（dreams）的文件实现解析不了时 update 也抛错，这里没有那种表。
    */
   unreadable = new Set<string>()
-  async listChecked() { return { entries: await this.list(), isComplete: this.isComplete && ![...this.unreadable].some(k => this.map.has(k)) } }
+  async listChecked() {
+    const unread = [...this.unreadable].filter(k => this.map.has(k)).map(k => `${k}.json`)
+    return checkedList({ entries: await this.list(), isComplete: this.isComplete && unread.length === 0, unread })
+  }
   protected map = new Map<string, T>()
   private claimed = new Map<string, { by?: ClaimHolder }>()
   /** 读得到的现状：读不出的当没有。 */
   private readable(key: string) { return this.unreadable.has(key) ? undefined : this.map.get(key) }
   async get(key: string) { return this.readable(key) }
-  async getChecked(key: string) { return this.unreadable.has(key) && this.map.has(key) ? { value: undefined, isReadable: false } : { value: this.map.get(key), isReadable: true } }
+  async getChecked(key: string) {
+    return checkedGet<T>(this.unreadable.has(key) && this.map.has(key) ? { value: undefined, isReadable: false, reason: 'corrupt' } : { value: this.map.get(key), isReadable: true })
+  }
   async list() { return [...this.map.entries()].filter(([k]) => !this.unreadable.has(k)) }
   async put(key: string, value: T) { this.map.set(key, value) }
   async delete(key: string) { return this.map.delete(key) }

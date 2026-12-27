@@ -13,7 +13,6 @@ import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 import { clearReadFaults, failRead } from '../helpers/read-faults.ts'
 
 // 体检记录已有内容，写新状态之前读它的那一次读不出：不能当成没有记录，写回一份只剩这次字段的。真实目录。
-// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
 const quiet = { info() {}, warn() {}, error() {} }
@@ -61,7 +60,7 @@ describe.each(WRITES)('$what，写之前读原记录失败一次', ({ write, kep
     expect(after).toBeDefined()
   })
 
-  it.fails('原来那条记录的内容还在', () => {
+  it('原来那条记录的内容还在', () => {
     expect(pick(after)).toEqual(pick(PRIOR))
   })
 })

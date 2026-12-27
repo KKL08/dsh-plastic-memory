@@ -13,7 +13,7 @@ import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 import { breakDirectory, clearReadFaults } from '../helpers/read-faults.ts'
 
 // 侧表列条目时，有东西没读到就要答没读全：目录是断链、旧数据还没导进来都算。真实目录。
-// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
+// it.fails 的那条断言的是该有的行为，现在还做不到；做到之后它会变红，改成普通用例。
 
 const quiet = { info() {}, warn() {}, error() {} }
 
@@ -52,7 +52,7 @@ describe('侧表目录是断掉的链接', () => {
     expect(restored.snapshots).toHaveLength(1)
   })
 
-  it.fails('答没读全', () => {
+  it('答没读全', () => {
     expect(broken.isComplete).toBe(false)
   })
 

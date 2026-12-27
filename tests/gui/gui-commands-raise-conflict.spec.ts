@@ -7,11 +7,13 @@ import { tierPlan } from '../../src/governance/dreams-tiers.ts'
 import { exceptionSourceOf } from '../../src/governance/rule-exceptions.ts'
 import type { SemanticLlm } from '../../src/governance/semantic-scan.ts'
 import type { PendingDecision } from '../../src/governance/schema.ts'
+import type { CheckedGet, CheckedList } from '../../src/kv-table.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
 import { STATE_DIR } from '../../src/storage/paths.ts'
 import { pendingViewSchema, type PendingItem } from '../../src/gui/contract.ts'
 import { NOW, SESSION_WS, env, err, ok, memoryTree, root, type EnvOpts } from '../helpers/gui-command-env.ts'
 import { cardBase, createMemory } from '../helpers/held.ts'
+import { checkedGet } from '../helpers/in-memory-kv.ts'
 import { FAKE_SECRET } from '../helpers/secrets.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
 
@@ -93,8 +95,8 @@ function wrapTable(hooks: {
   refuse?: (key: string) => boolean
   release?: (key: string) => void
   put?: (key: string, value: PendingDecision, real: PendingTable) => Promise<void>
-  getChecked?: (key: string, real: () => Promise<{ value: PendingDecision | undefined; isReadable: boolean }>) => Promise<{ value: PendingDecision | undefined; isReadable: boolean }>
-  listChecked?: (real: () => Promise<{ entries: Array<[string, PendingDecision]>; isComplete: boolean }>) => Promise<{ entries: Array<[string, PendingDecision]>; isComplete: boolean }>
+  getChecked?: (key: string, real: () => Promise<CheckedGet<PendingDecision>>) => Promise<CheckedGet<PendingDecision>>
+  listChecked?: (real: () => Promise<CheckedList<PendingDecision>>) => Promise<CheckedList<PendingDecision>>
 }) {
   return (table: PendingTable): PendingTable => {
     const real = table as PendingTable & Required<Pick<PendingTable, 'getChecked' | 'listChecked'>>
@@ -257,7 +259,7 @@ describe('条目建了以后的失败都不撤卡', () => {
     const { llm } = scripted(said('keep-a'))
     const e = env({
       llm,
-      wrapPending: wrapTable({ getChecked: async key => { await writeFile(join(pendingDir(), `${key}.json`), '{坏'); return { value: undefined, isReadable: false } } }),
+      wrapPending: wrapTable({ getChecked: async key => { await writeFile(join(pendingDir(), `${key}.json`), '{坏'); return checkedGet<PendingDecision>({ value: undefined, isReadable: false, reason: 'corrupt' }) } }),
     })
     const [a, b] = await pair(e)
     expect(ok(await raise(e, [a, b]))).toMatchObject({ raise: 'created', suggestion: 'none' })
