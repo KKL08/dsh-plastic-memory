@@ -1,4 +1,5 @@
 import { createCordisHostSession } from '../../src/cordis-host-session.ts'
+import { attributionBy } from '../helpers/attribution.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { executeSource, locateSource, renderSourceResult, renderSessionHead, SOURCE_AS_DATA_NOTE } from '../../src/tools/source.ts'
 import { FAKE_SECRET } from '../helpers/secrets.ts'
@@ -368,13 +369,13 @@ describe('既有出处行为回归', () => {
 describe('宿主会话标题适配', () => {
   it('标题读取使用会话标识并返回宿主标题', async () => {
     const readTitle = vi.fn(async () => ({ title: '会话主题' }))
-    const host = createCordisHostSession({ lookup: name => name === 'sessionQuery' ? { readTitle } : undefined, resolveCwd: async cwd => cwd, logger: { warn: vi.fn() } })
+    const host = createCordisHostSession({ lookup: name => name === 'sessionQuery' ? { readTitle } : undefined, attribution: attributionBy(), logger: { warn: vi.fn() } })
     expect(await host.sessionTitleOf('s')).toBe('会话主题')
     expect(readTitle).toHaveBeenCalledWith('s')
   })
   it.each([undefined, {}, { readTitle: async () => undefined }, { readTitle: async () => { throw new Error('读不到') } }])('标题服务 %j 不可读时静默返回空值', async service => {
     const warn = vi.fn()
-    const host = createCordisHostSession({ lookup: () => service, resolveCwd: async cwd => cwd, logger: { warn } })
+    const host = createCordisHostSession({ lookup: () => service, attribution: attributionBy(), logger: { warn } })
     expect(await host.sessionTitleOf('s')).toBeUndefined()
     expect(warn).not.toHaveBeenCalled()
   })

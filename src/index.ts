@@ -48,9 +48,11 @@ import { createSourceTool } from './tools/source-tool.ts'
 import { gateSubagentWrites } from './tools/subagent-gate.ts'
 import { UNKNOWN_SESSION_ID } from './tools/host-session.ts'
 import { createCordisHostSession } from './cordis-host-session.ts'
+import { createDshAttributor } from './hosts/dsh/attribution.ts'
+import type { ProjectAttributor } from './capabilities/project-attribution.ts'
 import { goneCopies } from './tools/workspace-gate.ts'
 import type { ReadEventFn } from './tools/source.ts'
-import { SnapshotCache, resolveWorkspacePath } from './runtime.ts'
+import { SnapshotCache } from './runtime.ts'
 import { changeNoticeMessageBody, lastVisibleSnapshot, shouldSendSnapshot, snapshotMessageBody } from './snapshot-message.ts'
 import { OVERFLOW_MODES, type OverflowMode } from './contract-codes.ts'
 import { resolveHealthThresholds, type HealthSensitivity } from './governance/health-presets.ts'
@@ -472,18 +474,26 @@ export async function apply(ctx: Context, config: Config) {
   let dreamsScheduler: DreamsScheduler | undefined
   // 活动表：和梦境调度器一起在计时服务里建，界面的立即运行用它查这个范围有没有会话在跑
   let activityBoard: ActivityBoard | undefined
-  // 会话归属对照（契约 GUI_WORKSPACE_MAP_FILE）：每次解析都记一笔原始 cwd → 项目；写入器就位前解析到的先留着，就位时补记
+  // 项目归属：认项目都经它，它自己不往会话归属对照里记
+  const attributor = createDshAttributor(ctx)
+  const workspaceOf = async (cwd: string | undefined) => (await attributor.ofDirectory(cwd)).projectKey
+  // 会话归属对照（契约 GUI_WORKSPACE_MAP_FILE）：宿主会话适配器每次认一场对话，都记一笔原始 cwd → 项目；
+  // 写入器就位前认到的先留着，就位时补记
   const earlyWorkspaces = new Map<string, string>()
-  const resolveCwd = async (cwd: string | undefined) => {
-    const workspacePath = await resolveWorkspacePath(ctx, cwd)
-    if (cwd && workspacePath !== undefined) {
-      if (views) void views.requestWorkspace(cwd, workspacePath)
-      else earlyWorkspaces.set(cwd, workspacePath)
-    }
-    return workspacePath
+  const recordedAttribution: Pick<ProjectAttributor, 'ofSession'> = {
+    ofSession: async facts => {
+      const attribution = await attributor.ofSession(facts)
+      const { cwd } = facts
+      const { projectKey } = attribution
+      if (cwd && projectKey !== undefined) {
+        if (views) void views.requestWorkspace(cwd, projectKey)
+        else earlyWorkspaces.set(cwd, projectKey)
+      }
+      return attribution
+    },
   }
   // 宿主会话的读取集中在适配器：探测、退化、同一会话只警告一次是它的内部规则
-  const host = createCordisHostSession({ lookup: name => ctx.get(name), logger: ctx.logger, resolveCwd })
+  const host = createCordisHostSession({ lookup: name => ctx.get(name), logger: ctx.logger, attribution: recordedAttribution })
   // 对话记录库：过往对话的本地副本，在记忆根之外、每台机器一份，能从会话日志整份重建。检索来源含原话或记忆带原话时才建、才读会话日志。
   // 「不回看」清单在记忆根里，几个进程同一份；标上之后把这个会话已经收进本机的对话记录清掉
   const noReview = new NoReviewList(memoryRoot, sessionId => dialogueCatchup.dropSession(sessionId))
@@ -494,8 +504,8 @@ export async function apply(ctx: Context, config: Config) {
     host,
     noReview,
     tokenizer: () => dialogueTokenizer({ userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger }),
-    // 不经 resolveCwd：那里会把解析结果记进会话归属对照，建库列到的会话不该进那张表
-    workspaceOf: cwd => resolveWorkspacePath(ctx, cwd),
+    // 不经 recordedAttribution：那里会把结果记进会话归属对照，建库列到的会话不该进那张表
+    workspaceOf,
     knownWorkspaces: async () => [...new Set((await fileTable.listWorkspaceDirs()).entries.map(e => e.workspacePath))],
     isEnabled: isDialogueEnabled,
     sessionStore: process.env.DSH_HOME ?? join(homedir(), '.dsh'),
@@ -577,7 +587,7 @@ export async function apply(ctx: Context, config: Config) {
       saveHintsIn, tokenizer: { userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger },
       mergeWindowMinutes: () => config.history.mergeWindowMinutes.get(),
       // 核对 messageRef：和 memory_source 按引用读接同一组
-      noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd), dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled,
+      noReview, workspaceOf, dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled,
     }, { allowSubagent: allowSubagentSave(), allowMessageRef: isDialogueEnabled() }),
     allowSubagentSave,
   )
@@ -595,7 +605,7 @@ export async function apply(ctx: Context, config: Config) {
     outputBudget: () => config.search.outputCharBudget.get(), onRaiseFailed,
     dialogue: {
       candidates: createIndexedCandidates({ store: dialogueCatchup.readStore, tokenizer: searchTokenizer }), evidence: dialogueCatchup.evidence, catchup: dialogueCatchup, host, noReview,
-      workspaceOf: cwd => resolveWorkspacePath(ctx, cwd),
+      workspaceOf,
       tokenizer: searchTokenizer,
       hasBackgroundTimer: () => scheduler !== undefined,
       budget: () => config.search.dialogueTokenBudget.get(), includeTools: () => config.search.dialogueToolResults.get(),
@@ -620,7 +630,7 @@ export async function apply(ctx: Context, config: Config) {
     checkupCache, vectors, tokenCap: () => config.governance.scan.tokenCap.get(), sources: findingSources,
     isRelatedRecheckEnabled: () => config.governance.relatedRecheck.get(),
   }
-  ctx.tools.register(createSourceTool({ store, host, noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd),
+  ctx.tools.register(createSourceTool({ store, host, noReview, workspaceOf,
     dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled, dialogueToolResults: () => config.search.dialogueToolResults.get() }))
   const snapshotTool = () => wrapWrite(createSnapshotTool({ store, snapshots, host }))
   // 快照、体检、健康分、提升四个工具：全加载时注册在插件作用域，按需时经 memory_load_tools 注册进调用方 agent 的作用域，两条路共用这份定义。
@@ -752,7 +762,7 @@ export async function apply(ctx: Context, config: Config) {
       },
       // 标上不回看时清掉对话记录由清单构造时接上的回调做，命令只调 mark
       noReview,
-      reviewSessions: { host, noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd) },
+      reviewSessions: { host, noReview, workspaceOf },
     })
     commands.register(command)
     guiCommand = command.handler
@@ -801,15 +811,15 @@ export async function apply(ctx: Context, config: Config) {
           const agents = ctx.get('agents') as { list?(): Array<{ status: string }> } | undefined
           return agents?.list?.().map(agent => ({ agent, status: agent.status }))
         },
-        // 不经 resolveCwd：这里只为判空闲，不往会话归属对照里记
-        workspaceKeyOf: async agent => (await resolveWorkspacePath(ctx, (agent as { session?: { header?: { cwd?: string } } }).session?.header?.cwd)) ?? GLOBAL_SCOPE_KEY,
+        // 不经 recordedAttribution：这里只为判空闲，不往会话归属对照里记
+        workspaceKeyOf: async agent => (await workspaceOf((agent as { session?: { header?: { cwd?: string } } }).session?.header?.cwd)) ?? GLOBAL_SCOPE_KEY,
       },
     })
     activityBoard = board
     void board.start().catch((err: unknown) => { ctx.logger.warn('[plastic-memory] 活动表启动失败，记忆梦境不会自动运行', err) })
-    // 回看补记（记忆梦境的一步）和它的未回看计数共用：不经 resolveCwd，列会话不往会话归属对照里记
+    // 回看补记（记忆梦境的一步）和它的未回看计数共用：不经 recordedAttribution，列会话不往会话归属对照里记
     const reviewDeps: SessionReviewDeps = {
-      store, dreams, host, noReview, workspaceOf: cwd => resolveWorkspacePath(ctx, cwd), types: () => registry.all(),
+      store, dreams, host, noReview, workspaceOf, types: () => registry.all(),
       tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get(),
       config: () => dreamsConfig().config, now: () => Date.now(),
     }

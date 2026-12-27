@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import { createCordisHostSession, type CordisHostSession } from '../../src/cordis-host-session.ts'
+import { attributionBy } from '../helpers/attribution.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { hostSession } from '../helpers/host-session.ts'
 import { readUserTurn } from '../helpers/session-log.ts'
@@ -22,7 +23,7 @@ const services: Record<string, unknown> = {
   workspaceRegistry: { archivedSessionIds: ['sess-old'] },
   toolResultPruner: pruner,
 }
-const boot = () => createCordisHostSession({ lookup: name => services[name], logger: { warn() {} }, resolveCwd: async cwd => cwd })
+const boot = () => createCordisHostSession({ lookup: name => services[name], logger: { warn() {} }, attribution: attributionBy() })
 
 /** 每个方法一组参数，和宿主服务都在时该得到的结果。 */
 const CASES: { [K in keyof CordisHostSession]: [args: Parameters<CordisHostSession[K]>, expected: unknown] } = {

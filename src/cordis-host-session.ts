@@ -4,6 +4,7 @@ import type { Session } from '@deepseek-ai/dsh-session'
 import type { CallContext, CallHandle, SaveDelegation } from './capabilities/call.ts'
 import type { CallerIdentity } from './capabilities/caller-identity.ts'
 import type { HostModelCatalog, HostModelRoute, ModelSource, SemanticLlm } from './capabilities/models.ts'
+import type { ProjectAttributor, SessionFacts, SessionProjectSource } from './capabilities/project-attribution.ts'
 import type { HostSessionEntry, SessionLogs } from './capabilities/session-logs.ts'
 import type { ToolResultLimit } from './capabilities/tool-result-limit.ts'
 import { delegationDepthOf, inContextSeqsOf, resolveRootSessionId, subagentModeOf, type DelegationHeader, type ProjectionReader } from './cordis-session-reads.ts'
@@ -15,8 +16,8 @@ export interface CordisHostSessionDeps {
   /** 按名字查宿主服务：生产传 name => ctx.get(name)，测试传假查找。 */
   lookup: (name: string) => unknown
   logger: { warn(message: string): void }
-  /** cwd → 项目路径（装配入口顺带记会话归属对照）。 */
-  resolveCwd: (cwd: string | undefined) => Promise<string | undefined>
+  /** 认会话归哪个项目（装配入口顺带记会话归属对照）。 */
+  attribution: Pick<ProjectAttributor, 'ofSession'>
 }
 
 type SessionHeader = { id?: string; cwd?: string; delegationDepth?: number; parentSession?: string; origin?: string }
@@ -33,13 +34,11 @@ type HeaderQuery = { filterSessions?(filters: ReadonlyArray<{ kind: 'id'; values
  * 适配器给出的对象：同时满足几组能力接口，外加只有接线层自己用的几样。
  * 服务缺席、键未注册、读取抛错时各方法自己退化（null、0、按一次性），同一会话同一类退化只警告一次。
  */
-export interface CordisHostSession extends CallerIdentity, SessionLogs, ModelSource, ToolResultLimit {
+export interface CordisHostSession extends CallerIdentity, SessionLogs, ModelSource, ToolResultLimit, SessionProjectSource {
   /** 子会话是一次性还是持久型。 */
   modeOf(session: Session): SaveDelegation['mode']
   /** 记下见过的会话 header，根会话解析先查这里。 */
   remember(header: Partial<DelegationHeader> | undefined): void
-  /** 会话所属项目：按会话的 cwd 解析，没有工作目录为 undefined。 */
-  workspaceOf(session: object): Promise<string | undefined>
 }
 
 /** 调用句柄就是宿主给工具的执行上下文，核心原样交回来，这里读它的 agent。 */
@@ -51,7 +50,7 @@ const agentOf = (call: CallHandle): ToolRunContext['agent'] => (call as ToolRunC
  * 服务缺席（如不带 agent-loop 的 profile）、投影未注册、读取抛错都退化，但不能悄无声息：同一会话同一原因第一次退化时打 warn。
  */
 export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHostSession {
-  const { logger, resolveCwd } = deps
+  const { logger, attribution } = deps
   const probe = <T>(name: string): T | undefined => {
     try {
       return deps.lookup(name) as T | undefined
@@ -172,6 +171,11 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
     }
   }
 
+  const factsOf = (header: SessionHeader | undefined): SessionFacts => ({
+    sessionId: header?.id, cwd: header?.cwd, parentSessionId: header?.parentSession, delegationDepth: header?.delegationDepth ?? 0,
+  })
+  const projectKeyOf = async (session: { header?: SessionHeader } | undefined) => (await attribution.ofSession(factsOf(session?.header))).projectKey
+
   // 子 agent 会话（深度 ≥ 1）另带委派上下文：直接父会话取 header.parentSession（深度 0 的会话也可能带它，那是用户 fork，不算委派）
   const contextOf = async (call: CallHandle): Promise<CallContext> => {
     const session = agentOf(call)?.session
@@ -181,7 +185,7 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
       ? { depth: delegationDepth, parentSessionId: session.header.parentSession ?? UNKNOWN_SESSION_ID, mode: modeOf(session) }
       : undefined
     return {
-      workspacePath: await resolveCwd(session?.header.cwd),
+      workspacePath: await projectKeyOf(session),
       delegationDepth,
       ...(delegation ? { delegation } : {}),
       session: {
@@ -209,7 +213,7 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
     return delegationDepthOf(s) >= 1 && modeOf(s) === 'continuable' ? s.header.id : undefined
   }
 
-  const workspaceOf = (session: object) => resolveCwd((session as { header?: SessionHeader }).header?.cwd)
+  const workspaceOf = (session: object) => projectKeyOf(session as { header?: SessionHeader })
 
   // 读整份日志：继承前缀长度原样交回，宿主没给就留空——调用方据此判「分不清归属」，不能补成 0 当成都是自己的。
   // 读不到的原因按会话 id 只警告一次：保存时每次都读，坏掉的服务不该刷屏

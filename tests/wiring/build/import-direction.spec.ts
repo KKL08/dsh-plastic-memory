@@ -75,7 +75,8 @@ function listSourceModules(dir = SRC_DIR, prefix = '', exts: readonly string[] =
   return out.sort()
 }
 
-interface ImportEdge { from: string; spec: string; isTypeOnly: boolean }
+/** clause 是 import 与 from 之间的原文；动态 import、副作用 import 没有。 */
+interface ImportEdge { from: string; spec: string; isTypeOnly: boolean; clause?: string }
 
 // import/export ... from '...'、副作用 import '...'（可跨行）；动态 import('...')；/// <reference types="..." />。
 // declare module 增广本身是纯类型，不扫。
@@ -87,7 +88,7 @@ function scanImports(mod: string, file = `${SRC_DIR}${mod}.ts`): ImportEdge[] {
   const source = readFileSync(file, 'utf8')
   const edges: ImportEdge[] = []
   for (const m of source.matchAll(STATIC_RE)) {
-    edges.push({ from: mod, spec: m[4]!, isTypeOnly: m[2] !== undefined || isTypeOnlyClause(m[3]) })
+    edges.push({ from: mod, spec: m[4]!, isTypeOnly: m[2] !== undefined || isTypeOnlyClause(m[3]), clause: m[3] })
   }
   for (const m of source.matchAll(DYNAMIC_RE)) edges.push({ from: mod, spec: m[1]!, isTypeOnly: false })
   for (const m of source.matchAll(REFERENCE_RE)) edges.push({ from: mod, spec: m[1]!, isTypeOnly: true })
@@ -167,6 +168,14 @@ describe('import 方向', () => {
       .filter(e => e.spec.startsWith(FRAMEWORK_PREFIX) && LAYER[layerOf(e.from)!] <= LAYER.executor && !isException(e.from, e.spec))
       .map(e => `${e.from} → ${e.spec}`)
     expect(violations).toEqual([])
+  })
+
+  it('按目录认项目的函数只有项目归属的 DSH 实现在用，别处都经归属接口', () => {
+    // 整个模块引进来（* 或动态 import）也算，那样能拿到里面的任何函数
+    const users = edges
+      .filter(e => resolveRelative(e.from, e.spec) === 'runtime' && (e.clause === undefined || /\bresolveWorkspacePath\b|\*/.test(e.clause)))
+      .map(e => e.from)
+    expect(users).toEqual(['hosts/dsh/attribution'])
   })
 
   it('例外表没有失效条目', () => {

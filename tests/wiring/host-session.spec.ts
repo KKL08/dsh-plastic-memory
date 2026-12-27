@@ -3,6 +3,7 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { createCordisHostSession } from '../../src/cordis-host-session.ts'
 import { UNKNOWN_SESSION_ID } from '../../src/tools/host-session.ts'
+import { attributionBy } from '../helpers/attribution.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { hostSession as session } from '../helpers/host-session.ts'
 
@@ -20,7 +21,7 @@ function boot(services: Record<string, unknown> = {}) {
       return typeof v === 'function' ? (v as () => unknown)() : v
     },
     logger: { warn: message => { warnings.push(message) } },
-    resolveCwd: async cwd => (cwd === undefined ? undefined : `/ws${cwd}`),
+    attribution: attributionBy(cwd => `/ws${cwd}`),
   })
   return { host, warnings }
 }
@@ -160,6 +161,36 @@ describe('宿主服务缺席、未注册、调用抛错时各自退化，同一�
     const context = await host.contextOf(execOf())
     expect(context).toEqual({ workspacePath: undefined, delegationDepth: 0, session: { id: UNKNOWN_SESSION_ID, lastSeq: 0, turnStartSeq: undefined } })
     expect(warnings).toEqual([])
+  })
+})
+
+describe('会话归哪个项目', () => {
+  it('取上下文和单问项目时，都把会话头里的四样事实交给项目归属各问一次', async () => {
+    const asked: unknown[] = []
+    const host = createCordisHostSession({
+      lookup: () => undefined, logger: { warn() {} },
+      attribution: { ofSession: async facts => { asked.push(facts); return { projectKey: '/ws', currentDir: '/moved', basis: 'parent-session', isProvisional: false } } },
+    })
+    const child = session('sess-child', { cwd: '/a', delegationDepth: 2, parentSession: 'sess-main' })
+    const facts = { sessionId: 'sess-child', cwd: '/a', parentSessionId: 'sess-main', delegationDepth: 2 }
+    expect((await host.contextOf(execOf(child))).workspacePath).toBe('/ws')
+    expect(asked).toEqual([facts])
+    expect(await host.workspaceOf(child)).toBe('/ws')
+    expect(asked).toEqual([facts, facts])
+  })
+
+  it('没有会话、会话没有工作目录：缺的事实留空，委派深度为 0', async () => {
+    const asked: unknown[] = []
+    const host = createCordisHostSession({
+      lookup: () => undefined, logger: { warn() {} },
+      attribution: { ofSession: async facts => { asked.push(facts); return { basis: 'none', isProvisional: false } } },
+    })
+    await host.contextOf(execOf())
+    await host.workspaceOf(session('sess-main'))
+    expect(asked).toStrictEqual([
+      { sessionId: undefined, cwd: undefined, parentSessionId: undefined, delegationDepth: 0 },
+      { sessionId: 'sess-main', cwd: undefined, parentSessionId: undefined, delegationDepth: 0 },
+    ])
   })
 })
 

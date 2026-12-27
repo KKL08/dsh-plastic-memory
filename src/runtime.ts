@@ -16,6 +16,7 @@ import { relaxedCap, type FrozenSnapshot, type SnapshotOrigin } from './base/sha
 import { ledgerLabel, scopeOfLedger, scopeKey, scopeOfMemory, sameScope, scopeAt, type Scope } from './scope.ts'
 import type { RecentChangeLog, RecentChangeRow } from './storage/recent-changes.ts'
 import type { CallerIdentity } from './capabilities/caller-identity.ts'
+import type { SessionProjectSource } from './capabilities/project-attribution.ts'
 import { formatChangeNotice, NOTICE_ITEM_LIMIT, type ChangeNotice, type ChangeNoticeItem } from './snapshot-message.ts'
 
 /** 每次冻结最多清这么多条过期的改前快照：平时过期的没几条，积了很多时分几次清完，不让一次冻结等太久。 */
@@ -87,12 +88,9 @@ function overflowSummary(level: OverflowLevel, usage: SnapshotUsage, budget: num
 
 /**
  * 快照缓存读宿主会话要的三样。hasEarlierTurns 在本实例第一次冻结某会话时问一次（已有更早的轮，来历记为重新带入）；
- * ownSessionIdOf 每次构建现问（注入带上持久型子会话自己创建的待确认记录）。
+ * ownSessionIdOf 每次构建现问（注入带上持久型子会话自己创建的待确认记录）；workspaceOf 在未解析的会话自愈时问一次。
  */
-export interface SnapshotHost extends Pick<CallerIdentity, 'hasEarlierTurns' | 'ownSessionIdOf'> {
-  /** 会话所属项目：未解析的会话自愈时问一次。 */
-  workspaceOf(session: object): Promise<string | undefined>
-}
+export type SnapshotHost = Pick<CallerIdentity, 'hasEarlierTurns' | 'ownSessionIdOf'> & SessionProjectSource
 
 /** 冻结点疏化同一个范围的最短间隔。 */
 export const THIN_INTERVAL_MS = DAY_MS
