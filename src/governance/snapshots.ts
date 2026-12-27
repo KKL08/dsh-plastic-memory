@@ -9,7 +9,7 @@ import { maskSecrets, secretFields } from '../secrets.ts'
 import { roundValidity } from '../validity.ts'
 import { scopeAt, writeTargetOf, type SessionScope } from '../scope.ts'
 import type { LocateTarget, MemoryLogger, MemoryStore } from '../store.ts'
-import { isScopeTarget, type UnprocessedPlace } from '../storage/table.ts'
+import type { UnprocessedPlace } from '../storage/table.ts'
 
 /** 保留窗口的缺省值：与软删清扫共用 retention.ts 的单一来源（两者必须一致）；运行时按 SnapshotStoreOptions.retentionMs。 */
 export const SNAPSHOT_RETENTION_MS = RETENTION_MS
@@ -125,7 +125,8 @@ const recordsById = (snapshot: MemorySnapshot) => new Map(snapshot.data.map(r =>
 async function isTargetUnreadable(store: Pick<MemoryStore, 'locateChecked'>, rec: SnapshotRecord, from: LocateTarget): Promise<boolean> {
   const own = scopeAt(rec.workspacePath)
   if ((await store.locateChecked(rec.id, own)).unread.some(u => u.reason !== 'unidentified')) return true
-  return !isScopeTarget(from) && (await store.locateChecked(rec.id, from)).unread.some(u => u.reason === 'same-id')
+  const isSessionView = from.kind === undefined
+  return isSessionView && (await store.locateChecked(rec.id, from)).unread.some(u => u.reason === 'same-id')
 }
 
 /**
