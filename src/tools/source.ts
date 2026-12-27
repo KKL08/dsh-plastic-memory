@@ -16,10 +16,10 @@ import { DialogueStoreUnavailable } from '../storage/dialogue-records.ts'
 import type { DialogueEvidence, DialogueEvidenceRead } from '../search/dialogue-evidence.ts'
 import type { DialogueSegment } from '../search/dialogue-rank.ts'
 import type { MessageIdentity } from '../search/message-identity.ts'
-import { formatMessageRef, parseMessageRef, renderDialogueLine, wrapDialogueQuote, MESSAGE_REF_MARK } from '../search/dialogue-format.ts'
+import { formatMessageRef, parseMessageRef, renderDialogueLine, wrapDialogueQuote, MESSAGE_REF_MARK, QUOTE_SESSION_GONE } from '../search/dialogue-format.ts'
 import { fenceAt } from '../search/segments.ts'
 import { injectionText } from '../index-line.ts'
-import { anchorReadPolicy, sessionFacts, sessionTable, sessionReadPolicy } from './session-access.ts'
+import { anchorReadPolicy, checkAnchor, quoteReadPolicy, sessionFacts, sessionTable, sessionReadPolicy, type CheckedAnchor } from './session-access.ts'
 
 export type { RawEvent }
 
@@ -84,7 +84,7 @@ type AnchorSourceResult =
       find?: { query: string; hits: number; remaining: number } }
   | { kind: 'not-found'; memoryId: string }
   | { kind: 'no-source'; memoryId: string }
-  /** isQuoteSession：选中的原话出处锚所在的会话不放行（别的项目、已删除、标了不回看），不是记忆本身不属于当前项目。 */
+  /** isQuoteSession：选中的原话出处锚所在的会话不放行（别的项目、标了不回看），不是记忆本身不属于当前项目。 */
   | { kind: 'forbidden'; memoryId: string; isQuoteSession?: true }
   | { kind: 'rejected'; memoryId: string; code: SourceRejectCode; reason: string }
   | { kind: 'unavailable'; memoryId: string; reason: string }
@@ -240,7 +240,7 @@ async function locateAnchor(args: SourceArgs & { memoryId: string }, context: So
   const anchorIndex = (args.anchor ?? 1) - 1
   const selected = unique[anchorIndex]?.anchor
   if (args.hop && context.delegation !== undefined) return { kind: 'rejected', memoryId: args.memoryId, code: 'subagent-restricted', reason: '父子会话之间的追溯带回主会话做' }
-  const policy = anchorReadPolicy(record, selected?.sessionId ?? unique[0]?.anchor.sessionId ?? '', context)
+  const policy = checkAnchor(record, selected?.sessionId ?? unique[0]?.anchor.sessionId ?? '', context)
   if (!policy.ok) {
     const { ok: _ok, ...failure } = policy
     return { ...failure, memoryId: args.memoryId }
@@ -252,20 +252,26 @@ async function locateAnchor(args: SourceArgs & { memoryId: string }, context: So
   // 原话出处指向模型引用的过往原话：按原话检索的口径再过一道会话放行（当前项目、没标不回看、子 agent 只读自己的）。
   // 写入处锚、旧锚照旧只看记忆本身；hop 不读选中的锚，不过这一道
   if (!args.hop && isQuoteAnchor(selected)) {
-    const blocked = await quoteSessionProblem(selected.sessionId, context, deps)
+    const blocked = await quoteSessionProblem(policy.anchor, context, deps)
     if (blocked !== undefined) return { ...blocked, memoryId: args.memoryId }
   }
   return { via: 'anchor', record, anchors: unique, anchorIndex, sessionId: selected.sessionId, range: selected.eventRange, anchorTime: selected.at }
 }
 
-/** 原话出处锚所在会话不放行的原因；放行返回 undefined。会话表这次读不全时不放行，也不说会话没了。 */
-async function quoteSessionProblem(sessionId: string, context: SourceContext, deps: SourceToolDeps): Promise<
+/**
+ * 原话出处锚所在会话不放行的原因；放行返回 undefined。会话表这次读不全时不放行，也不说会话没了。
+ * 会话没了由 quoteReadPolicy 判，和记忆带原话同一个口径；只收过了记忆规则的锚，直接拿引用来问的走不到这里。
+ */
+async function quoteSessionProblem(anchor: CheckedAnchor, context: SourceContext, deps: SourceToolDeps): Promise<
   { kind: 'unavailable'; reason: string } | { kind: 'forbidden'; isQuoteSession: true } | { kind: 'rejected'; code: SourceRejectCode; reason: string } | undefined
 > {
   const { listSessions } = deps.host
   const unavailable = { kind: 'unavailable' as const, reason: '这次读不到会话信息，稍后再试' }
   if (listSessions === undefined || deps.noReview === undefined || deps.workspacesOf === undefined) return unavailable
-  const policy = sessionReadPolicy(await sessionTable({ listSessions: () => listSessions() }, deps.noReview, deps.workspacesOf), sessionId, context)
+  const table = await sessionTable({ listSessions: () => listSessions() }, deps.noReview, deps.workspacesOf)
+  const quotable = quoteReadPolicy(anchor, table)
+  if (!quotable.ok && quotable.kind === 'gone') return { kind: 'unavailable', reason: QUOTE_SESSION_GONE }
+  const policy = sessionReadPolicy(table, anchor.sessionId, context)
   if (policy.ok) return undefined
   if (policy.kind === 'unavailable') return unavailable
   if (policy.kind === 'forbidden') return { kind: 'forbidden', isQuoteSession: true }
