@@ -36,7 +36,7 @@ import type { LegacyKvTables } from '../storage/legacy-kv-import.ts'
 import { NoReviewList } from '../storage/no-review.ts'
 import { OpJournal } from '../storage/op-journal.ts'
 import { createProjectGoneCheck } from '../storage/project-folder.ts'
-import { CHECKUP_CACHE_FILE, DERIVED_INDEX_FILE, DIALOGUE_RECORDS_FILE, DREAM_SNAPSHOTS_DIR, OP_JOURNAL_FILE, STATE_DIR } from '../storage/paths.ts'
+import { CHECKUP_CACHE_FILE, DERIVED_INDEX_FILE, DIALOGUE_RECORDS_FILE, DREAM_SNAPSHOTS_DIR, OP_JOURNAL_FILE, STATE_DIR, persistedPathsOf } from '../storage/paths.ts'
 import { createRootLock } from '../storage/root-lock.ts'
 import { SidecarStore } from '../storage/sidecar.ts'
 import { atomicWrite } from '../storage/state-files.ts'
@@ -159,11 +159,13 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
     openLegacyKv: capabilities.openLegacyKv,
     log,
   })
+  // 落盘数据里记忆根下的路径怎么写：操作日志、派生索引、搁置表同一份
+  const paths = persistedPathsOf(memoryRoot)
   // 操作日志库在记忆根之外、每台机器一份：懒打开，不可用时写入照常进行。卸载时关连接，迟到的写入会重新打开
-  const journal = new OpJournal({ path: join(localStateDir, OP_JOURNAL_FILE), log })
+  const journal = new OpJournal({ path: join(localStateDir, OP_JOURNAL_FILE), paths, log })
   cleanups.push({ label: 'op journal', run: () => { journal.close() } })
   // 派生索引库同样在记忆根之外、每台机器一份：存的都能从记忆文件重算，不可用时查找改回逐个读文件
-  const derivedIndex = new DerivedIndex({ path: join(localStateDir, DERIVED_INDEX_FILE), log })
+  const derivedIndex = new DerivedIndex({ path: join(localStateDir, DERIVED_INDEX_FILE), paths, log })
   cleanups.push({ label: 'derived index', run: () => { derivedIndex.close() } })
   const { semantic } = settings.search
   const resolveEmbeddingKey = () => capabilities.resolveCredential(semantic.apiKeyRef.get())
@@ -217,7 +219,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   // 建议忽略表：健康分、体检、GUI 视图同一份剔除口径
   const ignores = new AdviceIgnoreStore(sidecar.adviceIgnores)
   // 搁置表：待处理里先放下的事，GUI 视图按它藏卡
-  const holds = new PendingHoldStore(sidecar.pendingHolds)
+  const holds = new PendingHoldStore(sidecar.pendingHolds, paths)
   // 体检记录表：体检做完写完成记录（上次体检），健康分、GUI 视图从它读；写体检状态前在同一把写锁里核对视图
   const checkups = new CheckupRecordStore(sidecar.checkups, { views: scanCache, lock: sidecar.lock, log })
   // 自动体检设置表：记忆页经 /memory set-auto-checkup 改，几个宿主进程共用一份

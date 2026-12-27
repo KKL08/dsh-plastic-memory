@@ -1,12 +1,11 @@
 import { lstat, realpath } from 'node:fs/promises'
-import { isAbsolute, join, resolve } from 'node:path'
-import { localStateDir, pathDigest, resolveMemoryRoot } from '../../storage/paths.ts'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { legacyMemoryRoot, localStateDir, pathDigest, resolveMemoryRoot, userDir, userMemoryRoot } from '../../storage/paths.ts'
 import { probePath } from '../../storage/path-probe.ts'
 import { isUnfinishedMove, readRelocationMarker, relocationMarkerPath, type RootPair } from '../../storage/relocation-marker.ts'
 import { hasUserContent } from '../../storage/root-content.ts'
 import { assertFormatSupported } from '../../storage/root-contract.ts'
 import type { MemoryLogger } from '../../storage/table.ts'
-import { userDir } from '../../storage/user-pointer.ts'
 import { defaultDshDataDir } from './data-dir.ts'
 
 /**
@@ -21,12 +20,10 @@ export interface RelocationPlaces {
 }
 
 export function relocationPlaces(): RelocationPlaces {
-  const dataDir = resolve(defaultDshDataDir())
-  const legacyRoot = join(dataDir, 'memories')
-  const dir = userDir()
+  const legacyRoot = legacyMemoryRoot()
   return {
-    legacy: { memoryRoot: legacyRoot, localStateDir: join(dataDir, 'plastic-memory', pathDigest(legacyRoot)) },
-    current: { memoryRoot: join(dir, 'memories'), localStateDir: join(dir, 'state') },
+    legacy: { memoryRoot: legacyRoot, localStateDir: join(dirname(legacyRoot), 'plastic-memory', pathDigest(legacyRoot)) },
+    current: { memoryRoot: userMemoryRoot(), localStateDir: join(userDir(), 'state') },
   }
 }
 

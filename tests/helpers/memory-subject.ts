@@ -12,7 +12,7 @@ import { DerivedIndex } from '../../src/storage/derived-index.ts'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
 import { ModelSelectionStore } from '../../src/governance/background-llm.ts'
 import { createAgentsMdWriter } from '../../src/storage/agents-md.ts'
-import { ARCHIVE_DIR, GLOBAL_DIR, STATE_DIR, isMemoryFileName, workspaceDirName } from '../../src/storage/paths.ts'
+import { ARCHIVE_DIR, GLOBAL_DIR, PLAIN_PATHS, STATE_DIR, isMemoryFileName, workspaceDirName } from '../../src/storage/paths.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { SnapshotStore, editFingerprint } from '../../src/governance/snapshots.ts'
 import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
@@ -163,7 +163,7 @@ function guiCommand(w: MemoryWorld, store: MemoryStore, now: number) {
     selections: new ModelSelectionStore(sidecar.modelSelections),
     resolveCheckupLlm: async () => ({ llm: null, isSelected: false, fellBack: false }),
     memoryRoot: w.root, store, decisions: w.decisions, snapshots: w.snapshots, cache: sidecar.scanCache,
-    checkups: new CheckupRecordStore(sidecar.checkups), autoCheckups: new AutoCheckupSettingStore(sidecar.autoCheckups), ignores: w.ignores, holds: new PendingHoldStore(sidecar.pendingHolds), registry, views: w.views,
+    checkups: new CheckupRecordStore(sidecar.checkups), autoCheckups: new AutoCheckupSettingStore(sidecar.autoCheckups), ignores: w.ignores, holds: new PendingHoldStore(sidecar.pendingHolds, PLAIN_PATHS), registry, views: w.views,
     agentsMd: createAgentsMdWriter(join(w.root, 'AGENTS.md')),
     instructions: noInstructions, host: { commandContextOf: async () => ({ workspacePath: W, delegationDepth: 0, session: { id: 's-gui' } }), llmOf: () => null },
     now: () => now, log: silent,

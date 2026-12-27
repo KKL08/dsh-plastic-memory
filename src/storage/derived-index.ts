@@ -1,6 +1,7 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { PLAIN_PATHS, type PersistedPaths } from './paths.ts'
 import { inTransaction, isSqliteBusy, isSqliteCorrupt, loadSqliteQuietly, type SqliteModule } from './root-lock.ts'
 import { describeError } from './state-files.ts'
 import { LINK_KINDS, type LinkKind, type MemoryLogger, type OutgoingLink } from './table.ts'
@@ -23,6 +24,8 @@ import { LINK_KINDS, type LinkKind, type MemoryLogger, type OutgoingLink } from 
  *  - 完整查询拿签名和文件现在的比，对不上的以文件为准重读（见 FileTable.linksTo）。
  *  - 按目标查只看 links_by_target，不碰文件；没在 link_levels 里的层算查不全（见 FileTable.indexedLinksTo）。
  * 只存 id 和前提的内容摘要，不存正文。
+ *
+ * 各张表都按目录层的绝对路径记，存的是落盘写法（见 paths.ts persistedPathsOf）：每个公开方法一进来先换，交回去的层是调用方给的写法。
  */
 
 const SCHEMA_VERSION = 3
@@ -70,6 +73,8 @@ export interface TopicPageRow {
 export interface DerivedIndexOptions {
   /** 库文件的路径（接线层给 localStateDir 下的那个）。 */
   path: string
+  /** 目录层的路径怎么写（接线层按记忆根给）；缺省怎么用就怎么存。 */
+  paths?: PersistedPaths
   log: MemoryLogger
   /** 只为测试注入：加载 node:sqlite。返回 undefined 或抛错按不可用处理。 */
   loadSqlite?: () => SqliteModule | undefined
@@ -77,6 +82,7 @@ export interface DerivedIndexOptions {
 
 export class DerivedIndex {
   private readonly path: string
+  private readonly paths: PersistedPaths
   private readonly log: MemoryLogger
   private readonly loadSqlite: () => SqliteModule | undefined
   private db: DatabaseSync | undefined
@@ -93,12 +99,14 @@ export class DerivedIndex {
   constructor(opts: DerivedIndexOptions) {
     // 懒打开：构造不做 I/O
     this.path = opts.path
+    this.paths = opts.paths ?? PLAIN_PATHS
     this.log = opts.log
     this.loadSqlite = opts.loadSqlite ?? loadSqliteQuietly
   }
 
   /** 这一层上次核对的记录；没核对过或库不可用返回 undefined。 */
   levelScan(level: string): LevelScan | undefined {
+    level = this.paths.store(level)
     const row = this.exec(db => db.prepare('SELECT mtime_ms, ino, scanned_at, listing, rev FROM level_scans WHERE level = ?').get(level) as
       { mtime_ms: number; ino: number; scanned_at: number; listing: string; rev: number } | undefined)
     return row === undefined ? undefined : { mtimeMs: row.mtime_ms, ino: row.ino, scannedAt: row.scanned_at, listing: row.listing, rev: row.rev }
@@ -106,18 +114,21 @@ export class DerivedIndex {
 
   /** 这一层记着的全部文件：文件名到 id 和 stat 签名。 */
   hints(level: string): Map<string, { id: string | null; sig: string }> {
+    level = this.paths.store(level)
     const rows = this.exec(db => db.prepare('SELECT name, id, sig FROM id_hints WHERE level = ?').all(level) as Array<{ name: string; id: string | null; sig: string }>) ?? []
     return new Map(rows.map(r => [r.name, { id: r.id, sig: r.sig }]))
   }
 
   /** 这一层里记着这个 id 的文件名。 */
   namesOf(level: string, id: string): string[] {
+    level = this.paths.store(level)
     const rows = this.exec(db => db.prepare('SELECT name FROM id_hints WHERE level = ? AND id = ?').all(level, id) as Array<{ name: string }>) ?? []
     return rows.map(r => r.name).sort()
   }
 
   /** 这一层的提示里有没有这个文件名。 */
   hasName(level: string, name: string): boolean {
+    level = this.paths.store(level)
     return this.exec(db => db.prepare('SELECT 1 FROM id_hints WHERE level = ? AND name = ?').get(level, name) !== undefined) ?? false
   }
 
@@ -126,6 +137,7 @@ export class DerivedIndex {
    * 这期间别人写过就不记，返回 false。
    */
   replaceLevel(level: string, stamp: LevelStamp, rows: readonly HintRow[], expectedRev: number | undefined): boolean {
+    level = this.paths.store(level)
     return this.exec(db => inTransaction(db, () => {
       if (currentRev(db, level) !== expectedRev) return false
       db.prepare('DELETE FROM id_hints WHERE level = ?').run(level)
@@ -137,6 +149,7 @@ export class DerivedIndex {
 
   /** 补记：去掉不在了的文件名，加上（或改写）新读的文件，换上新的扫描记录。版本号对不上就不记，返回 false。 */
   patchLevel(level: string, stamp: LevelStamp, removed: readonly string[], added: readonly HintRow[], expectedRev: number): boolean {
+    level = this.paths.store(level)
     return this.exec(db => inTransaction(db, () => {
       if (currentRev(db, level) !== expectedRev) return false
       const remove = db.prepare('DELETE FROM id_hints WHERE level = ? AND name = ?')
@@ -152,6 +165,7 @@ export class DerivedIndex {
    * 版本号换新：下次用到重新核对，删之前就开始的扫描（手里的版本号是旧的，或是「还没有记录」）也提交不进来、带不回这些名字。
    */
   forgetNames(level: string, names: readonly string[]): void {
+    level = this.paths.store(level)
     this.exec(db => inTransaction(db, () => {
       const remove = db.prepare('DELETE FROM id_hints WHERE level = ? AND name = ?')
       for (const name of names) remove.run(level, name)
@@ -162,6 +176,7 @@ export class DerivedIndex {
 
   /** 这一层不在了，或它的提示信不过了：下次用到重新扫。主题索引的成员表一起丢，下次维护重记。 */
   dropLevel(level: string): void {
+    level = this.paths.store(level)
     this.exec(db => inTransaction(db, () => {
       db.prepare('DELETE FROM id_hints WHERE level = ?').run(level)
       db.prepare('DELETE FROM level_scans WHERE level = ?').run(level)
@@ -173,6 +188,7 @@ export class DerivedIndex {
 
   /** 这一层主题索引记着的各页，按文件名排；没记过或库不可用为空。 */
   topicPages(level: string): TopicPageRow[] {
+    level = this.paths.store(level)
     return this.exec(db => {
       const pages = db.prepare('SELECT page, title, sig FROM topic_pages WHERE level = ? ORDER BY page').all(level) as Array<{ page: string; title: string; sig: string }>
       const aliases = db.prepare('SELECT page, alias FROM topic_aliases WHERE level = ? ORDER BY ord').all(level) as Array<{ page: string; alias: string }>
@@ -186,12 +202,14 @@ export class DerivedIndex {
 
   /** 这条记忆列在这一层的哪几页（文件名，按名排）。 */
   pagesOf(level: string, id: string): string[] {
+    level = this.paths.store(level)
     const rows = this.exec(db => db.prepare('SELECT page FROM topic_members WHERE level = ? AND id = ? ORDER BY page').all(level, id) as Array<{ page: string }>) ?? []
     return rows.map(r => r.page)
   }
 
   /** 这一层的主题索引整份重记：原来的页、曾用名、成员全部换成给的这些。主题索引每次维护整份核对，不做补记。 */
   replaceTopicPages(level: string, pages: readonly TopicPageRow[]): void {
+    level = this.paths.store(level)
     this.exec(db => inTransaction(db, () => {
       deleteTopicPages(db, level)
       const page = db.prepare('INSERT INTO topic_pages(level, page, title, sig) VALUES (?, ?, ?, ?)')
@@ -207,6 +225,7 @@ export class DerivedIndex {
 
   /** 这一层记着的链接，按文件名排；每个文件里的链接按记下的先后。没记过或库不可用为空。 */
   linkRows(level: string): LinkFileRow[] {
+    level = this.paths.store(level)
     return this.exec(db => {
       const files = db.prepare('SELECT name, sig, source FROM link_files WHERE level = ? ORDER BY name').all(level) as Array<{ name: string; sig: string; source: string | null }>
       const links = db.prepare('SELECT name, kind, target, digest FROM links WHERE level = ? ORDER BY name, ord').all(level) as Array<{ name: string; kind: string; target: string; digest: string | null }>
@@ -225,6 +244,7 @@ export class DerivedIndex {
    * 补完之后库里就是整层的样子，记下这一层核对过（同整份核对）。
    */
   patchLinks(level: string, removed: readonly string[], rows: readonly LinkFileRow[], isWholeLevel = false): void {
+    level = this.paths.store(level)
     const isDone = this.exec((db) => {
       inTransaction(db, () => {
         for (const name of [...removed, ...rows.map(r => r.name)]) deleteLinkFile(db, level, name)
@@ -238,12 +258,14 @@ export class DerivedIndex {
 
   /** 这一层的链接整份核对过没有；库不可用返回 undefined。 */
   isLinkLevelReconciled(level: string): boolean | undefined {
+    level = this.paths.store(level)
     const isMarked = this.exec(db => db.prepare('SELECT 1 FROM link_levels WHERE level = ?').get(level) !== undefined)
     return isMarked === undefined ? undefined : isMarked && !this.doubtedLinkLevels.has(level)
   }
 
   /** 整份核对后整层重记链接：原来的行全部换成给的这些，并记下这一层核对过。 */
   replaceLinks(level: string, rows: readonly LinkFileRow[]): void {
+    level = this.paths.store(level)
     const isDone = this.exec((db) => {
       inTransaction(db, () => {
         deleteLinkLevel(db, level)
@@ -257,6 +279,7 @@ export class DerivedIndex {
 
   /** 这一层没读全：「核对过」标记作废（库里删掉；删不掉也在这个进程里不再信它），下次按目标查时整层按文件核对。 */
   doubtLinkLevel(level: string): void {
+    level = this.paths.store(level)
     this.doubtedLinkLevels.add(level)
     this.exec(db => db.prepare('DELETE FROM link_levels WHERE level = ?').run(level))
   }
@@ -273,14 +296,17 @@ export class DerivedIndex {
    */
   linksToTarget(target: string, levels: readonly string[]): { refs: Array<{ level: string; sourceId: string; kind: LinkKind; digest?: string }>; unreconciled: string[] } | undefined {
     return this.exec(db => {
-      const wanted = new Set(levels)
+      const given = new Map(levels.map(level => [this.paths.store(level), level]))
       const rows = db.prepare('SELECT l.level AS level, l.kind AS kind, l.digest AS digest, f.source AS source FROM links l JOIN link_files f ON f.level = l.level AND f.name = l.name WHERE l.target = ?')
         .all(target) as Array<{ level: string; kind: string; digest: string | null; source: string | null }>
       const reconciled = new Set((db.prepare('SELECT level FROM link_levels').all() as Array<{ level: string }>).map(r => r.level))
       const refs = rows
-        .filter(r => wanted.has(r.level) && r.source !== null && (LINK_KINDS as readonly string[]).includes(r.kind))
-        .map(r => ({ level: r.level, sourceId: r.source!, kind: r.kind as LinkKind, ...(r.digest !== null ? { digest: r.digest } : {}) }))
-      return { refs, unreconciled: levels.filter(level => !reconciled.has(level) || this.doubtedLinkLevels.has(level)) }
+        .filter(r => given.has(r.level) && r.source !== null && (LINK_KINDS as readonly string[]).includes(r.kind))
+        .map(r => ({ level: given.get(r.level)!, sourceId: r.source!, kind: r.kind as LinkKind, ...(r.digest !== null ? { digest: r.digest } : {}) }))
+      return { refs, unreconciled: levels.filter(level => {
+        const stored = this.paths.store(level)
+        return !reconciled.has(stored) || this.doubtedLinkLevels.has(stored)
+      }) }
     })
   }
 

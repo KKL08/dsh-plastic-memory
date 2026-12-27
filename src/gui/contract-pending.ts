@@ -371,6 +371,8 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('unreadable-file'), level: levelOf('unreadable-file'), layer: scopeSchema,
     filePath: z.string(), relativePath: z.string(),
+    /** 条目身份用的路径（落盘写法，见 storage/paths.ts persistedPathsOf）；和 filePath 一样时没有，旧视图也没有。 */
+    persistedPath: z.string().optional(),
     /** 解析器原话。 */
     error: z.string(),
   }),
@@ -390,13 +392,13 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
 export type PendingItem = z.infer<typeof pendingItemSchema>
 
 /**
- * 待处理项的身份（判新增、「全部」里去重）：账本来的按条目 id；密钥按作用域 + 记忆 id；读不出的文件按路径；
+ * 待处理项的身份（判新增、「全部」里去重）：账本来的按条目 id；密钥按作用域 + 记忆 id；读不出的文件按路径的落盘写法（记忆根换了位置，已经记下的身份还对得上）；
  * 建议整理按类型 + 排序后的记忆 id；梦境稿按 dreamDraftKey（同一批次的几份稿批次 id 相同，不能只按条目 id）。服务端和客户端共用。
  */
 export function pendingItemKey(item: PendingItem): string {
   switch (item.kind) {
     case 'secret': return `secret:${item.memory.scope}:${item.memory.workspacePath ?? ''}:${item.memory.id}`
-    case 'unreadable-file': return `unreadable-file:${item.filePath}`
+    case 'unreadable-file': return `unreadable-file:${item.persistedPath ?? item.filePath}`
     case 'advice': return `advice:${item.type}:${item.memories.map(m => m.id).sort().join(',')}`
     case 'dreams-draft': return dreamDraftKey(item.ref)
     default: return `decision:${item.decisionId}`

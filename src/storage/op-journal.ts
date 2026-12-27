@@ -1,6 +1,7 @@
 import { accessSync, constants, mkdirSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { PLAIN_PATHS, type PersistedPaths } from './paths.ts'
 import { inTransaction, isSqliteBusy, loadSqliteQuietly, type SqliteModule } from './root-lock.ts'
 import { describeError, errnoCode } from './state-files.ts'
 import type { MemoryLogger, OpStep } from './table.ts'
@@ -18,6 +19,7 @@ import { USAGE_SIGNAL_KINDS, type UsageSignalCounts, type UsageSignalInput, type
  * - 使用信号（见 usage-signals.ts）单独一张表 usage_signals，锁外记、锁外读，打开方式同最近改动的读（不删库、不换新库）。
  * - 库丢了、损坏、是更新的版本建的，或 node:sqlite 加载不到：什么都不记，写入照常进行，只剩顺序保护。
  *   只承诺进程中途退出时能恢复，不承诺断电。
+ * - 行里记忆目录的绝对路径按落盘写法存（见 paths.ts persistedPathsOf），读出来换回这个进程的写法。
  * - 库文件或附属文件本进程读写不了：不打开、不删库，这一次不记，下次再试；写锁内跳过过的，恢复后先作废旧的待完成操作（见 settleSkipped）。
  */
 
@@ -80,9 +82,41 @@ export interface PendingOp {
   isCommitted?: boolean
 }
 
+/** 文件表的提交后步骤（见 file-table.ts）里，哪几个字段是记忆目录的绝对路径。别的步骤不带路径。 */
+const STEP_PATH_FIELDS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['index-row', ['dirs']], ['history-move', ['from', 'to']], ['index-plan', ['dir']], ['index-write', ['dir']],
+])
+
+type PathSwap = (path: string) => string
+
+/** 换掉 value 里这几个字段的路径（字符串或字符串数组），交回新的一份。形状不认识（更新的版本记的）就原样。 */
+function swapFields<T>(value: T, fields: readonly string[], swap: PathSwap): T {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return value
+  const swapped = { ...value } as Record<string, unknown>
+  for (const field of fields) {
+    const found = swapped[field]
+    if (typeof found === 'string') swapped[field] = swap(found)
+    else if (Array.isArray(found)) swapped[field] = found.map((item: unknown) => typeof item === 'string' ? swap(item) : item)
+  }
+  return swapped as T
+}
+
+/**
+ * 换掉一行里的记忆目录路径，交回新的一份：传进来的目标和步骤调用方还要接着用，不能改。
+ * 逐个字段换，不对整行替换文字：步骤里的主题说明和页面文字是用户的内容，里面可能正好写着记忆目录。
+ */
+function swapPaths<T extends Pick<PendingOp, 'target' | 'steps'>>(row: T, swap: PathSwap): T {
+  const target = swapFields(row.target, ['dir', 'scopeDir'], swap)
+  if (target !== null && typeof target === 'object' && 'source' in target) target.source = swapFields(target.source, ['dir'], swap)
+  const steps = Array.isArray(row.steps) ? row.steps.map(step => swapFields(step, STEP_PATH_FIELDS.get(step?.kind) ?? [], swap)) : row.steps
+  return { ...row, target, steps }
+}
+
 export interface OpJournalOptions {
   /** 库文件的路径（接线层给 localStateDir 下的那个）。 */
   path: string
+  /** 行里的记忆目录怎么写（接线层按记忆根给）；缺省怎么用就怎么存。 */
+  paths?: PersistedPaths
   log: MemoryLogger
   /** 只为测试注入：加载 node:sqlite。返回 undefined 或抛错按不可用处理。 */
   loadSqlite?: () => SqliteModule | undefined
@@ -90,6 +124,7 @@ export interface OpJournalOptions {
 
 export class OpJournal implements RecentChangeLog, UsageSignalLog {
   private readonly path: string
+  private readonly paths: PersistedPaths
   private readonly log: MemoryLogger
   private readonly loadSqlite: () => SqliteModule | undefined
   private db: DatabaseSync | undefined
@@ -105,6 +140,7 @@ export class OpJournal implements RecentChangeLog, UsageSignalLog {
   constructor(opts: OpJournalOptions) {
     // 懒打开：构造不做 I/O
     this.path = opts.path
+    this.paths = opts.paths ?? PLAIN_PATHS
     this.log = opts.log
     this.loadSqlite = opts.loadSqlite ?? loadSqliteQuietly
   }
@@ -116,7 +152,7 @@ export class OpJournal implements RecentChangeLog, UsageSignalLog {
 
   /** 插一行待完成；同一个操作再插是替换（写入重来的那一轮目标可能变了）。 */
   begin(op: PendingOp): void {
-    const { op: id, at, ...body } = op
+    const { op: id, at, ...body } = swapPaths(op, this.paths.store)
     this.exec(db => { db.prepare('INSERT OR REPLACE INTO ops(op, at, body) VALUES (?, ?, ?)').run(id, at, JSON.stringify(body)) })
   }
 
@@ -148,7 +184,7 @@ export class OpJournal implements RecentChangeLog, UsageSignalLog {
     const rows = this.exec(db => db.prepare('SELECT op, at, body FROM ops ORDER BY seq').all() as Array<{ op: string; at: number; body: string }>, false) ?? []
     return rows.flatMap((row) => {
       try {
-        return [{ op: row.op, at: row.at, ...(JSON.parse(row.body) as Omit<PendingOp, 'op' | 'at'>) }]
+        return [{ op: row.op, at: row.at, ...swapPaths(JSON.parse(row.body) as Omit<PendingOp, 'op' | 'at'>, this.paths.load) }]
       } catch {
         return []
       }
