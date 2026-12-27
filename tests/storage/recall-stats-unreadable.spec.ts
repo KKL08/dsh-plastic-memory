@@ -1,0 +1,99 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { FileTable } from '../../src/storage/file-table.ts'
+import { RECALL_STATS_FILE, STATE_DIR, SidecarStore } from '../../src/storage/sidecar.ts'
+import type { RecallStats } from '../../src/storage/schema.ts'
+import { MemoryStore } from '../../src/store.ts'
+import { record } from '../helpers/record.ts'
+import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
+import { clearReadFaults, corruptFile, failRead, type FailingRead } from '../helpers/read-faults.ts'
+
+// 召回统计整张表一个文件，记一次召回要读出整表再整份写回：文件一时读取失败，不能拿空表盖掉原有的行。
+// 内容已经解析不了的是另一回事，回不来，照旧重建。真实目录。
+// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
+vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
+
+const quiet = { info() {}, warn() {}, error() {} }
+const IDS = ['mem_a', 'mem_b', 'mem_c']
+const roots: string[] = []
+afterAll(async () => {
+  await clearReadFaults()
+  for (const root of roots) await rm(root, { recursive: true, force: true })
+})
+
+function open(root: string) {
+  const sidecar = new SidecarStore({ root, schemas: sidecarSchemas, log: quiet })
+  return new MemoryStore(new FileTable({ root, stats: sidecar.recallStats, log: quiet }), quiet, sidecar.recallStats)
+}
+
+/** 三条记忆各召回过一次的记忆根；store 是之后新开的一个，还没读过统计文件。 */
+async function recalledWorld() {
+  const root = await mkdtemp(join(tmpdir(), 'pm-recall-stats-'))
+  roots.push(root)
+  const before = open(root)
+  for (const id of IDS) await before.create(record({ id }))
+  await before.markRecalled(IDS, 100)
+  const path = join(root, STATE_DIR, RECALL_STATS_FILE)
+  const rows = async () => JSON.parse(await readFile(path, 'utf8')) as Record<string, RecallStats>
+  return { store: open(root), path, rows }
+}
+
+describe('记召回的那一刻统计文件读取失败', () => {
+  let fault: FailingRead
+  let before: Record<string, RecallStats>
+  let after: Record<string, RecallStats>
+  beforeAll(async () => {
+    const w = await recalledWorld()
+    before = await w.rows()
+    fault = failRead(w.path)
+    await w.store.markRecalled(['mem_a'], 200)
+    after = await w.rows()
+  })
+
+  it('前提：原来三行都在，记召回时统计文件读取失败了一次', () => {
+    expect(Object.keys(before).sort()).toEqual(IDS)
+    expect(fault.failed).toBe(1)
+  })
+
+  it.fails('这次不记，文件内容不变', () => {
+    expect(after).toEqual(before)
+  })
+})
+
+describe('先有一次查询时统计文件读取失败，恢复后再记召回', () => {
+  let fault: FailingRead
+  let failedInQuery: number
+  let queried: string[]
+  let before: Record<string, RecallStats>
+  let after: Record<string, RecallStats>
+  beforeAll(async () => {
+    const w = await recalledWorld()
+    fault = failRead(w.path)
+    queried = (await w.store.query({})).map(r => r.id)
+    failedInQuery = fault.failed
+    await fault.restore()
+    before = await w.rows()
+    await w.store.markRecalled(['mem_a'], 200)
+    after = await w.rows()
+  })
+
+  it('前提：失败的只有查询时那一次，查询照常返回，记召回之前文件里三行都在', () => {
+    expect(failedInQuery).toBe(1)
+    expect(fault.failed).toBe(1)
+    expect(queried.sort()).toEqual(IDS)
+    expect(Object.keys(before).sort()).toEqual(IDS)
+  })
+
+  it.fails('别的行内容不变，召回的那条在原来的次数上加一', () => {
+    expect(after).toEqual({ ...before, mem_a: { id: 'mem_a', recallCount: before.mem_a!.recallCount + 1, lastRecalledAt: 200 } })
+  })
+})
+
+it('统计文件内容解析不了：按空表重建，只剩这次召回的行', async () => {
+  const w = await recalledWorld()
+  await corruptFile(w.path)
+  await w.store.markRecalled(['mem_a'], 200)
+  expect(await w.rows()).toEqual({ mem_a: { id: 'mem_a', recallCount: 1, lastRecalledAt: 200 } })
+})
