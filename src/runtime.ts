@@ -585,12 +585,12 @@ export class SnapshotCache {
  *    global 直写闸（依赖 workspacePath 存在才降级为候选）随之蒸发。将来该目录注册成
  *    workspace，realpath 一致，记忆自动接上。
  * 返回 undefined 仅当 cwd 缺失或目录已不存在（此时 memory_save 拒存，见 pipeline）。
- * onRegistered：归属的是注册 workspace（前两级）时调一次，返回的路径本身分不出是不是命中的。
+ * onRegistered：归属的是注册 workspace（前两级）时调一次，给命中的那个；返回的路径本身分不出是不是命中的。
  */
 export async function resolveWorkspacePath(
   ctx: { get(name: string): unknown },
   cwd: string | undefined,
-  onRegistered?: () => void,
+  onRegistered?: (workspace: { id: string }) => void,
 ): Promise<string | undefined> {
   if (!cwd) return undefined
   let canonical: string
@@ -600,13 +600,13 @@ export async function resolveWorkspacePath(
     return undefined
   }
   const registry = ctx.get('workspaceRegistry') as
-    | { resolveByPath(path: string): Promise<{ path?: string } | undefined> }
+    | { resolveByPath(path: string): Promise<{ id: string; path?: string } | undefined> }
     | undefined
   if (registry) {
     for (let dir = canonical; ; dir = dirname(dir)) {
       const workspace = await registry.resolveByPath(dir).catch(() => undefined)
       if (workspace) {
-        onRegistered?.()
+        onRegistered?.(workspace)
         // 0.4.0 起宿主的工作区不带 path；它按工作区的主目录精确匹配，命中的 dir 就是主目录
         return workspace.path ?? dir
       }

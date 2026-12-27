@@ -26,7 +26,7 @@ import { toRegistrableTool } from '../../tools/dsh-tool.ts'
 import type { WriteGateDeps } from '../../tool-defs/subagent-gate.ts'
 import { UNKNOWN_SESSION_ID } from '../../tools/host-session.ts'
 import { createCordisHostSession, DSH_USES_GLOBAL, factsOf } from '../../cordis-host-session.ts'
-import { createDshAttributor } from './attribution.ts'
+import { createDshAttributor, createProjectLookup } from './attribution.ts'
 import { RegistryManifest } from './registry-manifest.ts'
 import { RootSync } from './root-sync.ts'
 import { createListedAttribution } from './listed-attribution.ts'
@@ -124,8 +124,8 @@ export async function apply(ctx: Context, config: Config) {
     log: ctx.logger,
     capabilities: {
       host,
-      // 经它认的不进会话归属对照：建库、回看会列到大批会话。装配期间不列会话、不读指令文件，问不到这两个
-      attribution: { ofListed: sessions => attributeListed(sessions), folderOf: projectKey => bindings.folderOf(projectKey) },
+      // 经它认的不进会话归属对照：建库、回看会列到大批会话。装配期间不列会话、不读指令文件、不跑工具，问不到这几个
+      attribution: { ofListed: sessions => attributeListed(sessions), folderOf: projectKey => bindings.folderOf(projectKey), projectAt: folder => projectAt(folder) },
       resolveCredential: async ref => {
         const credentials = ctx.get('credentials') as { resolve(ref: string): Promise<{ value: string } | undefined> } | undefined
         return (await credentials?.resolve(ref))?.value
@@ -182,6 +182,7 @@ export async function apply(ctx: Context, config: Config) {
   const attributionDeps = { workspaces, bindings, records: sidecar.workspaceBindings, ofDirectory, headerOf: host.headerOf, log: ctx.logger }
   const attributeSession = createSessionAttribution({ ...attributionDeps, turnAttributionOf: host.turnAttributionOf })
   const attributeListed = createListedAttribution(attributionDeps)
+  const projectAt = createProjectLookup(ctx, { workspaces, bindings, table: sidecar.workspaceBindings })
 
   // 工具从定义投影；定义上写着要过写入门的一并套上：子 agent 会话（delegationDepth ≥ 1）调用即拒，定义带放行条件的才放行。
   // 门内的执行结束后请求重写全局视图：模型改了记忆或账本，记忆页跟着变。

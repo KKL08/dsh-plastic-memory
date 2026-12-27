@@ -38,12 +38,13 @@ import {
 } from '../governance/instructions.ts'
 import type { ContextHost } from '../capabilities/caller-identity.ts'
 import type { ModelSource } from '../capabilities/models.ts'
+import type { ProjectAttributor } from '../capabilities/project-attribution.ts'
 import { checkupKey, isCoverageClear, isFullyCovered, uncheckedCount, type CheckupCause, type CheckupCoverage } from '../base/shapes.ts'
 import { copyAt, scoreScope, scopeView, validateScopePaths, crossScopeConflicts, checkupRowBase, coverageText, ignoredNote, findingFingerprints, GLOBAL_CACHE_KEY, TIER_LABEL } from '../governance/scope-health.ts'
 import { applyIgnores, type AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import { dropMisreportedSecrets, type PendingHoldStore } from '../governance/pending-holds.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
-import { prereadScopes, listingNotes, checkupScanWorkspaces, isScopeUnread as isScopeUnreadIn, renderDirectoryNotes, uniqueNotes } from './scope-preread.ts'
+import { prereadScopes, listingNotes, requestedProjects, checkupScanWorkspaces, isScopeUnread as isScopeUnreadIn, renderDirectoryNotes, uniqueNotes } from './scope-preread.ts'
 import { isIncompleteNote, type DirectoryNote, type WorkspaceDirListing } from '../storage/table.ts'
 import { isWorkspaceGone, type ProjectGoneCheck } from '../storage/project-folder.ts'
 import { buildCrossWsPrompt, runCrossWsScan, findEntityDuplicates, summaryLine, CROSS_WS_PROMPT_VERSION, type CrossWsDuplicate } from '../governance/cross-ws.ts'
@@ -99,15 +100,17 @@ export interface ScanToolDeps {
   isRelatedRecheckEnabled?: () => boolean
   /** 项目是不是真的删掉了：全库体检收尾按它清跟着项目走的数据。缺省不看工作区对照。 */
   isProjectGone?: ProjectGoneCheck
+  /** 显式给的范围不是已知的项目键时，问这个文件夹上现在是哪个项目；缺省按给的值用。 */
+  projectAt?: ProjectAttributor['projectAt']
 }
 
-/** 扫描核心的依赖：工具依赖去掉宿主会话（模型、当前项目由调用方解析好传进 ScanInput）。 */
-export type ScanCoreDeps = Omit<ScanToolDeps, 'host'>
+/** 扫描核心的依赖：工具依赖去掉宿主会话和认范围用的（模型、当前项目、要查的项目由调用方解析好传进 ScanInput）。 */
+export type ScanCoreDeps = Omit<ScanToolDeps, 'host' | 'projectAt'>
 
 export interface ScanArgs {
-  /** 缺省=当前 workspace；'all'=全库体检（调用前须经 ask_user_question 确认范围）；具体路径=该 workspace。 */
+  /** 缺省=当前 workspace；'all'=全库体检（调用前须经 ask_user_question 确认范围）；其余是项目键，填项目里的文件夹也认得。 */
   scope?: string
-  /** 用户勾选的体检范围（workspace 路径列表）；给出时忽略 scope。 */
+  /** 用户勾选的体检范围（项目键，写法同 scope）；给出时忽略 scope。 */
   scopes?: string[]
   layers?: 'rule' | 'semantic' | 'full'
 }
@@ -1055,11 +1058,14 @@ export async function executeScan(args: ScanArgs, deps: ScanToolDeps, exec: Call
   const startedAt = deps.now?.() ?? Date.now()
   const llm = deps.host.llmOf(exec)
   const currentWorkspace = exec !== undefined ? (await deps.host.contextOf(exec)).workspacePath : undefined
-  const isCheckup = !run.isGlobalOnly && (args.scope === 'all' || (args.scopes !== undefined && args.scopes.length > 0))
-  // 单个作用域的目标：只查全局 > 显式路径 > 当前会话 workspace > 全局（无 workspace 会话）
-  const wsPath = run.isGlobalOnly ? undefined : args.scope ?? currentWorkspace
+  const list = args.scopes !== undefined && args.scopes.length > 0 ? args.scopes : undefined
+  const isCheckup = !run.isGlobalOnly && (args.scope === 'all' || list !== undefined)
+  const given = run.isGlobalOnly ? [] : list ?? (args.scope === undefined || isCheckup ? [] : [args.scope])
+  const requested = given.length === 0 ? [] : await requestedProjects(given, await deps.store.listWorkspaceDirs(), currentWorkspace, deps.projectAt)
+  // 单个作用域的目标：只查全局 > 显式给的项目 > 当前会话 workspace > 全局（无 workspace 会话）
+  const wsPath = run.isGlobalOnly ? undefined : requested[0] ?? currentWorkspace
   const target: ScanInput['target'] = isCheckup
-    ? { kind: 'checkup', ...(args.scopes !== undefined && args.scopes.length > 0 ? { workspaces: args.scopes } : {}) }
+    ? { kind: 'checkup', ...(list !== undefined ? { workspaces: requested } : {}) }
     : { kind: 'scope', scope: wsPath !== undefined ? { kind: 'workspace', workspacePath: wsPath } : { kind: 'global' } }
   const result = await runScan({
     target,

@@ -1,3 +1,4 @@
+import type { ProjectAttributor } from '../capabilities/project-attribution.ts'
 import type { MemoryStore } from '../store.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import type { KvTable } from '../kv-table.ts'
@@ -8,7 +9,7 @@ import type { PendingHoldStore } from '../governance/pending-holds.ts'
 import type { ScopeCopies, ScopePreread } from '../governance/scope-health.ts'
 import { scopeCacheKey, type Scope } from '../scope.ts'
 import type { MemoryRecord } from '../record-schema.ts'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { SECRET_MASK, exposedPath, maskSecrets } from '../secrets.ts'
 import { unreadableFilesOf } from '../storage/listed-unread.ts'
 import { byPosition, resolveDuplicates, resolveLiveFirst, type DirectoryNote, type LocatedRecord, type QuarantineEntry, type WorkspaceDirListing } from '../storage/table.ts'
@@ -168,6 +169,19 @@ export function checkupScanWorkspaces(listing: WorkspaceDirListing): string[] {
 export function isScopeUnread(data: Pick<ScopePreread, 'unreadScopes'>, listing: WorkspaceDirListing, scope: Scope): boolean {
   return (data.unreadScopes?.has(scopeCacheKey(scope)) ?? false)
     || (scope.kind === 'workspace' && (listing.unreadable ?? []).some(e => e.workspacePath === scope.workspacePath))
+}
+
+/**
+ * 工具参数里显式指定的几个项目，换成项目键。已知的项目键（目录清单里的、当前项目的）原样用，哪怕这个路径上现在是别的项目；
+ * 别的交给 projectAt：还没有记忆目录、但有工作区在用的键它认得，其余当文件夹，用它上面现在那个项目的。
+ * 不是绝对路径的（比如误填的记忆目录名）当不了文件夹，原样留给 validateScopePaths 报错。
+ * 几个值指同一个项目时只留一个。
+ */
+export async function requestedProjects(
+  requested: readonly string[], listing: WorkspaceDirListing, currentWs: string | undefined, projectAt: ProjectAttributor['projectAt'] = async folder => folder,
+): Promise<string[]> {
+  const known = new Set([currentWs, ...listing.entries.map(e => e.workspacePath), ...(listing.unreadable ?? []).map(e => e.workspacePath)])
+  return [...new Set(await Promise.all(requested.map(value => (known.has(value) || !isAbsolute(value) ? value : projectAt(value)))))]
 }
 
 /** 目录说明去重：同一个目录在枚举和读取时各报一次的（如记忆根是断链，清单和每一层的读取各报一次），只留一条。health / scan 共用。 */

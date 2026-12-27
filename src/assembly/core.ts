@@ -76,8 +76,8 @@ export interface CoreEnvironment {
 export interface CoreCapabilities {
   /** 会话、模型和工具结果上限，一个对象满足全部几组：整个往下传，不挑方法另拼。 */
   host: CallerIdentity & SessionLogs & ModelSource & ToolResultLimit & SessionProjectSource
-  /** 核心用它认列出来的会话各归哪个项目、问项目现在的文件夹：给不往会话归属对照里记的那个。 */
-  attribution: Pick<ProjectAttributor, 'ofListed' | 'folderOf'>
+  /** 核心用它认列出来的会话各归哪个项目、在项目键和文件夹之间互查：给不往会话归属对照里记的那个。 */
+  attribution: Pick<ProjectAttributor, 'ofListed' | 'folderOf' | 'projectAt'>
   /** 按引用名取凭据的值；没有为 undefined。 */
   resolveCredential(ref: string): Promise<string | undefined>
   /** 加载宿主的指令文件包，用到时才调；加载不了就抛错，垂直冲突检测跳过，体检打 baseline-missing。 */
@@ -236,6 +236,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   const instructions = createInstructionReader(capabilities.loadInstructions, projectKey => capabilities.attribution.folderOf(projectKey))
 
   const workspacesOf = capabilities.attribution.ofListed
+  const { projectAt } = capabilities.attribution
   const tokenizer = { userDictionaryPath: () => settings.search.userDictionaryPath.get(), log }
   const loadTokenizer = () => dialogueTokenizer(tokenizer)
   // 对话记录库：过往对话的本地副本，在记忆根之外、每台机器一份，能从会话日志整份重建。检索来源含原话或记忆带原话时才建、才读会话日志。
@@ -329,13 +330,13 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   const scan: ScanToolDeps = {
     dreams, dreamsConfig: () => dreamsConfig().config,
     store, registry, decisions, cache: scanCache, ignores, holds, checkups, instructions, ...incremental, log,
-    host,
+    host, projectAt,
   }
   const health: HealthToolDeps = {
     dreams, dreamsConfig: () => dreamsConfig().config,
     store, registry, decisions, cache: scanCache, ignores, holds, checkups, autoCheckups,
     get thresholds() { return resolveHealthThresholds(settings.governance.health.sensitivity.get()) },
-    host, outputBudget,
+    host, projectAt, outputBudget,
   }
   const promote: PromoteToolDeps = {
     store, agentsMd, snapshots, host,

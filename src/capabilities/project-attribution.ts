@@ -52,6 +52,12 @@ export interface ProjectAttributor {
   ofDirectory(dir: string | undefined): Promise<ProjectAttribution>
   /** 一个项目键现在对应哪个文件夹：项目换过文件夹，键不跟着变。答不出为 undefined，调用方不能拿键当目录，也不能当成项目的文件已不在。 */
   folderOf(projectKey: string): Promise<string | undefined>
+  /**
+   * 一个文件夹上现在是哪个项目：逐级向上找到登记着的工作区的主文件夹，就是那个工作区用的项目键；找不到就是这个文件夹自己的路径，
+   * 文件夹不存在时原样返回。给的值本身就是登记着的工作区在用的项目键时也原样返回，哪怕这个文件夹上现在是别的项目。
+   * 它不说一场对话归哪个项目：对话只是在这个文件夹里时，ofDirectory 不看工作区用哪个键。
+   */
+  projectAt(folder: string): Promise<string>
 }
 
 /** 手里只有不透明的会话对象时按它要归属：会话适配器取出会话事实，再问 ofSession。 */
