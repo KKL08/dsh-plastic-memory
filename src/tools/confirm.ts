@@ -28,7 +28,7 @@ import { errorLogLine, hasCriticalSecret, hasSecret, logLine, maskSecretSurface 
 import { copyKey } from '../governance/changeset.ts'
 import { versionPlan } from '../governance/changeset-plans.ts'
 import { standardDreamsProposal } from '../governance/dreams-proposal.ts'
-import { applyChangeset } from './changeset.ts'
+import { applyChangeset, closeRuledGroups, settleOpenGroups } from './changeset.ts'
 
 export interface ConfirmToolDeps {
   store: MemoryStore
@@ -483,6 +483,15 @@ async function resolveClaimed(
     return { kind: 'error', code: 'not-found', message: `待处理发现不存在：${args.decisionId}（可能已被裁决或涉及的记忆已删除）` }
   }
 
+  // 上一次裁决做到一半就中断的：先把那半组改动撤回，再按记忆原来的样子裁决。撤不回的这次不处理，不把两次的改动混在一起结清
+  if ((entry.openGroups?.length ?? 0) > 0) {
+    await settleOpenGroups(deps, { by: 'main', own: entry.id })
+    entry = await deps.decisions.get(entry.id)
+    if (entry === undefined || (entry.openGroups?.length ?? 0) > 0) {
+      return { kind: 'error', message: `待处理发现 ${args.decisionId} 上次没做完的改动这一刻撤不回，这次没有处理，条目保留。` }
+    }
+  }
+
   // 提升候选、超限提醒不是冲突，不能按 memoryIds 位置裁决（否则可能删掉候选记忆）；条目不动
   if (kindOf(entry) !== 'important-pending' && !(FINDING_LEDGER_KINDS as readonly string[]).includes(kindOf(entry))) {
     return { kind: 'error', message: `待处理发现 ${entry.id} 不是冲突（${kindOf(entry)}），不能用 resolve 裁决，账本条目保留。` }
@@ -545,6 +554,18 @@ export async function updateRuling(
   }
 }
 
+/**
+ * 按组落盘的裁决结清，再去掉组的标记。条目这一刻读不出、没结清的返回错误：标记留着，下次整组撤回（见 settleOpenGroups）。
+ * 条目已经不在的照旧往下走：没有可记的地方。
+ */
+async function settleRuled(entry: PendingDecision, verdict: 'adopt' | 'as-versions', now: number, deps: ConfirmToolDeps): Promise<ConfirmResult | undefined> {
+  if (!(await deps.decisions.settle(entry.id, verdict, now)) && (await deps.decisions.getChecked(entry.id)).kind !== 'absent') {
+    return { kind: 'error', message: `待处理发现 ${entry.id} 的账本条目这一刻读不出，处理结果没有记上；对记忆的改动会在下次处理它之前撤回。` }
+  }
+  await closeRuledGroups(entry.id, deps)
+  return undefined
+}
+
 /** 采纳梦境方案时精确读取所有参与副本，跨项目许可通过后再交给变更集核对依据。 */
 async function adoptDreams(
   entry: PendingDecision,
@@ -571,7 +592,8 @@ async function adoptDreams(
       { entryId: entry.id, by: 'main', at: now, isSecretChecked: false, isSecret: hasCriticalSecret,
         ...(entry.change === 'correct' ? { asOf: { from: now, to: now, by: 'gui' } } : {}) }, deps)
     if (result.groups?.[0]?.state !== 'applied') return { kind: 'error', code: 'stale', message: '梦境方案的依据已失效，保留条目，请重新体检。' }
-    await deps.decisions.settle(entry.id, 'adopt', now)
+    const unsettled = await settleRuled(entry, 'adopt', now, deps)
+    if (unsettled !== undefined) return unsettled
     if (entry.change === 'state-change') await updateRuling(deps, copyRefOf(records.find(r => r.id === proposal.newer)!), now, 'keep')
     const older = entry.memoryIds.find(id => id !== proposal.newer)!
     // 旧的一方按方案里它的那一份副本清
@@ -613,7 +635,8 @@ async function resolveVersions(
     }
     return { kind: 'error', code: 'stale', message: '用新的替换旧的：依据已失效，保留条目，请重新体检。' }
   }
-  await deps.decisions.settle(entry.id, 'as-versions', now)
+  const unsettled = await settleRuled(entry, 'as-versions', now, deps)
+  if (unsettled !== undefined) return unsettled
   await updateRuling(deps, copyRefOf(current), now, 'keep')
   const alsoCleared = await clearDeleted([copyRefOf(old)], entry.id, deps)
   // 含疑似密钥的旧条目只进最近删除、物理删除时那一版不留（高危的上面已拒绝）：回执照实说，模型转告用户时不说成历史版本。

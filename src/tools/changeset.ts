@@ -208,7 +208,7 @@ const cloneProgress = (p: BatchProgress): BatchProgress => ({
   written: new Map([...p.written].map(([key, fields]) => [key, new Map(fields)])), fingerprints: new Map(p.fingerprints), forgotten: new Set(p.forgotten),
 })
 
-/** groupOps：只有做一组的最后一步时给，前几步写成的那几次写入的操作 id（见 PendingDecisionsStore.appendChange）。 */
+/** groupOps：只有在已结清的条目上做一组的最后一步时给，前几步写成的那几次写入的操作 id（见 PendingDecisionsStore.appendChange）。 */
 type SegmentOptions = ApplyOptions & { groupTargets?: ReadonlySet<string>; groupOps?: string[] }
 
 /** 做一组。第一步之前的核对没过：整组跳过，什么都不写。做到一半不成：撤回组内已做的，批内进度放回组开始之前。 */
@@ -222,14 +222,18 @@ async function applyGroup(
   const opts: SegmentOptions = { ...batchOpts, groupTargets: new Set(ops.map(copyKey)) }
   const failed = await precheck(ops, opts, deps, progress)
   if (failed !== undefined) return { outcomes: allSkipped(failed), result: { group, state: 'skipped' } }
-  if (!(await deps.store.writeSection(() => deps.decisions.openGroup(opts.entryId, group)))) throw new Error(`变更集的条目 ${opts.entryId} 不在账本里，这一组没有做`)
+  const opened = await deps.store.writeSection(async () => ((await deps.decisions.openGroup(opts.entryId, group)) ? deps.decisions.getChecked(opts.entryId) : undefined))
+  if (opened === undefined) throw new Error(`变更集的条目 ${opts.entryId} 不在账本里，这一组没有做`)
+  // 还没结清的条目（裁决途中）：改动做成了、裁决还没记上就中断的，要整组撤回、卡照旧等处理，不能留下改动却没有撤销入口。
+  // 标记留到裁决结清之后由调用方去掉（closeRuledGroups）
+  const isHeldOpen = opened.kind !== 'found' || opened.entry.settled === undefined
   const before = cloneProgress(progress)
   const outcomes: OpOutcome[] = []
   let thrown: { error: unknown } | undefined
   let isFailed = false
   let isUnsure = false
   for (const op of ops) {
-    const groupOps = op === ops.at(-1) ? { groupOps: outcomes.flatMap(o => (o.kind === 'applied' ? [o.writeOp] : [])) } : {}
+    const groupOps = !isHeldOpen && op === ops.at(-1) ? { groupOps: outcomes.flatMap(o => (o.kind === 'applied' ? [o.writeOp] : [])) } : {}
     const r = await applyOne(op, { ...opts, ...groupOps }, deps, progress)
     if (r.outcome !== undefined) outcomes.push(r.outcome)
     if (r.outcome?.kind === 'applied') advance(progress, op, r.outcome.written, opts.fingerprint)
@@ -242,7 +246,7 @@ async function applyGroup(
     .catch((err: unknown) => (deps.log ?? console).warn(`[plastic-memory] 条目 ${opts.entryId} 上一组改动的「没做完」标记有没有改成没能确认`, err))
   if (!isFailed) {
     // 最后一步写了文件的，标记随它的回执去掉了，这里没有要做的；最后一步不用写的在这里去掉。没去掉的下次会把这一组当没做完撤回
-    await mark(() => deps.decisions.closeGroup(opts.entryId, group))
+    if (!isHeldOpen) await mark(() => deps.decisions.closeGroup(opts.entryId, group))
     return { outcomes, result: { group, state: 'applied' } }
   }
   const { left, isClean } = await rollBack(receiptsOfOutcomes(outcomes, group), { ...opts, group }, deps)
@@ -315,6 +319,7 @@ async function readAndCheck(op: ChangeOp, opts: ApplyOptions, deps: ChangesetDep
  * 把以前中断留下的半个组撤掉：进写入段（操作日志的补做先跑完，提交了的那一步的回执补齐），带着没做完的组的条目逐条占住
  * （占不到的是别人正在跑，不碰），把组内已做的按回执逆序撤回，撤干净的拿掉标记。own 是调用方自己已经占着的那条。
  * 组里还有回执等着补记的（文件已提交、补做还没成）不动、标记留着：手里的回执不全，撤了也撤不干净，等补记之后再撤。
+ * 裁决已经结清的，组是做成了的（见 isRuledByGroup），只拿掉标记。
  * 撤回出错的、这一刻回执或操作日志读不出的同样留着标记，记一条日志，别的组、别的条目照常撤。
  * 调用方要知道还剩哪些，之后读 withOpenGroupsChecked。
  * 每次应用变更集之前、条目撤销之前、记忆梦境每次运行开头调用。
@@ -329,6 +334,10 @@ export async function settleOpenGroups(deps: ChangesetDeps, opts: { by: string; 
       try {
         for (const group of entry.openGroups ?? []) {
           try {
+            if (isRuledByGroup(entry)) {
+              await deps.decisions.closeGroup(entry.id, group)
+              continue
+            }
             if (hasPendingReceiptsForFinish(deps.store, entry.id, group)) continue
             const receipts = (await receiptsOfEntry(deps.decisions, entry.id)).filter(r => r.group === group)
             const { isClean } = await rollBack(receipts, { entryId: entry.id, by: opts.by, group }, deps)
@@ -348,11 +357,25 @@ export async function settleOpenGroups(deps: ChangesetDeps, opts: { by: string; 
   })
 }
 
+/** 按组落盘的两种裁决（采纳梦境的方案、用新的替换旧的）只在整组做成之后才结清：结清了还带着标记，是结清之后没来得及拿掉。 */
+const isRuledByGroup = (entry: { settled?: { verdict: string } | undefined }): boolean =>
+  entry.settled?.verdict === 'adopt' || entry.settled?.verdict === 'as-versions'
+
+/** 裁决结清之后去掉这条条目上组的标记。没去掉的不影响结果：下次碰到时按做成了处理（见 isRuledByGroup）。 */
+export async function closeRuledGroups(entryId: string, deps: ChangesetDeps): Promise<void> {
+  await deps.store.writeSection(async () => {
+    const read = await deps.decisions.getChecked(entryId)
+    if (read.kind === 'unreadable') throw new Error(`账本条目 ${entryId} 读不出`)
+    for (const group of read.kind === 'found' ? read.entry.openGroups ?? [] : []) await deps.decisions.closeGroup(entryId, group)
+  }).catch((err: unknown) => (deps.log ?? console).warn(`[plastic-memory] 条目 ${entryId} 的裁决已经记上，「没做完」标记没去掉`, err))
+}
+
 /**
  * 收掉半个组之后这条条目上剩下的回执，只算不写（详情的预检用，和撤销路径先 settleOpenGroups 再按剩下的回执算对齐）：
  * 收的组同 settleOpenGroups，还有回执等着补记的组不收；收的组按都撤得掉算，它的回执全部拿掉。
  */
-export function receiptsAfterOpenGroups(entry: { id: string; changes?: readonly ChangeReceipt[]; openGroups?: readonly string[] }, store: Pick<MemoryStore, 'hasPendingStep'>): ChangeReceipt[] {
+export function receiptsAfterOpenGroups(entry: { id: string; changes?: readonly ChangeReceipt[]; openGroups?: readonly string[]; settled?: { verdict: string } | undefined }, store: Pick<MemoryStore, 'hasPendingStep'>): ChangeReceipt[] {
+  if (isRuledByGroup(entry)) return [...(entry.changes ?? [])]
   const settling = new Set((entry.openGroups ?? []).filter(group => !hasPendingReceipts(store, entry.id, group)))
   return (entry.changes ?? []).filter(r => r.group === undefined || !settling.has(r.group))
 }
