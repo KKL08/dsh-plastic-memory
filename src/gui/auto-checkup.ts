@@ -3,6 +3,7 @@ import type { SemanticLlm } from '../governance/semantic-scan.ts'
 import { ModelSelectionUnreadable, type ResolvedLlm } from '../governance/background-llm.ts'
 import { scopeKey, type Scope } from '../scope.ts'
 import { maskDiagnostic } from '../secrets.ts'
+import { UnreadableEntryError } from '../errors.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import type { CheckupCause, CheckupResult, CheckupView, ModelUnavailableCause } from './contract.ts'
 import { CheckupDutyChanged, runCheckup, type CheckupRunDeps, type IntervalTimer } from './checkup-run.ts'
@@ -205,7 +206,14 @@ export class AutoCheckupScheduler {
       for (const scope of scopes) {
         const duties = await readCheckupDuties(this.deps.dreams)
         if (!duties.isComplete) return
-        if (checkupDuty(duties, scope) === 'full') await this.deps.checkups.recordRoundModelUnavailable(scope, cause, since)
+        if (checkupDuty(duties, scope) !== 'full') continue
+        try {
+          await this.deps.checkups.recordRoundModelUnavailable(scope, cause, since)
+        } catch (err) {
+          // 这个范围的体检记录读不出：只跳过它，后面的照记
+          if (!(err instanceof UnreadableEntryError)) throw err
+          this.log.warn('[plastic-memory] 记不下「模型用不了」，下次检查再试', err)
+        }
       }
     } catch (err) {
       this.log.warn('[plastic-memory] 记不下「模型用不了」，下次检查再试', err)

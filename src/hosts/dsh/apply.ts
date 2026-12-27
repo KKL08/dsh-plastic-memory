@@ -400,7 +400,7 @@ export async function apply(ctx: Context, config: Config) {
         config: () => dreamsConfig().config,
         isGovernanceEnabled: () => config.governance.enabled.get(),
         plan: dreamsPlan({
-          tidy: { store, checkups, maxTopics: () => config.index.maxTopics.get(), now: () => Date.now(), typeRecall: type => registry.get(type).recall },
+          tidy: { store, checkups, maxTopics: () => config.index.maxTopics.get(), now: () => Date.now(), typeRecall: type => registry.get(type).recall, log: ctx.logger },
           merge: { store, dreams },
           // 体检一步沿用梦境模型，不写体检完成记录（这一步不传 checkups）
           checkup: { scan: { store, registry, decisions, dreams, cache: scanCache, ignores, holds, instructions, ...incremental, log: ctx.logger } },

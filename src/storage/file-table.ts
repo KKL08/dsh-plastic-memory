@@ -1,7 +1,7 @@
 import { mkdir, readdir, readFile, writeFile, rm, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { classifyChange, currentWriteSession, RECENT_CHANGE_STEP, type RecentChangeInput } from './recent-changes.ts'
-import { ConcurrentModificationError, RecordNotFoundError } from '../errors.ts'
+import { ConcurrentModificationError, RecordNotFoundError, UnreadableEntryError } from '../errors.ts'
 import { basename, dirname, join, relative } from 'node:path'
 import type { MemoryRecord } from '../record-schema.ts'
 import { scopeOfMemory, type Scope } from '../scope.ts'
@@ -2046,7 +2046,13 @@ export class FileTable implements MemoryTable {
       catch (err) { this.unfinishedOwn.set(given.id, [step]); this.log.warn(`[plastic-memory] 主题索引稍后补做（${describeError(err)}）`) }
     }
     if (volatileChanged) {
-      await this.opts.stats.put(key, { id: key, recallCount: next.recallCount, lastRecalledAt: next.lastRecalledAt })
+      // 记忆文件已经写下，统计文件读不出不算写入失败：这一次不记，原有的行都还在。等锁超时、写不进去照旧抛出
+      try {
+        await this.opts.stats.put(key, { id: key, recallCount: next.recallCount, lastRecalledAt: next.lastRecalledAt })
+      } catch (err) {
+        if (!(err instanceof UnreadableEntryError)) throw err
+        this.log.warn(`[plastic-memory] 召回统计这次没记上（${describeError(err)}）`)
+      }
     }
     return next
   }

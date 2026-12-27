@@ -40,6 +40,9 @@ import type { ReadInstructions } from '../../src/governance/instructions.ts'
 import type { MemoryLogger } from '../../src/store.ts'
 import { breakModelSelection } from '../helpers/model-selection-file.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
+import { clearReadFaults, failRead } from '../helpers/read-faults.ts'
+
+vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
 // 自动体检调度（测试切入点 2）：真实记忆根（FileTable + .state 侧表 + 视图文件），只在进程边界换成假的：
 // 时钟、宿主计时服务、宿主默认模型选择和宿主 llm 服务（按宿主真实的流形状回 text-delta / usage / finish）。
@@ -57,6 +60,7 @@ let live: AutoCheckupScheduler[] = []
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pm-auto-checkup-')) })
 afterEach(async () => {
   for (const s of live.splice(0)) await s.dispose()
+  await clearReadFaults()
   await rm(root, { recursive: true, force: true })
 })
 
@@ -1512,6 +1516,31 @@ it('批量补记每个范围写前重读职责', async () => {
   }
   await e.scheduler.recheck()
   expect((await e.checkups.list()).map(r => r.id)).toEqual(['global'])
+})
+
+it('批量补记时一个范围的体检记录读取失败：跳过它、记日志，后面的范围照记，体检视图照样重写；它原来的记录还在', async () => {
+  const warn = vi.fn()
+  const e = env({ defaultModel: undefined, log: { info() {}, warn, error() {} } })
+  await e.store.create(record({ id: 'mem_g', content: '全局的记忆' }))
+  await e.store.create(record({ id: 'mem_a', content: '项目 a 的记忆', scope: 'workspace', workspacePath: OTHER_A }))
+  await e.store.create(record({ id: 'mem_b', content: '项目 b 的记忆', scope: 'workspace', workspacePath: OTHER_B }))
+  await e.set({ kind: 'all' }, 1)
+  const at = NOW - 2 * DAY
+  await e.checkups.complete([ws(OTHER_A)], { startedAt: at, completedAt: at, by: 'manual' })
+  // 判完到期、开始补记时才读不出
+  let fault: ReturnType<typeof failRead> | undefined
+  const write = e.checkups.recordRoundModelUnavailable.bind(e.checkups)
+  e.checkups.recordRoundModelUnavailable = async (scope, ...rest) => {
+    if (checkupKey(scope) === OTHER_A) fault = failRead(join(root, STATE_DIR, 'checkups', `${createHash('sha1').update(OTHER_A).digest('hex')}.json`))
+    return write(scope, ...rest)
+  }
+  await e.scheduler.recheck()
+  expect(fault?.failed).toBe(1)
+  expect(await e.sidecar.checkups.get(OTHER_A)).toEqual({ id: OTHER_A, completed: { startedAt: at, completedAt: at, by: 'manual' } })
+  expect((await e.readView()).scopes.map(s => [checkupKey(s.scope), s.modelUnavailable])).toEqual([
+    ['global', { kind: 'no-default-model' }], [OTHER_A, null], [OTHER_B, { kind: 'no-default-model' }],
+  ])
+  expect(warn.mock.calls.filter(([m]) => String(m).includes('记不下「模型用不了」'))).toHaveLength(1)
 })
 
 it('自动体检被梦境接管取消后，已写的批缓存和已挂的账保留，不写完成记录和最近一次结果', async () => {

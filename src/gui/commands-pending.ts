@@ -264,7 +264,11 @@ export function pendingCommands(context: CommandContext) {
     if (r.dismissed.length === 0) return fail(cmd, 'failed', r.message)
     // 只认刚清掉标记的那一层：别层同 id 的副本不算它
     const current = await deps.store.get(memoryId, scopeAt(workspacePath))
-    const written = current === undefined ? undefined : await deps.ignores.ignoreIfAbsent('misplaced', [current], now)
+    // 候选标记已经清掉，忽略没写成也要接着结清：按没写忽略算，之后可能再提醒一次放错层
+    const written = current === undefined ? undefined : await deps.ignores.ignoreIfAbsent('misplaced', [current], now).catch((error: unknown) => {
+      ;(deps.log ?? console).warn(`[plastic-memory] 留在本项目时没能忽略放错层的提醒：${errorLogLine(error)}`)
+      return undefined
+    })
     const decisionId = await settle('keep-local', current === undefined ? {} : {
       fingerprint: candidateFingerprint(current),
       ...(written !== undefined ? { misplacedIgnore: { ignoredAt: written.ignoredAt, fingerprint: written.fingerprints[0]! } } : {}),

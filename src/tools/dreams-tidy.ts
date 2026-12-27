@@ -1,5 +1,5 @@
 import type { MemoryRecord, RecallTier } from '../record-schema.ts'
-import type { MemoryStore } from '../store.ts'
+import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import { scanFingerprint, type ChangeOp } from '../governance/changeset.ts'
 import { buildTidyPrompt, parseTidyOutput, tidyBatches } from '../governance/dreams-tidy.ts'
@@ -31,7 +31,11 @@ export interface TidyStepDeps {
 }
 
 /** 整理主题索引一步的依赖：走完全部批次后记一次「整理过」，主题页的「上次整理」读它。 */
-export type OrganizeIndexStepDeps = TidyStepDeps & { checkups: Pick<CheckupRecordStore, 'recordOrganized'> }
+export type OrganizeIndexStepDeps = TidyStepDeps & {
+  checkups: Pick<CheckupRecordStore, 'recordOrganized'>
+  /** 缺省回退 console。 */
+  log?: Pick<MemoryLogger, 'warn'>
+}
 
 /**
  * 问一批：回复读不出时重问一次；还读不出返回 undefined。模型出错原样抛出。用量随回调记进这次运行。
@@ -72,11 +76,19 @@ export const unreadError = (count: number) => new Error(`有 ${count} 批模型�
  * 整理主题索引：先看主题目录（已有主题时），再按批看成员怎么归。只挪索引行，不受改动量上限约束。
  * 成员只发上次做完之后变了的（没有基线时全算变了）和还在「未整理」里的；一条要发的都没有时目录也不问，直接记下整理过（界面上的手动整理照旧全量）。
  * 全部批次走完（有批读不出也算，同手动整理）记下整理过的时刻；中途要停、模型出错、没有在用的记忆都走不到那里，不记。
+ * 记不下只记日志：这一步的活已经做完了。
  */
 export const organizeIndexStep = (deps: OrganizeIndexStepDeps): DreamsStep => ({
   name: 'organize-index',
   needsChanges: true,
   async run(ctx) {
+    const recordOrganized = async () => {
+      try {
+        await deps.checkups.recordOrganized(ctx.scope, deps.now())
+      } catch (err) {
+        ;(deps.log ?? console).warn('[plastic-memory] 记不下整理主题索引的时间', err)
+      }
+    }
     const load = async (): Promise<{ files: IndexFiles; records: Map<string, MemoryRecord>; members: Map<string, OrganizeMember> } | undefined> => {
       const files = await deps.store.readIndex(ctx.scope)
       if (files === undefined) return undefined
@@ -91,7 +103,7 @@ export const organizeIndexStep = (deps: OrganizeIndexStepDeps): DreamsStep => ({
     const first = await load()
     if (first === undefined || first.members.size === 0) return
     if (organizeBatches(first.files, first.members, toSend(first)).length === 0) {
-      await deps.checkups.recordOrganized(ctx.scope, deps.now())
+      await recordOrganized()
       return
     }
     const llm = await ctx.llm()
@@ -132,7 +144,7 @@ export const organizeIndexStep = (deps: OrganizeIndexStepDeps): DreamsStep => ({
       if (applied > 0) await deps.store.maintain(ctx.scope)
     }
     // 记之前不查 ctx.shouldStop()：查到叫停会把这一步记成让路，而这一步已经走完了
-    await deps.checkups.recordOrganized(ctx.scope, deps.now())
+    await recordOrganized()
     if (unread > 0) throw unreadError(unread)
   },
 })

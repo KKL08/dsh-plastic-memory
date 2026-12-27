@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { MemoryRecord } from '../record-schema.ts'
-import type { CasKvTable, CheckedListKvTable } from '../kv-table.ts'
+import type { CasKvTable, CheckedGet, CheckedGetKvTable, CheckedListKvTable, CheckedReadMark } from '../kv-table.ts'
+import { UnreadableEntryError } from '../errors.ts'
 import { REDACTED_PLACEHOLDER, genId, type MemorySnapshot, type SnapshotRecord } from './schema.ts'
 import { RETENTION_MS } from '../retention.ts'
 import { maskSecrets, secretFields } from '../secrets.ts'
 import { roundValidity } from '../validity.ts'
 import { scopeAt, writeTargetOf, type SessionScope } from '../scope.ts'
-import type { LocateTarget, MemoryStore } from '../store.ts'
+import type { LocateTarget, MemoryLogger, MemoryStore } from '../store.ts'
 
 /** 保留窗口的缺省值：与软删清扫共用 retention.ts 的单一来源（两者必须一致）；运行时按 SnapshotStoreOptions.retentionMs。 */
 export const SNAPSHOT_RETENTION_MS = RETENTION_MS
@@ -125,17 +126,30 @@ export interface SnapshotStoreOptions {
   findGone?: (records: readonly SnapshotRecord[]) => Promise<ReadonlySet<SnapshotRecord>>
   /** 保留期（毫秒），用时现取。接线层按配置项 retention.days 给，和软删清扫同一个值；缺省 SNAPSHOT_RETENTION_MS。 */
   retentionMs?: () => number
+  /** 日志注入口，缺省回退 console（见 store.ts MemoryLogger）。 */
+  log?: Pick<MemoryLogger, 'warn'>
+}
+
+declare const checkedSnapshots: unique symbol
+
+/** 带读全与否的全部快照（见 SnapshotStore.listChecked）。unread 是读不出、解析不了的快照文件名（`<快照 id>.json`），整个目录列不出时为空。 */
+export interface CheckedSnapshots extends CheckedReadMark<typeof checkedSnapshots> {
+  readonly snapshots: MemorySnapshot[]
+  readonly isComplete: boolean
+  readonly unread: string[]
 }
 
 export class SnapshotStore {
-  private table: CasKvTable<MemorySnapshot>
+  private table: CasKvTable<MemorySnapshot> & CheckedListKvTable<MemorySnapshot> & CheckedGetKvTable<MemorySnapshot>
   private findGone: SnapshotStoreOptions['findGone']
   private readonly readRetentionMs: () => number
+  private readonly log: Pick<MemoryLogger, 'warn'>
 
-  constructor(table: CasKvTable<MemorySnapshot>, options: SnapshotStoreOptions = {}) {
+  constructor(table: CasKvTable<MemorySnapshot> & CheckedListKvTable<MemorySnapshot> & CheckedGetKvTable<MemorySnapshot>, options: SnapshotStoreOptions = {}) {
     this.table = table
     this.findGone = options.findGone
     this.readRetentionMs = options.retentionMs ?? (() => SNAPSHOT_RETENTION_MS)
+    this.log = options.log ?? console
   }
 
   /** 现在的保留期（毫秒）：清扫和恢复按它判过期，工具结果里的「N 天内可恢复」也按它写。 */
@@ -147,6 +161,7 @@ export class SnapshotStore {
    * 拍快照。记录是调用方先前读的：读完到落盘之间，别的会话、进程可能彻底删除了其中一条，它先脱敏盘上所有快照、再删文件，
    * 扫的时候这份还没落盘。所以落盘后按 findGone 复核，已经不在的在这份里脱敏（redactRecord）。
    * 对方扫在这份落盘之前、删文件又在这边复核之后的，由彻底删除那一方删完再扫一遍兜住（tools/forget.ts）。
+   * 复核时这份一时读不出、没脱敏成的只记日志，快照照样算拍成：调用方的写入不因此失败。
    */
   async capture(
     input: { operation: MemorySnapshot['operation']; description: string; records: SnapshotRecord[] },
@@ -190,17 +205,20 @@ export class SnapshotStore {
 
   /**
    * 表里全部快照（含已过保留期、还没清扫的），带读全与否：有快照文件读不出、解析不了时 isComplete 为假。
-   * 给「读不全就不下结论」的调用方用（疏化历史版本按快照记录里的前提保留）。表不报完整性时按读不全算。
+   * 给「读不全就不下结论」的调用方用（疏化历史版本按快照记录里的前提保留）。
    */
-  async listChecked(): Promise<{ snapshots: MemorySnapshot[]; isComplete: boolean }> {
-    const table = this.table as Partial<CheckedListKvTable<MemorySnapshot>>
-    if (table.listChecked === undefined) return { snapshots: await this.list(), isComplete: false }
-    const listed = await table.listChecked()
-    return { snapshots: listed.entries.map(([, s]) => s), isComplete: listed.isComplete }
+  async listChecked(): Promise<CheckedSnapshots> {
+    const { entries, isComplete, unread } = await this.table.listChecked()
+    return { snapshots: entries.map(([, s]) => s), isComplete, unread } as CheckedSnapshots
   }
 
   get(id: string): Promise<MemorySnapshot | undefined> {
     return this.table.get(id)
+  }
+
+  /** 按 id 读一份，分开「确认没有」和「读不出」（get 把两种都答成 undefined）。 */
+  getChecked(id: string): Promise<CheckedGet<MemorySnapshot>> {
+    return this.table.getChecked(id)
   }
 
   /**
@@ -208,18 +226,19 @@ export class SnapshotStore {
    * isCopy：只删了一层的那份时只认那一层的副本，别层同 id 副本的快照不动；缺省不分层。
    * 每个快照在表的写锁内重读再改（update）：按此刻的内容判、脱敏，别处刚脱敏的不会被盖回明文、刚清除的不会被写回来；
    * 内容没变的（不含这些 id、或已脱敏过）不写。
+   * 改之前重读时读不出的跳过、其余照做，返回跳过的快照 id：里面可能还有原文。列举时就读不出的不在返回里（见 listChecked 的 unread）。
    */
-  redact(ids: ReadonlySet<string>, isCopy: (r: SnapshotRecord) => boolean = () => true): Promise<void> {
+  redact(ids: ReadonlySet<string>, isCopy: (r: SnapshotRecord) => boolean = () => true): Promise<string[]> {
     return this.redactNow(r => ids.has(r.id) && isCopy(r))
   }
 
   /**
    * 彻底删除最近删除里的记忆（GUI 的 hard-delete）：所有快照里去掉命中的记录，快照因此空了就整份删掉。
    * 之后按快照恢复、撤销都找不到它。每个快照同 redact 在写锁内重读再改；抹空了再删，删前在锁内确认此刻仍是空的。
+   * 读不出的跳过、其余照做，返回跳过的快照 id，同 redact。
    */
-  async purge(isPurged: (r: SnapshotRecord) => boolean): Promise<void> {
-    for (const [key, snap] of await this.table.list()) {
-      if (!snap.data.some(isPurged)) continue
+  async purge(isPurged: (r: SnapshotRecord) => boolean): Promise<string[]> {
+    return this.updateEach(isPurged, async (key) => {
       let isEmptied = false
       await this.table.update(key, cur => {
         if (cur === undefined) return undefined
@@ -229,37 +248,55 @@ export class SnapshotStore {
         return { ...cur, memoryIds: data.map(r => r.id), data }
       })
       if (isEmptied) await this.table.deleteIf(key, cur => cur.data.length === 0)
+    })
+  }
+
+  /** 逐份改含有命中记录的快照。改之前重读时读不出的跳过、接着改下一份，返回跳过的 id；别的错误（写不进去、拿不到锁）照旧抛出。 */
+  private async updateEach(isHit: (r: SnapshotRecord) => boolean, update: (key: string) => Promise<unknown>): Promise<string[]> {
+    const skipped: string[] = []
+    for (const [key, snap] of await this.table.list()) {
+      if (!snap.data.some(isHit)) continue
+      try {
+        await update(key)
+      } catch (err) {
+        if (!(err instanceof UnreadableEntryError)) throw err
+        skipped.push(key)
+        this.log.warn(`[plastic-memory] 快照 ${key} 读不出，这次没清掉里面的记录，跳过`, err)
+      }
     }
+    return skipped
   }
 
   /**
    * 读盘上这份快照，锁外查出已不在盘上的记录，再在写锁内重读、按记录身份把它们脱敏（update）；没有要脱敏的不写。
    * 写回后重读再查，直到没有新的要脱敏：写锁不可用时条件写只在本实例内原子，别的进程在这次重读之后脱敏、清除的条目
-   * 仍可能被写回盖掉，重读能把它补上。
+   * 仍可能被写回盖掉，重读能把它补上。改写前那次重读读不出时同样回来再查一遍；还是读不出就记日志、到此为止。
    */
   private async redactGoneNow(id: string, findGone: NonNullable<SnapshotStoreOptions['findGone']>): Promise<void> {
     for (;;) {
-      const snap = await this.table.get(id)
+      const { value: snap, isReadable } = await this.table.getChecked(id)
+      if (!isReadable) this.log.warn(`[plastic-memory] 刚拍的快照 ${id} 读不出，里面如有已被彻底删除的记录，还没脱敏`)
       if (snap === undefined) return
       const gone = await findGone(snap.data.filter(r => r.redacted !== true))
       if (gone.size === 0) return
       const goneIds = new Set([...gone].map(recordIdentity))
       const isGone = (r: SnapshotRecord) => r.redacted !== true && goneIds.has(recordIdentity(r))
-      await this.table.update(id, cur => (cur?.data.some(isGone) ? { ...cur, data: cur.data.map(r => (isGone(r) ? redactRecord(r) : r)) } : undefined))
+      try {
+        await this.table.update(id, cur => (cur?.data.some(isGone) ? { ...cur, data: cur.data.map(r => (isGone(r) ? redactRecord(r) : r)) } : undefined))
+      } catch (err) {
+        if (!(err instanceof UnreadableEntryError)) throw err
+      }
     }
   }
 
-  private async redactNow(isHit: (r: SnapshotRecord) => boolean): Promise<void> {
-    for (const [key, snap] of await this.table.list()) {
-      if (!snap.data.some(isHit)) continue
-      await this.table.update(key, cur => {
-        if (cur === undefined) return undefined
-        const data = cur.data.map(r => (isHit(r) ? redactRecord(r) : r))
-        // 说明一并遮：早先的快照落盘时还没遮过
-        const description = maskDescription(cur.description)
-        return description !== cur.description || !isDeepStrictEqual(data, cur.data) ? { ...cur, description, data } : undefined
-      })
-    }
+  private redactNow(isHit: (r: SnapshotRecord) => boolean): Promise<string[]> {
+    return this.updateEach(isHit, key => this.table.update(key, cur => {
+      if (cur === undefined) return undefined
+      const data = cur.data.map(r => (isHit(r) ? redactRecord(r) : r))
+      // 说明一并遮：早先的快照落盘时还没遮过
+      const description = maskDescription(cur.description)
+      return description !== cur.description || !isDeepStrictEqual(data, cur.data) ? { ...cur, description, data } : undefined
+    }))
   }
 
   /** current：调用方预读的现状（至少含快照内各 id，含非 active），缺键视为当前不存在。 */

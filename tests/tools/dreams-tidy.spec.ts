@@ -7,6 +7,7 @@ import { OpJournal } from '../../src/storage/op-journal.ts'
 import { createRootLock } from '../../src/storage/root-lock.ts'
 import type { CheckupRecord, DreamMarks, DreamsRecord, RecallStats } from '../../src/storage/schema.ts'
 import { MemoryStore } from '../../src/store.ts'
+import { UnreadableEntryError } from '../../src/errors.ts'
 import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
 import { CheckupRecordStore } from '../../src/governance/checkup-records.ts'
 import { SnapshotStore } from '../../src/governance/snapshots.ts'
@@ -57,6 +58,16 @@ class FaultyLedger extends InMemoryKvTable<PendingDecision> {
     return super.put(id, value)
   }
 }
+/** 体检记录读取失败的注入点（键值表边界）：为真时读改写抛错，同文件侧表。 */
+let isCheckupUnreadable = false
+class FaultyCheckups extends InMemoryKvTable<CheckupRecord> {
+  override async update(...args: Parameters<InMemoryKvTable<CheckupRecord>['update']>): Promise<boolean> {
+    if (isCheckupUnreadable) throw new UnreadableEntryError(args[0])
+    return super.update(...args)
+  }
+}
+/** 整理主题索引一步记下的告警。 */
+let stepWarnings: string[]
 let lock: ReturnType<typeof createRootLock>
 let stats: InMemoryBatchKvTable<RecallStats>
 let journal: OpJournal
@@ -104,7 +115,9 @@ beforeEach(async () => {
   decisions = new PendingDecisionsStore(new FaultyLedger(), lock)
   snapshots = new SnapshotStore(new InMemoryKvTable<MemorySnapshot>())
   dreams = new DreamsStore(new InMemoryKvTable<DreamsRecord>(), new InMemoryKvTable<DreamMarks>())
-  checkups = new CheckupRecordStore(new InMemoryKvTable<CheckupRecord>())
+  isCheckupUnreadable = false
+  stepWarnings = []
+  checkups = new CheckupRecordStore(new FaultyCheckups())
   openStore()
   replies.organize = []
   replies.tidy = []
@@ -128,7 +141,7 @@ const tidySystem = async () => buildTidyPrompt((await store.readIndex(GLOBAL))!,
 
 function deps(): DreamsRunDeps {
   const claims = new InMemoryKvTable<{ id: string }>()
-  const stepDeps = { store, checkups, maxTopics: () => 30, now: () => NOW, typeRecall }
+  const stepDeps = { store, checkups, maxTopics: () => 30, now: () => NOW, typeRecall, log: { warn: (message: string) => { stepWarnings.push(message) } } }
   return {
     store, snapshots, decisions, dreams, log: quiet,
     claimScope: async (scope, onLost) => {
@@ -317,6 +330,35 @@ describe('记下整理过（主题页的「上次整理」）', () => {
     expect(organizeStep(r)?.state).not.toBe('done')
     expect(await layout()).toMatchObject({ 发版: ['mem_a'] })
     expect(await organizedAt()).toBe(NOW)
+  })
+
+  it('体检记录读不出、记不下整理过：这一步照样算做完，只记日志，上次整理的时刻不变', async () => {
+    await seed(FOUR)
+    await checkups.recordOrganized(GLOBAL, NOW - DAY)
+    isCheckupUnreadable = true
+    replies.organize = [ASSIGN]
+    const r = await dream()
+    expect(r.kind).toBe('completed')
+    expect(organizeStep(r)).toMatchObject({ state: 'done' })
+    expect(await layout()).toMatchObject({ 发版: ['mem_a', 'mem_b'] })
+    expect(stepWarnings).toEqual([expect.stringContaining('记不下整理主题索引的时间')])
+    expect(await organizedAt()).toBe(NOW - DAY)
+  })
+
+  it('没有要发给模型的成员、体检记录又读不出：这一步照样算做完，只记日志', async () => {
+    await seed(FOUR)
+    replies.organize = [[{ op: 'assign', memoryIds: FOUR.map(([id]) => id), from: UNSORTED_TITLE, to: '全部' }]]
+    expect((await dream()).kind).toBe('completed')
+    await checkups.recordOrganized(GLOBAL, NOW - DAY)
+    prompts.organize = []
+    isCheckupUnreadable = true
+    // 删掉一条：算有变化、这一步照常进去，但剩下的都归好了主题，没有要发的
+    await store.softDelete({ id: 'mem_d' })
+    const r = await dream()
+    expect(prompts.organize).toHaveLength(0)
+    expect(organizeStep(r)).toMatchObject({ state: 'done' })
+    expect(stepWarnings).toEqual([expect.stringContaining('记不下整理主题索引的时间')])
+    expect(await organizedAt()).toBe(NOW - DAY)
   })
 
   it('整理到一半认领被接手：不记，上次整理的时刻不变', async () => {

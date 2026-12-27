@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { RECALL_STATS_FILE, STATE_DIR, SidecarStore } from '../../../src/storage/sidecar.ts'
 import { SNAPSHOTS_DIR } from '../../../src/storage/paths.ts'
 import type { MemorySnapshot } from '../../../src/governance/schema.ts'
+import { SnapshotStore, type CheckedSnapshots } from '../../../src/governance/snapshots.ts'
 import type { RecallStats } from '../../../src/storage/schema.ts'
 import type { BatchKvTable, CasKvTable, CheckedGet, CheckedList } from '../../../src/kv-table.ts'
 import { sidecarSchemas } from '../../helpers/sidecar-schemas.ts'
@@ -124,21 +125,26 @@ it('带完整性的读取结果只能由表给出：手拼的对象、布尔值�
   expect([needsList(await table.listChecked()), needsGet(await table.getChecked('snap_a'))]).toEqual([true, true])
 })
 
-it('一种读取结果不能证明另一种：展开单条读取去拼整表列举、展开整表列举去拼单条读取，类型上都传不进去', async () => {
+it('一种读取结果不能证明另一种：展开单条读取、整表列举、全部快照中的一种去拼别的，类型上传不进去', async () => {
   const needsList = (listed: CheckedList<MemorySnapshot>) => listed.isComplete
   const needsGet = (got: CheckedGet<MemorySnapshot>) => got.isReadable
+  const needsSnapshots = (listed: CheckedSnapshots) => listed.isComplete
   const { snapshots: table } = sidecar()
-  const [got, listed] = [await table.getChecked('snap_a'), await table.listChecked()]
+  const [got, listed, snapshots] = [await table.getChecked('snap_a'), await table.listChecked(), await new SnapshotStore(table).listChecked()]
   // @ts-expect-error 单条读取的结果拼不成整表列举
   needsList({ ...got, entries: [], unread: [], isComplete: true })
   // @ts-expect-error 整表列举的结果拼不成单条读取
   needsGet({ ...listed, value: undefined, isReadable: true })
-  expect([needsList(listed), needsGet(got)]).toEqual([true, true])
+  // @ts-expect-error 整表列举的结果拼不成全部快照
+  needsSnapshots({ ...listed, snapshots: [] })
+  // @ts-expect-error 全部快照的结果拼不成整表列举
+  needsList({ ...snapshots, entries: [] })
+  expect([needsList(listed), needsGet(got), needsSnapshots(snapshots)]).toEqual([true, true, true])
 })
 
 it('读取结果里的结论在类型上改不了', async () => {
   const { snapshots: table } = sidecar()
-  const [got, listed] = [await table.getChecked('snap_a'), await table.listChecked()]
+  const [got, listed, snapshots] = [await table.getChecked('snap_a'), await table.listChecked(), await new SnapshotStore(table).listChecked()]
   // 只查类型，不真的改
   const rewrite = () => {
     // @ts-expect-error 只读
@@ -149,6 +155,8 @@ it('读取结果里的结论在类型上改不了', async () => {
     listed.entries = []
     // @ts-expect-error 只读
     got.isReadable = true
+    // @ts-expect-error 只读
+    snapshots.isComplete = true
   }
   expect(rewrite).toBeTypeOf('function')
 })

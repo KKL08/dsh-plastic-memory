@@ -141,7 +141,14 @@ export async function runOrganize(input: { scope: Scope; llm: SemanticLlm; signa
     const entry = hasEntry ? await deps.store.writeSection(() => deps.decisions.finishIndexRun(entryId, op => deps.store.isOpPending(op))) : undefined
     if (tally.applied > 0) await deps.store.maintain(scope)
     if (failure !== undefined && tally.applied === 0) return { kind: 'failed', message: failure }
-    if (!isStopped) await deps.checkups.recordOrganized(scope, deps.now())
+    if (!isStopped) {
+      // 索引已经改完，记不下「整理过」只记日志，不把做完的整理报成失败
+      try {
+        await deps.checkups.recordOrganized(scope, deps.now())
+      } catch (err) {
+        deps.log.warn('[plastic-memory] 记不下整理主题索引的时间', err)
+      }
+    }
     return { kind: 'done', ...(entry !== undefined ? { decisionId: entry.id } : {}), ...tally, ...(isStopped ? { isPartial: true as const } : {}) }
   } finally {
     await held.release()

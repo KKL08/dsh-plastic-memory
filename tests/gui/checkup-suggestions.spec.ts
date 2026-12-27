@@ -1,11 +1,12 @@
 import { instructionFixture } from '../helpers/instructions.ts'
 import { storeEvidence } from '../helpers/copy-evidence.ts'
 import { sidecarSchemas, createPluginEnv } from '../helpers/plugin-env.ts'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SidecarStore } from '../../src/storage/sidecar.ts'
+import { STATE_DIR, SidecarStore } from '../../src/storage/sidecar.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'
 import { DreamsStore } from '../../src/governance/dreams-records.ts'
 import { pairBasis } from '../../src/governance/dreams-tiers.ts'
@@ -29,6 +30,9 @@ import { FAKE_SECRET } from '../helpers/secrets.ts'
 import type { ReadEventFn } from '../../src/tools/source.ts'
 import type { InstructionFiles } from '../../src/governance/instructions.ts'
 import { instructionsOf } from '../helpers/instructions.ts'
+import { clearReadFaults, failRead } from '../helpers/read-faults.ts'
+
+vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
 // 体检之后的后续段（处理建议）：真实临时目录（FileTable + .state 侧表 + 视图文件），一次体检和后续段都用真的；
 // 只把进程边界换掉：宿主模型（假 llm，内容检查和建议各一种回法）、读指令文件（按作用域给固定内容，测试里可改）、心跳计时、时钟。
@@ -44,7 +48,10 @@ const schemas = sidecarSchemas
 
 let root: string
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pm-checkup-sg-')) })
-afterEach(async () => { await rm(root, { recursive: true, force: true }) })
+afterEach(async () => {
+  await clearReadFaults()
+  await rm(root, { recursive: true, force: true })
+})
 
 /** 生成建议的提示词（system）里有这句（横向、垂直各一句）；内容检查的没有。 */
 const isSuggestionCall = (input: { system: string }) => input.system.includes('两条互相矛盾的记忆') || input.system.includes('长期记忆和项目指令文件')
@@ -190,6 +197,26 @@ describe('手动体检之后补上建议', () => {
     expect(entry?.suggestion?.action).toBe('keep-b')
     expect(entry?.suggestionAttempts).toEqual({ fingerprint: entry?.fingerprint, count: 1 })
     expect((await e.lastResult(SCOPE_KEYS.all))?.usageTokens).toBe(130)
+  })
+
+  it('全部体检记结果时一个项目的体检记录读取失败：「全部」那条照记，生成建议的用量照样补记上', async () => {
+    const e = env()
+    await seedPair(e, 'mem_a', 'mem_b')
+    await e.store.create(record({ id: 'mem_w', scope: 'workspace', workspacePath: WS }))
+    const m = fakeModel([['mem_a', 'mem_b']])
+    // 完成记录写好了，记最近一次结果时才读不出
+    let fault: ReturnType<typeof failRead> | undefined
+    const recordResults = e.checkups.recordResults.bind(e.checkups)
+    e.checkups.recordResults = async (results) => {
+      fault = failRead(join(root, STATE_DIR, 'checkups', `${createHash('sha1').update(checkupKey(PROJECT)).digest('hex')}.json`))
+      return recordResults(results)
+    }
+    await (await e.checkup({ llm: m.llm })).followUp
+    expect(fault?.failed).toBe(1)
+    expect(await e.lastResult(checkupKey(PROJECT))).toBeUndefined()
+    expect((await e.entryOf('mem_a', 'mem_b'))?.suggestion?.action).toBe('keep-a')
+    const scanned = 100 * m.scanCalls()
+    expect((await e.lastResult(SCOPE_KEYS.all))?.usageTokens).toBe(scanned + 30)
   })
 
   it('同一对两条内容没变，再体检不再调用模型生成建议', async () => {

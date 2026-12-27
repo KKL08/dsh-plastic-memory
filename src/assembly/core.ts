@@ -209,7 +209,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   // 写成之后要补的账：启动时登记，上一个进程写到一半退出的，这里的第一次写入就能补上
   store.registerSteps(ledgerSteps(decisions, log))
   // 拍完快照落盘后复核：读完记录之后被彻底删除的那份在快照里脱敏
-  const snapshots = new SnapshotStore(sidecar.snapshots, { findGone: goneCopies(store), retentionMs })
+  const snapshots = new SnapshotStore(sidecar.snapshots, { findGone: goneCopies(store), retentionMs, log })
   // 记忆梦境的运行前快照：治理关闭时也接线，冻结时照样清过期的包
   const dreamSnapshots = new DreamSnapshots({
     dir: join(memoryRoot, STATE_DIR, DREAM_SNAPSHOTS_DIR), store, decisions, atomicWrite, retentionMs,

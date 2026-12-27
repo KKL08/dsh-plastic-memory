@@ -130,7 +130,7 @@ export type CheckupRunOutcome =
       usageTokens?: number
       /** 体检前的待处理和体检后的视图；收集出错时缺省，结果里不给新增与分数。 */
       compared?: { before: PendingView; after: GlobalViews }
-      /** 写进最近一次结果的体检标识（没写结果时缺省）：之后的后续段把用量补记到这次的结果上。 */
+      /** 写进最近一次结果的体检标识（没去写结果时缺省；去写了、有的没写成也给）：之后的后续段把用量补记到这次的结果上。 */
       checkupId?: string
     }
   /** reason：不是别处占着，另有原因（见 BUSY_REASONS）。 */
@@ -227,14 +227,14 @@ export async function runCheckup(input: CheckupRunInput, deps: CheckupRunDeps): 
       // 体检这时已经提交，记不下结果只记日志，不把做完的体检报成失败
       try {
         const resultTarget: CheckupTarget = target.kind === 'all' ? { kind: 'all', scopes } : target
-        const id = genId('ck')
+        // 先定下标识：有范围的记录读不出时会抛错，别的范围和「全部」那条可能已经写成，之后的用量仍要能补记；没写成的那条补记时对不上，不会写
+        checkupId = genId('ck')
         await deps.checkups.recordResults(checkupResults(compared.before, compared.after.pending, {
-          target: resultTarget, checkupId: id, by, completedAt: deps.now(), notes: result.notes, scopeNotes,
+          target: resultTarget, checkupId, by, completedAt: deps.now(), notes: result.notes, scopeNotes,
           coverages: new Map((result.rounds ?? []).map(r => [checkupKey(r.scope), r.coverage])),
           ...(input.modelFallback !== undefined ? { modelFallback: input.modelFallback } : {}),
           ...(result.usageTokens !== undefined ? { usageTokens: result.usageTokens } : {}),
         }))
-        checkupId = id
       } catch (err) {
         deps.log.warn('[plastic-memory] 记不下体检的结果', err)
       }

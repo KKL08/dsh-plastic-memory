@@ -209,7 +209,12 @@ export class CheckupSuggestions {
       if (hadMarks) await deps.views.request(['pending'])
       // 花掉的就记上：被取消、中途出错时，已经回来的那几次调用同样补记
       if (isUsageReported && outcome.checkupId !== undefined) {
-        await deps.checkups.addUsage(input.target.kind === 'all' ? SCOPE_KEYS.all : checkupKey(input.target), outcome.checkupId, usage)
+        // 记不上只记日志：不盖掉前面的结果或错误，视图照样重写
+        try {
+          await deps.checkups.addUsage(input.target.kind === 'all' ? SCOPE_KEYS.all : checkupKey(input.target), outcome.checkupId, usage)
+        } catch (err) {
+          deps.log.warn('[plastic-memory] 处理建议的用量没补记到体检结果上', err)
+        }
         await deps.views.requestCheckups()
       }
     }

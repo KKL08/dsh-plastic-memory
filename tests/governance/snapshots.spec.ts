@@ -240,7 +240,7 @@ describe('SnapshotStore.restore：恢复途中别处动了快照', () => {
     const s = makeStore()
     const snap = await s.capture({ operation: 'pre-forget', description: 'd', records: [record({ id: 'mem_a' })] }, 100)
     const store = await memoryStore()
-    duringPut(store, () => s.purge(x => x.id === 'mem_a'))
+    duringPut(store, async () => { await s.purge(x => x.id === 'mem_a') })
     const r = await s.restore(snap, undefined, store, { ...restoring, now: () => 200 })
     expect(await s.get(snap.id)).toBeUndefined()
     expect(await store.get('mem_a')).toBeUndefined()

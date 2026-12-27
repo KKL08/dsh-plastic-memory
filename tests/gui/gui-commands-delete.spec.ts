@@ -749,8 +749,9 @@ describe('最近删除里彻底删除', () => {
     // 抹快照落在定位与物理删除之间：借它插入另一个标签页的恢复
     const purge = e.snapshots.purge.bind(e.snapshots)
     e.snapshots.purge = async isPurged => {
-      await purge(isPurged)
+      const skipped = await purge(isPurged)
       expect(await e.store.restoreArchived({ id: 'mem_p', workspacePath: SESSION_WS }, { at: scopeAt(SESSION_WS), now: e.clock.now })).toBe(true)
+      return skipped
     }
     const body = err(await e.run({ cmd: 'hard-delete', memoryId: 'mem_p', layer: own }))
     expect(body.code).toBe('failed')

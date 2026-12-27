@@ -115,6 +115,33 @@ it('统计文件一直读取失败：组装注入和搜索照常给出这些记�
   expect(await w.rows()).toEqual(before)
 })
 
+describe('新建记忆时统计文件读取失败', () => {
+  async function created() {
+    const w = await recalledWorld()
+    const before = await w.rows()
+    const fault = failRead(w.path, Infinity)
+    const saved = await w.store.create(record({ id: 'mem_new', content: '新建的' })).then(() => 'saved', String)
+    const found = await w.store.get('mem_new')
+    const { failed } = fault
+    await fault.restore()
+    return { w, before, failed, saved, found }
+  }
+
+  it('保存照常成功，记忆读得到，统计文件里原有的行都不变', async () => {
+    const { w, before, failed, saved, found } = await created()
+    expect(failed).toBeGreaterThan(0)
+    expect(saved).toBe('saved')
+    expect(found?.content).toBe('新建的')
+    expect(await w.rows()).toEqual(before)
+  })
+
+  it('恢复之后召回这条新记忆：从一次记起，原有的行还在', async () => {
+    const { w, before } = await created()
+    await w.store.markRecalled(['mem_new'], 300)
+    expect(await w.rows()).toEqual({ ...before, mem_new: { id: 'mem_new', recallCount: 1, lastRecalledAt: 300 } })
+  })
+})
+
 it('统计文件内容解析不了：按空表重建，只剩这次召回的行', async () => {
   const w = await recalledWorld()
   await corruptFile(w.path)

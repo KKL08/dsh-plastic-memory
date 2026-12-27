@@ -64,3 +64,20 @@ describe.each(WRITES)('$what，写之前读原记录失败一次', ({ write, kep
     expect(pick(after)).toEqual(pick(PRIOR))
   })
 })
+
+it('一次记几个范围的结果，中间那个读不出：前后两个照记，那个原样不动，最后抛错', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pm-checkup-results-unreadable-'))
+  try {
+    const table = new SidecarStore({ root, schemas: sidecarSchemas, log: quiet }).checkups
+    await table.put('global', PRIOR)
+    const fault = failRead(join(root, STATE_DIR, 'checkups', `${createHash('sha1').update('global').digest('hex')}.json`))
+    const written = new CheckupRecordStore(table).recordResults(['/proj/a', 'global', '/proj/b'].map(key => ({ key, result: resultOf('新的一次') })))
+    await expect(written).rejects.toThrow('读不出，不覆盖')
+    expect(fault.failed).toBe(1)
+    expect(await table.get('global')).toEqual(PRIOR)
+    expect([(await table.get('/proj/a'))?.lastResult?.checkupId, (await table.get('/proj/b'))?.lastResult?.checkupId]).toEqual(['新的一次', '新的一次'])
+  } finally {
+    await clearReadFaults()
+    await rm(root, { recursive: true, force: true })
+  }
+})

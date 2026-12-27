@@ -72,7 +72,7 @@ describe('写成解析不了的内容', () => {
     const w = open()
     const snap = await withSnapshot(w)
     const fault = await corruptFile(snap.path)
-    expect(await w.snapshots.listChecked()).toEqual({ snapshots: [], isComplete: false })
+    expect(await w.snapshots.listChecked()).toEqual({ snapshots: [], isComplete: false, unread: [`${snap.id}.json`] })
     expect(await w.snapshots.get(snap.id)).toBeUndefined()
     await fault.restore()
     expect(await w.snapshots.listChecked()).toMatchObject({ snapshots: [{ id: snap.id }], isComplete: true })

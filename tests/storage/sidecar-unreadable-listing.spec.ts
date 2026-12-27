@@ -10,7 +10,7 @@ import { SnapshotStore } from '../../src/governance/snapshots.ts'
 import { InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { record } from '../helpers/record.ts'
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
-import { breakDirectory, clearReadFaults } from '../helpers/read-faults.ts'
+import { breakDirectory, clearReadFaults, corruptFile } from '../helpers/read-faults.ts'
 
 // 侧表列条目时，有东西没读到就要答没读全：目录是断链、旧数据还没导进来都算。真实目录。
 // it.fails 的那条断言的是该有的行为，现在还做不到；做到之后它会变红，改成普通用例。
@@ -59,6 +59,16 @@ describe('侧表目录是断掉的链接', () => {
   it('目录根本不存在：答空，算读全', async () => {
     expect(await snapshotsOf(open(await newRoot())).listChecked()).toMatchObject({ snapshots: [], isComplete: true })
   })
+})
+
+it('有条目读不出：给出它们的文件名，读得出的照常列', async () => {
+  const root = await newRoot()
+  const snapshots = snapshotsOf(open(root))
+  const [a, b, c] = [await capture(snapshots), await capture(snapshots), await capture(snapshots)]
+  for (const { id } of [a, c]) await corruptFile(join(root, STATE_DIR, SNAPSHOTS_DIR, `${id}.json`))
+  const listed = await snapshots.listChecked()
+  expect(listed.snapshots.map(s => s.id)).toEqual([b.id])
+  expect({ isComplete: listed.isComplete, unread: listed.unread }).toEqual({ isComplete: false, unread: [`${a.id}.json`, `${c.id}.json`].sort() })
 })
 
 describe('旧数据导入失败', () => {
