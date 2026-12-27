@@ -50,7 +50,7 @@ export interface PromoteResult {
 /**
  * memory_promote 纯逻辑：把已确认的候选记忆提升到 global 或写入 AGENTS.md。
  * confirmedIds 是用户已确认的 id 列表——确认由模型先调 ask_user_question 完成
- * （工具内部弹窗会被 web 会话拒绝，见 promote-tool.ts），纯逻辑不弹窗，便于测。
+ * （工具内部弹窗会被 web 会话拒绝，见 tool-defs/promote.ts），纯逻辑不弹窗，便于测。
  * - target=global：scope 改 global（FileTable persist 检测目录变化自动搬家），清除候选标记。
  * - target=agents-md：内容写进 ~/.dsh/AGENTS.md 专属区块，原项目记忆软删（已脱离插件治理，避免重复）。
  * - 两种 target 下，待确认的子 agent 记忆都同时升档（reviewed 记 options.reviewedBy）。

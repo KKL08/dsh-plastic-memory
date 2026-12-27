@@ -20,6 +20,9 @@ import { sourceHost, sessionLog, user } from '../helpers/source-host.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_SEGMENT_GAP, SAME_AS_MEMORY_NOTE } from '../../src/search/dialogue-format.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
+import { readsOf } from '../helpers/session-reads.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 const LOG = { info() {}, warn() {}, error() {} }
 let dir: string
@@ -74,8 +77,8 @@ async function setup(rows: Row[], degraded = false) {
   const noReview = new NoReviewList(dir)
   const workspaceOf = async (cwd: string | undefined) => cwd
   const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
-  const dialogue: DialogueSearchDeps = { store: db, host, noReview, workspaceOf, catchup, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true, budget: () => 15000 }
-  const context: SearchContext = { workspacePath: '/proj', session: { id: 's', lastSeq: 10000, handle: { surface: { nodes: [] } } } }
+  const dialogue: DialogueSearchDeps = { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), host, noReview, workspaceOf, catchup, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true, budget: () => 15000 }
+  const context: SearchContext = { workspacePath: '/proj', session: { id: 's', lastSeq: 10000, ...readsOf({ surface: { nodes: [] } }) } }
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   const deps: SearchToolDeps = { store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host: { ...host, contextOf: async () => context }, dialogue, now: () => 1000, searchSource: () => 'both' }
   return { dialogue, context, deps, tokenizer, gen,
@@ -277,11 +280,25 @@ it('记忆只抬高同轮排序最前的消息，未命中轮不进入独立原�
   if (retrieval.kind !== 'ready') throw new Error('未就绪')
   const { memoryLane } = await import('../../src/tools/memory-quotes.ts')
   const { memoryBridgeCandidates } = await import('../../src/tools/memory-bridge.ts')
-  const { lane } = memoryLane(await memoryBridgeCandidates({ query: 'alpha beta' }, '/proj', deps), 'alpha beta', { store: db, gen: retrieval.gen, tokenizer: retrieval.tokenizer, allowed: retrieval.allowed })
+  const { lane } = memoryLane(await memoryBridgeCandidates({ query: 'alpha beta' }, '/proj', deps), 'alpha beta', { evidence: retrieval.evidence, tokenizer: await deps.dialogue!.tokenizer(), allowed: retrieval.allowed })
   expect(lane.items).toHaveLength(2)
   const fused = await finishDialogue(retrieval, deps.dialogue!, { memory: lane })
   expect(fused.fill!.units.filter(unit => unit.isHit)[0]).toMatchObject({ sessionId: 'linked', seq: 1 })
   expect(text).not.toContain('无关的出处')
+})
+
+it('库里还没收到锚终点的记忆不投给任何一轮', async () => {
+  const { deps } = await setup([{ seq: 1, text: 'alpha beta' }])
+  const { record } = await import('../helpers/record.ts')
+  const { memoryLane } = await import('../../src/tools/memory-quotes.ts')
+  const read = deps.dialogue!.evidence.open()
+  if (read.status === 'none') throw new Error('未建库')
+  const tokenizer = await deps.dialogue!.tokenizer()
+  const targets = (end: number) => memoryLane([{ record: record({ content: 'alpha', source: { sessionId: 's', eventRange: [1, end], sourceMode: 'user-explicit' } }) }],
+    'alpha', { evidence: read, tokenizer, allowed: new Set(['s']) }).lane.items.map(item => item.target)
+  // 夹具把水位记在 10000
+  expect(targets(10000)).toEqual(['["s",0]'])
+  expect(targets(10001)).toEqual([])
 })
 
 it.each([
@@ -360,7 +377,7 @@ it('首轮候选被上下文排除后，剩余第一条按原查询实际命中�
   const { deps, context } = await setup([
     { seq: 1, text: 'beta' }, { sessionId: 'extra', seq: 1, text: 'alpha gamma delta' },
   ])
-  context.session.handle = { surface: { nodes: [1] } }
+  Object.assign(context.session, readsOf({ surface: { nodes: [1] } }))
   const result = await executeSearch({ query: 'alpha beta', source: 'dialogue' }, fakeExec(), deps)
   const { DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE_NOTE } = await import('../../src/search/dialogue-format.ts')
   expect(result.dialogueText).toContain('alpha gamma delta')

@@ -1,19 +1,14 @@
 import type { CheckedGetKvTable } from '../kv-table.ts'
 import type { ModelSelectionRow } from '../storage/schema.ts'
-import type { ModelChoices, ModelSelection, ModelSelectionKey, SelectionRead } from '../gui/contract.ts'
-import type { SemanticLlm } from './semantic-scan.ts'
+import type { ModelChoices, ModelSelection, ModelSelectionKey, SelectionRead } from '../base/shapes.ts'
+import type { HostModelCatalog, SemanticLlm } from '../capabilities/models.ts'
 
 /**
  * 后台调模型时用哪个模型：选择的存取、「还在不在」的校验、按选择链解析。
  * 存取和校验不绑具体的选择键；自动体检、梦境经 createBackgroundLlmResolver 解析，退到宿主默认模型。
  */
 
-/** 宿主 llm 服务里列提供方、列模型、读模型详情的部分（ctx.get('llm') 的结构子集，下界 0.2.2-rc.1 起都有）。 */
-export interface HostModelCatalog {
-  listProviders(): ReadonlyArray<{ id: string; name: string }>
-  listModels(provider: string): Promise<ReadonlyArray<{ id: string; name: string }>>
-  resolveModelInfo(provider: string, model: string): Promise<{ reasoning?: { efforts: ReadonlyArray<{ id: string; name: string }>; defaultEffort?: string } }>
-}
+export type { HostModelCatalog }
 
 /** 说明里各选择键对应的功能，用界面和插件其他说明里的叫法。 */
 const SELECTION_FEATURES: Record<ModelSelectionKey, string> = { checkup: '体检', dreams: '记忆梦境' }

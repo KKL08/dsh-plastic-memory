@@ -12,7 +12,7 @@ import { isCompleteRead, newWriteOp, type IndexOpOutcome, type LocatedFile, type
 import type { IndexOp, IndexPlan } from '../topic-ops.ts'
 import { ModelSelectionUnreadable, type ResolvedLlm } from '../governance/background-llm.ts'
 import { modelError, type SemanticLlm } from '../governance/semantic-scan.ts'
-import type { DreamsCause } from '../gui/contract.ts'
+import type { DreamsCause } from '../base/shapes.ts'
 import { DREAMS_INITIATOR } from '../governance/write-gate.ts'
 import { changeQuota, countChanges, dreamContentFingerprint, dreamsGate, resolveDreamsEnabled, type DreamsConfig } from '../governance/dreams-gate.ts'
 import { chainIdOf, type DreamsLastResult, type DreamsState, type DreamsStore } from '../governance/dreams-records.ts'

@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { posix } from 'node:path'
+import ts from 'typescript'
 import { zh as clientZh } from '../../../client/locales.ts'
 
-// 依赖方向守门：叶子 ← storage ← 记忆层 ← governance ← tools 执行器 ← GUI 层（gui/*）← tools 绑定层 ← 接线层（index.ts、domain-spec、宿主会话适配器）。
+// 依赖方向守门：叶子 ← storage ← 记忆层 ← governance ← tools 执行器（含工具定义、核心装配）← GUI 层（gui/*）← tools 绑定层 ← 接线层（index.ts、domain-spec、宿主会话适配器、hosts/dsh/*）。
 // 每层只能 import 本层及更低层（GUI 层可 import 执行器、不 import 绑定层，执行器不 import GUI 层）；框架包（@deepseek-ai/*）的运行时 import 只许绑定层与接线层
-// （index.ts、domain-spec、宿主会话适配器）碰，type-only 引用任何层都允许。
+// （见 ENTRY_MODULES 与 hosts/dsh/*）碰；执行器层及以下连类型也不引，登记的例外除外。
 // 静态读文件 + 正则扫描，不执行源码。
 
 const SRC_DIR = fileURLToPath(new URL('../../../src/', import.meta.url))
@@ -18,18 +19,18 @@ type LayerName = keyof typeof LAYER
 // 共享契约（record-schema、contract-codes、kv-table、storage/table、storage/paths）归叶子
 const LEAF_MODULES = new Set([
   'text', 'save-signals', 'secrets', 'record-freshness', 'validity', 'retention', 'contract-codes', 'index-line', 'errors',
-  'kv-table', 'record-schema', 'output', 'storage/paths', 'storage/table', 'types', 'gui/contract',
+  'kv-table', 'record-schema', 'output', 'storage/paths', 'storage/table', 'types',
   'search/tokenizer', 'search/jieba-segmenter', 'search/dialogue-tokenizer', 'scope', 'root-lock', 'edits', 'session-log', 'topic-index', 'topic-ops', 'json-reply', 'rename-file',
 ])
 // search/ranking、search/coverage、search/window、search/memory-candidates 与 store 同层：只 import 叶子，被执行器用；分词器与 jieba 切分器留在叶子（只碰 Node 内置，词典路径与日志器由调用方注入）
 const MEMORY_MODULES = new Set([
   'pipeline', 'create-gate', 'store', 'snapshot', 'snapshot-index', 'snapshot-message', 'runtime', 'type-registry', 'evidence-guidance', 'search/ranking', 'search/coverage',
-  'search/window', 'search/full-text-ledger', 'search/dialogue-rank', 'search/dialogue-windows', 'search/memory-quotes', 'search/segments', 'search/dialogue-intake', 'search/memory-candidates', 'search/dialogue-format', 'change', 'commit-change', 'merged-history', 'session-id', 'links',
+  'search/window', 'search/full-text-ledger', 'search/message-identity', 'search/dialogue-evidence', 'search/dialogue-candidates', 'search/dialogue-rank', 'search/dialogue-windows', 'search/memory-quotes', 'search/segments', 'search/dialogue-intake', 'search/memory-candidates', 'search/dialogue-format', 'change', 'commit-change', 'merged-history', 'session-id', 'links',
   'vector/embedding', 'vector/lifecycle',
   'topic-members', 'search/topic-context', 'history-thinning', 'nearest-id',
 ])
-// 接线层：index.ts、交给 ctx.storageDomain.open 的域定义、宿主会话适配器（后两个只被 index.ts 用）
-const ENTRY_MODULES = new Set(['index', 'domain-spec', 'cordis-host-session'])
+// 接线层：index.ts、交给 ctx.storageDomain.open 的域定义、宿主会话适配器和它读会话对象的函数
+const ENTRY_MODULES = new Set(['index', 'domain-spec', 'cordis-host-session', 'cordis-session-reads'])
 
 const FRAMEWORK_PREFIX = '@deepseek-ai/'
 
@@ -40,6 +41,9 @@ const ALLOWED_EXCEPTIONS: ReadonlyArray<{ from: string; to: string; reason: stri
   { from: 'pipeline', to: 'governance/op-steps', reason: '那条撤销记录随写入登记成提交后的步骤，中断后能补记' },
   { from: 'commit-change', to: 'governance/snapshots', reason: '落盘原语改前先拍快照，中断后补留历史版本也读它（只引类型，快照表由调用方注入）' },
   { from: 'storage/table', to: 'storage/history', reason: '记忆表契约带着历史版本的读写接口（只引类型）' },
+  { from: 'snapshot-message', to: '@deepseek-ai/dsh-llm', reason: '快照消息就是宿主的消息类型，还扩充了它的来源类型表（只引类型）' },
+  { from: 'governance/instructions', to: '@deepseek-ai/dsh-agent-instructions', reason: '指令文件由宿主的指令包读，这里写它的函数类型（只引类型）' },
+  { from: 'governance/host-llm', to: '@deepseek-ai/dsh-llm', reason: '把宿主的模型流接成语义层的模型调用（只引类型）' },
 ]
 
 function layerOf(mod: string): LayerName | undefined {
@@ -50,11 +54,13 @@ function layerOf(mod: string): LayerName | undefined {
   if (LEAF_MODULES.has(mod)) return 'leaf'
   if (MEMORY_MODULES.has(mod)) return 'memory'
   if (ENTRY_MODULES.has(mod)) return 'entry'
+  if (/^hosts\/dsh\/[^/]+$/.test(mod)) return 'entry'
+  if (/^(base|capabilities)\/[^/]+$/.test(mod)) return 'leaf'
   if (/^storage\/[^/]+$/.test(mod)) return 'storage'
   if (/^governance\/[^/]+$/.test(mod)) return 'governance'
   if (/^gui\/[^/]+$/.test(mod)) return 'gui'
   if (/^tools\/[^/]+-tool$/.test(mod)) return 'binding'
-  if (/^tools\/[^/]+$/.test(mod)) return 'executor'
+  if (/^(tools|tool-defs|assembly)\/[^/]+$/.test(mod)) return 'executor'
   return undefined
 }
 
@@ -69,7 +75,8 @@ function listSourceModules(dir = SRC_DIR, prefix = '', exts: readonly string[] =
   return out.sort()
 }
 
-interface ImportEdge { from: string; spec: string; isTypeOnly: boolean }
+/** clause 是 import 与 from 之间的原文；动态 import、副作用 import 没有。 */
+interface ImportEdge { from: string; spec: string; isTypeOnly: boolean; clause?: string }
 
 // import/export ... from '...'、副作用 import '...'（可跨行）；动态 import('...')；/// <reference types="..." />。
 // declare module 增广本身是纯类型，不扫。
@@ -81,7 +88,7 @@ function scanImports(mod: string, file = `${SRC_DIR}${mod}.ts`): ImportEdge[] {
   const source = readFileSync(file, 'utf8')
   const edges: ImportEdge[] = []
   for (const m of source.matchAll(STATIC_RE)) {
-    edges.push({ from: mod, spec: m[4]!, isTypeOnly: m[2] !== undefined || isTypeOnlyClause(m[3]) })
+    edges.push({ from: mod, spec: m[4]!, isTypeOnly: m[2] !== undefined || isTypeOnlyClause(m[3]), clause: m[3] })
   }
   for (const m of source.matchAll(DYNAMIC_RE)) edges.push({ from: mod, spec: m[1]!, isTypeOnly: false })
   for (const m of source.matchAll(REFERENCE_RE)) edges.push({ from: mod, spec: m[1]!, isTypeOnly: true })
@@ -145,7 +152,7 @@ describe('import 方向', () => {
     expect(violations).toEqual([])
   })
 
-  it('框架包的运行时 import 只在绑定层与接线层出现；type-only 不限层', () => {
+  it('框架包的运行时 import 只在绑定层与接线层出现', () => {
     const violations: string[] = []
     for (const e of edges) {
       if (!e.spec.startsWith(FRAMEWORK_PREFIX) || e.isTypeOnly) continue
@@ -156,12 +163,65 @@ describe('import 方向', () => {
     expect(violations).toEqual([])
   })
 
+  it('执行器层及以下不 import 框架包，类型也不引（登记例外除外）', () => {
+    const violations = edges
+      .filter(e => e.spec.startsWith(FRAMEWORK_PREFIX) && LAYER[layerOf(e.from)!] <= LAYER.executor && !isException(e.from, e.spec))
+      .map(e => `${e.from} → ${e.spec}`)
+    expect(violations).toEqual([])
+  })
+
+  it('按目录认项目的函数只有项目归属的 DSH 实现在用，别处都经归属接口', () => {
+    // 整个模块引进来（* 或动态 import）也算，那样能拿到里面的任何函数
+    const users = edges
+      .filter(e => resolveRelative(e.from, e.spec) === 'runtime' && (e.clause === undefined || /\bresolveWorkspacePath\b|\*/.test(e.clause)))
+      .map(e => e.from)
+    expect(users).toEqual(['hosts/dsh/attribution'])
+  })
+
   it('例外表没有失效条目', () => {
     const present = new Set(edges.map(e => `${e.from} → ${resolveRelative(e.from, e.spec) ?? e.spec}`))
     const stale = ALLOWED_EXCEPTIONS
       .map(e => `${e.from} → ${e.to}`)
       .filter(key => !present.has(key))
     expect(stale).toEqual([])
+  })
+})
+
+describe.each([['工具定义', 'tool-defs/'], ['核心装配', 'assembly/']])('%s的依赖方向', (subject, dir) => {
+  const imports = edges.filter(e => e.from.startsWith(dir))
+
+  it(`${subject}不引界面、工具绑定和宿主接线`, () => {
+    const violations = imports
+      .map(e => ({ from: e.from, to: resolveRelative(e.from, e.spec) }))
+      .filter(e => e.to !== undefined && /^(gui\/|tools\/[^/]+-tool$|hosts\/)/.test(e.to))
+      .map(e => `${e.from} → ${e.to}`)
+    expect(violations).toEqual([])
+  })
+
+  it(`${subject}不引宿主包，类型也不引`, () => {
+    expect(imports.filter(e => e.spec.startsWith(FRAMEWORK_PREFIX)).map(e => `${e.from} → ${e.spec}`)).toEqual([])
+  })
+})
+
+describe('DSH 的目录在哪只有几处自己认', () => {
+  /** 代码里（注释不算）提到环境变量 DSH_HOME：写成属性名或字符串都算。 */
+  function readsDshHome(mod: string): boolean {
+    const text = readFileSync(`${SRC_DIR}${mod}.ts`, 'utf8')
+    if (!text.includes('DSH_HOME')) return false
+    let isFound = false
+    const visit = (node: ts.Node) => {
+      if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === 'DSH_HOME') isFound = true
+      else ts.forEachChild(node, visit)
+    }
+    visit(ts.createSourceFile(`${mod}.ts`, text, ts.ScriptTarget.Latest))
+    return isFound
+  }
+
+  it('读 DSH_HOME 的只有记忆根和指令文件的缺省位置，和 hosts/dsh/*；别处要的位置由接线算好给', () => {
+    const allowed = ['storage/agents-md', 'storage/paths']
+    const readers = modules.filter(m => readsDshHome(m))
+    expect(readers.filter(m => !allowed.includes(m) && !m.startsWith('hosts/dsh/'))).toEqual([])
+    expect(readers).toEqual(expect.arrayContaining(allowed))
   })
 })
 

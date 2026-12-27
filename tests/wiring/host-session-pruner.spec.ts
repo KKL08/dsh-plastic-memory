@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { createCordisHostSession } from '../../src/cordis-host-session.ts'
 import { readPrunerThreshold } from '../../src/tools/search-budget.ts'
+import { attributionBy } from '../helpers/attribution.ts'
 
 // 宿主会话适配器取工具结果裁剪服务：宿主的 agent 预设登记表和根上的服务是替身（宿主边界），适配器本身用真的。
 // 裁剪服务挂在 agent 预设的隔离分组里，插件根上的查找看不到它，要经预设登记表按 agent 取。
@@ -13,7 +14,7 @@ function boot(services: Record<string, unknown> = {}) {
       return typeof v === 'function' ? (v as () => unknown)() : v
     },
     logger: { warn: () => {} },
-    resolveCwd: async cwd => cwd,
+    attribution: attributionBy(),
   })
 }
 const execOf = (agent: unknown) => ({ agent } as unknown as ToolRunContext)

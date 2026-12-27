@@ -12,9 +12,11 @@ import { DAY_MS, resolveHistoryRetention, type RawHistoryRetention } from './ret
 import type { EvidenceLookupLevel } from './evidence-guidance.ts'
 import { assembleSnapshot, overflowLevel, type IndexRead, type OverflowMode, type SnapshotUsage } from './snapshot.ts'
 import type { OverflowLevel, SearchSource } from './contract-codes.ts'
-import { relaxedCap, type SessionView, type SnapshotOrigin } from './gui/contract.ts'
+import { relaxedCap, type FrozenSnapshot, type SnapshotOrigin } from './base/shapes.ts'
 import { ledgerLabel, scopeOfLedger, scopeKey, scopeOfMemory, sameScope, scopeAt, type Scope } from './scope.ts'
 import type { RecentChangeLog, RecentChangeRow } from './storage/recent-changes.ts'
+import type { CallerIdentity } from './capabilities/caller-identity.ts'
+import type { SessionProjectSource } from './capabilities/project-attribution.ts'
 import { formatChangeNotice, NOTICE_ITEM_LIMIT, type ChangeNotice, type ChangeNoticeItem } from './snapshot-message.ts'
 
 /** 每次冻结最多清这么多条过期的改前快照：平时过期的没几条，积了很多时分几次清完，不让一次冻结等太久。 */
@@ -57,7 +59,7 @@ export async function prereadSnapshot(store: MemoryStore, workspacePath: string 
 
 /**
  * session 内冻结的 snapshot 缓存，按 session 隔离（WeakMap）。
- * 构建只发生在 assemble（index.ts 的发送点调用：pre-step、请求重试）：等 workspace 解析落定或超时 →
+ * 构建只发生在 assemble（hosts/dsh/apply.ts 的发送点调用：pre-step、请求重试）：等 workspace 解析落定或超时 →
  * 缓存缺失或已过期则先做维护点（global + 当前 workspace，含整份核对主题索引；同一个冻结点最多一次）→
  * 预读可见记录和两层主题索引、组装、冻结 → 带入全文的 core 记忆计召回（每会话每条一次）。
  * 冷启动文案由组装在可见集合为空时产出。发送点只在需要时调 assemble，冻结即等于模型可见。
@@ -75,7 +77,7 @@ export interface OverflowLedger {
 }
 
 /** 快照冻结时交给 onFrozen 的信息：会话视图除 sessionId、savedIds 外的全部字段，外加超限账本这次有没有变（变了要重写待处理 / 健康视图）。 */
-export type FrozenSnapshotInfo = Omit<SessionView, 'version' | 'sessionId' | 'savedIds'> & { overflowChanged: boolean }
+export type FrozenSnapshotInfo = FrozenSnapshot & { overflowChanged: boolean }
 
 /** 写进账本的超限说明（给 agent 和日志看；界面文案由客户端按结构渲染）。 */
 function overflowSummary(level: OverflowLevel, usage: SnapshotUsage, budget: number): string {
@@ -84,15 +86,11 @@ function overflowSummary(level: OverflowLevel, usage: SnapshotUsage, budget: num
     : `带入记忆约 ${usage.usedTokens} token，已用到上限 ${budget} 的 95%${usage.omittedCount > 0 ? `，${usage.omittedCount} 条没带入` : ''}`
 }
 
-/** 快照缓存读宿主会话要的三样（记忆层不引用执行器层的 HostSession，它结构上满足这里）。 */
-export interface SnapshotHost {
-  /** 会话所属项目：未解析的会话自愈时问一次。 */
-  workspaceOf(session: object): Promise<string | undefined>
-  /** 本实例第一次冻结某会话时问一次：会话是否已有更早的轮（是则来历记为重新带入）。 */
-  hasEarlierTurns(session: object): boolean
-  /** 持久型子会话自己的会话 id（注入带上它创建的待确认记录），主会话、一次性子会话回 undefined。每次构建现问。 */
-  ownSessionIdOf(session: object): string | undefined
-}
+/**
+ * 快照缓存读宿主会话要的三样。hasEarlierTurns 在本实例第一次冻结某会话时问一次（已有更早的轮，来历记为重新带入）；
+ * ownSessionIdOf 每次构建现问（注入带上持久型子会话自己创建的待确认记录）；workspaceOf 在未解析的会话自愈时问一次。
+ */
+export type SnapshotHost = Pick<CallerIdentity, 'hasEarlierTurns' | 'ownSessionIdOf'> & SessionProjectSource
 
 /** 冻结点疏化同一个范围的最短间隔。 */
 export const THIN_INTERVAL_MS = DAY_MS
@@ -108,7 +106,7 @@ export interface SnapshotCacheDeps {
   searchSource?: SearchSource
   /** 超出上限的处理，缺省 relax（与配置默认一致）。 */
   overflow?: OverflowMode
-  /** 宿主的会话搜索工具已启用：注入说明补一句。宿主目前不告诉插件这个工具是否启用，先不提：index.ts 不传，恒为缺省。 */
+  /** 宿主的会话搜索工具已启用：注入说明补一句。宿主目前不告诉插件这个工具是否启用，先不提：核心装配不传，恒为缺省。 */
   sessionSearch?: boolean
   /** 给出时，每次冻结按会话所属项目（无项目为 'global'）同步超限提醒。 */
   overflowLedger?: OverflowLedger
@@ -121,7 +119,7 @@ export interface SnapshotCacheDeps {
   snapshots?: { sweep(now: number, limit?: number): Promise<void> } & Partial<ThinSnapshots>
   /** 记忆梦境运行前快照的清扫口（governance/dream-snapshots.ts）：每次冻结清各范围过了保留期的包、用完的说明、崩溃留下的临时包。 */
   dreamSnapshots?: { sweep(now: number): Promise<void> }
-  /** 冻结之后调用（会话视图的写入口，接线在 index.ts）。失败只记日志。 */
+  /** 冻结之后调用（会话视图的写入口，接线在 hosts/dsh/apply.ts）。失败只记日志。 */
   onFrozen?: (session: object, info: FrozenSnapshotInfo) => void | Promise<void>
   /** 宿主会话。缺省（纯测试场景）时不自愈解析项目、来历按新开、不带本会话的待确认记录。 */
   host?: SnapshotHost
@@ -608,10 +606,12 @@ export class SnapshotCache {
  *    global 直写闸（依赖 workspacePath 存在才降级为候选）随之蒸发。将来该目录注册成
  *    workspace，realpath 一致，记忆自动接上。
  * 返回 undefined 仅当 cwd 缺失或目录已不存在（此时 memory_save 拒存，见 pipeline）。
+ * onRegistered：归属的是注册 workspace（前两级）时调一次，返回的路径本身分不出是不是命中的。
  */
 export async function resolveWorkspacePath(
   ctx: { get(name: string): unknown },
   cwd: string | undefined,
+  onRegistered?: () => void,
 ): Promise<string | undefined> {
   if (!cwd) return undefined
   let canonical: string
@@ -626,8 +626,11 @@ export async function resolveWorkspacePath(
   if (registry) {
     for (let dir = canonical; ; dir = dirname(dir)) {
       const workspace = await registry.resolveByPath(dir).catch(() => undefined)
-      // 0.4.0 起宿主的工作区不带 path；它按工作区的主目录精确匹配，命中的 dir 就是主目录
-      if (workspace) return workspace.path ?? dir
+      if (workspace) {
+        onRegistered?.()
+        // 0.4.0 起宿主的工作区不带 path；它按工作区的主目录精确匹配，命中的 dir 就是主目录
+        return workspace.path ?? dir
+      }
       if (dirname(dir) === dir) break
     }
   }

@@ -32,6 +32,7 @@ import { fakeExec } from '../helpers/exec.ts'
 import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
 import { candidate } from '../helpers/record.ts'
 import { runSavePipeline, type SaveInput } from '../../src/pipeline.ts'
+import { createDialogueEvidence, type DialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 const registry = buildTypeRegistry({ template: 'coding', customTypes: {} })
 
@@ -115,11 +116,11 @@ function setup(options: { context?: SaveContext; logs?: Record<string, SessionLo
     store, registry, host, noReview, decisions,
     snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()),
     workspaceOf: async (cwd: string | undefined) => cwd,
-    dialogueStore: db as DialogueRecordStore | undefined,
+    dialogueEvidence: createDialogueEvidence(db) as DialogueEvidence | undefined,
     isDialogueEnabled: (): boolean => true,
     memoryRoot: '/mem',
   } satisfies SaveToolDeps
-  const sourceDeps = { store, host, noReview, workspaceOf: deps.workspaceOf, dialogueStore: db, isDialogueEnabled: () => true }
+  const sourceDeps = { store, host, noReview, workspaceOf: deps.workspaceOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true }
   const save = (args: SaveArgs) => executeSave(args, fakeExec(), deps)
   const source = (args: { memoryId: string; anchor?: number }) => executeSource(args, { workspacePath: context.workspacePath, session: context.session, ...(context.delegation ? { delegation: context.delegation } : {}) }, sourceDeps)
   const undo = (decisionId: string) => executeUndo({ decisionId }, { workspacePath: context.workspacePath }, {
@@ -272,7 +273,7 @@ describe('核对 messageRef：按顺序，前一步不过就停，核不过整�
 
   it('对话记录库不可用：拒绝，原因说稍后重发', async () => {
     const f = setup()
-    f.deps.dialogueStore = undefined
+    f.deps.dialogueEvidence = undefined
     await expectRejected(f, create({ messageRef: 'B#47' }), 'message-ref-unavailable', STORE_DOWN)
   })
 
@@ -286,7 +287,7 @@ describe('核对 messageRef：按顺序，前一步不过就停，核不过整�
   ])('对话记录库%s报这次用不了：拒绝，原因说稍后重发', async (_, broken) => {
     ingest([logA(), logB()])
     const f = setup()
-    f.deps.dialogueStore = Object.assign(Object.create(db) as DialogueRecordStore, broken)
+    f.deps.dialogueEvidence = createDialogueEvidence(Object.assign(Object.create(db) as DialogueRecordStore, broken))
     await expectRejected(f, create({ messageRef: 'B#47' }), 'message-ref-unavailable', STORE_DOWN)
   })
 
@@ -331,7 +332,7 @@ describe('核对 messageRef：按顺序，前一步不过就停，核不过整�
     const f = setup({ logs: { U: unclear } })
     f.host.listSessions.mockResolvedValue([...SESSIONS, { id: 'U', cwd: '/proj', isSubagent: false, isLive: false }])
     await expectRejected(f, create({ messageRef: 'U#1' }), 'message-ref-invalid', `引用对不上现有的原话${OTHER_REF}`)
-    const read = await executeSource({ messageRef: 'U#1' }, { workspacePath: '/proj' }, { store: f.store, host: f.host, noReview: f.noReview, workspaceOf: f.deps.workspaceOf, dialogueStore: db, isDialogueEnabled: () => true })
+    const read = await executeSource({ messageRef: 'U#1' }, { workspacePath: '/proj' }, { store: f.store, host: f.host, noReview: f.noReview, workspaceOf: f.deps.workspaceOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
     expect(read).toMatchObject({ kind: 'rejected', reason: '引用对不上现有的原话' })
   })
 
@@ -439,7 +440,7 @@ describe('子 agent', () => {
     const main = setup()
     main.host.listSessions.mockResolvedValue([...SESSIONS, { id: 'S', cwd: '/proj', isSubagent: true, isLive: false }])
     const read = (args: { anchor: number; hop?: 'parent' }) => executeSource({ memoryId: record.id, ...args }, { workspacePath: '/proj', session: CONTEXT.session },
-      { store: f.store, host: { ...f.host, readSessionLog: vi.fn(async (id: string) => ({ A: logA(), S: logS() } as Record<string, SessionLog>)[id] ?? null) }, noReview: f.noReview, workspaceOf: f.deps.workspaceOf, dialogueStore: db, isDialogueEnabled: () => true })
+      { store: f.store, host: { ...f.host, readSessionLog: vi.fn(async (id: string) => ({ A: logA(), S: logS() } as Record<string, SessionLog>)[id] ?? null) }, noReview: f.noReview, workspaceOf: f.deps.workspaceOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
     expect(renderSourceResult(await read({ anchor: 2 }))).toBe('这个会话不可回看。')
     expect(await read({ anchor: 2, hop: 'parent' })).toMatchObject({ kind: 'ok', sessionId: 'A' })
   })
@@ -717,7 +718,7 @@ describe('其余读取方', () => {
     const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
     const context = { workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } }
     const result = await quoteMemories([{ record, tier: 'all' }], '端口', context, {
-      store: db, tokenizer: async () => tokenizer, isOutOfScope: () => false,
+      evidence: createDialogueEvidence(db), tokenizer: async () => tokenizer, isOutOfScope: () => false,
       sessionTable: async () => ({ isComplete: true, get: () => ({ workspacePath: '/proj', isSubagent: false }), isMarkedNoReview: () => false }),
     }, createContextFilter(context))
     expect(result.quotes[0]!.turns.map(t => t.key)).toContain(quoteTurnKey('B', 40))

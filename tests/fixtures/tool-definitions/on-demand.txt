@@ -1,0 +1,147 @@
+===== memory_snapshot =====
+记忆快照管理：action=create 手动快照（大清理前先拍）；list 列出保留期内的快照（forget/裁决前会自动拍）；show 查看某快照与当前状态的差异；restore 恢复误删的记忆。
+子 agent 会话里不可用（返回 subagent-readonly）：把要记的事实或治理动作带回主会话。
+----- parameters -----
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "create",
+        "list",
+        "show",
+        "restore"
+      ]
+    },
+    "snapshotId": {
+      "type": "string",
+      "description": "show/restore 时必填，snap_ 开头"
+    },
+    "memoryIds": {
+      "type": "array",
+      "description": "create：只快照这些记忆，不给就拍当前项目与全局的全部记忆；restore：只恢复这些记忆",
+      "items": {
+        "type": "string"
+      }
+    },
+    "description": {
+      "type": "string",
+      "description": "create 时的备注"
+    },
+    "overwriteChanged": {
+      "type": "boolean",
+      "description": "restore 时覆盖快照后被修改过的记录（缺省跳过；需用户确认）"
+    },
+    "allowCrossWorkspace": {
+      "type": "boolean",
+      "description": "create（指定 memoryIds）/ list / show / restore 适用；list 不带时只列含当前项目或全局记忆的快照。缺省 false，只操作当前项目和全局记忆。用户明确要求处理其他项目（或全部项目）的记忆时才传 true；用户只要处理本项目时不传。"
+    }
+  },
+  "required": [
+    "action"
+  ]
+}
+----- other fields -----
+{
+  "output": {
+    "schema": {}
+  }
+}
+
+===== memory_scan =====
+对记忆库做体检。规则检查（密钥泄漏、过期、超长、孤儿引用、格式损坏）不调用模型、实时；内容检查用模型查矛盾、漏记的变化、例外、冗余、错位、模糊，结果按作用域分别缓存、能沿用的直接复用，供 memory_health 使用。可裁决的发现登记为待处理发现，结果里给出 decisionId；其他发现作为检查结果列出。开了记忆梦境的范围照样完整检查；记忆之间的矛盾交给记忆梦境处理，这里不生成处理建议。全库体检（scope="all"）按项目逐个检查，需要新查或刷新内容检查时调用模型，记忆多时分批调用，能沿用的结果直接复用；调用前先用 ask_user_question 让用户选范围：全部项目都查，还是只查其中几个。体检不改记忆：要清理时，先把发现交给用户确认，再用 memory_forget、memory_save、memory_confirm 执行。
+子 agent 会话里不可用（返回 subagent-readonly）：把要记的事实或治理动作带回主会话。
+----- parameters -----
+{
+  "type": "object",
+  "properties": {
+    "scope": {
+      "type": "string",
+      "description": "缺省=当前 workspace（含全局）；\"all\"=全库体检（须先经用户确认范围）；也可传 workspace 的绝对路径（项目目录路径，如 /path/to/proj——记忆存储目录名不是合法值）"
+    },
+    "scopes": {
+      "type": "array",
+      "description": "体检范围：用户经 ask_user_question 勾选的 workspace 绝对路径列表（合法路径可先用 memory_health scope=\"all\" 查看，不调用模型）；给出时忽略 scope",
+      "items": {
+        "type": "string"
+      }
+    },
+    "layers": {
+      "type": "string",
+      "description": "默认 full。rule 只做规则检查，不调用模型；semantic 只做内容检查，能沿用的结果直接复用，需要新查或刷新时调用模型",
+      "enum": [
+        "rule",
+        "semantic",
+        "full"
+      ]
+    }
+  }
+}
+----- other fields -----
+{
+  "output": {
+    "schema": {}
+  }
+}
+
+===== memory_health =====
+查看记忆库健康分（0-100，绿/黄/红三档；检出密钥直接红线判定）。纯读取零成本：规则层实时算，语义层用上次 memory_scan 的缓存（按作用域分别缓存），另含新鲜度轴与待决冲突提醒。默认看当前项目（分母是本项目自身规模）；scope="all" 免 LLM 调用、无需向用户确认。用户问记忆状况、或长时间未治理时调用。
+----- parameters -----
+{
+  "type": "object",
+  "properties": {
+    "scope": {
+      "type": "string",
+      "description": "缺省=当前 workspace；\"all\"=全库分层体检表；也可传 workspace 的绝对路径（项目目录路径，记忆存储目录名不是合法值）"
+    }
+  }
+}
+----- other fields -----
+{
+  "output": {
+    "schema": {}
+  }
+}
+
+===== memory_promote =====
+把项目记忆提升到全局。用户点名要提升的记忆直接提升；提升建议里的候选，调用前先用 ask_user_question 让用户勾选，只把用户勾选的 id 传进 ids。ids 取 memory_scan / memory_health 的提升建议，或用户点名的记忆。向用户发起确认前，可先用 memory_source 回查候选的出生语境，确认当时确实是跨项目通用的表述。用户明确表示不想提升的候选用 dismiss，之后治理不再提示这些记忆；用户已表态的不要反复追问。
+子 agent 会话里不可用（返回 subagent-readonly）：把要记的事实或治理动作带回主会话。
+----- parameters -----
+{
+  "type": "object",
+  "properties": {
+    "ids": {
+      "type": "array",
+      "description": "用户确认要提升、或明确拒绝提升的候选记忆 id",
+      "items": {
+        "type": "string"
+      }
+    },
+    "target": {
+      "type": "string",
+      "description": "global=插件全局记忆；agents-md=写入 ~/.dsh/AGENTS.md 交由用户统一维护；不传时按用户设置，出厂是 global",
+      "enum": [
+        "global",
+        "agents-md"
+      ]
+    },
+    "dismiss": {
+      "type": "boolean",
+      "description": "true=用户明确不想提升，只清除这些候选的提升标记、记忆留在项目内，忽略 target"
+    },
+    "allowCrossWorkspace": {
+      "type": "boolean",
+      "description": "缺省 false，只操作当前项目和全局记忆。用户明确要求处理其他项目（或全部项目）的记忆时才传 true；用户只要处理本项目时不传。"
+    }
+  },
+  "required": [
+    "ids"
+  ]
+}
+----- other fields -----
+{
+  "output": {
+    "schema": {}
+  }
+}

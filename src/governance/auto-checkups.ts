@@ -1,13 +1,13 @@
 import { isAbsolute } from 'node:path'
 import type { KvTable } from '../kv-table.ts'
 import type { AutoCheckupSetting } from '../storage/schema.ts'
-import { AUTO_CHECKUP_FOLLOW, checkupKey, type AutoCheckupFrequency, type ScopeOrAll } from '../gui/contract.ts'
+import { AUTO_CHECKUP_FOLLOW, checkupKey, type AutoCheckupFrequency, type ScopeOrAll } from '../base/shapes.ts'
 
 /**
  * 自动体检的设置表和到期计算。
  *
  * 设置表：每个范围最多一条（`all` 是「全部」的默认值）。选具体值写条目，和默认值相同也写；「跟随」删条目。
- * 继承解析在契约（gui/contract.ts resolveAutoCheckup），这里只管读写。表由接线层注入（storage/sidecar.ts 的 autoCheckups）。
+ * 继承解析在契约（base/shapes.ts resolveAutoCheckup），这里只管读写。表由接线层注入（storage/sidecar.ts 的 autoCheckups）。
  * 不放配置文件：设置要被桌面版、`dsh web`、命令行几个进程共用，各 profile 的配置文件做不到。
  */
 export class AutoCheckupSettingStore {

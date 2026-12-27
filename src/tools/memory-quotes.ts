@@ -1,10 +1,10 @@
 import type { CandidateTier } from '../search/memory-candidates.ts'
 import { anchorsOf, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
-import type { DialogueRecordStore } from '../storage/dialogue-records.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
 import type { DialogueSpeaker } from '../contract-codes.ts'
-import { messageKey, segmentKey } from '../search/dialogue-rank.ts'
+import { marksOf, messageKey, segmentKey, turnKey } from '../search/message-identity.ts'
 import type { DialogueSegment, FusionLane } from '../search/dialogue-rank.ts'
+import type { DialogueEvidence, DialogueEvidenceRead } from '../search/dialogue-evidence.ts'
 import {
   MEMORY_QUOTE_LIMIT, QUOTE_ANNOTATION_CHARS, attachedQuoteCharsOf, fillMemoryQuotes, isLocatableRange, isSameAsMemory, judgeGuess, keywordRanker, lookbackTurns, memoryLabelOf, memoryQuoteCharsOf, orderTurnsByRelevance,
   pickTurnMessages, quoteCoverage, quoteTurnKey, renderMemoryQuote, resolveAnchorTurns, unlocatedTurns, type GuessTurn, type QuoteTurnView, type SegmentRanker,
@@ -26,7 +26,7 @@ import type { SegmentGiven } from '../search/full-text-ledger.ts'
 
 /** 取原话要用的边界。 */
 export interface MemoryQuoteDeps {
-  store: Pick<DialogueRecordStore, 'state' | 'session' | 'segmentsOf' | 'turnsOf' | 'isQueued'>
+  evidence: DialogueEvidence
   /** 这次检索的会话表，和原话检索共用。 */
   sessionTable(): Promise<SessionTable>
   tokenizer(): Promise<DialogueTokenizer>
@@ -64,9 +64,9 @@ export function withDialogueSegments(block: MemoryQuoteBlock, segments: Readonly
   return {
     ...block,
     turns: block.turns.map(({ key, view }) => {
-      const extra = segments.filter(s => quoteTurnKey(s.sessionId, s.turnSeq) === key && !view.messages.some(m => m.seq === s.seq && m.segment === s.segment))
+      const extra = segments.filter(s => turnKey(s) === key && !view.messages.some(m => m.seq === s.seq && m.segment === s.segment))
       if (extra.length === 0) return { key, view }
-      const added = extra.map(s => ({ seq: s.seq, segment: s.segment, speaker: s.speaker as DialogueSpeaker, at: s.at, text: s.text, segmentCount: s.segmentCount, isSameAsMemory: isSameAsMemory(s.text, memoryContent) }))
+      const added = extra.map(s => ({ seq: s.seq, ...marksOf(s), segment: s.segment, speaker: s.speaker as DialogueSpeaker, at: s.at, text: s.text, segmentCount: s.segmentCount, isSameAsMemory: isSameAsMemory(s.text, memoryContent) }))
       return { key, view: { ...view, messages: [...view.messages, ...added].sort((a, b) => a.seq - b.seq || a.segment - b.segment) } }
     }),
   }
@@ -87,7 +87,7 @@ export function finalQuoteBlock(block: MemoryQuoteBlock, memoryContent: string |
 /** 从最终附原话结构读取段身份与原文，和记忆正文相同的从略状态由收尾判定；本会话已给过的在取原话时就定了。 */
 export function quoteSegments(block: MemoryQuoteBlock): Array<{ key: string; text: string; isSameAsMemory: boolean; isGivenBefore: boolean }> {
   return block.turns.flatMap(({ view }) => view.messages.map(message => ({
-    key: segmentKey({ sessionId: view.sessionId, seq: message.seq, segment: message.segment }), text: message.text, isSameAsMemory: message.isSameAsMemory,
+    key: segmentKey({ ...message, sessionId: view.sessionId }), text: message.text, isSameAsMemory: message.isSameAsMemory,
     isGivenBefore: message.isGivenBefore === true,
   })))
 }
@@ -100,7 +100,7 @@ export function mergeLimitOf(blocks: ReadonlyArray<MemoryQuoteBlock | undefined>
   let chars = attachedQuoteCharsOf(outputChars)
   const annotated = new Set<string>()
   for (const { view } of blocks.flatMap(block => block?.turns ?? [])) for (const message of view.messages) {
-    const key = messageKey({ sessionId: view.sessionId, seq: message.seq })
+    const key = messageKey({ ...message, sessionId: view.sessionId })
     if (!annotated.has(key)) chars -= QUOTE_ANNOTATION_CHARS
     annotated.add(key)
     if (message.isGivenBefore !== true) chars -= writtenBodyChars(message.text)
@@ -111,8 +111,8 @@ export function mergeLimitOf(blocks: ReadonlyArray<MemoryQuoteBlock | undefined>
 /** 融合里记忆这一路的名字。 */
 export const MEMORY_LANE = 'memory'
 
-/** 记忆一路读库要用的：这次检索读的那一代、分词器，以及这次检索放行的会话（原话一路现查会话表得出的那一份）。 */
-export interface MemoryLaneReader { store: MemoryQuoteDeps['store']; gen: number; tokenizer: DialogueTokenizer; allowed: ReadonlySet<string> }
+/** 记忆一路读库要用的：这次检索开的那次读取、分词器，以及这次检索放行的会话（原话一路现查会话表得出的那一份）。 */
+export interface MemoryLaneReader { evidence: Pick<DialogueEvidenceRead, 'session' | 'turns' | 'segmentsBetween'>; tokenizer: DialogueTokenizer; allowed: ReadonlySet<string> }
 
 /**
  * 记忆一路投影到融合用的一路：每条记忆按名次记到它最新的锚所在的轮，锚跨几轮时取和记忆正文、查询最相关的那一轮（同带原话的挑法）。
@@ -121,15 +121,15 @@ export interface MemoryLaneReader { store: MemoryQuoteDeps['store']; gen: number
 export function memoryLane(
   candidates: ReadonlyArray<{ record: MemoryRecord }>, query: string, reader: MemoryLaneReader,
 ): { lane: FusionLane; related: Map<string, MemoryRecord> } {
-  const { store, gen } = reader
+  const { evidence } = reader
   const items: Array<{ id: string; target: string; rank: number }> = []
   const related = new Map<string, MemoryRecord>()
   for (const [i, { record }] of candidates.entries()) {
     const anchor = anchorsOf(record)[0]
     if (anchor === undefined || !isLocatableRange(anchor.eventRange) || !reader.allowed.has(anchor.sessionId)) continue
-    const session = store.session(gen, anchor.sessionId)
+    const session = evidence.session(anchor.sessionId)
     if (session === undefined || session.isRemoved || session.watermark < anchor.eventRange[1]) continue
-    const { located, segmentsUntilNextTurn } = locateTurns(anchor, store, gen)
+    const { located, segmentsUntilNextTurn } = locateTurns(anchor, evidence)
     if (located.kind !== 'turns') continue
     const turn = quoteTurnKey(anchor.sessionId, relevantTurns(record, query, reader.tokenizer, located.turnSeqs, segmentsUntilNextTurn).turns[0]!.turnSeq)
     items.push({ id: JSON.stringify([record.scope, record.workspacePath ?? '', record.id]), target: turn, rank: i + 1 })
@@ -139,12 +139,12 @@ export function memoryLane(
 }
 
 /** 锚换成轮：库里这一会话的轮次边界，带改动性质的锚再取锚区间里的时间点；同时给出按轮取段的读法。 */
-function locateTurns(anchor: SourceAnchor, store: MemoryQuoteDeps['store'], gen: number) {
-  const sessionId = anchor.sessionId
+function locateTurns(anchor: SourceAnchor, evidence: MemoryLaneReader['evidence']) {
   const [start, end] = anchor.eventRange
-  const turnRows = store.turnsOf(gen, sessionId)
+  const target = { sessionId: anchor.sessionId, seq: end }
+  const turnRows = evidence.turns(target)
   const nextTurnAfter = (seq: number) => turnRows.find(t => t.turnSeq > seq)?.turnSeq
-  const segmentsUntilNextTurn = (from: number, after: number) => store.segmentsOf(gen, sessionId, from, (nextTurnAfter(after) ?? LAST_SEQ) - 1)
+  const segmentsUntilNextTurn = (from: number, after: number) => evidence.segmentsBetween(target, from, (nextTurnAfter(after) ?? LAST_SEQ) - 1)
   // 判断时间对不对得上要用锚起点和锚区间之后的位置；只有带改动性质且起点能落在轮内的锚才判
   const points = anchor.change !== undefined && isLocatableRange(anchor.eventRange) && turnRows.length > 0 && start >= turnRows[0]!.turnSeq ? segmentsUntilNextTurn(start, end).map(s => ({ seq: s.seq, at: s.at })) : []
   return { located: resolveAnchorTurns(anchor, turnRows, points), segmentsUntilNextTurn, turnRows }
@@ -174,10 +174,10 @@ type AnchorOutcome =
  * 给候选里排名靠前的记忆取出处原话。query 是这次检索的查询，和记忆正文一起用来在一轮里挑段。
  * isExcerpt：这条记忆这次只给了节选，不拿它的正文判哪段原话和它相同。
  * contextFilter：调用方在检索开始时读取的上下文快照，候选和背景共用这份快照。
- * readGen：原话要和别处已经取好的段对得上时传那些段所在的一代（融合时是原话检索读的那一代）；库没了或已经切到别的一代，这次不附原话。
+ * sameRead：原话要和别处已经取好的段对得上时传取那些段的那次读取（融合时是原话检索的那次）；库没了或已经切到别的一代，这次不附原话。
  */
 export async function quoteMemories(
-  candidates: ReadonlyArray<{ record: MemoryRecord; tier: CandidateTier; isExcerpt?: boolean }>, query: string, context: SearchContext, deps: MemoryQuoteDeps, contextFilter: DialogueContextFilter, readGen?: number,
+  candidates: ReadonlyArray<{ record: MemoryRecord; tier: CandidateTier; isExcerpt?: boolean }>, query: string, context: SearchContext, deps: MemoryQuoteDeps, contextFilter: DialogueContextFilter, sameRead?: Pick<DialogueEvidenceRead, 'gen'>,
 ): Promise<MemoryQuotes> {
   // 引用按下标接回检索结果，纯向量记忆要留在原位。
   let end = 0
@@ -191,11 +191,10 @@ export async function quoteMemories(
   const [table, tokenizer] = await Promise.all([deps.sessionTable(), deps.tokenizer()])
   if (!table.isComplete) return { quotes: [], note: memoryQuoteStatus(QUOTE_SESSIONS_UNAVAILABLE) }
   // 从读库状态到取完所有段都不让出：等待期间可能删库或切代，读到的状态要和取段对得上
-  const state = deps.store.state()
+  const evidence = deps.evidence.open()
   // 等待期间切了代：两代的段号对不上，按段去重会失效
-  if (readGen !== undefined && (state.status === 'none' || state.read.gen !== readGen)) return { quotes: [], note: memoryQuoteStatus(QUOTE_PENDING) }
-  const read = state.status === 'none' ? undefined : { gen: state.read.gen, isRebuilding: state.status === 'rebuilding' }
-  const reader: Reader = { table, read, tokenizer, contextFilter }
+  if (sameRead !== undefined && (evidence.status === 'none' || evidence.gen !== sameRead.gen)) return { quotes: [], note: memoryQuoteStatus(QUOTE_PENDING) }
+  const reader: Reader = { table, evidence: evidence.status === 'none' ? undefined : evidence, tokenizer, contextFilter }
   const plans: Array<PlannedTurn[]> = []
   const statuses: Array<string | undefined> = []
   const mismatches: AnchorMismatch[][] = []
@@ -243,7 +242,8 @@ export async function quoteMemories(
 
 interface Reader {
   table: SessionTable
-  read: { gen: number; isRebuilding: boolean } | undefined
+  /** 还没有库时没有。 */
+  evidence: DialogueEvidenceRead | undefined
   tokenizer: DialogueTokenizer
   contextFilter: DialogueContextFilter
 }
@@ -257,16 +257,17 @@ function quoteAnchor(record: MemoryRecord, isExcerpt: boolean, anchor: SourceAnc
   if (!policy.ok) return status(policy.kind === 'gone' ? QUOTE_SESSION_GONE : policy.kind === 'no-review' ? QUOTE_NO_REVIEW : QUOTE_SESSIONS_UNAVAILABLE)
   // 区间写坏：先回定位不到，不去判收录、不读段
   if (!isLocatableRange(anchor.eventRange) && unlocatedTurns(anchor.eventRange, []) === undefined) return status(QUOTE_UNLOCATED)
-  const { read } = reader
+  const { evidence } = reader
   const sessionId = anchor.sessionId
   if (sessionId === context.session.id && reader.contextFilter.excludeMessages === undefined) return { kind: 'skip' }
   const end = anchor.eventRange[1]
-  const coverage = read === undefined ? 'pending' : quoteCoverage(deps.store.session(read.gen, sessionId), {
-    isRebuilding: read.isRebuilding, isQueued: deps.store.isQueued(read.gen, sessionId), isOutOfScope: deps.isOutOfScope(sessionId),
+  if (evidence === undefined) return status(QUOTE_PENDING)
+  const coverage = quoteCoverage(evidence.session(sessionId), {
+    isRebuilding: evidence.status === 'rebuilding', isQueued: evidence.isQueued(sessionId), isOutOfScope: deps.isOutOfScope(sessionId),
   }, end)
   if (coverage === 'pending') return status(QUOTE_PENDING)
   if (coverage === 'not-collected') return status(QUOTE_NOT_COLLECTED)
-  const { located, segmentsUntilNextTurn: readSegments, turnRows } = locateTurns(anchor, deps.store, read!.gen)
+  const { located, segmentsUntilNextTurn: readSegments, turnRows } = locateTurns(anchor, evidence)
   let hasRows = false
   let hasVisibleRows = false
   const segmentsUntilNextTurn = (from: number, after: number) => {
@@ -284,7 +285,7 @@ function quoteAnchor(record: MemoryRecord, isExcerpt: boolean, anchor: SourceAnc
   const quote = (turn: GuessTurn, provenance?: 'guessed') => {
     const messages = pickTurnMessages(turn.segments, ranked.rankers).map(m => ({
       ...m, isSameAsMemory: isSameAsMemory(m.text, isExcerpt ? undefined : record.content),
-      isGivenBefore: deps.wasGiven?.({ sessionId, seq: m.seq, segment: m.segment, text: m.text }) === true,
+      isGivenBefore: deps.wasGiven?.({ sessionId, seq: m.seq, ...marksOf(m), segment: m.segment, text: m.text }) === true,
     }))
     if (messages.length === 0) return []
     const shown = messages.filter(m => !m.isSameAsMemory && !m.isGivenBefore)

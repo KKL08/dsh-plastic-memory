@@ -3,7 +3,7 @@ import { formatValidity } from '../validity.ts'
 import { similarGuide, type SimilarMemory } from '../create-gate.ts'
 import type { SaveHints } from '../save-signals.ts'
 import type { QueryTokenizerOptions } from '../search/jieba-segmenter.ts'
-import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { CallHandle } from '../capabilities/call.ts'
 import type { MemoryStore } from '../store.ts'
 import type { TypeRegistry } from '../type-registry.ts'
 import type { SnapshotStore } from '../governance/snapshots.ts'
@@ -17,7 +17,7 @@ import { maskSecretSurface } from '../secrets.ts'
 import { hasMessageRef, runSavePipeline, type PipelineResult, type SaveDelegation, type SaveInput, type SupersedeOutcome, type SupersedeResult } from '../pipeline.ts'
 import { MEMORY_TOOL_NAMES } from '../contract-codes.ts'
 import { anchorFactsOf, excludesPluginEvidence } from '../session-log.ts'
-import type { HostSession } from './host-session.ts'
+import type { SessionLogs } from '../capabilities/session-logs.ts'
 import { checkMessageRef, type QuoteRefDeps } from './quote-ref.ts'
 
 /** memory_save 运行时需要的会话上下文，由宿主会话适配器的 saveContextOf 提供。 */
@@ -41,11 +41,11 @@ export interface SaveToolDeps {
   store: MemoryStore
   registry: TypeRegistry
   /** listSessions 只在核对 messageRef 时用（现查会话表），缺了按这次读不到会话信息处理。 */
-  host: { saveContextOf(exec: ToolRunContext): Promise<SaveContext>; readSessionLog: HostSession['readSessionLog'] } & Partial<Pick<HostSession, 'listSessions'>>
-  /** 核对 messageRef 用：「不回看」清单、会话目录到项目的解析、对话记录库、原话检索开关，和 memory_source 接的是同一组。 */
+  host: { saveContextOf(call: CallHandle): Promise<SaveContext> } & Pick<SessionLogs, 'readSessionLog'> & Partial<Pick<SessionLogs, 'listSessions'>>
+  /** 核对 messageRef 用：「不回看」清单、会话目录到项目的解析、原话的读取、原话检索开关，和 memory_source 接的是同一组。 */
   noReview?: QuoteRefDeps['noReview']
   workspaceOf?: QuoteRefDeps['workspaceOf']
-  dialogueStore?: QuoteRefDeps['dialogueStore']
+  dialogueEvidence?: QuoteRefDeps['dialogueEvidence']
   isDialogueEnabled?: QuoteRefDeps['isDialogueEnabled']
   /** 记忆文件根目录：参数里提到它的工具调用（读记忆文件）不算工具证据。缺省时只排除本插件的工具。 */
   memoryRoot?: string
@@ -55,7 +55,7 @@ export interface SaveToolDeps {
   snapshots: SnapshotStore
   /** 改写、替代后记撤销记录（对话卡、右侧栏的「撤销修改」）；生产接线传入已有实例，测试可缺省。 */
   decisions?: PendingDecisionsStore
-  /** 新建成功后调用（会话视图的 savedIds：右侧栏「这次新写入的」，接线在 index.ts）。 */
+  /** 新建成功后调用（会话视图的 savedIds：右侧栏「这次新写入的」，接线在 hosts/dsh/apply.ts）。 */
   onSaved?: (sessionId: string, memoryId: string) => void
   /** 子会话新建配额（配置 subagent.maxSavesPerSession），每次调用现读；缺省按管线的默认值。 */
   maxSubagentSaves?: () => number
@@ -173,7 +173,7 @@ function mergeWindowMs(minutes: number | undefined): number | undefined {
  */
 export async function executeSave(
   args: SaveArgs,
-  exec: ToolRunContext,
+  exec: CallHandle,
   deps: SaveToolDeps,
 ): Promise<PipelineResult> {
   const context = await deps.host.saveContextOf(exec)
@@ -183,7 +183,7 @@ export async function executeSave(
   const isExcluded = excludesPluginEvidence({ toolNames: MEMORY_TOOL_NAMES, memoryRoot: deps.memoryRoot ?? '', homeDir: deps.homeDir })
   const turn = anchorFactsOf(await deps.host.readSessionLog(context.session.id), { turnStartSeq, lastSeq }, isExcluded)
   const quoteDeps: QuoteRefDeps = {
-    host: deps.host, noReview: deps.noReview, workspaceOf: deps.workspaceOf, dialogueStore: deps.dialogueStore, isDialogueEnabled: deps.isDialogueEnabled, isExcluded,
+    host: deps.host, noReview: deps.noReview, workspaceOf: deps.workspaceOf, dialogueEvidence: deps.dialogueEvidence, isDialogueEnabled: deps.isDialogueEnabled, isExcluded,
   }
   const result = await runSavePipeline(args, {
     store: deps.store,

@@ -21,7 +21,7 @@ import { DRILL_FILL_SYSTEM_PROMPT, DRILL_REQUEST_SYSTEM_PROMPT } from '../../src
 import { maintainStep, runDreams } from '../../src/tools/dreams-run.ts'
 import { drillDownStep } from '../../src/tools/dreams-drill.ts'
 import { executeUndo } from '../../src/tools/undo.ts'
-import type { HostSession } from '../../src/tools/host-session.ts'
+import type { SessionLogs } from '../../src/capabilities/session-logs.ts'
 import type { RawEvent, SessionLog } from '../../src/session-log.ts'
 import type { MemoryRecord, SourceAnchor } from '../../src/record-schema.ts'
 import type { Scope } from '../../src/scope.ts'
@@ -56,7 +56,7 @@ const S1_EVENTS = (): RawEvent[] => [
 ]
 
 let sessions: Map<string, SessionLog>
-const host: Pick<HostSession, 'readSessionLog' | 'listSessions' | 'archivedSessionIds'> = {
+const host: Pick<SessionLogs, 'readSessionLog' | 'listSessions' | 'archivedSessionIds'> = {
   readSessionLog: async (id: string) => sessions.get(id) ?? null,
   listSessions: async () => [...sessions.keys()].map(id => ({ id, cwd: undefined, isSubagent: false, isLive: false })),
   archivedSessionIds: async () => new Set<string>(),

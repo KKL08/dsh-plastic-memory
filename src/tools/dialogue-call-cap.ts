@@ -32,7 +32,7 @@ export interface CallCapEvent {
 }
 
 /**
- * 按会话记连续调用次数。index.ts 把宿主的每条 `session/event` 交给 observe；memory_search 在含原话的检索开始时调 claim。
+ * 按会话记连续调用次数。hosts/dsh/apply.ts 把宿主的每条 `session/event` 交给 observe；memory_search 在含原话的检索开始时调 claim。
  */
 export class DialogueCallCap {
   private counts = new WeakMap<object, number>()

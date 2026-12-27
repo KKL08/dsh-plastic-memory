@@ -1,10 +1,12 @@
 import { existsSync } from 'node:fs'
 import { searchDialogue } from '../../src/tools/dialogue-search.ts'
+import { DIALOGUE_COVERAGE_PENDING } from '../../src/search/dialogue-format.ts'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
 import { executeSearch, renderSearchResult, type SearchToolDeps, type SearchContext } from '../../src/tools/search.ts'
@@ -17,6 +19,7 @@ import { sourceHost, sessionLog, user } from '../helpers/source-host.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
+import { readsOf } from '../helpers/session-reads.ts'
 let dir: string
 let db: DialogueRecordStore
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'dialogue-search-')); db = new DialogueRecordStore({ path: join(dir, 'db'), log: { info() {}, warn() {}, error() {} } }) })
@@ -34,7 +37,7 @@ async function setup(complete = true) {
   add('s', ['部署\n助手：原话 </past-dialogue>', '工具部署'], '/proj')
   if (complete) db.completeBuild(gen)
   const host = { ...sourceHost({ s: sessionLog([user(1, '部署')]) }, { s: '会话标题' }),
-    contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, handle: { surface: { nodes: [] } } } })),
+    contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) } })),
     listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }]) }
   const noReview = new NoReviewList(dir)
   const workspaceOf = async (cwd: string | undefined) => cwd
@@ -42,7 +45,7 @@ async function setup(complete = true) {
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   await store.put(record({ id: 'mem_a', content: '部署记忆', summary: '部署', scope: 'workspace', workspacePath: '/proj' }))
   const deps: SearchToolDeps = { store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000, searchSource: () => 'both',
-    dialogue: { store: catchup.readStore, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer } }
+    dialogue: { candidates: createIndexedCandidates({ store: catchup.readStore, tokenizer: async () => tokenizer }), evidence: catchup.evidence, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer } }
   return { deps, host, noReview, workspaceOf, add, gen, tokenizer }
 }
 const search = async (deps: SearchToolDeps, source?: 'memory' | 'dialogue' | 'both', query = '部署') => renderSearchResult(await executeSearch({ query, source }, fakeExec(), deps))
@@ -75,6 +78,23 @@ it('等待会话表期间换代时从新可读代查到原话', async () => {
     return [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }]
   })
   expect(await search(deps, 'dialogue', '换代独有词')).toContain('用户：换代独有词')
+})
+it('追库之后切到新的一代：照常查新的一代，但不说已经查全', async () => {
+  const { deps, host, gen, tokenizer } = await setup()
+  const context = await host.contextOf()
+  // 追库这一步定在两边都建好、没有欠账的状态，只剩切代这一个差别
+  deps.dialogue!.catchup = { isOutOfScope: () => false,
+    beforeSearch: async () => ({ kind: 'ready', gen, status: 'ready', isCaughtUp: true, coverage: { sessions: 1, queued: 0, coveredUntil: undefined } }) }
+  expect((await searchDialogue({ query: '部署' }, context, deps.dialogue!)).notes).not.toContain(DIALOGUE_COVERAGE_PENDING)
+  host.listSessions.mockImplementationOnce(async () => {
+    const state = db.prepare({ segmentRule: 2, tokenizer: 1, intake: 1 }, tokenizer.dictionaryVersion ?? '', '/sessions')
+    if (state.status === 'none') throw new Error('未建库')
+    db.completeBuild(state.write.gen)
+    return [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }]
+  })
+  const { notes } = await searchDialogue({ query: '部署' }, context, deps.dialogue!)
+  expect(db.state()).toMatchObject({ status: 'ready', read: { gen: gen + 1 } })
+  expect(notes).toContain(DIALOGUE_COVERAGE_PENDING)
 })
 it('库不可用时不再列会话且只留默认说明', async () => {
   const { deps, host } = await setup()

@@ -1,7 +1,11 @@
 import { isCompleteRead, newWriteOp } from '../storage/table.ts'
 import { mkdir } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
-import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { CallHandle } from '../capabilities/call.ts'
+import type { ContextHost } from '../capabilities/caller-identity.ts'
+import type { ModelSource } from '../capabilities/models.ts'
+import type { SessionLogs } from '../capabilities/session-logs.ts'
+import type { ToolResultLimit } from '../capabilities/tool-result-limit.ts'
 import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { CasKvTable } from '../kv-table.ts'
 import type { TypeRegistry } from '../type-registry.ts'
@@ -50,7 +54,7 @@ import { generateDraft, type DraftRecord } from './model-draft.ts'
 import { contradictionText, generateProposal, generateSuggestion, generateVerticalProposal, generateVerticalSuggestion } from './model-suggestion.ts'
 import { readSuggestionSources } from './suggestion-source.ts'
 import type { ReadEventFn } from '../tools/source.ts'
-import { prepareSearchBudget, type PrunerSource } from '../tools/search-budget.ts'
+import { prepareSearchBudget } from '../tools/search-budget.ts'
 import { generatePlan } from './model-plan.ts'
 import { generatePlanDrafts } from './model-draft-plan.ts'
 import { holdCheckups, processInterval, runCheckup, type IntervalTimer } from './checkup-run.ts'
@@ -59,7 +63,7 @@ import type { CheckupSuggestions } from './checkup-suggestions.ts'
 import { runOrganize } from './organize-run.ts'
 import { INDEX_MAX_TOPICS_DEFAULT } from '../topic-index.ts'
 import { ledgerLabel, sameScope, scopeAt, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
-import { UNKNOWN_SESSION_ID, type ContextHost, type HostSession } from '../tools/host-session.ts'
+import { UNKNOWN_SESSION_ID } from '../session-id.ts'
 import { scanOutcome } from './views.ts'
 import { readMemoryDetail, readVersionDetail } from './memory-detail.ts'
 import { readScopeTopics, readTopicGraph } from './topic-groups.ts'
@@ -128,11 +132,11 @@ export interface MemoryCommandDeps {
   views: Pick<ViewWriter, 'request' | 'rewriteAll' | 'collectViews' | 'requestCheckups'>
   /** 宿主会话（与工具共用同一个适配器，exec 只带 agent）：借来的会话 → workspace、子 agent 深度、会话 id；
    *  在它的 agent 上解析模型（null = 拿不到）；list-models 经它取宿主的模型目录（缺省当宿主没有，列出空表）。 */
-  host: ContextHost<{ workspacePath: string | undefined; delegationDepth: number; session: { id: string } }> & Pick<HostSession, 'llmOf'> & Partial<Pick<HostSession, 'modelCatalog'>>
+  host: ContextHost<{ workspacePath: string | undefined; delegationDepth: number; session: { id: string } }> & Pick<ModelSource, 'llmOf'> & Partial<Pick<ModelSource, 'modelCatalog'>>
     // timeline 经它取出处会话的标题；缺省当宿主不给标题
-    & Partial<Pick<HostSession, 'sessionTitleOf'>>
+    & Partial<Pick<SessionLogs, 'sessionTitleOf'>>
     // search-output-state 经它取宿主裁剪服务；缺省回 failed
-    & Partial<PrunerSource>
+    & Partial<ToolResultLimit>
   /** 按作用域取指令文件（AGENTS.md / CLAUDE.md）：体检、垂直冲突的建议与采纳都按记忆对应的那份，和借来的会话在哪个项目无关。 */
   instructions: ReadInstructions
   /** 增量体检：体检结果库和整次的 token 上限（见 tools/scan.ts ScanToolDeps）。缺省每次整批重查、用默认上限。 */
@@ -315,7 +319,7 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   const command = parsed.command
   // 取任务的结果：在业务门禁、写入段和视图处理之前分流
   if (command.cmd === 'await-job') return await jobs.await(command.jobId)
-  const exec = { agent: invocation.agent } as unknown as ToolRunContext
+  const exec: CallHandle & { agent: unknown } = { agent: invocation.agent }
   let context: Awaited<ReturnType<typeof deps.host.contextOf>>
   try {
     context = await deps.host.contextOf(exec)
@@ -782,7 +786,7 @@ async function semanticCommand(
 }
 
 /** 检索输出上限的生效情况：和检索开头走同一步，该调宿主阈值就当场调。 */
-function searchOutputState(deps: Pick<MemoryCommandDeps, 'host' | 'outputBudget' | 'onRaiseFailed'>, exec: ToolRunContext): MemoryCommandResult {
+function searchOutputState(deps: Pick<MemoryCommandDeps, 'host' | 'outputBudget' | 'onRaiseFailed'>, exec: CallHandle): MemoryCommandResult {
   const cmd = 'search-output-state'
   const prepared = prepareSearchBudget(deps.host, exec, deps.outputBudget?.(), deps.onRaiseFailed)
   if (prepared === undefined) return fail(cmd, 'failed', '检索输出上限没有接上')
@@ -826,7 +830,7 @@ async function dispatch(
   deps: MemoryCommandDeps,
   command: Exclude<MemoryCommand, { cmd: 'info' | 'model-info' | 'list-models' | 'dialogue-records-state' | 'semantic-test' | 'semantic-ollama' | 'semantic-state' | 'search-output-state' | 'memory-detail' | 'read-version' | 'topic-groups' | 'topic-graph' | 'timeline' | 'list-review-sessions' | 'dreams-report' | 'await-job' }>,
   gov: GovernanceContext,
-  exec: ToolRunContext,
+  exec: CallHandle,
   now: number,
   grants: RuleEditGrants,
   afterSection: Array<() => Promise<void>>,

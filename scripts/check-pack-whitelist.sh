@@ -25,7 +25,7 @@ cat "$work/files"
 echo "tarball: $(basename "$tgz"), $(wc -l <"$work/files" | tr -d ' ') files"
 
 if grep -E '^(src|tests|client|docs|e2e)/' "$work/files"; then echo 'unexpected files in the package'; exit 1; fi
-for f in lib/index.js lib/client.js locale/en.json locale/zh.json locale/detail.en.md locale/detail.zh.md assets/icon.svg cordis.patch.yml README.md README.en.md THIRD_PARTY_NOTICES.md LICENSE; do
+for f in lib/index.js lib/client.js lib/hosts/dsh/{apply,config}.js lib/assembly/core.js lib/tool-defs/{confirm,forget,health,promote,save,scan,search,snapshot,source,subagent-gate,tool-definition}.js locale/en.json locale/zh.json locale/detail.en.md locale/detail.zh.md assets/icon.svg cordis.patch.yml README.md README.en.md THIRD_PARTY_NOTICES.md LICENSE; do
   grep -qxF "$f" "$work/files" || { echo "missing from the package: $f"; exit 1; }
 done
 

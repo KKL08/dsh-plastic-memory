@@ -21,6 +21,7 @@ import { MemoryStore } from '../src/store.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from '../tests/helpers/in-memory-kv.ts'
 import { record } from '../tests/helpers/record.ts'
+import { readsOf } from '../tests/helpers/session-reads.ts'
 import { syntheticSessionLog, shapedSessionLog, pressureLayout, pressureTargetOf, FOCUS_LIVE_SESSIONS, FOCUS_NEW_TURNS, FOREGROUND_INTERVAL_MS, BENCH_SKIPPED,
   SHAPED_QUERIES, PHASE_METHODS, BENCH_PRUNER_THRESHOLD_CHARS, type DialogueBenchCorpus } from './bench-dialogue.ts'
 
@@ -95,6 +96,8 @@ class MeasuredStore extends DialogueRecordStore {
     return this.timed('turnsOf', () => super.turnsOf(...args))
   }
 }
+import { createIndexedCandidates } from '../src/search/dialogue-candidates.ts'
+import { createDialogueEvidence } from '../src/search/dialogue-evidence.ts'
 
 /** 中位数和 p95，口径同会话档原有各项。 */
 function percentiles(samples: number[]) {
@@ -115,7 +118,7 @@ async function run(job: Job) {
     if (job.mode === 'rebuild' || job.mode === 'measure') tokenizer = { ...tokenizer, tokenizerVersion: tokenizer.tokenizerVersion + 1 }
     let readMs = 0, readMax = 0, reads = 0
     const live = job.mode === 'huge' ? 0 : Math.min(job.count, FOCUS_LIVE_SESSIONS)
-    const context = { workspacePath: job.root, session: { id: 's0', lastSeq: 0, handle: { surface: { nodes: [] } } } }
+    const context = { workspacePath: job.root, session: { id: 's0', lastSeq: 0, ...readsOf({ surface: { nodes: [] } }) } }
     const current = { sessionId: 's0', cwd: job.root, isSubagent: false }
     const host = {
       contextOf: async () => context,
@@ -134,7 +137,7 @@ async function run(job: Job) {
     const newCatchup = () => new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer,
       knownWorkspaces: async () => [job.root], isEnabled: () => true, sessionStore: job.logs, log })
     let catchup = newCatchup()
-    const dialogue = { store: db, catchup, host, noReview, workspaceOf, tokenizer: async () => tokenizer, includeTools: () => true, hasBackgroundTimer: () => true }
+    const dialogue = { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, tokenizer: async () => tokenizer, includeTools: () => true, hasBackgroundTimer: () => true }
     const ready = (r: Awaited<ReturnType<DialogueCatchup['advance']>>) => {
       if (r.kind === 'unavailable' && r.isBusy && job.mode === 'concurrent') return false
       assert.equal(r.kind, 'ready', '追赶应可用')
@@ -257,7 +260,7 @@ async function run(job: Job) {
       item = '原话段账本三种状态'
       const retrieval = await retrieveDialogue({ query: 'alpha beta' }, context, dialogue, createContextFilter(context))
       assert(retrieval.kind === 'ready')
-      const neighbors = [...db.neighborsOf(retrieval.gen, retrieval.messages, { excludeMessages: retrieval.contextFilter.excludeMessages }).values()]
+      const neighbors = [...db.neighborsOf(retrieval.evidence.gen, retrieval.messages, { excludeMessages: retrieval.contextFilter.excludeMessages }).values()]
         .flatMap(n => [n.before, n.after]).filter(segment => segment !== undefined)
       const entries = (segments: ReadonlyArray<{ sessionId: string; seq: number; segment: number; text: string }>) => segments.map(segment => ({ key: segmentKey(segment), text: segment.text }))
       const ledgerStates = {
@@ -284,7 +287,7 @@ async function run(job: Job) {
           const handle = handles.pop()!
           const result = await executeSearch({ query: 'alpha beta', source: 'dialogue' }, { signal: new AbortController().signal } as ToolRunContext,
             { store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), tokenizer: { log }, dialogue, searchSource: () => 'both', fullTextLedger: ledger,
-              host: { ...host, contextOf: async () => ({ ...context, session: { ...context.session, handle } }) } })
+              host: { ...host, contextOf: async () => ({ ...context, session: { ...context.session, ...readsOf(handle) } }) } })
           // 只查原话时，原话一路降级会交回降级说明而不是原话；只有这种轮记为降级，成功的检索都核对形态
           if (result.pathNote !== undefined) {
             values.ledgerDegraded = Number(values.ledgerDegraded) + 1

@@ -1,0 +1,131 @@
+{
+  "version": 27,
+  "generatedAt": 1790841660000,
+  "dot": "red",
+  "items": [
+    {
+      "kind": "secret",
+      "level": "must-fix",
+      "memory": {
+        "id": "mem_g_key",
+        "name": "测试接口的密钥",
+        "type": "knowledge",
+        "scope": "global",
+        "summary": "测试接口的密钥的摘要",
+        "content": "测试接口用 [已隐藏] 访问。",
+        "tags": [],
+        "sourceMode": "user-explicit",
+        "sourceSessionId": "s",
+        "createdAt": 1789977600000,
+        "updatedAt": 1790755200000,
+        "lastConfirmedAt": 1790755200000,
+        "filePath": "<work>/memories/global/mem_g_key.md",
+        "digest": "83b17847d7d2b67940307b77a7a22231038768d1",
+        "hasSecret": true
+      }
+    },
+    {
+      "kind": "conflict-horizontal",
+      "level": "your-call",
+      "decisionId": "pd_<1>",
+      "firstSeenAt": 1790755200000,
+      "summary": "开发端口写了两个",
+      "left": {
+        "id": "mem_a_port",
+        "name": "开发端口",
+        "type": "project",
+        "scope": "workspace",
+        "workspacePath": "<work>/projects/alpha",
+        "summary": "开发端口 3000",
+        "content": "开发服务用 3000 端口。",
+        "tags": [
+          "端口"
+        ],
+        "sourceMode": "user-explicit",
+        "sourceSessionId": "s",
+        "createdAt": 1789977600000,
+        "updatedAt": 1790755200000,
+        "lastConfirmedAt": 1790755200000,
+        "filePath": "<work>/memories/alpha-<hash>/mem_a_port.md",
+        "digest": "9fd95dcb927b65807cdd62edd921a9b163fe749c"
+      },
+      "right": {
+        "id": "mem_a_port2",
+        "name": "开发端口（旧）",
+        "type": "project",
+        "scope": "workspace",
+        "workspacePath": "<work>/projects/alpha",
+        "summary": "开发端口 8080",
+        "content": "开发服务用 8080 端口。",
+        "tags": [],
+        "sourceMode": "user-explicit",
+        "sourceSessionId": "s",
+        "createdAt": 1789977600000,
+        "updatedAt": 1790755200000,
+        "lastConfirmedAt": 1790755200000,
+        "filePath": "<work>/memories/alpha-<hash>/mem_a_port2.md",
+        "digest": "aae5bd5ddef75b0529bcd8319a74e98649748009"
+      },
+      "preferredId": "mem_a_port",
+      "noSuggestion": {
+        "code": "not-generated"
+      }
+    },
+    {
+      "kind": "advice",
+      "level": "advice",
+      "type": "expired",
+      "memories": [
+        {
+          "id": "mem_a_freeze",
+          "name": "合并冻结",
+          "type": "project",
+          "scope": "workspace",
+          "workspacePath": "<work>/projects/alpha",
+          "summary": "合并冻结的摘要",
+          "content": "合并冻结到 9 月 20 日。",
+          "tags": [],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "validTo": 1789891200000,
+          "filePath": "<work>/memories/alpha-<hash>/mem_a_freeze.md",
+          "digest": "2753b14131f525d24ad3a7afb46fff54a861bb69"
+        }
+      ]
+    },
+    {
+      "kind": "advice",
+      "level": "advice",
+      "type": "stale",
+      "memories": [
+        {
+          "id": "mem_g_stale",
+          "name": "报销截止日",
+          "type": "knowledge",
+          "scope": "global",
+          "summary": "报销截止日的摘要",
+          "content": "公司报销每月 25 日截止。",
+          "tags": [],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1773561600000,
+          "updatedAt": 1773561600000,
+          "lastConfirmedAt": 1773561600000,
+          "filePath": "<work>/memories/global/mem_g_stale.md",
+          "digest": "71d866f48ba708f592fe2ed0e6e4b5b7c9176c45"
+        }
+      ]
+    }
+  ],
+  "typeLabels": {
+    "profile": "用户画像",
+    "preference": "行为偏好",
+    "knowledge": "事实与经验",
+    "project": "项目信息",
+    "reference": "参考引用"
+  },
+  "retentionMs": 1209600000
+}

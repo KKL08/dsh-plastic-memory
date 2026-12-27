@@ -1,0 +1,440 @@
+{
+  "version": 27,
+  "generatedAt": 1790841660000,
+  "memoryRoot": "<work>/memories",
+  "layers": [
+    {
+      "layer": {
+        "kind": "global"
+      },
+      "items": [
+        {
+          "id": "mem_g_rel2",
+          "name": "发版：写更新说明",
+          "type": "knowledge",
+          "scope": "global",
+          "summary": "发版：写更新说明的摘要",
+          "content": "发版：写更新说明的正文。",
+          "tags": [
+            "发版"
+          ],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/global/mem_g_rel2.md",
+          "digest": "f5a0be3d386bf18a24aab058b581362c47b64bfe"
+        },
+        {
+          "id": "mem_g_rel4",
+          "name": "发版：发布到仓库",
+          "type": "knowledge",
+          "scope": "global",
+          "summary": "发版：发布到仓库的摘要",
+          "content": "发版：发布到仓库的正文。",
+          "tags": [
+            "发版"
+          ],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/global/mem_g_rel4.md",
+          "digest": "c7a4726467814bc17b8e9b804c989bd57727ae47"
+        },
+        {
+          "id": "mem_g_rel7",
+          "name": "发版：归档产物",
+          "type": "knowledge",
+          "scope": "global",
+          "summary": "发版：归档产物的摘要",
+          "content": "发版：归档产物的正文。",
+          "tags": [
+            "发版"
+          ],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/global/mem_g_rel7.md",
+          "digest": "af289b56d6de3fd48a6aaed005f71c6ca4e3d305"
+        },
+        {
+          "id": "mem_g_rel3",
+          "name": "发版：打包核对",
+          "type": "knowledge",
+          "scope": "global",
+          "summary": "发版：打包核对的摘要",
+          "content": "发版：打包核对的正文。",
+          "tags": [
+            "发版"
+          ],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/global/mem_g_rel3.md",
+          "digest": "65bee596b6aabce31f2b576df5c4d17e1fb78f13"
+        },
+        {
+          "id": "mem_g_rel1",
+          "name": "发版：改版本号",
+          "type": "knowledge",
+          "scope": "global",
+          "summary": "发版：改版本号的摘要",
+          "content": "发版：改版本号的正文。",
+          "tags": [
+            "发版"
+          ],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/global/mem_g_rel1.md",
+          "digest": "a954674f2fa9a355d64fe402e97971b52f484169"
+        },
+        {
+          "id": "mem_g_rel6",
+          "name": "发版：通知用户",
+          "type": "knowledge",
+          "scope": "global",
+          "summary": "发版：通知用户的摘要",
+          "content": "发版：通知用户的正文。",
+          "tags": [
+            "发版"
+          ],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/global/mem_g_rel6.md",
+          "digest": "9af720da9947f60cc06cdfc32187fe6569e3dbbf"
+        },
+        {
+          "id": "mem_g_rel5",
+          "name": "发版：验证安装",
+          "type": "knowledge",
+          "scope": "global",
+          "summary": "发版：验证安装的摘要",
+          "content": "发版：验证安装的正文。",
+          "tags": [
+            "发版"
+          ],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/global/mem_g_rel5.md",
+          "digest": "654dae02d7fe27a70c5ebdea7565ebdd53ae7997"
+        },
+        {
+          "id": "mem_g_reply",
+          "name": "回答先给结论",
+          "type": "preference",
+          "scope": "global",
+          "summary": "回答先给结论的摘要",
+          "content": "用户要求回答先给结论，再讲理由。原因：赶时间时只看第一句。",
+          "tags": [],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/global/mem_g_reply.md",
+          "digest": "c6572c3d11521494829d844ee92c7ff1ac0aa571"
+        },
+        {
+          "id": "mem_g_stale",
+          "name": "报销截止日",
+          "type": "knowledge",
+          "scope": "global",
+          "summary": "报销截止日的摘要",
+          "content": "公司报销每月 25 日截止。",
+          "tags": [],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1773561600000,
+          "updatedAt": 1773561600000,
+          "lastConfirmedAt": 1773561600000,
+          "filePath": "<work>/memories/global/mem_g_stale.md",
+          "digest": "71d866f48ba708f592fe2ed0e6e4b5b7c9176c45"
+        },
+        {
+          "id": "mem_g_key",
+          "name": "测试接口的密钥",
+          "type": "knowledge",
+          "scope": "global",
+          "summary": "测试接口的密钥的摘要",
+          "content": "测试接口用 [已隐藏] 访问。",
+          "tags": [],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/global/mem_g_key.md",
+          "digest": "83b17847d7d2b67940307b77a7a22231038768d1",
+          "hasSecret": true
+        },
+        {
+          "id": "mem_g_user",
+          "name": "用户背景",
+          "type": "profile",
+          "scope": "global",
+          "summary": "用户背景的摘要",
+          "content": "用户在上海做平面设计，业余时间自学日语。",
+          "tags": [],
+          "sourceMode": "agent-inferred",
+          "sourceSessionId": "sess-old",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/global/mem_g_user.md",
+          "digest": "908b6079e31044dc8f18b566bf500211380777c0"
+        },
+        {
+          "id": "mem_g_link",
+          "name": "看板入口",
+          "type": "reference",
+          "scope": "global",
+          "summary": "看板入口的摘要",
+          "content": "看板入口的正文。",
+          "tags": [
+            "看板",
+            "入口"
+          ],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/global/mem_g_link.md",
+          "digest": "9bbcaa3acd1c531fd2f922d6f006fe7ea1a71e10"
+        }
+      ]
+    },
+    {
+      "layer": {
+        "kind": "workspace",
+        "workspacePath": "<work>/projects/alpha"
+      },
+      "items": [
+        {
+          "id": "mem_a_freeze",
+          "name": "合并冻结",
+          "type": "project",
+          "scope": "workspace",
+          "workspacePath": "<work>/projects/alpha",
+          "summary": "合并冻结的摘要",
+          "content": "合并冻结到 9 月 20 日。",
+          "tags": [],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "validTo": 1789891200000,
+          "filePath": "<work>/memories/alpha-<hash>/mem_a_freeze.md",
+          "digest": "2753b14131f525d24ad3a7afb46fff54a861bb69"
+        },
+        {
+          "id": "mem_<2>",
+          "name": "周会时间",
+          "type": "project",
+          "scope": "workspace",
+          "workspacePath": "<work>/projects/alpha",
+          "summary": "周会每周三十点",
+          "content": "项目周会在每周三上午十点开。",
+          "tags": [],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "sess-main",
+          "createdAt": 1790841660000,
+          "updatedAt": 1790841660000,
+          "lastConfirmedAt": 1790841660000,
+          "filePath": "<work>/memories/alpha-<hash>/周会时间.md",
+          "digest": "daf6c8dd359567d3c59edefc1e686bbb9719c898"
+        },
+        {
+          "id": "mem_a_port",
+          "name": "开发端口",
+          "type": "project",
+          "scope": "workspace",
+          "workspacePath": "<work>/projects/alpha",
+          "summary": "开发端口 3000",
+          "content": "开发服务用 3000 端口。",
+          "tags": [
+            "端口"
+          ],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/alpha-<hash>/mem_a_port.md",
+          "digest": "9fd95dcb927b65807cdd62edd921a9b163fe749c"
+        },
+        {
+          "id": "mem_a_port2",
+          "name": "开发端口（旧）",
+          "type": "project",
+          "scope": "workspace",
+          "workspacePath": "<work>/projects/alpha",
+          "summary": "开发端口 8080",
+          "content": "开发服务用 8080 端口。",
+          "tags": [],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/alpha-<hash>/mem_a_port2.md",
+          "digest": "aae5bd5ddef75b0529bcd8319a74e98649748009"
+        },
+        {
+          "id": "mem_a_commit",
+          "name": "提交信息用英文",
+          "type": "preference",
+          "scope": "workspace",
+          "workspacePath": "<work>/projects/alpha",
+          "summary": "提交信息用英文的摘要",
+          "content": "提交信息一律用英文写。",
+          "tags": [],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/alpha-<hash>/mem_a_commit.md",
+          "digest": "355142e6658da4d943ea148058ecc77fc8463798",
+          "promotion": "candidate"
+        },
+        {
+          "id": "mem_a_db",
+          "name": "数据库选型",
+          "type": "decision",
+          "scope": "workspace",
+          "workspacePath": "<work>/projects/alpha",
+          "summary": "数据库选型的摘要",
+          "content": "定了用 SQLite，不用 Postgres。原因：单机部署。",
+          "tags": [],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/alpha-<hash>/mem_a_db.md",
+          "digest": "bb168c8de83e9b3c27da2e21deba7d6f1fdeee30"
+        },
+        {
+          "id": "mem_a_child",
+          "name": "构建脚本的位置",
+          "type": "knowledge",
+          "scope": "workspace",
+          "workspacePath": "<work>/projects/alpha",
+          "summary": "构建脚本的位置的摘要",
+          "content": "构建脚本在 scripts 目录。",
+          "tags": [],
+          "sourceMode": "environment-observed",
+          "sourceSessionId": "sess-child",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "delegation": {
+            "depth": 1
+          },
+          "filePath": "<work>/memories/alpha-<hash>/mem_a_child.md",
+          "digest": "53f137c4efa9b2f776874b4b176668a7c794adef"
+        },
+        {
+          "id": "mem_a_test",
+          "name": "测试不连数据库",
+          "type": "preference",
+          "scope": "workspace",
+          "workspacePath": "<work>/projects/alpha",
+          "summary": "测试不连数据库的摘要",
+          "content": "测试里不连真实数据库，用内存表。",
+          "tags": [],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/alpha-<hash>/mem_a_test.md",
+          "digest": "430291c4d49d41977a74fddff920ae2449595b40"
+        }
+      ]
+    },
+    {
+      "layer": {
+        "kind": "workspace",
+        "workspacePath": "<work>/projects/beta"
+      },
+      "items": [
+        {
+          "id": "mem_b_api",
+          "name": "接口地址",
+          "type": "reference",
+          "scope": "workspace",
+          "workspacePath": "<work>/projects/beta",
+          "summary": "接口地址的摘要",
+          "content": "接口地址的正文。",
+          "tags": [],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/beta-<hash>/mem_b_api.md",
+          "digest": "0f5daf63e155d4879f9aab77a38925f03ed8e2b7"
+        },
+        {
+          "id": "mem_b_lang",
+          "name": "文案用繁体",
+          "type": "preference",
+          "scope": "workspace",
+          "workspacePath": "<work>/projects/beta",
+          "summary": "文案用繁体的摘要",
+          "content": "这个项目的界面文案用繁体中文。",
+          "tags": [],
+          "sourceMode": "user-explicit",
+          "sourceSessionId": "s",
+          "createdAt": 1789977600000,
+          "updatedAt": 1790755200000,
+          "lastConfirmedAt": 1790755200000,
+          "filePath": "<work>/memories/beta-<hash>/mem_b_lang.md",
+          "digest": "8e99d657a2da8aafd27465e609982246a8a5a14c"
+        }
+      ]
+    }
+  ],
+  "directoryIssues": [],
+  "inactiveIds": [
+    "mem_a_gone"
+  ],
+  "hasUnreadFiles": false,
+  "typeLabels": {
+    "profile": "用户画像",
+    "preference": "行为偏好",
+    "knowledge": "事实与经验",
+    "project": "项目信息",
+    "reference": "参考引用",
+    "decision": "决定"
+  },
+  "typeOrder": [
+    "profile",
+    "preference",
+    "knowledge",
+    "project",
+    "reference",
+    "decision"
+  ],
+  "modelChanges": [],
+  "retentionMs": 1209600000
+}

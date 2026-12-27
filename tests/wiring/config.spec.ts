@@ -19,6 +19,9 @@ import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog, user, assistant } from '../helpers/source-host.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
+import { readsOf } from '../helpers/session-reads.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 describe('Config schema', () => {
   it('空对象得到全部默认值', () => {
@@ -277,11 +280,11 @@ describe('原话工具共用解析后的工具结果配置', () => {
     const noReview = new NoReviewList(dir)
     const workspaceOf = async (cwd: string | undefined) => cwd
     const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => 1000 })
-    const context = { workspacePath: '/proj', session: { id: 's', lastSeq: 100, handle: { surface: { nodes: [] } } } }
+    const context = { workspacePath: '/proj', session: { id: 's', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) } }
     return { config, context,
-      dialogue: { store: db, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+      dialogue: { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
         budget: () => config.search.dialogueTokenBudget.get(), includeTools: () => config.search.dialogueToolResults.get() },
-      source: { store: new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()), host, noReview, workspaceOf, dialogueStore: db,
+      source: { store: new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()), host, noReview, workspaceOf, dialogueEvidence: createDialogueEvidence(db),
         isDialogueEnabled: () => true, dialogueToolResults: () => config.search.dialogueToolResults.get() },
     }
   }

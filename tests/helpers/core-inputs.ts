@@ -1,0 +1,59 @@
+import { join } from 'node:path'
+import type { CoreCapabilities, CoreInputs } from '../../src/assembly/core.ts'
+import { UNKNOWN_SESSION_ID } from '../../src/session-id.ts'
+import type { CoreSettings } from '../../src/assembly/settings.ts'
+
+const fixed = <T>(value: T) => ({ get: () => value })
+
+/** 一份固定的设置，不经插件的配置 schema。 */
+export function coreSettings(): CoreSettings {
+  return {
+    snapshotTokenBudget: fixed(4000), snapshotOverflow: fixed('relax'), evidenceLookup: fixed('strict'),
+    template: fixed('custom'), customTypes: fixed({}), scenes: fixed({}), removedPresetTypes: fixed([]),
+    builtinDecayDays: fixed({}), builtinTypeOverrides: fixed({}),
+    governance: {
+      enabled: fixed(true), health: { sensitivity: fixed('normal') }, globalPromoteTarget: fixed('plugin-global'),
+      scan: { tokenCap: fixed(100_000) }, relatedRecheck: fixed(false),
+    },
+    search: {
+      semantic: { enabled: fixed(false), baseUrl: fixed(''), model: fixed(''), apiKeyRef: fixed('KEY'), dimensions: fixed(undefined) },
+      userDictionaryPath: fixed(undefined), source: fixed('both'), dialogueTokenBudget: fixed(undefined), memoryQuotes: fixed(true),
+      dialogueToolResults: fixed(false), outputCharBudget: fixed(7500),
+    },
+    retention: { days: fixed(14) },
+    history: { mergeWindowMinutes: fixed(30), cleanupOldVersions: fixed(false), keepAllDays: fixed(30) },
+    brewingDreams: {
+      minIntervalDays: fixed(1), minChanges: fixed(5), minNewMessages: fixed(20), idleMinutes: fixed(10),
+      weeklyTokenCap: fixed(0), maxChangeRatio: fixed(0.3), restoreSnapshots: fixed(true),
+    },
+    index: { maxTopics: fixed(30) },
+    subagent: { maxSavesPerSession: fixed(3) },
+  }
+}
+
+/** 什么都给不出的能力：没有会话、模型和项目，没有凭据、指令文件包，也没有旧数据可导。 */
+export const emptyCapabilities = (): CoreCapabilities => {
+  const context = async () => ({ workspacePath: undefined, delegationDepth: 0, session: { id: UNKNOWN_SESSION_ID, lastSeq: 0, turnStartSeq: undefined } })
+  const noProject = async () => ({ basis: 'none', isProvisional: false }) as const
+  return {
+    host: {
+      contextOf: context, saveContextOf: context, sessionOf: () => undefined, ownSessionIdOf: () => undefined, hasEarlierTurns: () => false,
+      readSessionLog: async () => null, listSessions: async () => null, sessionLogSizes: async () => null, archivedSessionIds: async () => null, sessionTitleOf: async () => undefined,
+      llmOf: () => null, defaultLlm: () => null, llmForRoute: () => null, modelCatalog: () => undefined,
+      toolResultPrunerOf: () => undefined, workspaceOf: async () => undefined,
+    },
+    attribution: { ofSession: noProject, ofDirectory: noProject },
+    resolveCredential: async () => undefined,
+    loadInstructions: async () => { throw new Error('没有指令文件包') },
+    getReadEvent: () => null,
+  }
+}
+
+/** 建核心装配要的全部输入，路径都在 dir 里。 */
+export const coreInputs = (dir: string): CoreInputs => ({
+  environment: { memoryRoot: join(dir, 'memories'), sessionStore: join(dir, 'sessions'), agentsMdFile: join(dir, 'AGENTS.md'), homeDir: join(dir, 'home') },
+  settings: coreSettings(),
+  log: { info() {}, warn() {}, error() {} },
+  capabilities: emptyCapabilities(),
+  callbacks: { onFrozen: () => {}, onSaved: () => {}, hasBackgroundTimer: () => false },
+})

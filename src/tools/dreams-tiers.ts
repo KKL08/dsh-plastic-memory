@@ -26,7 +26,7 @@ import { anchorTimeMatches, excludesPluginEvidence, isOwnEvent, isRealUserMessag
 import type { NoReviewList } from '../storage/no-review.ts'
 import type { DreamsStep } from './dreams-run.ts'
 import { drillOpen, noteUnreadable, type DrillUnreadableReason } from './dreams-drill.ts'
-import type { HostSession } from './host-session.ts'
+import type { SessionLogs } from '../capabilities/session-logs.ts'
 
 /**
  * 记忆梦境处理矛盾、状态变化、纠错：账本里这个范围未决的横向配对发现（冲突、漏记的变化），先读两边出处、交给模型核实，
@@ -154,7 +154,7 @@ export interface ResolveFindingsDeps {
    */
   dreams: Pick<DreamsStore, 'undoneMerges' | 'resolveCursor' | 'saveResolveCursor'>
   /** 读出处经下钻读口（drillOpen）：会话日志、会话清单、存档名单。 */
-  host: Pick<HostSession, 'readSessionLog' | 'listSessions' | 'archivedSessionIds'>
+  host: Pick<SessionLogs, 'readSessionLog' | 'listSessions' | 'archivedSessionIds'>
   /** 标了不回看的会话不读（确认读不到）；名单读不出是这次读不出，下次重试。 */
   noReview: Pick<NoReviewList, 'isMarkedNoReview'>
   memoryRoot: string

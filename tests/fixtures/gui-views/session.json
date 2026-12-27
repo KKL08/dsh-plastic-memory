@@ -1,0 +1,45 @@
+{
+  "version": 27,
+  "sessionId": "sess-main",
+  "workspacePath": "<work>/projects/alpha",
+  "frozenAt": 1790841600000,
+  "budget": 4000,
+  "overflowMode": "relax",
+  "tokens": {
+    "workspace": 106,
+    "global": 246,
+    "fixed": 1129
+  },
+  "usedTokens": 413,
+  "injectedIds": [
+    "mem_g_reply",
+    "mem_a_commit",
+    "mem_a_test",
+    "mem_g_user",
+    "mem_a_port",
+    "mem_a_port2",
+    "mem_a_db",
+    "mem_g_rel1",
+    "mem_g_rel2",
+    "mem_g_rel3",
+    "mem_g_rel4",
+    "mem_g_rel5",
+    "mem_g_link",
+    "mem_g_stale",
+    "mem_g_key"
+  ],
+  "titleOnlyIds": [
+    "mem_g_link"
+  ],
+  "omittedCount": 0,
+  "origin": "start",
+  "coreIds": [
+    "mem_g_reply",
+    "mem_a_commit",
+    "mem_a_test",
+    "mem_g_user"
+  ],
+  "savedIds": [
+    "mem_<2>"
+  ]
+}

@@ -31,8 +31,8 @@ import {
 } from '../governance/session-review.ts'
 import { applyChangeset, type ChangesetDeps } from './changeset.ts'
 import { copyRefOf, locateCopy } from './workspace-gate.ts'
-import type { HostSession, HostSessionEntry } from './host-session.ts'
-import type { RevisedDraft } from '../gui/contract.ts'
+import type { HostSessionEntry, SessionLogs } from '../capabilities/session-logs.ts'
+import type { RevisedDraft } from '../base/shapes.ts'
 import { DreamsRunTakenOver, withRestoreNote, type RecoverVersionInput, type DreamsStep, type DreamsStepContext } from './dreams-run.ts'
 
 /**
@@ -46,7 +46,7 @@ export interface SessionReviewDeps {
   /** 取候选和历史，自动改动已有记忆时在同一个写入段里复核、写入。 */
   store: Pick<MemoryStore, 'readRaw' | 'get' | 'locate' | 'history' | 'writeSection'>
   dreams: Pick<DreamsStore, 'read' | 'commitReviewMark' | 'commitReviewIdle' | 'addReviewConclusions' | 'commitReviewConclusion' | 'noteReviewPending'>
-  host: Pick<HostSession, 'readSessionLog' | 'listSessions' | 'archivedSessionIds' | 'sessionTitleOf'>
+  host: Pick<SessionLogs, 'readSessionLog' | 'listSessions' | 'archivedSessionIds' | 'sessionTitleOf'>
   /** 「不回看」清单；两个读口读不出时都抛错。 */
   noReview: { isMarkedNoReview(sessionId: string): Promise<boolean>; sessionIds(): Promise<ReadonlySet<string>> }
   /** 会话的工作目录解析成项目路径（不记会话归属对照）。 */

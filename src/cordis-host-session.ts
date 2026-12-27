@@ -1,20 +1,23 @@
 import { randomUUID } from 'node:crypto'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { Session } from '@deepseek-ai/dsh-session'
-import type { SaveDelegation } from './pipeline.ts'
-import { UNKNOWN_SESSION_ID, type HostContext, type HostSession, type HostSessionEntry } from './tools/host-session.ts'
-import { delegationDepthOf, resolveRootSessionId, subagentModeOf, type DelegationHeader, type ProjectionReader } from './tools/subagent-gate.ts'
-import type { SemanticLlm } from './governance/semantic-scan.ts'
+import type { CallContext, CallHandle, SaveDelegation } from './capabilities/call.ts'
+import type { CallerIdentity } from './capabilities/caller-identity.ts'
+import type { HostModelCatalog, HostModelRoute, ModelSource, SemanticLlm } from './capabilities/models.ts'
+import type { ProjectAttributor, SessionFacts, SessionProjectSource } from './capabilities/project-attribution.ts'
+import type { HostSessionEntry, SessionLogs } from './capabilities/session-logs.ts'
+import type { ToolResultLimit } from './capabilities/tool-result-limit.ts'
+import { delegationDepthOf, inContextSeqsOf, resolveRootSessionId, subagentModeOf, type DelegationHeader, type ProjectionReader } from './cordis-session-reads.ts'
+import { UNKNOWN_SESSION_ID } from './session-id.ts'
 import type { RawEvent, SessionHeaderLike, SessionLog } from './session-log.ts'
-import { hostSemanticLlm, type HostLlmService, type HostModelRoute } from './governance/host-llm.ts'
-import type { HostModelCatalog } from './governance/background-llm.ts'
+import { hostSemanticLlm, type HostLlmService } from './governance/host-llm.ts'
 
 export interface CordisHostSessionDeps {
   /** 按名字查宿主服务：生产传 name => ctx.get(name)，测试传假查找。 */
   lookup: (name: string) => unknown
   logger: { warn(message: string): void }
-  /** cwd → 项目路径（装配入口顺带记会话归属对照）。 */
-  resolveCwd: (cwd: string | undefined) => Promise<string | undefined>
+  /** 认会话归哪个项目（装配入口顺带记会话归属对照）。 */
+  attribution: Pick<ProjectAttributor, 'ofSession'>
 }
 
 type SessionHeader = { id?: string; cwd?: string; delegationDepth?: number; parentSession?: string; origin?: string }
@@ -28,12 +31,26 @@ type LogQuery = { readSession?(sessionId: string): Promise<{ session?: SessionHe
 type HeaderQuery = { filterSessions?(filters: ReadonlyArray<{ kind: 'id'; values: readonly string[] }>): Promise<Array<{ header: DelegationHeader }>> }
 
 /**
+ * 适配器给出的对象：同时满足几组能力接口，外加只有接线层自己用的几样。
+ * 服务缺席、键未注册、读取抛错时各方法自己退化（null、0、按一次性），同一会话同一类退化只警告一次。
+ */
+export interface CordisHostSession extends CallerIdentity, SessionLogs, ModelSource, ToolResultLimit, SessionProjectSource {
+  /** 子会话是一次性还是持久型。 */
+  modeOf(session: Session): SaveDelegation['mode']
+  /** 记下见过的会话 header，根会话解析先查这里。 */
+  remember(header: Partial<DelegationHeader> | undefined): void
+}
+
+/** 调用句柄就是宿主给工具的执行上下文，核心原样交回来，这里读它的 agent。 */
+const agentOf = (call: CallHandle): ToolRunContext['agent'] => (call as ToolRunContext).agent
+
+/**
  * 宿主会话适配器（cordis 宿主）。服务一律按调用经 lookup 探测、不进 inject：cordis 的 Context 是 proxy，
  * 未 inject 的服务名走属性访问会抛错，ctx.get 是安全查找、未注册返回 undefined；下面的 try/catch 防宿主行为变化。
  * 服务缺席（如不带 agent-loop 的 profile）、投影未注册、读取抛错都退化，但不能悄无声息：同一会话同一原因第一次退化时打 warn。
  */
-export function createCordisHostSession(deps: CordisHostSessionDeps): HostSession {
-  const { logger, resolveCwd } = deps
+export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHostSession {
+  const { logger, attribution } = deps
   const probe = <T>(name: string): T | undefined => {
     try {
       return deps.lookup(name) as T | undefined
@@ -56,12 +73,13 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): HostSessio
   // 体检和「让模型改」回 llm-unavailable——用户在那个会话里选的模型才是这次该用的。
   // 会话 id 由借用会话派生、不用原 id：宿主按原 id 会把这次请求当成那个对话的一轮（附带上传它的会话日志、往里追加事件），
   // 派生 id 查不到会话，这些都不发生；同一对话里的请求仍共用一个 id，路由和缓存照样认得。
-  const llmOf = (exec: ToolRunContext): SemanticLlm | null => {
-    const session = exec.agent?.session as { header?: SessionHeader; requestHeader?: () => { config?: { provider?: string; model?: string } } | undefined } | undefined
+  const llmOf = (call: CallHandle): SemanticLlm | null => {
+    const agent = agentOf(call)
+    const session = agent?.session as { header?: SessionHeader; requestHeader?: () => { config?: { provider?: string; model?: string } } | undefined } | undefined
     const routed = session?.requestHeader?.()?.config
     return hostSemanticLlm(probe<HostLlmService>('llm'), {
-      provider: routed?.provider ?? exec.agent?.options?.provider,
-      model: routed?.model ?? exec.agent?.options?.model,
+      provider: routed?.provider ?? agent?.options?.provider,
+      model: routed?.model ?? agent?.options?.model,
       sessionId: session?.header?.id === undefined ? undefined : `plastic-memory-${session.header.id}`,
     })
   }
@@ -153,34 +171,41 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): HostSessio
     }
   }
 
+  const factsOf = (header: SessionHeader | undefined): SessionFacts => ({
+    sessionId: header?.id, cwd: header?.cwd, parentSessionId: header?.parentSession, delegationDepth: header?.delegationDepth ?? 0,
+  })
+  const projectKeyOf = async (session: { header?: SessionHeader } | undefined) => (await attribution.ofSession(factsOf(session?.header))).projectKey
+
   // 子 agent 会话（深度 ≥ 1）另带委派上下文：直接父会话取 header.parentSession（深度 0 的会话也可能带它，那是用户 fork，不算委派）
-  const contextOf = async (exec: ToolRunContext): Promise<HostContext> => {
-    const session = exec.agent?.session
+  const contextOf = async (call: CallHandle): Promise<CallContext> => {
+    const session = agentOf(call)?.session
     remember(session?.header)
     const delegationDepth = delegationDepthOf(session)
     const delegation: SaveDelegation | undefined = session && delegationDepth >= 1
       ? { depth: delegationDepth, parentSessionId: session.header.parentSession ?? UNKNOWN_SESSION_ID, mode: modeOf(session) }
       : undefined
     return {
-      workspacePath: await resolveCwd(session?.header.cwd),
+      workspacePath: await projectKeyOf(session),
       delegationDepth,
       ...(delegation ? { delegation } : {}),
       session: {
         id: session?.header.id ?? UNKNOWN_SESSION_ID,
         lastSeq: session ? Math.max(session.seq - 1, 0) : 0,
         turnStartSeq: session ? openTurnStartSeq(session) : undefined,
-        ...(session ? { handle: session } : {}),
+        ...(session ? { handle: session, cwd: session.header.cwd, inContextSeqs: () => inContextSeqsOf(session) } : {}),
       },
     }
   }
 
-  const saveContextOf = async (exec: ToolRunContext): Promise<HostContext> => {
-    const context = await contextOf(exec)
-    const header = exec.agent?.session?.header
+  const saveContextOf = async (call: CallHandle): Promise<CallContext> => {
+    const context = await contextOf(call)
+    const header = agentOf(call)?.session?.header
     if (context.delegation === undefined || header === undefined) return context
     const rootSessionId = await resolveRootSessionId(header, lookupHeader)
     return rootSessionId === undefined ? context : { ...context, delegation: { ...context.delegation, rootSessionId } }
   }
+
+  const sessionOf = (call: CallHandle): object | undefined => agentOf(call)?.session
 
   // 持久型子会话的注入带上它自己创建的待确认记录；mode 每次现读 subagent 投影
   const ownSessionIdOf = (session: object): string | undefined => {
@@ -188,7 +213,7 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): HostSessio
     return delegationDepthOf(s) >= 1 && modeOf(s) === 'continuable' ? s.header.id : undefined
   }
 
-  const workspaceOf = (session: object) => resolveCwd((session as { header?: SessionHeader }).header?.cwd)
+  const workspaceOf = (session: object) => projectKeyOf(session as { header?: SessionHeader })
 
   // 读整份日志：继承前缀长度原样交回，宿主没给就留空——调用方据此判「分不清归属」，不能补成 0 当成都是自己的。
   // 读不到的原因按会话 id 只警告一次：保存时每次都读，坏掉的服务不该刷屏
@@ -282,11 +307,12 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): HostSessio
 
   // 宿主把裁剪服务挂在 agent 预设的隔离分组里，插件根上的 ctx.get 看不到，要经预设登记表按 agent 取；
   // 不经预设装配的 profile 里它在根上。查找抛错照常抛出：调用方按「阈值读不出」处理，和「没有裁剪服务」区分开
-  const toolResultPrunerOf = (exec: ToolRunContext): unknown => {
+  const toolResultPrunerOf = (call: CallHandle): unknown => {
+    const agent = agentOf(call)
     const presets = deps.lookup('agentPresets') as { serviceFor?(agent: unknown, name: string): unknown } | undefined
-    const scoped = exec.agent === undefined ? undefined : presets?.serviceFor?.(exec.agent, 'toolResultPruner')
+    const scoped = agent === undefined ? undefined : presets?.serviceFor?.(agent, 'toolResultPruner')
     return scoped ?? deps.lookup('toolResultPruner')
   }
 
-  return { toolResultPrunerOf, archivedSessionIds, sessionLogSizes, listSessions, sessionTitleOf, contextOf, saveContextOf, llmOf, defaultLlm, llmForRoute, modelCatalog, modeOf, hasEarlierTurns, remember, ownSessionIdOf, workspaceOf, readSessionLog }
+  return { toolResultPrunerOf, archivedSessionIds, sessionLogSizes, listSessions, sessionTitleOf, contextOf, saveContextOf, sessionOf, llmOf, defaultLlm, llmForRoute, modelCatalog, modeOf, hasEarlierTurns, remember, ownSessionIdOf, workspaceOf, readSessionLog }
 }

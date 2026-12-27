@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { MemoryRecord } from '../record-schema.ts'
 import { scopeOfMemory, scopeKey, type Scope } from '../scope.ts'
 import { AUTO_CHECKUP_MAX_FAILURES, AUTO_CHECKUP_RETRY_MS, isRetryLimitReached } from './auto-checkups.ts'
-import { dreamsFailureClass, isFullyCovered, type DreamsCause } from '../gui/contract.ts'
+import { dreamsFailureClass, isFullyCovered, type DreamsCause } from '../base/shapes.ts'
 import type { DreamsCheckup } from '../storage/schema.ts'
 import type { DreamsState, DreamsStore } from './dreams-records.ts'
 

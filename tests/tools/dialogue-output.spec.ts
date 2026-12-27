@@ -13,6 +13,9 @@ import { DIALOGUE_AS_DATA_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_OR_FALLBACK
 import { sourceHost, sessionLog, user } from '../helpers/source-host.ts'
 import { quoteTurnKey } from '../../src/search/memory-quotes.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
+import { readsOf } from '../helpers/session-reads.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 const LOG = { info() {}, warn() {}, error() {} }
 let dir: string
 let db: DialogueRecordStore
@@ -37,8 +40,8 @@ async function setup(rows: Row[], query = 'alpha beta', nodes: number[] = [], in
   const noReview = { sessionIds: async () => new Set<string>(), isMarkedNoReview: async () => false }
   const workspaceOf = async (cwd: string | undefined) => cwd
   const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
-  const deps: DialogueSearchDeps = { store: db, host, noReview, workspaceOf, catchup, tokenizer: async () => tokenizer, includeTools: () => includeTools, hasBackgroundTimer: () => true }
-  const context: SearchContext = { workspacePath: '/proj', session: { id: 's', lastSeq: 10000, handle: { surface: { nodes } } } }
+  const deps: DialogueSearchDeps = { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), host, noReview, workspaceOf, catchup, tokenizer: async () => tokenizer, includeTools: () => includeTools, hasBackgroundTimer: () => true }
+  const context: SearchContext = { workspacePath: '/proj', session: { id: 's', lastSeq: 10000, ...readsOf({ surface: { nodes } }) } }
   const retrieval = await retrieveDialogue({ query }, context, deps, createContextFilter(context))
   if (retrieval.kind !== 'ready') throw new Error('未就绪')
   const finish = (budget = 1500, input: DialogueFusionInput = {}) => finishDialogue(retrieval, { ...deps, budget: () => budget }, input)
@@ -151,7 +154,7 @@ it('放宽后命中全附到记忆时消息条数仍然显示，已附的缺词�
 
 it.each([false, true])('当前会话上下文可读为 %s 时，只有参与范围统计才说明计数包含当前上下文里的消息', async readable => {
   const { deps, context } = await setup([row(0, 1, 'alpha')], 'alpha beta')
-  context.session.handle = readable ? { surface: { nodes: [] } } : {}
+  Object.assign(context.session, readsOf(readable ? { surface: { nodes: [] } } : {}))
   const retrieval = await retrieveDialogue({ query: 'alpha beta' }, context, deps, createContextFilter(context))
   if (retrieval.kind !== 'ready') throw new Error('未就绪')
   const text = renderDialogueSearch(await finishDialogue(retrieval, deps))

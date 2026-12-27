@@ -8,21 +8,9 @@ import { estimateTokens } from '../snapshot.ts'
 import { formatValidity } from '../validity.ts'
 import { scanTimes } from './memory-timeline.ts'
 import { SCAN_CONTENT_FIELDS, type ScanContentField } from './changeset.ts'
+import type { SemanticLlm } from '../capabilities/models.ts'
 
-/** 语义层的 LLM 抽象：纯逻辑只依赖这个接口，真机接线在 index.ts。 */
-export interface SemanticLlm {
-  /** 解析出的模型名（「让模型改」写在界面上）；宿主接线总会带上，测试桩可以不给。 */
-  readonly model?: string
-  /** 提供方（宿主的路由名）；宿主接线总会带上，测试桩可以不给。体检的判断上下文按它区分结果。 */
-  readonly provider?: string
-  /** 推理强度（宿主适配器的取值）；借会话的模型拿不到，缺省。 */
-  readonly reasoningEffort?: string
-  /**
-   * signal 触发时应尽快取消在途请求，并抛出 AbortError（宿主 exec.signal 契约）。
-   * onUsage：宿主流里报了用量时，按这次调用的实际 token 数回调一次（宿主在出错收尾前报了用量的也计入）；没报就不回调。
-   */
-  complete(input: { system: string; user: string }, signal?: AbortSignal, onUsage?: (tokens: number) => void): Promise<string>
-}
+export type { SemanticLlm }
 
 /** 宿主流 usage 块的形状（宿主 TokenUsage 的子集）：各项互不重叠，缓存读写不算进 inputTokens。 */
 export interface ReportedUsage {

@@ -37,7 +37,7 @@ import { buildTypeRegistry } from '../src/type-registry.ts'
 import { DialogueCatchup } from '../src/tools/dialogue-catchup.ts'
 import { executeSearch, renderSearchResult, type SearchToolDeps } from '../src/tools/search.ts'
 import { executeSource, MESSAGE_REF_TEXT_CAP } from '../src/tools/source.ts'
-import { searchDialogue, retrieveDialogue, createContextFilter, finishDialogue, listSessionTable, fusionInputOf, type DialogueFusionInput, type FinishedDialogue } from '../src/tools/dialogue-search.ts'
+import { searchDialogue, retrieveDialogue, createContextFilter, finishDialogue, listSessionTable, fusionInputOf, type DialogueFusionInput, type DialogueSearchDeps, type FinishedDialogue } from '../src/tools/dialogue-search.ts'
 import { memoryBridgeCandidates } from '../src/tools/memory-bridge.ts'
 import { findMemoryCandidates, type MemoryCandidate } from '../src/search/memory-candidates.ts'
 import { memoryLane, quoteMemories, withDialogueSegments, type MemoryQuotes } from '../src/tools/memory-quotes.ts'
@@ -54,6 +54,9 @@ import { DIALOGUE_EVAL_RECORDED_CALLS as recordedCalls, isSentenceQuestion as is
 import { DIALOGUE_SHAPE_QUERIES as shapeQueries, DIALOGUE_SHAPE_SESSIONS as shapeSessions, DIALOGUE_SHAPE_CATEGORIES as shapeCategories } from '../tests/fixtures/dialogue-eval-shapes.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from '../tests/helpers/in-memory-kv.ts'
 import { record } from '../tests/helpers/record.ts'
+import { readsOf } from '../tests/helpers/session-reads.ts'
+import { createIndexedCandidates, type DialogueCandidateStore } from '../src/search/dialogue-candidates.ts'
+import { createDialogueEvidence } from '../src/search/dialogue-evidence.ts'
 
 type Source = 'dialogue' | 'both'
 type Weights = readonly [number, number, number]
@@ -94,6 +97,9 @@ export function answerPosition(answerText: string, parts: { messages: ReadonlyAr
 }
 const exec = { signal: new AbortController().signal } as ToolRunContext
 const log = { info() {}, warn() {}, error() {} }
+/** 评测的检索依赖：另带着查候选用的库，按题换掉查库方法后重建候选提供方。 */
+interface EvalDeps extends SearchToolDeps { dialogue: DialogueSearchDeps & { store: DialogueCandidateStore } }
+const withStore = <T extends DialogueSearchDeps>(dialogue: T, store: DialogueCandidateStore) => ({ ...dialogue, store, candidates: createIndexedCandidates({ store, tokenizer: dialogue.tokenizer }) })
 let allOnly = false
 const includesTools = (q: EvalQuery) => q.category === 'tool-result'
 const key = (ref: { sessionId: string; seq: number }) => JSON.stringify([ref.sessionId, ref.seq])
@@ -109,7 +115,7 @@ export async function setup(root: string, fixture: { sessions: readonly EvalSess
   const { sessions, memories } = fixture
   const tokenizer = await dialogueTokenizer({ log })
   const db = new DialogueRecordStore({ path: join(root, 'dialogue.sqlite'), log })
-  const context = { workspacePath: root, session: { id: sessions[0]!.log.header.id!, lastSeq: sessions[0]!.log.events.at(-1)!.seq!, handle: { surface: { nodes: [] } } } }
+  const context = { workspacePath: root, session: { id: sessions[0]!.log.header.id!, lastSeq: sessions[0]!.log.events.at(-1)!.seq!, ...readsOf({ surface: { nodes: [] } }) } }
   const host = {
     contextOf: async () => context,
     readSessionLog: async (id: string) => sessions.find(s => s.log.header.id === id)?.log ?? null,
@@ -127,47 +133,43 @@ export async function setup(root: string, fixture: { sessions: readonly EvalSess
     id: m.id, name: m.name, summary: m.summary, content: m.body, scope: 'workspace', workspacePath: root,
     source: { sessionId: m.sessionId, eventRange: m.eventRange, sourceMode: 'user-explicit' },
   }))
-  const deps: SearchToolDeps = { store, host, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }),
+  const deps: EvalDeps = { store, host, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }),
     tokenizer: { log }, searchSource: () => 'both', memoryQuotes: () => true,
-    dialogue: { store: db, catchup, host, noReview, workspaceOf, tokenizer: async () => tokenizer, includeTools: () => false, hasBackgroundTimer: () => true } }
+    dialogue: { store: db, candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, tokenizer: async () => tokenizer, includeTools: () => false, hasBackgroundTimer: () => true } }
   return { db, deps, context, host, noReview, workspaceOf, tokenizer }
 }
 
 // 只替换真实数据库接受的参数；不复制召回或排序算法。
 // budget 缺省不传：和产品默认一样不单独按 token 限，自检才是拿两份相同配置互相比。
-export function variant(deps: SearchToolDeps, weights: Weights, budget?: number): SearchToolDeps {
-  const d = deps.dialogue!
+export function variant(deps: EvalDeps, weights: Weights, budget?: number): EvalDeps {
+  const d = deps.dialogue
   const store = d.store
-  return { ...deps, dialogue: { ...d, budget: () => budget, store: {
-    countMessages: store.countMessages.bind(store), countExcluded: store.countExcluded.bind(store), state: store.state.bind(store), session: store.session.bind(store), isQueued: store.isQueued.bind(store),
-    segmentsOf: store.segmentsOf.bind(store), turnsOf: store.turnsOf.bind(store), neighborsOf: store.neighborsOf.bind(store),
-    termHits: store.termHits.bind(store), indexedSegmentsOf: store.indexedSegmentsOf.bind(store),
+  return { ...deps, dialogue: withStore({ ...d, budget: () => budget }, {
+    countMessages: store.countMessages.bind(store), countExcluded: store.countExcluded.bind(store), termHits: store.termHits.bind(store),
     search: (gen, match, opts) => store.search(gen, match, { ...opts, weights }),
-  } } }
+  }) }
 }
 // 全词对照只在查库边界屏蔽其他表达式；真实分词、计数、排序和装填照常调用。
-async function queryDeps(q: EvalQuery, deps: SearchToolDeps): Promise<SearchToolDeps> {
-  const d = deps.dialogue!
+async function queryDeps(q: EvalQuery, deps: EvalDeps): Promise<EvalDeps> {
+  const d = deps.dialogue
   const store = d.store
   const all = (await d.tokenizer()).match(q.query)?.all
-  return { ...deps, dialogue: { ...d, includeTools: () => includesTools(q), store: allOnly ? {
-    countMessages: store.countMessages.bind(store), countExcluded: store.countExcluded.bind(store), state: store.state.bind(store), session: store.session.bind(store), isQueued: store.isQueued.bind(store),
-    segmentsOf: store.segmentsOf.bind(store), turnsOf: store.turnsOf.bind(store), neighborsOf: store.neighborsOf.bind(store),
-    termHits: store.termHits.bind(store), indexedSegmentsOf: store.indexedSegmentsOf.bind(store),
+  return { ...deps, dialogue: withStore({ ...d, includeTools: () => includesTools(q) }, allOnly ? {
+    countMessages: store.countMessages.bind(store), countExcluded: store.countExcluded.bind(store), termHits: store.termHits.bind(store),
     search: (gen, match, opts) => match === all ? store.search(gen, match, opts) : [],
-  } : store } }
+  } : store) }
 }
 
 /**
  * 跑一道题，再用同一批真实函数重建结构化路径，断言和工具的最终文字一致。
  */
-export async function runOne(q: EvalQuery, source: Source, base: SearchToolDeps): Promise<Row> {
+export async function runOne(q: EvalQuery, source: Source, base: EvalDeps): Promise<Row> {
   const deps = await queryDeps(q, base)
   const result = await executeSearch({ query: q.query, source, limit: 5 }, exec, deps)
   const dialogueText = result.dialogueText
   assert(dialogueText !== undefined && !result.pathNote && !(['dialogue-unavailable', 'dialogue-timeout'] as const).some(code => dialogueText.includes(dialogueNote(code))), '原话路径必须成功')
   const text = renderSearchResult(result)
-  const d = deps.dialogue!
+  const d = deps.dialogue
   const context = await deps.host.contextOf(exec)
   const retrieval = await retrieveDialogue({ query: q.query }, context, d, createContextFilter(context))
   assert(retrieval.kind === 'ready', '结构化检索必须成功')
@@ -178,7 +180,7 @@ export async function runOne(q: EvalQuery, source: Source, base: SearchToolDeps)
   let top: readonly MemoryCandidate[]
   if (source === 'dialogue') {
     top = await memoryBridgeCandidates({ query: q.query }, context.workspacePath, deps)
-    const { lane } = memoryLane(top, q.query, { store: d.store, gen: retrieval.gen, tokenizer, allowed: retrieval.allowed })
+    const { lane } = memoryLane(top, q.query, { evidence: retrieval.evidence, tokenizer, allowed: retrieval.allowed })
     if (lane.items.length > 0) input = { memory: lane }
   } else {
     const found = await findMemoryCandidates({ query: q.query, scope: { kind: 'visible', workspacePath: context.workspacePath } }, deps)
@@ -190,10 +192,10 @@ export async function runOne(q: EvalQuery, source: Source, base: SearchToolDeps)
     const display = top.map((candidate, i) => ({ ...candidate, tier: found.isDirectHit && i === 0 ? 'all' as const : candidate.tier, isExcerpt: result.hits[i]!.isExcerpt === true }))
     shown = display
     quotes = await quoteMemories(display, q.query, context, {
-      store: d.store, tokenizer: d.tokenizer, sessionTable: async () => (await listSessionTable(d)).table, isOutOfScope: id => d.catchup.isOutOfScope(id),
-    }, retrieval.contextFilter, retrieval.gen)
+      evidence: d.evidence, tokenizer: d.tokenizer, sessionTable: async () => (await listSessionTable(d)).table, isOutOfScope: id => d.catchup.isOutOfScope(id),
+    }, retrieval.contextFilter, retrieval.evidence)
     const blocks = quotes.quotes
-    const { lane, related } = memoryLane(top, q.query, { store: d.store, gen: retrieval.gen, tokenizer, allowed: retrieval.allowed })
+    const { lane, related } = memoryLane(top, q.query, { evidence: retrieval.evidence, tokenizer, allowed: retrieval.allowed })
     for (const [i, block] of blocks.entries()) for (const turn of block?.turns ?? []) related.set(turn.key, top[i]!.record)
     input = {
       memory: lane, attached: new Set(blocks.flatMap(block => block?.turns.map(turn => turn.key) ?? [])),
@@ -243,7 +245,7 @@ export async function runOne(q: EvalQuery, source: Source, base: SearchToolDeps)
     }
   }) }
 }
-async function run(deps: SearchToolDeps, source: Source, selected: readonly EvalQuery[]): Promise<Results> {
+async function run(deps: EvalDeps, source: Source, selected: readonly EvalQuery[]): Promise<Results> {
   const rows: Results = new Map()
   for (const q of selected) rows.set(q.id, await runOne(q, source, deps))
   return rows
@@ -276,7 +278,7 @@ const weightQueries = queries.filter(q => ['bigram', 'single-char', 'mixed', 'id
 const guards = queries.filter(q => ['cross-word', 'no-answer'].includes(q.category))
 
 // 带已知裁剪阈值再跑一遍完整工具，只取最终文字判答案句还在不在；结构化读数沿用不带阈值那一遍。
-async function withPruned(deps: SearchToolDeps, source: Source, selected: readonly EvalQuery[], rows: Results): Promise<Set<string>> {
+async function withPruned(deps: EvalDeps, source: Source, selected: readonly EvalQuery[], rows: Results): Promise<Set<string>> {
   const pruned = { ...deps, host: { ...deps.host, toolResultPrunerOf: () => ({ config: { thresholdChars: EVAL_PRUNER_THRESHOLD_CHARS } }) } }
   const changed = new Set<string>()
   for (const q of selected) {
@@ -304,7 +306,7 @@ function shapeMetrics(rows: Results, selected: readonly EvalQuery[], changed: Re
  * 四项读数：按类别汇总（预期给不出的另起一行）、合计、逐题，结构和最终文字对不上的逐题打印；
  * lead 印在每行行首，withTotals 为 false 时不打合计（对照题不进任何合计）。
  */
-async function printShapes(label: string, deps: SearchToolDeps, source: Source, selected: readonly EvalQuery[], groups: readonly string[], rows: Results, { lead = [], withTotals = true }: { lead?: readonly string[]; withTotals?: boolean } = {}) {
+async function printShapes(label: string, deps: EvalDeps, source: Source, selected: readonly EvalQuery[], groups: readonly string[], rows: Results, { lead = [], withTotals = true }: { lead?: readonly string[]; withTotals?: boolean } = {}) {
   const changed = await withPruned(deps, source, selected, rows)
   const expected = selected.filter(q => q.expectAbsent !== true)
   const absent = selected.filter(q => q.expectAbsent === true)
@@ -339,8 +341,8 @@ function perCall(rows: Results, selected: readonly DialogueEvalQuery[]) {
 }
 
 // 补找接入后替换此步骤，返回相同的逐题结果，再用同一指标出表。
-type Supplement = (deps: SearchToolDeps, source: Source) => Promise<Results>
-async function supplementTable(strategy: Supplement | undefined, deps: SearchToolDeps, baseline: Results) {
+type Supplement = (deps: EvalDeps, source: Source) => Promise<Results>
+async function supplementTable(strategy: Supplement | undefined, deps: EvalDeps, baseline: Results) {
   if (!strategy) { console.log('补找未实现，跳过'); return }
   console.log('补找', metrics(await strategy(deps, 'both'), gated, baseline))
 }
@@ -390,7 +392,7 @@ async function main() {
       env = await setup(root)
       if (mode === 'dictionary' && env.tokenizer.degraded) { console.log('词典不可用，跳过词典档'); continue }
       const { db, context, host, noReview, workspaceOf } = env
-      const deps: SearchToolDeps = env.deps
+      const deps: EvalDeps = env.deps
       const baselines = new Map<Source, Results>()
       for (const source of ['dialogue', 'both'] as const) {
         const baseline = await run(deps, source, [...mainSet, ...controls, ...missingTerms])
@@ -439,14 +441,14 @@ async function main() {
       for (const budget of [1000, 1500]) {
         let maxUsed = 0, evidence = 0, expanded = 0, maxChars = 0
         for (const q of mainSet) {
-          const result = await searchDialogue({ query: q.query }, context, (await queryDeps(q, variant(deps, DIALOGUE_BM25_WEIGHTS, budget))).dialogue!)
+          const result = await searchDialogue({ query: q.query }, context, (await queryDeps(q, variant(deps, DIALOGUE_BM25_WEIGHTS, budget))).dialogue)
           assert.equal(result.kind, 'ready')
           assert((result.fill?.usedTokens ?? 0) <= dialogueBudgetOf(budget))
           maxUsed = Math.max(maxUsed, result.fill?.usedTokens ?? 0)
           const messages = result.windows.flatMap(window => window.messages.map(message => ({ ...message, text: message.segments.map(segment => segment.text).join('') })))
           if (q.category !== 'paraphrase' && q.answers.some(a => messages.some(m => m.matched.length > 0 && key(a) === key(m) && m.text.includes(messageText(sessions.find(s => s.log.header.id === a.sessionId)!.log.events.find(e => e.seq === a.seq)!)!.text.split('\n').at(-1)!)))) evidence++
           for (const m of messages) {
-            const out = await executeSource({ messageRef: formatMessageRef(m) }, context, { store: deps.store, host, noReview, workspaceOf, dialogueStore: db, isDialogueEnabled: () => true, dialogueToolResults: () => includesTools(q) })
+            const out = await executeSource({ messageRef: formatMessageRef(m) }, context, { store: deps.store, host, noReview, workspaceOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true, dialogueToolResults: () => includesTools(q) })
             assert.equal(out.kind, 'ok')
             if (out.kind === 'ok') {
               const original = messageText(sessions.find(s => s.log.header.id === m.sessionId)!.log.events.find(e => e.seq === m.seq)!)!.text

@@ -3,6 +3,7 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { createCordisHostSession } from '../../src/cordis-host-session.ts'
 import { UNKNOWN_SESSION_ID } from '../../src/tools/host-session.ts'
+import { attributionBy } from '../helpers/attribution.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { hostSession as session } from '../helpers/host-session.ts'
 
@@ -20,7 +21,7 @@ function boot(services: Record<string, unknown> = {}) {
       return typeof v === 'function' ? (v as () => unknown)() : v
     },
     logger: { warn: message => { warnings.push(message) } },
-    resolveCwd: async cwd => (cwd === undefined ? undefined : `/ws${cwd}`),
+    attribution: attributionBy(cwd => `/ws${cwd}`),
   })
   return { host, warnings }
 }
@@ -160,6 +161,68 @@ describe('宿主服务缺席、未注册、调用抛错时各自退化，同一�
     const context = await host.contextOf(execOf())
     expect(context).toEqual({ workspacePath: undefined, delegationDepth: 0, session: { id: UNKNOWN_SESSION_ID, lastSeq: 0, turnStartSeq: undefined } })
     expect(warnings).toEqual([])
+  })
+})
+
+describe('会话归哪个项目', () => {
+  it('取上下文和单问项目时，都把会话头里的四样事实交给项目归属各问一次', async () => {
+    const asked: unknown[] = []
+    const host = createCordisHostSession({
+      lookup: () => undefined, logger: { warn() {} },
+      attribution: { ofSession: async facts => { asked.push(facts); return { projectKey: '/ws', currentDir: '/moved', basis: 'parent-session', isProvisional: false } } },
+    })
+    const child = session('sess-child', { cwd: '/a', delegationDepth: 2, parentSession: 'sess-main' })
+    const facts = { sessionId: 'sess-child', cwd: '/a', parentSessionId: 'sess-main', delegationDepth: 2 }
+    expect((await host.contextOf(execOf(child))).workspacePath).toBe('/ws')
+    expect(asked).toEqual([facts])
+    expect(await host.workspaceOf(child)).toBe('/ws')
+    expect(asked).toEqual([facts, facts])
+  })
+
+  it('没有会话、会话没有工作目录：缺的事实留空，委派深度为 0', async () => {
+    const asked: unknown[] = []
+    const host = createCordisHostSession({
+      lookup: () => undefined, logger: { warn() {} },
+      attribution: { ofSession: async facts => { asked.push(facts); return { basis: 'none', isProvisional: false } } },
+    })
+    await host.contextOf(execOf())
+    await host.workspaceOf(session('sess-main'))
+    expect(asked).toStrictEqual([
+      { sessionId: undefined, cwd: undefined, parentSessionId: undefined, delegationDepth: 0 },
+      { sessionId: 'sess-main', cwd: undefined, parentSessionId: undefined, delegationDepth: 0 },
+    ])
+  })
+})
+
+describe('从会话对象上取的几样：原样给出，不经解析、不包装', () => {
+  it('会话对象同步给出，和上下文里的是同一个；没有会话为 undefined', async () => {
+    const { host } = boot()
+    const s = session('sess-a')
+    expect(host.sessionOf(execOf(s))).toBe(s)
+    expect((await host.contextOf(execOf(s))).session.handle).toBe(s)
+    expect(host.sessionOf(execOf())).toBeUndefined()
+  })
+
+  it('工作目录是会话开头记的那个，和解析出的项目分开；会话没有工作目录时为 undefined', async () => {
+    const { host } = boot()
+    const context = await host.contextOf(execOf(session('sess-a', { cwd: '/a/sub' })))
+    expect(context.workspacePath).toBe('/ws/a/sub')
+    expect(context.session.cwd).toBe('/a/sub')
+    expect((await host.contextOf(execOf(session('sess-b')))).session.cwd).toBeUndefined()
+  })
+
+  it('仍在上下文里的消息序号每次调用现读；清单缺失、不是一串整数时为 undefined', async () => {
+    const { host } = boot()
+    const surface: { nodes?: unknown } = { nodes: [1, 4] }
+    const { inContextSeqs } = (await host.contextOf(execOf({ header: { id: 'sess-a' }, seq: 9, surface } as unknown as Session))).session
+    expect(inContextSeqs!()).toEqual([1, 4])
+    surface.nodes = [1, 4, 7]
+    expect(inContextSeqs!()).toEqual([1, 4, 7])
+    for (const nodes of [undefined, {}, ['1'], [1.5]]) {
+      surface.nodes = nodes
+      expect(inContextSeqs!()).toBeUndefined()
+    }
+    expect((await host.contextOf(execOf({ header: { id: 'sess-b' }, seq: 9 } as unknown as Session))).session.inContextSeqs!()).toBeUndefined()
   })
 })
 

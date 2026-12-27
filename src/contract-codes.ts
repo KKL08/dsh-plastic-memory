@@ -102,7 +102,7 @@ export const SCAN_NOTE_CODES = [
   'no-layer-executed',       // layers=semantic 且拿不到 LLM，什么都没跑
   'semantic-batched',        // 记忆超出一次调用的 token 预算，语义层按相关性分批检查，没比完的相关组合下次体检接着比
   'semantic-failed',         // LLM 抛异常或两次输出无法解析，未更新语义缓存
-  'model-unavailable',       // 模型用不了：宿主报未登录或缺凭据（gui/contract.ts MODEL_UNAVAILABLE_HOST_CODES），未更新语义缓存；不算失败
+  'model-unavailable',       // 模型用不了：宿主报未登录或缺凭据（base/shapes.ts MODEL_UNAVAILABLE_HOST_CODES），未更新语义缓存；不算失败
   'baseline-missing',        // 指令文件（AGENTS.md / CLAUDE.md）取不到，这个作用域的垂直冲突检测未执行
   'baseline-truncated',      // 指令文件超过长度上限被截断，垂直冲突只对照了其中一部分
   'cross-ws-failed',         // 跨项目重复分析失败，退用实体聚类保底
@@ -253,7 +253,7 @@ export type HealthRecommendationKind =
   | 'budget-overflow'         // 本层会话带入的记忆超出上限（自动放宽进了档位 / 严格模式用到 95%），不扣分
   | 'checkup-incomplete'      // 上次体检的内容检查没覆盖全（有没查到的、范围没读全，或指令文件取不到、被截断）
 
-/** 注册处统一拦截的工具门拒绝码（tools/subagent-gate.ts）。 */
+/** 写入门的拒绝码（tool-defs/subagent-gate.ts）。 */
 export type ToolGateCode = 'subagent-readonly' // 子 agent 会话（delegationDepth ≥ 1）不可写
 
 /** memory_source 拒绝回查的原因（tools/source.ts）。 */

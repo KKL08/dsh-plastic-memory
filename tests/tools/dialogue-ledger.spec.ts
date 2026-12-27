@@ -27,6 +27,9 @@ import { VectorBackfill } from '../../src/vector/backfill.ts'
 import { VectorLayer } from '../../src/vector/lifecycle.ts'
 import { equalEmbeddings, useVectorClock } from '../helpers/vector.ts'
 import { record } from '../helpers/record.ts'
+import { readsOf } from '../helpers/session-reads.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 // 同一个会话里给过全文的原话段，下一次检索只留一句带引用的说明。走真实的 executeSearch 接线：
 // 对话记录库、追库、会话表、记忆库都是真的，只在宿主边界（会话日志、会话清单、裁剪服务）替身。
@@ -99,7 +102,7 @@ async function setup(opts: SetupOptions) {
   const state: { handle: object | undefined; service: unknown; isListBroken: boolean } = { handle: { surface: { nodes: [] } }, service: undefined, isListBroken: false }
   const contextOf = async (): Promise<SearchContext> => {
     if (opts.isContextLate) await new Promise(resolve => setImmediate(resolve))
-    return { workspacePath: '/proj', session: { id: 'cur', lastSeq: 102, ...(state.handle === undefined ? {} : { handle: state.handle }) } }
+    return { workspacePath: '/proj', session: { id: 'cur', lastSeq: 102, ...readsOf(state.handle) } }
   }
   const host = {
     readSessionLog: vi.fn(async (id: string) => all[id] ?? null),
@@ -126,7 +129,7 @@ async function setup(opts: SetupOptions) {
     searchSource: () => opts.source ?? 'both', memoryQuotes: () => opts.quotes ?? false,
     ...(opts.isLedgerMissing ? {} : { fullTextLedger: ledger }),
     dialogue: {
-      store: db, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+      candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
       ...(opts.budget === undefined ? {} : { budget: () => opts.budget! }),
     },
   }
@@ -135,7 +138,7 @@ async function setup(opts: SetupOptions) {
     const result = await executeSearch({ query, ...args }, exec, { ...deps, ...override })
     return { result, text: renderSearchResult(result), dialogueText: result.dialogueText ?? '' }
   }
-  const sourceDeps = { store, host, noReview, workspaceOf, dialogueStore: db, isDialogueEnabled: () => true, dialogueToolResults: () => false }
+  const sourceDeps = { store, host, noReview, workspaceOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true, dialogueToolResults: () => false }
   const source = async (messageRef: string) => renderSourceResult(await executeSource({ messageRef }, { workspacePath: '/proj', session: { id: 'cur' } }, sourceDeps))
   return { deps, state, ledger, search, source, all, noReview }
 }

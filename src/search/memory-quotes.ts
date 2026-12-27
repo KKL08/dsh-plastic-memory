@@ -3,6 +3,7 @@ import { anchorTimeMatches, relocateByTime, turnOf } from '../session-log.ts'
 import { maskSecretSurface } from '../secrets.ts'
 import { SKIPPED_WATERMARK, type DialogueSessionState } from '../storage/dialogue-records.ts'
 import { rankSegments, type DialogueSegment } from './dialogue-rank.ts'
+import { marksOf, turnKey, type MessageIdentity } from './message-identity.ts'
 import { IDENTIFIER_GROUP_SEPARATOR, type DialogueTokenizer } from './dialogue-tokenizer.ts'
 import type { DialogueSpeaker } from '../contract-codes.ts'
 import {
@@ -88,11 +89,11 @@ function bestOf(segments: readonly DialogueSegment[], rankers: readonly SegmentR
 }
 
 /** 附在记忆下面的一段原话：库里的一行整段给，不在段内截。segment 是它在这条消息里的段序号，segmentCount 是这条消息共几段。 */
-export interface QuotedMessage { seq: number; segment: number; speaker: DialogueSpeaker; at: number | undefined; text: string; segmentCount: number }
+export interface QuotedMessage extends Omit<MessageIdentity, 'sessionId'> { segment: number; speaker: DialogueSpeaker; at: number | undefined; text: string; segmentCount: number }
 
 const messageOf = (segment: DialogueSegment, all: readonly DialogueSegment[], speaker: 'user' | 'assistant'): QuotedMessage => {
   const count = all.filter(s => s.seq === segment.seq).length
-  return { seq: segment.seq, segment: segment.segment, speaker, at: segment.at, text: segment.text, segmentCount: count }
+  return { seq: segment.seq, ...marksOf(segment), segment: segment.segment, speaker, at: segment.at, text: segment.text, segmentCount: count }
 }
 
 /**
@@ -160,7 +161,7 @@ export function quoteCoverage(session: DialogueSessionState | undefined, library
 
 /** 去重按轮：会话 + 这一轮 turn/start 的序号。 */
 export function quoteTurnKey(sessionId: string, turnSeq: number): string {
-  return JSON.stringify([sessionId, turnSeq])
+  return turnKey({ sessionId, turnSeq })
 }
 
 /** 认领一轮：第一次出现归 owner；已经有主的指回原主，不改。 */

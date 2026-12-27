@@ -29,6 +29,9 @@ import { equalEmbeddings, useVectorClock } from '../helpers/vector.ts'
 import { record } from '../helpers/record.ts'
 import { findMemoryCandidates } from '../../src/search/memory-candidates.ts'
 import { sqliteProbe } from '../helpers/sqlite-probe.ts'
+import { readsOf } from '../helpers/session-reads.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 const LOG = { info() {}, warn() {}, error() {} }
 const at = (seq: number) => SOURCE_TIME + seq
@@ -87,7 +90,7 @@ async function setup(opts: SetupOptions = {}) {
   const all = logs()
   const listed = opts.sessions ?? ['a', 'b', 'c', 'e', 'd', 'cur', 'other', 'hidden']
   const entry = (id: string) => ({ id, cwd: id === 'other' ? '/other' : '/proj', isSubagent: false, isLive: id === 'cur' })
-  const context: SearchContext = { workspacePath: '/proj', ...opts.context, session: { id: 'cur', lastSeq: 102, handle: { surface: { nodes: [] } }, ...opts.context?.session } }
+  const context: SearchContext = { workspacePath: '/proj', ...opts.context, session: { id: 'cur', lastSeq: 102, ...readsOf({ surface: { nodes: [] } }), ...opts.context?.session } }
   const host = {
     readSessionLog: vi.fn(async (id: string) => all[id] ?? null),
     sessionTitleOf: vi.fn(async (id: string) => `会话${id}`),
@@ -110,7 +113,7 @@ async function setup(opts: SetupOptions = {}) {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => opts.source ?? 'both', memoryQuotes: () => opts.quotes ?? false,
     dialogue: {
-      store: db, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+      candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
     },
   }
   host.readSessionLog.mockClear(); host.listSessions.mockClear()
@@ -456,7 +459,7 @@ describe('原话向量', () => {
 
   it.each(['未获允许的会话', '当前上下文'])('%s 中的五十一条消息不占前五十个名额', async kind => {
     const context = kind === '当前上下文'
-      ? { session: { id: 'dense', lastSeq: 502, handle: { surface: { nodes: Array.from({ length: 51 }, (_, i) => i * 10 + 1) } } } }
+      ? { session: { id: 'dense', lastSeq: 502, ...readsOf({ surface: { nodes: Array.from({ length: 51 }, (_, i) => i * 10 + 1) } }) } }
       : { delegation: {}, session: { id: 'e', lastSeq: 12 } }
     const { deps } = await indexed({ source: 'dialogue', sessions: ['dense', 'e'], context })
     const { text } = await run(deps, 'release')

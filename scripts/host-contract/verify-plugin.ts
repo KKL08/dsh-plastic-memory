@@ -60,7 +60,7 @@ import { SidecarStore } from '../../src/storage/sidecar.ts'
 import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
 import { DIALOGUE_BM25_WEIGHTS, dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
-import { createCordisHostSession } from '../../src/cordis-host-session.ts'
+import { createCordisHostSession, type CordisHostSessionDeps } from '../../src/cordis-host-session.ts'
 import { PendingDecisionsStore, baselineFingerprint, conflictFingerprint } from '../../src/governance/decisions.ts'
 import { INSTRUCTION_MAX_BYTES } from '../../src/governance/instructions.ts'
 import { adviceIgnoreSchema, memorySnapshotSchema, pendingDecisionSchema, scanCacheSchema } from '../../src/governance/schema.ts'
@@ -72,6 +72,8 @@ import { MESSAGE_INDEX_RULE } from '../../src/search/segments.ts'
 import type { TestModelState } from './test-model.ts'
 import { FIXED_SUGGESTION, fixedAssignments, fixedFinding, httpFixture } from './http-fixture.ts'
 import { CheckupDiagnostics } from './checkup-diagnostics.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 export const name = 'dsh-plastic-memory-host-contract'
 export const inject = ['tools', 'sessions']
@@ -92,6 +94,10 @@ const schemasOf = (tools: Tools): Array<{ name: string }> => {
   const project = hostTools.projectToolSchema
   if (tools.getAll === undefined || project === undefined) throw new Error('tools service offers neither schemas() nor getAll() with projectToolSchema')
   return tools.getAll().map(definition => project(definition, true))
+}
+/** 单独建会话适配器时用的项目归属：目录就是项目，不查工作区登记表。 */
+const directoryAsProject: CordisHostSessionDeps['attribution'] = {
+  ofSession: async ({ cwd }) => ({ projectKey: cwd, currentDir: cwd, basis: cwd === undefined ? 'none' : 'session-folder', isProvisional: false }),
 }
 /** 建会话时给的头部字段。H19 用委派 header 建子会话（宿主 childSessionMeta 写的同两项）。 */
 type SessionMeta = { cwd?: string; delegationDepth?: number; parentSession?: string }
@@ -1699,9 +1705,9 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const session = exec.agent.session as SessionLike
       session.append('turn/start', { turn: 1 })
       const message = session.append('user/message', createUserMessage({ content: [{ type: 'text', text: '检索时这句已经在当前上下文里' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
-      const host = createCordisHostSession({ lookup: key => ctx.get(key), logger: { warn() {} }, resolveCwd: async cwd => cwd })
+      const host = createCordisHostSession({ lookup: key => ctx.get(key), logger: { warn() {} }, attribution: directoryAsProject })
       const context = await host.contextOf(exec as never)
-      const nodes = context.session.handle?.surface.nodes
+      const nodes = context.session.inContextSeqs?.()
       return {
         ok: Array.isArray(nodes) && nodes.every(Number.isInteger) && nodes.includes(message.seq),
         detail: `userSeq=${message.seq} nodes=${JSON.stringify(nodes)}`,
@@ -2070,7 +2076,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const quiet = { info: () => {}, warn: () => {}, error: () => {} }
       const probeRoot = mkdtempSync(join(tmpdir(), 'h34-'))
       const records = new DialogueRecordStore({ path: join(probeRoot, 'dialogue-records.sqlite'), log: quiet })
-      const probeHost = createCordisHostSession({ lookup: key => ctx.get(key), logger: quiet, resolveCwd: async dir => dir })
+      const probeHost = createCordisHostSession({ lookup: key => ctx.get(key), logger: quiet, attribution: directoryAsProject })
       const tokenizer = await dialogueTokenizer()
       const catchup = new DialogueCatchup({
         store: records, log: quiet,
@@ -2101,11 +2107,11 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const searchSession = createSession({ cwd })
         const result = await executeSearch({ query: 'dialoguereferenceprobe', source: 'dialogue' }, { agent: { session: searchSession, options: {} }, signal: new AbortController().signal } as unknown as Parameters<typeof executeSearch>[1], {
           store: memoryStore, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host: probeHost, searchSource: () => 'dialogue',
-          dialogue: { store: records, catchup, host: probeHost, noReview, workspaceOf: async dir => dir, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
+          dialogue: { candidates: createIndexedCandidates({ store: records, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(records), catchup, host: probeHost, noReview, workspaceOf: async dir => dir, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
         })
         const ref = result.dialogueText?.match(/〔引用 ([^〕]+)〕/)?.[1]
         const source = ref === undefined ? undefined : await executeSource({ messageRef: ref }, { workspacePath: cwd, session: { id: pid } }, {
-          store: memoryStore, host: probeHost, noReview, workspaceOf: async dir => dir, dialogueStore: records, isDialogueEnabled: () => true,
+          store: memoryStore, host: probeHost, noReview, workspaceOf: async dir => dir, dialogueEvidence: createDialogueEvidence(records), isDialogueEnabled: () => true,
         })
         const installed = await call('memory_search', { query: '用户本人', source: 'dialogue' }, mkExec(cwd)) as { dialogueText?: string; pathNote?: string }
         const chineseHit = installed.dialogueText?.includes('H22 用户本人发的消息 dialoguereferenceprobe') === true

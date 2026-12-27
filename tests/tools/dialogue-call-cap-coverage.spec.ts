@@ -15,12 +15,14 @@ import { buildTypeRegistry } from '../../src/type-registry.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog, user } from '../helpers/source-host.ts'
-import { fakeExec } from '../helpers/exec.ts'
+import { fakeExec, sessionOf } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import type { SearchArgs, SearchContext, SearchToolDeps } from '../../src/tools/search.ts'
 import { apply, Config } from '../../src/index.ts'
 import { hostSession } from '../helpers/host-session.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 const LIMIT = dialogueNote('dialogue-search-limit')
 const LOG = { info() {}, warn() {}, error() {} }
@@ -44,6 +46,7 @@ async function world(opts: { source?: SearchSource } = {}) {
   db.completeBuild(gen)
   const library = db
   const host = { ...sourceHost({ s: sessionLog([user(2, '部署前先跑一遍测试')]) }, { s: '会话标题' }),
+    sessionOf,
     contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 100 } })),
     listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }]) }
   const noReview = new NoReviewList(dir)
@@ -58,7 +61,7 @@ async function world(opts: { source?: SearchSource } = {}) {
   const deps: SearchToolDeps = {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => configured, memoryQuotes: () => false, callCap: cap,
-    dialogue: { store: library, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
+    dialogue: { candidates: createIndexedCandidates({ store: library, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(library), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
   }
   return { deps, cap, store }
 }

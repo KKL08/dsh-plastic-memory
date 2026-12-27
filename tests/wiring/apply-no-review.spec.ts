@@ -71,6 +71,13 @@ it('同项目另一会话能搜到并读出原话，标成不回看后即使库�
   expect(await finish(t.save({ name: '出游计划', type: 'knowledge', content: privateText, messageRef }))).toMatchObject({ kind: 'rejected', code: 'message-ref-invalid' })
 }))
 
+it('保存时引用另一会话的原话，核得过就记成出处', () => withClock(async () => {
+  const t = await setup({}, { sessionQuery: sessionQuery(() => t.session.header.cwd!) })
+  await search(t)
+  expect(await finish(t.save({ name: '出游计划', type: 'knowledge', content: privateText, messageRef: 'sess-a#1' })))
+    .toMatchObject({ kind: 'saved', record: { sourceTrail: [{}, { sessionId: 'sess-a', eventRange: [0, 1], kind: 'quote' }] } })
+}))
+
 it('标成不回看后，向量规模和远程嵌入请求都只包含其余会话的原话', () => withClock(async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(equalEmbeddings)
   try {

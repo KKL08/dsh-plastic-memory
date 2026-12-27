@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { CheckupCacheRow } from '../storage/checkup-cache.ts'
 import { GLOBAL_SCOPE_KEY, scopeKey, type Scope } from '../scope.ts'
-import { uncheckedCount, type CheckupCoverage } from '../gui/contract.ts'
+import { uncheckedCount, type CheckupCoverage } from '../base/shapes.ts'
 import type { BatchRules } from './rule-routing.ts'
 import type { InstructionRule } from './instruction-rules.ts'
 import { instructionText, type InstructionTarget } from './instructions.ts'
@@ -246,7 +246,7 @@ export function checkedTogether<B extends BatchOutcome & { rules: BatchRules }>(
 }
 
 /**
- * 一轮的覆盖（口径见 gui/contract.ts checkupCoverageSchema）。history 是库里这一轮全部过了结构校验的行，库这次读不了为 undefined。
+ * 一轮的覆盖（口径见 base/shapes.ts checkupCoverageSchema）。history 是库里这一轮全部过了结构校验的行，库这次读不了为 undefined。
  * 未查按副本算，发送失败按批算。待比批失败照常记失败，不把已经查过的成员算成未查。
  */
 export function coverageOf(input: {

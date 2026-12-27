@@ -9,10 +9,13 @@ import { UNKNOWN_SESSION_ID } from '../session-id.ts'
 import { byPosition } from '../storage/table.ts'
 import { layerOf, byVersionEnd, REPLACED_VERSION } from '../storage/history.ts'
 import { formatValidity } from '../validity.ts'
-import type { HostSession } from './host-session.ts'
+import type { SessionLogs } from '../capabilities/session-logs.ts'
 import { UNVERIFIED_VERSION_NOTE } from './search-history.ts'
-import { DialogueStoreUnavailable, type DialogueGeneration, type DialogueRecordStore, type DialogueSegmentRecord } from '../storage/dialogue-records.ts'
-import { formatMessageRef, parseMessageRef, renderDialogueLine, wrapDialogueQuote, MESSAGE_REF_MARK, type MessageRef } from '../search/dialogue-format.ts'
+import { DialogueStoreUnavailable } from '../storage/dialogue-records.ts'
+import type { DialogueEvidence, DialogueEvidenceRead } from '../search/dialogue-evidence.ts'
+import type { DialogueSegment } from '../search/dialogue-rank.ts'
+import type { MessageIdentity } from '../search/message-identity.ts'
+import { formatMessageRef, parseMessageRef, renderDialogueLine, wrapDialogueQuote, MESSAGE_REF_MARK } from '../search/dialogue-format.ts'
 import { fenceAt } from '../search/segments.ts'
 import { injectionText } from '../index-line.ts'
 import { anchorReadPolicy, sessionFacts, sessionTable, sessionReadPolicy } from './session-access.ts'
@@ -33,10 +36,10 @@ export interface ReadEventFn {
 /** 记忆锚经宿主读日志；消息引用先凭会话放行，再按参数读取库或日志。 */
 export interface SourceToolDeps {
   store: MemoryStore
-  host: Pick<HostSession, 'readSessionLog' | 'sessionTitleOf'> & Partial<Pick<HostSession, 'listSessions'>>
+  host: Pick<SessionLogs, 'readSessionLog' | 'sessionTitleOf'> & Partial<Pick<SessionLogs, 'listSessions'>>
   noReview?: { sessionIds(): Promise<Set<string>> }
   workspaceOf?: (cwd: string | undefined) => Promise<string | undefined>
-  dialogueStore?: Pick<DialogueRecordStore, 'state' | 'segmentsOf' | 'turnsOf' | 'isQueued'>
+  dialogueEvidence?: DialogueEvidence
   isDialogueEnabled?: () => boolean
   dialogueToolResults?: () => boolean
 }
@@ -561,11 +564,11 @@ function renderSourceSuccess(result: Extract<SourceResult, { kind: 'ok' }>): str
  * 库是能引用的范围：不看「原话里带工具结果」这个开关，工具消息照样查得到，给不给由调用方定。
  */
 export function dialogueRowOf(
-  store: Pick<DialogueRecordStore, 'segmentsOf' | 'isQueued'>, read: DialogueGeneration, ref: MessageRef,
-): { kind: 'found'; rows: DialogueSegmentRecord[] } | { kind: 'pending' } | { kind: 'missing' } {
-  const rows = store.segmentsOf(read.gen, ref.sessionId, ref.seq, ref.seq)
+  evidence: Pick<DialogueEvidenceRead, 'status' | 'segmentsBetween' | 'isQueued'>, ref: MessageIdentity,
+): { kind: 'found'; rows: DialogueSegment[] } | { kind: 'pending' } | { kind: 'missing' } {
+  const rows = evidence.segmentsBetween(ref, ref.seq, ref.seq)
   if (rows.length > 0) return { kind: 'found', rows }
-  if (!read.isComplete || store.isQueued(read.gen, ref.sessionId)) return { kind: 'pending' }
+  if (evidence.status === 'building' || evidence.isQueued(ref.sessionId)) return { kind: 'pending' }
   return { kind: 'missing' }
 }
 
@@ -578,10 +581,9 @@ async function readReference(target: Extract<SourceTarget, { via: 'reference' }>
   const unavailable = (reason: string): ReferenceSourceResult => ({ kind: 'unavailable', messageRef, reason })
   const missing = (): ReferenceSourceResult => ({ kind: 'rejected', messageRef, code: 'reference-not-found', reason: '引用对不上现有的原话' })
   if (!deps.isDialogueEnabled?.()) return unavailable('原话检索没开')
-  const store = deps.dialogueStore
-  if (!store) return unavailable('原话暂不可用')
+  if (!deps.dialogueEvidence) return unavailable('原话暂不可用')
   try {
-    if (store.state().status === 'none') return unavailable('原话暂不可用')
+    if (deps.dialogueEvidence.open().status === 'none') return unavailable('原话暂不可用')
     if (!deps.host.listSessions || !deps.noReview || !deps.workspaceOf) return unavailable('这次读不到会话信息，稍后再试')
     const table = await sessionTable({ listSessions: () => deps.host.listSessions!() }, deps.noReview, deps.workspaceOf)
     const policy = sessionReadPolicy(table, target.sessionId, context)
@@ -592,8 +594,8 @@ async function readReference(target: Extract<SourceTarget, { via: 'reference' }>
     // 上面等会话表的时候库可能被重建、删掉或关掉：放行后再看一次开关和状态，接着读、读日志、读库三条路都以这次为准。
     // 读库那条从这里到取完段都不再让出，用的就是这里取到的这一代
     if (!deps.isDialogueEnabled?.()) return unavailable('原话检索没开')
-    const current = store.state()
-    if (current.status === 'none') return unavailable('原话暂不可用')
+    const evidence = deps.dialogueEvidence.open()
+    if (evidence.status === 'none') return unavailable('原话暂不可用')
     const reading = readingOf(args)
     // 工具调用和结果默认不读：这次带了 include: all 或用户设置让原话带上工具结果时，引用指向的工具消息才读得到
     const allowsTools = args.include === 'all' || deps.dialogueToolResults?.() === true
@@ -647,21 +649,20 @@ async function readReference(target: Extract<SourceTarget, { via: 'reference' }>
         session: { title: await deps.host.sessionTitleOf(target.sessionId), startedAt: loaded.startedAt },
         ...page, notes: [...notes, ...page.notes], ...(find ? { find } : {}) }
     }
-    const { gen } = current.read
     const includeTools = deps.dialogueToolResults?.() ?? false
-    const found = dialogueRowOf(store, current.read, target)
+    const found = dialogueRowOf(evidence, target)
     if (found.kind === 'pending') return unavailable('这个会话的原话还在整理，稍后再试')
     if (found.kind === 'missing') return missing()
     const selected = found.rows.find(row => includeTools || row.speaker !== 'tool')
     // 库里有这条却一段也没选中：只会是设置关着时被滤掉的工具消息，和开窗、接着读给同一句
     if (!selected) return toolRefRejected
-    const turns = store.turnsOf(gen, target.sessionId)
+    const turns = evidence.turns(target)
     const index = turns.findIndex(turn => turn.turnSeq === selected.turnSeq)
     if (index < 0) return missing()
     const from = turns[Math.max(0, index - 1)]!.turnSeq
     const next = turns[index + 2]?.turnSeq
     const to = next === undefined ? Number.MAX_SAFE_INTEGER : next - 1
-    const all = store.segmentsOf(gen, target.sessionId, from, to)
+    const all = evidence.segmentsBetween(target, from, to)
     const segments = all.filter(row => includeTools || row.speaker !== 'tool')
     // 开关关着没给的工具消息数：开头的计数里如实写略过了几条
     const skipped = new Set(all.filter(row => !segments.includes(row)).map(row => row.seq)).size

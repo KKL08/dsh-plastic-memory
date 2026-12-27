@@ -1,5 +1,6 @@
 import { DIALOGUE_INTAKE_VERSION, intakeOf, type DialogueRow, type DialogueTurn } from '../search/dialogue-intake.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
+import { createDialogueEvidence, type DialogueEvidence } from '../search/dialogue-evidence.ts'
 import { MESSAGE_INDEX_RULE, SEGMENT_RULE_VERSION, indexedSegmentCount } from '../search/segments.ts'
 import type { SessionLog } from '../session-log.ts'
 import { estimateTokens } from '../snapshot.ts'
@@ -7,7 +8,7 @@ import {
   DialogueStoreUnavailable, type DialogueCoverage, type DialogueRecordStore, type DialogueStoreState, type DialogueVersions,
 } from '../storage/dialogue-records.ts'
 import type { MemoryLogger } from '../storage/table.ts'
-import type { HostSession, HostSessionEntry } from './host-session.ts'
+import type { HostSessionEntry, SessionLogs } from '../capabilities/session-logs.ts'
 
 /**
  * 对话记录库的追赶编排：把宿主会话日志里的消息收进库。
@@ -88,7 +89,7 @@ export interface SessionCoverage {
 
 export interface DialogueCatchupDeps {
   store: DialogueRecordStore
-  host: Pick<HostSession, 'readSessionLog' | 'listSessions'> & Partial<Pick<HostSession, 'sessionLogSizes'>>
+  host: Pick<SessionLogs, 'readSessionLog' | 'listSessions'> & Partial<Pick<SessionLogs, 'sessionLogSizes'>>
   noReview: { isMarkedNoReview(sessionId: string): Promise<boolean>; sessionIds(): Promise<Set<string>> }
   tokenizer(): Promise<DialogueTokenizer>
   /** 会话的工作目录属于哪个项目；没有工作目录或解析不出为 undefined。 */
@@ -167,13 +168,17 @@ export class DialogueCatchup {
    */
   private readonly hung = new Map<string, number>()
 
-  /** 共享同一个对话记录库，只向读取入口提供查询方法。 */
-  get readStore(): Pick<DialogueRecordStore, 'state' | 'probe' | 'search' | 'termHits' | 'countMessages' | 'countExcluded' | 'segmentsOf' | 'indexedSegmentsOf' | 'turnsOf' | 'queued' | 'isQueued' | 'session' | 'neighborsOf' | 'sessionIds' | 'messageSeqsAfter'> {
+  /** 同一个对话记录库的证据读取：按消息身份取正文、邻居、轮次和收录状态的都经它。 */
+  readonly evidence: DialogueEvidence
+
+  /** 共享同一个对话记录库，只提供查询方法：查候选，和设置页看库的状态、逐条统计。 */
+  get readStore(): Pick<DialogueRecordStore, 'state' | 'probe' | 'search' | 'termHits' | 'countMessages' | 'countExcluded' | 'indexedSegmentsOf' | 'queued' | 'session' | 'sessionIds' | 'messageSeqsAfter'> {
     return this.deps.store
   }
 
   constructor(deps: DialogueCatchupDeps) {
     this.deps = deps
+    this.evidence = createDialogueEvidence(deps.store)
     this.now = deps.now ?? Date.now
     this.pause = deps.pause ?? (() => new Promise(resolve => setImmediate(resolve)))
     this.batchMessages = deps.batchMessages ?? CATCHUP_BATCH_MESSAGES

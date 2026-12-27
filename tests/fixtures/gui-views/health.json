@@ -1,0 +1,111 @@
+{
+  "version": 27,
+  "generatedAt": 1790841660000,
+  "governanceEnabled": true,
+  "bootedAt": 1790841600000,
+  "layers": [
+    {
+      "layer": {
+        "kind": "global"
+      },
+      "checkupDuty": "full",
+      "totalMemories": 12,
+      "score": null,
+      "tier": "red",
+      "gate": {
+        "secret": true
+      },
+      "issues": [
+        {
+          "type": "secret",
+          "count": 1
+        }
+      ],
+      "lastCheckupAt": null,
+      "ignored": [],
+      "deductions": {
+        "rule": {
+          "points": 0,
+          "types": []
+        },
+        "content": {
+          "points": 0,
+          "types": []
+        },
+        "freshness": {
+          "points": 5,
+          "types": [
+            "stale"
+          ]
+        }
+      }
+    },
+    {
+      "layer": {
+        "kind": "workspace",
+        "workspacePath": "<work>/projects/alpha"
+      },
+      "checkupDuty": "full",
+      "totalMemories": 8,
+      "score": 98,
+      "tier": "green",
+      "gate": {
+        "secret": false
+      },
+      "issues": [
+        {
+          "type": "expired",
+          "count": 1
+        }
+      ],
+      "lastCheckupAt": null,
+      "ignored": [],
+      "deductions": {
+        "rule": {
+          "points": 2,
+          "types": [
+            "expired"
+          ]
+        },
+        "content": {
+          "points": 0,
+          "types": []
+        },
+        "freshness": {
+          "points": 0,
+          "types": []
+        }
+      }
+    },
+    {
+      "layer": {
+        "kind": "workspace",
+        "workspacePath": "<work>/projects/beta"
+      },
+      "checkupDuty": "full",
+      "totalMemories": 2,
+      "score": 100,
+      "tier": "green",
+      "gate": {
+        "secret": false
+      },
+      "issues": [],
+      "lastCheckupAt": null,
+      "ignored": [],
+      "deductions": {
+        "rule": {
+          "points": 0,
+          "types": []
+        },
+        "content": {
+          "points": 0,
+          "types": []
+        },
+        "freshness": {
+          "points": 0,
+          "types": []
+        }
+      }
+    }
+  ]
+}

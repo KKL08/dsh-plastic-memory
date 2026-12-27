@@ -123,7 +123,7 @@ const newSidecar = (root: string, lock: SectionLock) => new SidecarStore({
 })
 
 // hintRacyMs 给无穷大：提示用不用不看真实时间过了多久（每次都列目录比对），同一个调度每次走出的文件调用一样
-/** 接线层同款构造（src/index.ts）：一把记忆根写锁注入侧表、文件表、账本；存储、快照（带读后被彻底删除的复核）。 */
+/** 核心装配同款构造（src/assembly/core.ts）：一把记忆根写锁注入侧表、文件表、账本；存储、快照（带读后被彻底删除的复核）。 */
 function memoryWorld(root: string, lock: WriteLock | undefined): MemoryWorld {
   const rootLock = lock ?? createRootLock({ root, log: silent })
   const sidecar = newSidecar(root, rootLock)

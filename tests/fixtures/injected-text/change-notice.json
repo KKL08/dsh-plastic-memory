@@ -1,0 +1,15 @@
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "下面这些长期记忆在别的会话或后台改过，和本会话前面带入的内容对不上时，以这里为准：\n- [mem_a_commit] 已移到全局记忆\n- [mem_a_port] 开发端口（开发端口 4000）\n- [mem_g_stale] 已删除"
+    }
+  ],
+  "source": {
+    "kind": "plastic-memory",
+    "form": "notice",
+    "summary": "3 条记忆有变化",
+    "notice": "change"
+  },
+  "role": "user"
+}

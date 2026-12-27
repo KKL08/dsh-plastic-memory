@@ -16,6 +16,10 @@ import { sourceHost, sessionLog } from '../helpers/source-host.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
+import { readsOf } from '../helpers/session-reads.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
+import { evidenceReadOf } from '../helpers/dialogue-evidence.ts'
 
 const LOG = { info() {}, warn() {}, error() {} }
 const NOTE = '这次没查当前会话更早的内容'
@@ -50,12 +54,12 @@ async function setup(handle: object = { surface: { nodes: [11, 21] } }, onRead =
   ])
   add('other', [{ seq: 11, turnSeq: 10, text: 'alpha beta 别的会话' }])
   db.completeBuild(gen)
-  const context: SearchContext = { workspacePath: '/proj', session: { id: 'cur', lastSeq: 1000, handle } }
+  const context: SearchContext = { workspacePath: '/proj', session: { id: 'cur', lastSeq: 1000, ...readsOf(handle) } }
   const host = { ...sourceHost({ cur: sessionLog([]), other: sessionLog([]) }), listSessions: vi.fn(async () => entries), contextOf: async () => context }
   const noReview = new NoReviewList(dir)
   const workspaceOf = async (cwd: string | undefined) => cwd
   const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
-  const dialogue = { store: db, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer }
+  const dialogue = { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer }
   class Table extends InMemoryTable {
     override async readScope(...args: Parameters<InMemoryTable['readScope']>) {
       onRead()
@@ -107,7 +111,7 @@ it.each([
   ['序号清单是对象', { surface: { nodes: {} } }],
 ] as const)('%s 时整段排除当前会话并说明，其他会话照常', async (_label, handle) => {
   const { context, dialogue } = await setup()
-  context.session.handle = handle
+  Object.assign(context.session, readsOf(handle))
   const result = await retrieveDialogue({ query: 'alpha beta' }, context, dialogue, createContextFilter(context))
   expect(result.kind).toBe('ready')
   if (result.kind !== 'ready') throw new Error('未检索')
@@ -118,7 +122,7 @@ it.each([
 
 it('当前会话不在放行范围时不加未查当前会话的说明', async () => {
   const { context, dialogue, entries } = await setup()
-  context.session.handle = undefined
+  Object.assign(context.session, readsOf(undefined))
   entries[0]!.cwd = '/other'
   const result = await searchDialogue({ query: 'alpha beta' }, context, dialogue)
   expect(result.windows.map(group => group.sessionId)).toEqual(['other'])
@@ -173,7 +177,7 @@ it('只查记忆时读取记忆期间上下文变化，附原话仍使用请求�
 
 it.each(['both', 'memory'] as const)('%s 路径拿不到上下文时不附当前会话原话，整路说明只给一次', async source => {
   const { deps, store, context } = await setup()
-  context.session.handle = undefined
+  Object.assign(context.session, readsOf(undefined))
   await store.put(record({ id: 'mem_context', scope: 'workspace', workspacePath: '/proj', content: 'alpha beta 记忆', summary: 'alpha beta', source: { sessionId: 'cur', eventRange: [10, 12], sourceMode: 'user-explicit' } }))
   const result = await executeSearch({ query: 'alpha beta', source }, fakeExec(), deps)
   expect(result.hits[0]!.quote).toBeUndefined()
@@ -202,7 +206,7 @@ it('上下文没有匹配消息时不加排除说明，读不到上下文时不�
   expect(count).toHaveBeenCalledTimes(1)
   expect(empty.notes.join('')).not.toContain('条消息也含这些词')
   count.mockClear()
-  const unknown = await searchDialogue({ query: 'alpha beta' }, { ...context, session: { ...context.session, handle: {} } }, dialogue)
+  const unknown = await searchDialogue({ query: 'alpha beta' }, { ...context, session: { ...context.session, ...readsOf({}) } }, dialogue)
   expect(count).not.toHaveBeenCalled()
   expect(unknown.notes.join('')).toContain(NOTE)
 })
@@ -218,7 +222,7 @@ it('放宽后的排除计数只用保留词的 OR 查询，单独查候选不重
   expect(count.mock.calls[0]!.slice(0, 2)).toEqual([gen, ['alpha', 'beta'].map(term => tokenizer.match(term)!.all).join(' OR ')])
   const { queryAndRank, messageReader } = await import('../../src/tools/dialogue-search.ts')
   const filter = createContextFilter(context)
-  queryAndRank('beta absentword', tokenizer, db, gen, ['cur', 'other'], false, filter.excludeMessages, messageReader(db, gen, false, filter.isInContext), true)
+  queryAndRank('beta absentword', tokenizer, db, gen, ['cur', 'other'], false, filter.excludeMessages, messageReader(evidenceReadOf(db, gen), false, filter.isInContext), true)
   expect(count).toHaveBeenCalledTimes(1)
 })
 
@@ -229,4 +233,13 @@ it('当前会话不在放行范围时不计数，也不透露上下文命中条�
   const result = await searchDialogue({ query: 'alpha beta' }, context, dialogue)
   expect(count).not.toHaveBeenCalled()
   expect(result.notes.join('')).not.toContain('条消息也含这些词')
+})
+
+it('读一条消息的段时去掉还在上下文里的，总段数照实给', async () => {
+  const { context, gen } = await setup()
+  const { messageReader } = await import('../../src/tools/dialogue-search.ts')
+  const messageOf = messageReader(evidenceReadOf(db, gen), false, createContextFilter(context).isInContext)
+  expect(messageOf({ sessionId: 'cur', seq: 11 })).toEqual({ segments: [], segmentCount: 2 })
+  expect(messageOf({ sessionId: 'cur', seq: 12 }).segments.map(segment => segment.text)).toEqual(['alpha beta 旧回答'])
+  expect(messageOf({ sessionId: 'other', seq: 11 }).segments.map(segment => segment.text)).toEqual(['alpha beta 别的会话'])
 })

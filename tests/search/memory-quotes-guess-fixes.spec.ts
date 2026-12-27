@@ -11,6 +11,7 @@ import { quoteMemories, type MemoryQuoteDeps } from '../../src/tools/memory-quot
 import type { SourceAnchor } from '../../src/record-schema.ts'
 import { record } from '../helpers/record.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
 const memory = '部署脚本先跑数据库迁移再重启服务'
@@ -34,12 +35,13 @@ function setup(texts: string[]) {
   db.completeBuild(1)
   const reads: number[][] = []
   let turnReads = 0
-  const store: MemoryQuoteDeps['store'] = {
+  const evidence = createDialogueEvidence({
     state: () => db.state(), session: (...args) => db.session(...args), isQueued: (...args) => db.isQueued(...args),
+    indexedSegmentsOf: (...args) => db.indexedSegmentsOf(...args), neighborsOf: (...args) => db.neighborsOf(...args),
     turnsOf: (...args) => { turnReads++; return db.turnsOf(...args) },
     segmentsOf: (...args) => { reads.push([args[2], args[3]]); return db.segmentsOf(...args) },
-  }
-  const deps: MemoryQuoteDeps = { store, tokenizer: async () => tokenizer, isOutOfScope: () => false,
+  })
+  const deps: MemoryQuoteDeps = { evidence, tokenizer: async () => tokenizer, isOutOfScope: () => false,
     sessionTable: async () => ({ isComplete: true, get: () => ({ workspacePath: '/proj', isSubagent: false }), isMarkedNoReview: () => false }),
   }
   return { reads, turnReads: () => turnReads, run: (items: ReturnType<typeof item>[]) => quoteMemories(items, '', { workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } }, deps, createContextFilter({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } })) }

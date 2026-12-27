@@ -1,13 +1,20 @@
-import type { DialogueSegmentRecord } from '../storage/dialogue-records.ts'
+import type { DialogueNeighbors as StoredNeighbors, DialogueSegmentRecord } from '../storage/dialogue-records.ts'
 import { words } from './dialogue-tokenizer.ts'
 import type { DialogueTokenizer } from './dialogue-tokenizer.ts'
 import type { SearchTier } from './ranking.ts'
 import { estimateTokens, tokenTenths } from '../snapshot.ts'
+import { messageKey, segmentKey, turnKey, type MessageIdentity } from './message-identity.ts'
 
-/** 原话段的稳定身份；不能靠正文去重，相同的话可能说过多次。 */
-export const segmentKey = (s: Pick<DialogueSegment, 'sessionId' | 'seq' | 'segment'>): string => JSON.stringify([s.sessionId, s.seq, s.segment])
-/** 装填所需的原文及定位信息。 */
-export type DialogueSegment = DialogueSegmentRecord
+export { messageKey, segmentKey }
+/** 装填所需的原文及定位信息，带着所属消息的身份。 */
+export interface DialogueSegment extends DialogueSegmentRecord, MessageIdentity {}
+/** 邻居消息的第零段和它所属消息的总段数。 */
+export type DialogueNeighbor = DialogueSegment & { segmentCount: number }
+/** 目标两侧最近的消息及再外一条的序号；查不到的项省略。 */
+export interface DialogueNeighbors extends Omit<StoredNeighbors, 'before' | 'after'> {
+  before?: DialogueNeighbor
+  after?: DialogueNeighbor
+}
 /** 输出段的原始身份保留，hitTurnSeq 指向它为哪一轮命中服务。 */
 export interface FilledDialogueSegment extends DialogueSegment {
   hitTurnSeq: number
@@ -111,16 +118,12 @@ export function fuseLanes(lanes: readonly FusionLane[]): FusedTarget[] {
   return ranked.map(({ target, score, sources }) => ({ target, score, sources }))
 }
 
-const turnKey = (turn: { sessionId: string; turnSeq: number }) => JSON.stringify([turn.sessionId, turn.turnSeq])
-
 /** 一个去重检索项在段内的匹配强度，顺序与查询一致。 */
 export type TermMatch = 'whole' | 'part' | 'none'
 /** 给出的一段和它上面的命中项：逐项匹配对得上、且在这条消息命中项里的项，可以为空。 */
 export interface DialogueMessageSegment extends DialogueSegment { matched: string[] }
 /** 查询定好档的一条候选消息：档位、命中项、分数都来自全文索引，挑段不改它们。 */
-export interface DialogueQueryCandidate {
-  sessionId: string
-  seq: number
+export interface DialogueQueryCandidate extends MessageIdentity {
   turnSeq: number
   at: number | undefined
   speaker: DialogueSegment['speaker']
@@ -143,7 +146,7 @@ export interface RankMessagesInput {
   /** 已按查询排好序的候选，挑段保持这个顺序。 */
   candidates: readonly DialogueQueryCandidate[]
   /** 这条消息进索引的段（已按可见性和上下文过滤）和总段数；读不到时段为空。 */
-  messageOf(message: Pick<DialogueQueryCandidate, 'sessionId' | 'seq'>): { segments: readonly DialogueSegment[]; segmentCount: number }
+  messageOf(message: MessageIdentity): { segments: readonly DialogueSegment[]; segmentCount: number }
   query: string
   tokenizer: DialogueTokenizer
   relaxedTerms?: readonly string[]
@@ -169,8 +172,6 @@ export interface FusedDialogueMessage extends DialogueMessageCandidate {
   isPureSemantic: boolean
   originalMatched: string[]
 }
-/** 一条消息的身份键（会话、序号）：去重、融合、装填都按它认同一条消息。 */
-export const messageKey = (message: Pick<DialogueMessageCandidate, 'sessionId' | 'seq'>) => JSON.stringify([message.sessionId, message.seq])
 function tierOf(matches: readonly TermMatch[], degraded: boolean): SearchTier {
   return matches.length > 0 && matches.every(match => match !== 'none')
     ? degraded || matches.every(match => match === 'whole') ? 'all' : 'substring'

@@ -23,11 +23,13 @@ import { DIALOGUE_PATH_BUDGET_MS } from '../../src/tools/dialogue-search.ts'
 import { createSearchTool } from '../../src/tools/search-tool.ts'
 import { executeSearch, renderSearchResult, type SearchArgs, type SearchContext, type SearchToolDeps } from '../../src/tools/search.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'
-import { fakeExec } from '../helpers/exec.ts'
+import { fakeExec, sessionOf } from '../helpers/exec.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { record } from '../helpers/record.ts'
 import { event, user } from '../helpers/source-host.ts'
 import { breakTopicIndex, writeTopicIndex } from '../helpers/topic-fixture.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 // memory_search 讲「接下来怎么搜」的每一句（结果里的提示和报错），在它出现的情形下照做都走得通。
 // 走真实的 executeSearch：对话记录库、追库、文件里的记忆都是真的，只在宿主边界（会话日志、会话清单、裁剪服务、时钟）替身。
@@ -84,7 +86,7 @@ async function library(texts: string[]) {
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000,
   })
   await catchup.advance(60_000)
-  return { host, tokenizer, dialogue: { store: db, catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true } }
+  return { host, tokenizer, dialogue: { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true } }
 }
 const libraryOf = shared({
   // 四十四条消息各一段：一次给不完
@@ -177,6 +179,7 @@ async function world(o: WorldOptions = {}) {
   const deps: SearchToolDeps = {
     store, registry, now: () => clock.now, callCap: cap, fullTextLedger: new FullTextLedger(),
     host: {
+      sessionOf,
       contextOf: async () => ({ workspacePath: o.hasNoWorkspace ? undefined : '/proj', session: { id: 'cur', lastSeq: 0, handle } }),
       toolResultPrunerOf: () => ({ config: o.isThresholdUnreadable ? {} : { thresholdChars: 8192 } }),
     },
@@ -744,7 +747,7 @@ it('节选说明写的取全文方法和工具说明一样：query 填 id、sour
 
 // —— 源码里的句子都登记过 ——
 
-const SOURCES_SCANNED = ['tools/search.ts', 'tools/search-budget.ts', 'tools/search-tool.ts', 'tools/search-history.ts', 'tools/dialogue-search.ts', 'tools/memory-quotes.ts', 'search/dialogue-format.ts']
+const SOURCES_SCANNED = ['tools/search.ts', 'tools/search-budget.ts', 'tools/search-tool.ts', 'tool-defs/search.ts', 'tools/search-history.ts', 'tools/dialogue-search.ts', 'tools/memory-quotes.ts', 'search/dialogue-format.ts']
 /** 讲接下来怎么做的句子里常见的词。 */
 const GUIDING = /再搜|接着搜|继续搜|检索一次|重新|重试|source:|match:|填记忆 id|offset|翻页|接着给|换|再查|重搜|query 填|source 传|填进 query|请|改用|可以|配 (?:history|version)|次数/
 /** 含上面这些词、但不在结果里要模型接着调 memory_search 的句子。 */
