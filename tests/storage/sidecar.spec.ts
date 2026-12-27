@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
+import { workspaceDirName } from '../../src/storage/paths.ts'
 import { SidecarStore, STATE_DIR, RECALL_STATS_FILE } from '../../src/storage/sidecar.ts'
 import { KV_IMPORT_MARKER, KV_IMPORT_LOCK, type LegacyKvTables } from '../../src/storage/legacy-kv-import.ts'
 import { kvImportMarkerSchema } from '../../src/storage/schema.ts'
@@ -862,5 +863,128 @@ describe('体检记录表的认领（带心跳）', () => {
     await rm(claimPath('global'))
     expect(await held!.refresh()).toBe(false)
     expect(await a.checkups.isClaimed('global')).toBe(false)
+  })
+})
+
+describe('工作区对照', () => {
+  const store = () => new SidecarStore({ root, schemas, log: makeLog().log })
+  const file = (id: string) => join(state, 'workspace-bindings', createHash('sha1').update(id).digest('hex') + '.json')
+  const binding = (id: string, sessionId: string, recordedAt: number) => ({
+    id, projectKey: '/repo', mainFolder: '/repo',
+    usage: [{ projectKey: '/repo', mainFolder: '/repo' }],
+    sessions: [{ sessionId, recordedAt }], updatedAt: recordedAt,
+  })
+  const reads = (id: string) => vi.mocked(readFile).mock.calls.filter(([path]) => path === file(id)).length
+
+  it('以工作区 id 的 SHA-1 命名，重复写只追加新的键和文件夹组合，保留对话首次记下的时间', async () => {
+    const table = store().workspaceBindings
+    const first = { ...binding('甲/a', 's', 1), reconnect: { status: 'pending' as const } }
+    await table.update(first.id, () => first)
+    expect(JSON.parse(await readFile(file(first.id), 'utf8'))).toEqual(first)
+    expect(await table.get(first.id)).toEqual(first)
+    const moved = { projectKey: '/repo', mainFolder: '/new' }
+    const switched = { projectKey: '/other', mainFolder: '/new' }
+    const next = {
+      ...binding(first.id, 's', 2), ...switched, usage: [...first.usage, moved, switched, moved],
+      reconnect: { status: 'answered' as const, projectKey: '/other', answeredAt: 2 },
+    }
+    await table.update(first.id, () => next)
+    expect(await store().workspaceBindings.get(first.id)).toEqual({
+      ...next, usage: [...first.usage, moved, switched], sessions: first.sessions,
+    })
+  })
+
+  it('调用方只传这次新增的键和文件夹组合、新增的对话，以前记下的都还在', async () => {
+    const table = store().workspaceBindings
+    const first = binding('a', 's1', 1)
+    await table.update('a', () => first)
+    const moved = { projectKey: '/repo', mainFolder: '/new' }
+    await table.update('a', () => ({ ...first, mainFolder: '/new', usage: [moved], sessions: [{ sessionId: 's2', recordedAt: 2 }], updatedAt: 2 }))
+    expect(await store().workspaceBindings.get('a')).toEqual({
+      ...first, mainFolder: '/new', usage: [...first.usage, moved],
+      sessions: [...first.sessions, { sessionId: 's2', recordedAt: 2 }], updatedAt: 2,
+    })
+  })
+
+  it('另一个实例改了键并记下不接回，单读和列举都能看到', async () => {
+    const table = store().workspaceBindings
+    const row = binding('a', 's', 1)
+    await table.update('a', () => row)
+    expect(await table.get('a')).toEqual(row)
+    expect(await table.list()).toEqual([['a', row]])
+    const next = {
+      ...row, projectKey: '/new', usage: [...row.usage, { projectKey: '/new', mainFolder: '/repo' }],
+      reconnect: { status: 'answered' as const, projectKey: null, answeredAt: 3 }, updatedAt: 3,
+    }
+    await store().workspaceBindings.update('a', () => next)
+    expect(await table.get('a')).toEqual(next)
+    expect(await table.list()).toEqual([['a', next]])
+  })
+
+  it('查不到时能查到另一实例刚记的对话，一批查询共用一次重读', async () => {
+    const reader = store().workspaceBindings
+    const writer = store().workspaceBindings
+    await writer.update('a', () => binding('a', 's', 1))
+    expect(await reader.ownerOf('s')).toBe('a')
+    await writer.update('a', () => binding('a', 't', 2))
+    expect(await reader.ownerOf('t')).toBe('a')
+    await writer.update('a', () => binding('a', 'u', 3))
+    const before = reads('a')
+    expect(await reader.ownersOf(['s', 'x', 'u', 'y'])).toEqual(new Map([['s', 'a'], ['u', 'a']]))
+    expect(reads('a') - before).toBe(1)
+    expect(await reader.ownerOf('x')).toBeUndefined()
+  })
+
+  it('同一对话取记下时间最晚的工作区，本实例写完就能从内存查到', async () => {
+    const table = store().workspaceBindings
+    await table.update('a', () => binding('a', 's', 2))
+    expect(await table.ownerOf('s')).toBe('a')
+    await table.update('b', () => binding('b', 's', 3))
+    await table.update('c', () => binding('c', 's', 1))
+    const before = reads('b')
+    expect(await table.ownerOf('s')).toBe('b')
+    expect(reads('b')).toBe(before)
+    const other = store().workspaceBindings
+    await other.update('d', () => binding('d', 's', 1))
+    expect(await other.ownerOf('s')).toBe('b')
+  })
+
+  it('列举跳过坏文件，写入拒绝覆盖并保留原字节', async () => {
+    const table = store().workspaceBindings
+    const row = binding('a', 's', 1)
+    await table.update('a', () => row)
+    const broken = Buffer.from('{"id":"b"')
+    await writeFile(file('b'), broken)
+    expect(await table.list()).toEqual([['a', row]])
+    expect(await table.getChecked('b')).toEqual({ value: undefined, isReadable: false })
+    await expect(table.update('b', () => binding('b', 't', 2))).rejects.toThrow('读不出')
+    expect(await readFile(file('b'))).toEqual(broken)
+  })
+
+  it('进入写入段时另一个实例先记了一场对话，锁内重读后两场都在', async () => {
+    const a = store()
+    const b = store()
+    const first = binding('a', 's', 1)
+    const second = binding('a', 't', 2)
+    b.lock.onEnter!(async () => { await a.workspaceBindings.update('a', () => first) })
+    await b.workspaceBindings.update('a', () => second)
+    expect((await a.workspaceBindings.get('a'))?.sessions).toEqual([...first.sessions, ...second.sessions])
+  })
+
+  it('写对照保留项目标记和工作目录映射的原文，已有侧表仍能读取', async () => {
+    const a = store()
+    const dir = join(root, workspaceDirName('/repo'))
+    await mkdir(dir)
+    await mkdir(join(state, 'gui'), { recursive: true })
+    const marker = join(dir, '.workspace')
+    const map = join(state, 'gui', 'workspaces.json')
+    const text = JSON.stringify({ version: 27, cwds: { '/repo/sub': '/repo' } })
+    await writeFile(marker, '/repo\n')
+    await writeFile(map, text)
+    await a.snapshots.put('snap_a', snap('snap_a'))
+    await a.workspaceBindings.update('a', () => binding('a', 's', 1))
+    expect(await store().snapshots.get('snap_a')).toEqual(snap('snap_a'))
+    expect(await readFile(marker, 'utf8')).toBe('/repo\n')
+    expect(await readFile(map, 'utf8')).toBe(text)
   })
 })

@@ -8,6 +8,7 @@ import {
   activityEntrySchema, autoCheckupSettingSchema, checkupRecordSchema, dreamMarksSchema, dreamsRecordSchema, modelSelectionRowSchema, pendingHoldSchema, recallStatsSchema,
   type ActivityEntry, type AutoCheckupSetting, type CheckupRecord, type DreamMarks, type DreamsRecord, type ModelSelectionRow, type PendingHold, type RecallStats,
 } from './schema.ts'
+import { workspaceBindingSchema, type WorkspaceBinding } from '../base/shapes.ts'
 import type { ClaimHolder } from '../contract-codes.ts'
 import { SNAPSHOTS_DIR, STATE_DIR } from './paths.ts'
 import { SAFE_KEY_RE, atomicWrite, breakStaleLock, createExclusive, describeError, errnoCode, isStaleLock, lockOwner } from './state-files.ts'
@@ -35,6 +36,7 @@ const hasEntry = (path: string): Promise<boolean> => lstat(path).then(() => true
  *   .state/dreams/<sha1(范围键)>.json         记忆梦境的开关和运行记录，每个范围一文件（另有 all、usage 两个键）
  *   .state/dream-marks/<sha1(范围键)>.json    记忆梦境的变化基线，每个范围一文件
  *   .state/dream-snapshots/<sha1(范围键)>/    记忆梦境的运行前快照包和说明（不经侧表，见 governance/dream-snapshots.ts）
+ *   .state/workspace-bindings/<sha1(工作区 id)>.json  工作区用的项目记忆和对话归属
  *   .state/activity/<sha1(进程 id)>.json      各进程里哪些工作目录有会话在跑，每个进程一文件
  *   .state/pending-holds/<sha1(身份)>.json    待处理的搁置表（暂不处理的读不出的文件、确认过的密钥误报），每项一文件
  *   .state/recall-stats.json        整张表一个文件 { [id]: RecallStats }
@@ -61,6 +63,7 @@ const AUTO_CHECKUPS_DIR = 'auto-checkups'
 const MODEL_SELECTIONS_DIR = 'model-selections'
 const DREAMS_DIR = 'dreams'
 const DREAM_MARKS_DIR = 'dream-marks'
+const WORKSPACE_BINDINGS_DIR = 'workspace-bindings'
 const ACTIVITY_DIR = 'activity'
 const PENDING_HOLDS_DIR = 'pending-holds'
 
@@ -340,6 +343,64 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
   }
 }
 
+/** 只开放读和锁内更新，调用方可只传本次新增的使用记录和对话。 */
+function workspaceBindings(table: EntryFileTable<WorkspaceBinding>) {
+  const owners = new Map<string, { id: string; recordedAt: number }>()
+  let loaded = false
+
+  function index(row: WorkspaceBinding) {
+    for (const { sessionId, recordedAt } of row.sessions) {
+      const prior = owners.get(sessionId)
+      if (!prior || recordedAt > prior.recordedAt) owners.set(sessionId, { id: row.id, recordedAt })
+    }
+  }
+
+  async function list() {
+    const entries = await table.list()
+    for (const [, row] of entries) index(row)
+    loaded = true
+    return entries
+  }
+
+  async function update(id: string, fn: (current: WorkspaceBinding | undefined) => WorkspaceBinding | undefined) {
+    let saved: WorkspaceBinding | undefined
+    const changed = await table.update(id, current => {
+      const next = fn(current)
+      if (!next) return
+      const usage = [...(current?.usage ?? [])]
+      for (const pair of next.usage) {
+        if (!usage.some(u => u.projectKey === pair.projectKey && u.mainFolder === pair.mainFolder)) usage.push(pair)
+      }
+      const sessions = new Map(current?.sessions.map(item => [item.sessionId, item]))
+      for (const item of next.sessions) {
+        if (!sessions.has(item.sessionId)) sessions.set(item.sessionId, item)
+      }
+      saved = { ...next, usage, sessions: [...sessions.values()] }
+      return saved
+    })
+    if (saved) index(saved)
+    return changed
+  }
+
+  /** 首次查询要和其他工作区比时间。之后一批里有任何未命中，只重读一次。 */
+  async function ownersOf(sessionIds: readonly string[]) {
+    if (!loaded || sessionIds.some(id => !owners.has(id))) await list()
+    const result = new Map<string, string>()
+    for (const id of sessionIds) {
+      const owner = owners.get(id)
+      if (owner) result.set(id, owner.id)
+    }
+    return result
+  }
+
+  return {
+    get: (id: string) => table.get(id),
+    getChecked: (id: string) => table.getChecked(id),
+    list, update, ownersOf,
+    ownerOf: async (id: string) => (await ownersOf([id])).get(id),
+  }
+}
+
 /** 整张表一个 JSON 文件（召回统计）。写在锁内读改写；读按 inode/mtime/size 签名缓存解析结果——
  *  FileTable 加载时逐条 get，不缓存就是每条记录重读、重校验整个文件。rename 换文件必换 inode，
  *  别的进程写入后签名必变。 */
@@ -450,6 +511,7 @@ export class SidecarStore<S extends { id: string }, P extends { id: string }, C 
   readonly modelSelections: CheckedGetKvTable<ModelSelectionRow>
   readonly dreams: CasKvTable<DreamsRecord> & CheckedListKvTable<DreamsRecord>
   readonly dreamMarks: CasKvTable<DreamMarks> & CheckedListKvTable<DreamMarks>
+  readonly workspaceBindings: ReturnType<typeof workspaceBindings>
   readonly activity: CasKvTable<ActivityEntry> & CheckedListKvTable<ActivityEntry>
   readonly pendingHolds: CasKvTable<PendingHold>
 
@@ -490,6 +552,7 @@ export class SidecarStore<S extends { id: string }, P extends { id: string }, C 
     this.modelSelections = new EntryFileTable(join(this.stateDir, MODEL_SELECTIONS_DIR), sha1, modelSelectionRowSchema, ungated)
     this.dreams = new EntryFileTable(join(this.stateDir, DREAMS_DIR), sha1, dreamsRecordSchema, ungated, { keepsUnreadable: true })
     this.dreamMarks = new EntryFileTable(join(this.stateDir, DREAM_MARKS_DIR), sha1, dreamMarksSchema, ungated)
+    this.workspaceBindings = workspaceBindings(new EntryFileTable(join(this.stateDir, WORKSPACE_BINDINGS_DIR), sha1, workspaceBindingSchema, ungated, { keepsUnreadable: true }))
     this.activity = new EntryFileTable(join(this.stateDir, ACTIVITY_DIR), sha1, activityEntrySchema, ungated)
     this.pendingHolds = new EntryFileTable(join(this.stateDir, PENDING_HOLDS_DIR), sha1, pendingHoldSchema, ungated)
   }
