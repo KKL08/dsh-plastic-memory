@@ -257,6 +257,32 @@ export const SIDE_TABLE_ENTRIES: UnreadableEntry[] = [
     },
   },
   {
+    entry: '改记忆梦境的默认开关，逐个项目推进开关代次', fault: '查过开关表读全之后，一个项目的记录读取失败',
+    async run() {
+      const e = env({ withDreams: true })
+      const project = { kind: 'workspace', workspacePath: OTHER_WS } as const
+      const setDefault = (enabled: boolean) => e.run({ cmd: 'set-dreams', scope: { kind: 'all' }, enabled })
+      ok(await setDefault(true))
+      ok(await e.run({ cmd: 'set-session-review', scope: project, enabled: true }))
+      const before = await e.sidecar.dreams.get(OTHER_WS)
+      const path = join(root, STATE_DIR, 'dreams', `${hashed(OTHER_WS)}.json`)
+      const fault = breakMidway({ read: path, nth: 2 }, () => failRead(path))
+      const outcome = await setDefault(false)
+      return {
+        isHit: fault.isBroken(),
+        expectKept: async () => {
+          await fault.restore()
+          expect(await e.sidecar.dreams.get(OTHER_WS)).toEqual(before)
+        },
+        expectReported: () => { expect(outcome.ok).toBe(false) },
+        after: { redone: async () => {
+          ok(await setDefault(false))
+          expect((await e.sidecar.dreams.get(OTHER_WS))?.reviewEpoch).toMatchObject({ isOn: false, allRev: 2 })
+        } },
+      }
+    },
+  },
+  {
     entry: '把提升候选留在本项目，顺带忽略放错层的提醒', fault: '忽略记录读取失败',
     async run(logged) {
       const e = env()

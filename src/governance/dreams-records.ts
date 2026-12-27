@@ -1,4 +1,4 @@
-import type { CasKvTable, CheckedListKvTable } from '../kv-table.ts'
+import type { CasKvTable, CheckedGetKvTable, CheckedListKvTable } from '../kv-table.ts'
 import type { RootLock } from '../root-lock.ts'
 import type { DreamMarks, DreamsRecord, DreamsCheckup } from '../storage/schema.ts'
 import { scopeKey, type Scope } from '../scope.ts'
@@ -76,7 +76,7 @@ export function isRunUnstopped(record: Pick<DreamsRecord, 'unfinished'> | undefi
 export type DreamsBaseline = { kind: 'none' } | { kind: 'unavailable' } | { kind: 'ok'; marks: Record<string, string> }
 
 export class DreamsStore {
-  private readonly records: CasKvTable<DreamsRecord> & CheckedListKvTable<DreamsRecord>
+  private readonly records: CasKvTable<DreamsRecord> & CheckedGetKvTable<DreamsRecord>
   private readonly marks: CasKvTable<DreamMarks> & CheckedListKvTable<DreamMarks>
   private readonly now: () => number
   private readonly lock: Pick<RootLock, 'run'>
@@ -85,7 +85,7 @@ export class DreamsStore {
    * now：开关由关变开时记下回看补记的开启时刻用。lock：侧表那把写锁（接线层注入；表自己的读改写也在它里面，段内再进不等待）：
    * 开关写入（默认值连同各项目的代次）和推回看补记水位各在一段里做，推水位时读到的默认值和项目值是同一时刻的。不给时不加锁。
    */
-  constructor(records: CasKvTable<DreamsRecord> & CheckedListKvTable<DreamsRecord>, marks: CasKvTable<DreamMarks> & CheckedListKvTable<DreamMarks>, now: () => number = () => Date.now(), lock: Pick<RootLock, 'run'> = { run: fn => fn() }) {
+  constructor(records: CasKvTable<DreamsRecord> & CheckedGetKvTable<DreamsRecord>, marks: CasKvTable<DreamMarks> & CheckedListKvTable<DreamMarks>, now: () => number = () => Date.now(), lock: Pick<RootLock, 'run'> = { run: fn => fn() }) {
     this.records = records
     this.marks = marks
     this.now = now
@@ -140,13 +140,17 @@ export class DreamsStore {
    * 项目的代次记着对齐到的改动次数（allRev）：后面逐条推进写到一半失败时，没跟上的项目对不上，生效判定按没生效（见 resolveSessionReview）；
    * 下一次开关写入（含重试）对齐它时按改前是关算，开着就开新的开启期，不把中间可能关着的那段读进来（见 withEpoch）。
    * 开关表读不全时什么都不写、回 unknown：读不出的默认值会被当成没有，项目就会接上默认值的旧开启期，把关着那段的消息读进来。
-   * 核对和写入在同一段里，段内别的开关写入插不进来。
+   * 核对和写入在同一段里，段内别的开关写入插不进来。要推进哪些项目按核对时读全的那份清单，不另列一遍：再列时漏读一条，
+   * 那个项目就没推进，却答 written。逐条改时有一条读不出，update 抛错。
    */
   private async writeSwitch(key: string, change: (cur: DreamsRecord) => DreamsRecord): Promise<SwitchWriteOutcome> {
     return this.lock.run(async () => {
-      if (!(await this.records.listChecked()).isComplete) return 'unknown'
+      const { entries, isComplete } = await this.records.listChecked()
+      if (!isComplete) return 'unknown'
+      const all = await this.records.getChecked(DREAMS_ALL_KEY)
+      if (!all.isReadable) return 'unknown'
       const now = this.now()
-      const allBefore = await this.records.get(DREAMS_ALL_KEY)
+      const allBefore = all.value
       if (key !== DREAMS_ALL_KEY) {
         const rev = allBefore?.reviewSwitchRev ?? 0
         await this.records.update(key, (cur) => {
@@ -167,7 +171,6 @@ export class DreamsStore {
       })
       const revBefore = allBefore?.reviewSwitchRev ?? 0
       const revAfter = allAfter?.reviewSwitchRev ?? 0
-      const { entries } = await this.records.listChecked()
       for (const [k, rec] of entries) {
         if (k === DREAMS_ALL_KEY || k === DREAMS_USAGE_KEY) continue
         if (rec.enabled === undefined && rec.sessionReview?.enabled === undefined && rec.reviewEpoch === undefined) continue
