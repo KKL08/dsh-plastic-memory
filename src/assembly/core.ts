@@ -288,7 +288,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   const onRaiseFailed = thresholdRaiseWarner(log)
   const outputBudget = () => settings.search.outputCharBudget.get()
   // 「项目还在不在」只有这一个判断：体检收尾和视图的清理都用它
-  const isProjectGone = createProjectGoneCheck(sidecar.workspaceBindings)
+  const isProjectGone = createProjectGoneCheck(sidecar.workspaceBindings, projectKey => capabilities.attribution.folderOf(projectKey))
   // 体检、手动和自动共用：结果库、近邻、token 上限、回查出处和收尾的清理口径
   const incremental = {
     checkupCache, vectors, tokenCap: () => settings.governance.scan.tokenCap.get(), sources: { readEvent: getReadEvent, noReview },

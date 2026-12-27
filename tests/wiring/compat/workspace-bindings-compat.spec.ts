@@ -45,8 +45,7 @@ async function folder(name: string): Promise<string> {
   return join(dir, name)
 }
 
-function hosted(env: ReturnType<typeof plugin>) {
-  const host = fakeWorkspaceHost('0.4.0')
+function hosted(env: ReturnType<typeof plugin>, host = fakeWorkspaceHost('0.4.0')) {
   const workspaces = createDshWorkspaces(host.ctx)
   const registryManifest = new RegistryManifest({ memoryRoot: root, workspaces })
   const bindings = createWorkspaceBindings({ workspaces, registryManifest, table: env.sidecar.workspaceBindings, store: env.store, lock: env.lock, log })
@@ -59,7 +58,7 @@ describe('另起键、还没存过记忆的项目', () => {
   /** 给一个另起的键设好自动体检、放一条体检记录。 */
   async function forkedProject() {
     const env = plugin()
-    const { host, keyOf } = hosted(env)
+    const { host, bindings, keyOf } = hosted(env)
     const app = await folder('app')
     const old = host.createWorkspace(app)
     await keyOf(old)
@@ -69,7 +68,7 @@ describe('另起键、还没存过记忆的项目', () => {
     await env.autoCheckups.set(scopeOf(key), 1)
     await env.checkups.complete([scopeOf(key)], { startedAt: 1, completedAt: 2, by: 'manual' })
     const kept = async () => ({ settings: [...(await env.autoCheckups.read()).keys()], checkups: (await env.checkups.list()).map(r => r.id) })
-    return { env, key, kept, removeDir: () => rm(join(root, workspaceDirName(key)), { recursive: true }) }
+    return { env, bindings, key, kept, removeDir: () => rm(join(root, workspaceDirName(key)), { recursive: true }) }
   }
 
   it('0.2.2 刷新视图：有预先建好的目录和标记，设置和记录都在；只有对照没有目录时会被清掉', async () => {
@@ -83,16 +82,16 @@ describe('另起键、还没存过记忆的项目', () => {
   })
 
   it('这个版本刷新视图：有没有目录都不清；旧宿主上的实例不建对照，读得到就一样不清', async () => {
-    const { env, key, kept, removeDir } = await forkedProject()
-    // 刷新视图不经过宿主的登记：旧宿主上的实例就是另一份只读对照的插件
+    const { env, bindings, key, kept, removeDir } = await forkedProject()
     const legacy = plugin()
-    const refresh = (from: ReturnType<typeof plugin>) => collectGlobalViews({
-      ...from, memoryRoot: root, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), log, isProjectGone: createProjectGoneCheck(from.sidecar.workspaceBindings),
+    const refreshes = [[env, bindings], [legacy, hosted(legacy, fakeWorkspaceHost('legacy')).bindings]] as const
+    const refresh = ([from, { folderOf }]: typeof refreshes[number]) => collectGlobalViews({
+      ...from, memoryRoot: root, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), log, isProjectGone: createProjectGoneCheck(from.sidecar.workspaceBindings, folderOf),
     })
-    for (const from of [env, legacy]) await refresh(from)
+    for (const from of refreshes) await refresh(from)
     expect(await kept()).toEqual({ settings: [key], checkups: [key] })
     await removeDir()
-    for (const from of [env, legacy]) await refresh(from)
+    for (const from of refreshes) await refresh(from)
     expect(await kept()).toEqual({ settings: [key], checkups: [key] })
   })
 })

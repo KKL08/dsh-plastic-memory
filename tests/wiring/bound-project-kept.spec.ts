@@ -1,11 +1,12 @@
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { assembleCore } from '../../src/assembly/core.ts'
+import type { ProjectAttributor } from '../../src/capabilities/project-attribution.ts'
 import { ruleId } from '../../src/governance/instruction-rules.ts'
 import { apply, Config } from '../../src/index.ts'
 import { scopeCacheKey, type Scope } from '../../src/scope.ts'
 import { executeScan } from '../../src/tools/scan.ts'
-import { coreInputs } from '../helpers/core-inputs.ts'
+import { coreInputs, emptyCapabilities } from '../helpers/core-inputs.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { makeTmpRoot, mockCtx, registerPluginCleanup, sidecarAt } from '../helpers/plugin-host.ts'
 
@@ -32,10 +33,11 @@ const bind = (sidecar: ReturnType<typeof sidecarAt>, projectKey: string) => {
   return sidecar.workspaceBindings.update('ws-1', () => ({ id: 'ws-1', ...pair, usage: [pair], sessions: [], updatedAt: 1 }))
 }
 
-/** 有对照的和没有对照的项目各一个，都有体检留下的数据。 */
-async function scanWorld() {
+/** 有对照的和没有对照的项目各一个，都有体检留下的数据。folderOf 答项目现在的文件夹，缺省是没有工作区时的答案：键自己。 */
+async function scanWorld(folderOf: ProjectAttributor['folderOf'] = async projectKey => projectKey) {
   const dir = await makeTmpRoot()
-  const core = assembleCore(coreInputs(dir))
+  const capabilities = emptyCapabilities()
+  const core = assembleCore({ ...coreInputs(dir), capabilities: { ...capabilities, attribution: { ...capabilities.attribution, folderOf } } })
   const [bound, gone] = [join(dir, 'bound'), join(dir, 'gone')]
   await bind(core.sidecar, bound)
   for (const [i, key] of [bound, gone].entries()) {
@@ -75,6 +77,13 @@ it('全库体检收尾时有对照读不出：分不清哪个项目还有工作�
   disk.failsBindingReads = false
   await checkup()
   expect(await kept()).toEqual({ caches: [bound], rounds: [bound], conflicts: ['pd_0'] })
+  await close()
+})
+
+it('全库体检收尾时答不出项目现在的文件夹：没有对照的也不清', async () => {
+  const { bound, gone, checkup, kept, close } = await scanWorld(async () => undefined)
+  await checkup()
+  expect(await kept()).toEqual({ caches: [bound, gone], rounds: [bound, gone], conflicts: ['pd_0', 'pd_1'] })
   await close()
 })
 
