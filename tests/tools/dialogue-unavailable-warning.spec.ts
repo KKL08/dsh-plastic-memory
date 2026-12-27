@@ -193,7 +193,7 @@ it('后台连续推进时盘满：只告警一次；腾出空间收进去之后�
   // 假时钟：每加一批会话就拨过一个对账间隔，让下一次推进去对账、把它们排进队
   let clock = 1_000
   const logs = new Map<string, SessionLog>([['cur', logOf('cur', 3)], ['old', logOf('old', 3)]])
-  const entries = (): HostSessionEntry[] => [...logs.keys()].map(id => ({ id, cwd: PROJECT, isSubagent: false, isLive: false }))
+  const entries = (): HostSessionEntry[] => [...logs.keys()].map(id => ({ id, cwd: PROJECT, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }))
   const catchup = new DialogueCatchup({
     store, host: { readSessionLog: async id => logs.get(id) ?? null, listSessions: async () => entries() },
     noReview: { isMarkedNoReview: async () => false, sessionIds: async () => new Set<string>() },

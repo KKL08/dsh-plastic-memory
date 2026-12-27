@@ -30,7 +30,7 @@ async function setup() {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
   const host = { ...sourceHost({ s: sessionLog([user(1, 'needle')]) }, { s: '会话标题' }),
     contextOf: vi.fn(async () => ({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) } })),
-    listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }]) }
+    listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }]) }
   const noReview = new NoReviewList(dir)
   const workspaceOf = async (cwd: string | undefined) => cwd
   const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => 1000 })

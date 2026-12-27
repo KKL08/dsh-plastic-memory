@@ -36,7 +36,7 @@ async function setup(rows: Row[], query = 'alpha beta', nodes: number[] = [], in
   for (const id of sessionIds) add(id, rows.filter(row => (row.sessionId ?? 's') === id))
   add('filler', Array.from({ length: 100 }, (_, i) => ({ seq: i, turnSeq: i, text: '无关内容' })))
   db.completeBuild(gen)
-  const host = { ...sourceHost({ ...Object.fromEntries([...sessionIds, 'filler'].map(id => [id, sessionLog([user(1, '无关')])])) }), listSessions: async () => [...sessionIds, 'filler'].map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: false })), sessionTitleOf: async (id: string) => '标题' + id }
+  const host = { ...sourceHost({ ...Object.fromEntries([...sessionIds, 'filler'].map(id => [id, sessionLog([user(1, '无关')])])) }), listSessions: async () => [...sessionIds, 'filler'].map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })), sessionTitleOf: async (id: string) => '标题' + id }
   const noReview = { sessionIds: async () => new Set<string>(), isMarkedNoReview: async () => false }
   const workspaceOf = async (cwd: string | undefined) => cwd
   const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })

@@ -77,7 +77,7 @@ async function setup(records: MemoryRecord[], opts: { context?: Partial<SearchCo
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
   const all = logs()
   const cwdOf: Record<string, string> = { foreign: '/other', outside: '/elsewhere' }
-  const entry = (id: string) => ({ id, cwd: cwdOf[id] ?? '/proj', isSubagent: false, isLive: false })
+  const entry = (id: string) => ({ id, cwd: cwdOf[id] ?? '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })
   const listed = ['s1', 'foreign', 'hidden', 'gone', 'late', 'outside', 'big', 'seeded']
   const host = {
     readSessionLog: vi.fn(async (id: string): Promise<SessionLog | null> => all[id] ?? null),
@@ -334,7 +334,7 @@ describe('取不到', () => {
     ]
     const { deps, host, noReview } = await setup(records, { context: CURRENT })
     await noReview.mark('hidden', 1000)
-    host.listSessions.mockResolvedValue(['s1', 'hidden', 'late', 'outside', 'foreign'].map(id => ({ id, cwd: id === 'outside' ? '/elsewhere' : '/proj', isSubagent: false, isLive: false })))
+    host.listSessions.mockResolvedValue(['s1', 'hidden', 'late', 'outside', 'foreign'].map(id => ({ id, cwd: id === 'outside' ? '/elsewhere' : '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })))
     const { result } = await run(deps)
     expect(quoteOf(result, 'mem_gone')).toContain(QUOTE_SESSION_GONE)
     expect(quoteOf(result, 'mem_hidden')).toContain(QUOTE_NO_REVIEW)
@@ -379,7 +379,7 @@ describe('取不到', () => {
     const { deps, host } = await setup([r], { context: CURRENT })
     // 先检索一次进入稳态：当前项目已在范围里，下次对账还没到
     await run(deps)
-    host.listSessions.mockResolvedValue(['s1', 'cur2'].map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: true })))
+    host.listSessions.mockResolvedValue(['s1', 'cur2'].map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: true })))
     host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 'cur2', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) } })
     expect(quoteOf((await run(deps)).result, 'mem_c2')).toContain(QUOTE_PENDING)
   })
@@ -388,7 +388,7 @@ describe('取不到', () => {
     const r = withAnchors([anchor('fresh', [10, 12])], { id: 'mem_f', content: '写锁' })
     const { deps, host, catchup, clock } = await setup([r], { context: CURRENT })
     await run(deps)
-    host.listSessions.mockResolvedValue([{ id: 'fresh', cwd: '/proj', isSubagent: false, isLive: true }])
+    host.listSessions.mockResolvedValue([{ id: 'fresh', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: true }])
     host.readSessionLog.mockImplementation(async (id: string) => id === 'fresh' ? logOf('fresh', []) : null)
     // 下次对账：空会话排进队、收了一次（还没有自己的事件），出队
     clock.t += 10 * 60_000

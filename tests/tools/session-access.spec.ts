@@ -36,7 +36,7 @@ it('会话表一次列举且相同工作目录只解析一次并保留子会话�
   let resolved = 0
   const table = await sessionTable({ listSessions: async () => {
     listed++
-    return ['s', 'child'].map(id => ({ id, cwd: '/proj/sub', isSubagent: id === 'child', isLive: false }))
+    return ['s', 'child'].map(id => ({ id, cwd: '/proj/sub', parentSessionId: undefined, delegationDepth: id === 'child' ? 1 : 0, isSubagent: id === 'child', isLive: false }))
   } }, { sessionIds: async () => new Set<string>() }, async () => { resolved++; return '/proj' })
   expect(listed).toBe(1)
   expect(resolved).toBe(1)

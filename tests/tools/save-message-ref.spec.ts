@@ -94,9 +94,9 @@ function ingest(logs: readonly SessionLog[], options: { complete?: boolean; queu
 
 const CONTEXT: SaveContext = { workspacePath: '/proj', session: { id: 'A', lastSeq: 13, turnStartSeq: 10 } }
 const SESSIONS = [
-  { id: 'A', cwd: '/proj', isSubagent: false, isLive: true },
-  { id: 'B', cwd: '/proj', isSubagent: false, isLive: false },
-  { id: 'O', cwd: '/other', isSubagent: false, isLive: false },
+  { id: 'A', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: true },
+  { id: 'B', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false },
+  { id: 'O', cwd: '/other', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false },
 ]
 
 function setup(options: { context?: SaveContext; logs?: Record<string, SessionLog | null>; now?: number; hasLedger?: boolean } = {}) {
@@ -330,7 +330,7 @@ describe('核对 messageRef：按顺序，前一步不过就停，核不过整�
     // 收录时认出分不清就整个不收，水位记成不收
     db.markSkipped(gen, 'U', db.startSession(gen, 'U', { cwd: '/proj', isSubagent: false })!.revision)
     const f = setup({ logs: { U: unclear } })
-    f.host.listSessions.mockResolvedValue([...SESSIONS, { id: 'U', cwd: '/proj', isSubagent: false, isLive: false }])
+    f.host.listSessions.mockResolvedValue([...SESSIONS, { id: 'U', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }])
     await expectRejected(f, create({ messageRef: 'U#1' }), 'message-ref-invalid', `引用对不上现有的原话${OTHER_REF}`)
     const read = await executeSource({ messageRef: 'U#1' }, { workspacePath: '/proj' }, { store: f.store, host: f.host, noReview: f.noReview, workspaceOf: f.deps.workspaceOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
     expect(read).toMatchObject({ kind: 'rejected', reason: '引用对不上现有的原话' })
@@ -418,7 +418,7 @@ const SUBAGENT: SaveContext = {
 }
 function subagentSetup() {
   const f = setup({ context: SUBAGENT, logs: { S: logS() } })
-  f.host.listSessions.mockResolvedValue([...SESSIONS, { id: 'S', cwd: '/proj', isSubagent: true, isLive: true }])
+  f.host.listSessions.mockResolvedValue([...SESSIONS, { id: 'S', cwd: '/proj', parentSessionId: undefined, delegationDepth: 1, isSubagent: true, isLive: true }])
   return f
 }
 const observed = (extra: Partial<SaveArgs> = {}) => create({ type: 'knowledge', sourceMode: 'environment-observed', ...extra })
@@ -438,7 +438,7 @@ describe('子 agent', () => {
     const record = await saved(await f.save(observed({ messageRef: 'S#12' })))
     await f.noReview.mark('S', SOURCE_TIME)
     const main = setup()
-    main.host.listSessions.mockResolvedValue([...SESSIONS, { id: 'S', cwd: '/proj', isSubagent: true, isLive: false }])
+    main.host.listSessions.mockResolvedValue([...SESSIONS, { id: 'S', cwd: '/proj', parentSessionId: undefined, delegationDepth: 1, isSubagent: true, isLive: false }])
     const read = (args: { anchor: number; hop?: 'parent' }) => executeSource({ memoryId: record.id, ...args }, { workspacePath: '/proj', session: CONTEXT.session },
       { store: f.store, host: { ...f.host, readSessionLog: vi.fn(async (id: string) => ({ A: logA(), S: logS() } as Record<string, SessionLog>)[id] ?? null) }, noReview: f.noReview, workspaceOf: f.deps.workspaceOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
     expect(renderSourceResult(await read({ anchor: 2 }))).toBe('这个会话不可回看。')

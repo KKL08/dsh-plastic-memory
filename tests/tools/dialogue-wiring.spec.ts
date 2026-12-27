@@ -71,7 +71,7 @@ async function setup(rows: Row[], degraded = false) {
   }
   db.completeBuild(gen)
   const host = { ...sourceHost(Object.fromEntries(ids.map(id => [id, sessionLog([user(1, '闲聊')])]))),
-    listSessions: async () => ids.map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: false })),
+    listSessions: async () => ids.map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })),
     sessionTitleOf: async (id: string) => `会话 ${id}`,
   }
   const noReview = new NoReviewList(dir)

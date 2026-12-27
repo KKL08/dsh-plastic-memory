@@ -337,6 +337,18 @@ describe('子 agent 的保存上下文沿父链解析到根会话；父链读不
   })
 })
 
+describe('列会话', () => {
+  it('每一项带上直接父对话和委派深度：用户分叉的有父对话、深度是 0，没写的按主会话', async () => {
+    const headers = [{ id: 'sess-main' }, { id: 'sess-fork', cwd: '/a', parentSession: 'sess-main' }, { id: 'sess-child', cwd: '/a', parentSession: 'sess-main', delegationDepth: 2 }]
+    const { host } = boot({ sessionQuery: { listSessions: async () => headers.map(header => ({ header })) } })
+    expect(await host.listSessions()).toStrictEqual([
+      { id: 'sess-main', cwd: undefined, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false },
+      { id: 'sess-fork', cwd: '/a', parentSessionId: 'sess-main', delegationDepth: 0, isSubagent: false, isLive: false },
+      { id: 'sess-child', cwd: '/a', parentSessionId: 'sess-main', delegationDepth: 2, isSubagent: true, isLive: false },
+    ])
+  })
+})
+
 describe('读一个会话的整份日志', () => {
   const events = [{ seq: 0, type: 'turn/start', time: 1, data: { turn: 1 } }, { seq: 1, type: 'user/message', time: 2, data: { role: 'user', content: [], source: { kind: 'user' } } }]
   const readable = { async readSession(id: string) { return { session: { id, isSeeded: true, delegationDepth: 1, cwd: '/a' }, inheritedEventCount: 1, events } } }

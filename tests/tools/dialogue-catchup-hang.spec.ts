@@ -65,7 +65,7 @@ function rig() {
     listSessions(): Promise<HostSessionEntry[] | null> {
       listCalls += 1
       if (isListHung) return new Promise((resolve, reject) => { pendingLists.push({ resolve, reject }) })
-      return Promise.resolve([...sessions].map(([id, s]) => ({ id, cwd: APP, isSubagent: false, isLive: s.isLive })))
+      return Promise.resolve([...sessions].map(([id, s]) => ({ id, cwd: APP, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: s.isLive })))
     },
     readSessionLog(id: string): Promise<SessionLog | null> {
       reads.push(id)

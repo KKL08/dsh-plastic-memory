@@ -164,7 +164,7 @@ async function dreamOnce() {
   }, NOW)
   const host = {
     readSessionLog: async (id: string) => sessions.get(id) ?? null,
-    listSessions: async () => [...sessions.keys()].map(id => ({ id, cwd: undefined, isSubagent: false, isLive: false })),
+    listSessions: async () => [...sessions.keys()].map(id => ({ id, cwd: undefined, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })),
     archivedSessionIds: async () => new Set<string>(),
   }
   const noReview = { isMarkedNoReview: async () => false }

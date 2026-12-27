@@ -97,7 +97,7 @@ async function setup(records: MemoryRecord[], opts: SetupOptions = {}) {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
   const all = logs()
   const listed = opts.sessions ?? ['a', 'b', 'c']
-  const entry = (id: string) => ({ id, cwd: '/proj', isSubagent: false, isLive: false })
+  const entry = (id: string) => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })
   const host = {
     readSessionLog: vi.fn(async (id: string) => all[id] ?? null),
     sessionTitleOf: vi.fn(async (id: string) => `会话${id}`),
@@ -231,7 +231,7 @@ describe('默认设置', () => {
 describe('每次检索前的追库', () => {
   it('开着的会话这次没有新事件：不写库、不动待建队列', async () => {
     const { deps, host } = await setup([])
-    host.listSessions.mockResolvedValue(['a', 'b', 'c'].map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: id === 'a' })))
+    host.listSessions.mockResolvedValue(['a', 'b', 'c'].map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: id === 'a' })))
     await run(deps)
     const commits = vi.spyOn(db, 'commitBatch'); const dequeues = vi.spyOn(db, 'dequeue')
     host.readSessionLog.mockClear()
@@ -284,7 +284,7 @@ describe('每次检索前的追库', () => {
       expect(writes).toHaveBeenCalledTimes(1)
 
       // 内存里有新消息、落盘大小还没变时，提交新消息也不必重记大小。
-      host.listSessions.mockResolvedValue(['a', 'b', 'c'].map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: id === 'a' })))
+      host.listSessions.mockResolvedValue(['a', 'b', 'c'].map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: id === 'a' })))
       const all = logs()
       all.a!.events.push(turn(50), user(51, '写锁新增消息'))
       host.readSessionLog.mockImplementation(async id => all[id] ?? null)

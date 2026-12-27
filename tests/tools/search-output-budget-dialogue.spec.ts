@@ -66,7 +66,7 @@ async function setup(records: MemoryRecord[], sessions: string[], opts: { thresh
   const base = {
     readSessionLog: async (id: string) => all[id] ?? null,
     sessionTitleOf: async (id: string) => `会话${id}`,
-    listSessions: async () => sessions.map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: false })),
+    listSessions: async () => sessions.map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })),
     contextOf: async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 0, handle } }),
   }
   const host = { ...base, toolResultPrunerOf: () => setting.threshold === undefined ? undefined : { config: { thresholdChars: setting.threshold } } }

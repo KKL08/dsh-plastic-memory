@@ -46,7 +46,7 @@ const CASES: { [K in keyof CordisHostSession]: [args: Parameters<CordisHostSessi
   prewarm: [[child], expect.objectContaining({ projectKey: '/repo', isProvisional: true })],
   sessionTitleOf: [['sess-main'], '标题'],
   readSessionLog: [['sess-main'], expect.objectContaining({ inheritedEventCount: 0 })],
-  listSessions: [[], [{ id: 'sess-main', cwd: '/repo', isSubagent: false, isLive: true }]],
+  listSessions: [[], [{ id: 'sess-main', cwd: '/repo', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: true }]],
   sessionLogSizes: [[], new Map([['sess-main', 12]])],
   archivedSessionIds: [[], new Set(['sess-old'])],
   toolResultPrunerOf: [[exec], pruner],

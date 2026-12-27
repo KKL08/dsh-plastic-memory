@@ -120,7 +120,7 @@ export async function setup(root: string, fixture: { sessions: readonly EvalSess
     contextOf: async () => context,
     readSessionLog: async (id: string) => sessions.find(s => s.log.header.id === id)?.log ?? null,
     sessionTitleOf: async (id: string) => id,
-    listSessions: async () => sessions.map(s => ({ id: s.log.header.id!, cwd: root, isSubagent: false, isLive: false })),
+    listSessions: async () => sessions.map(s => ({ id: s.log.header.id!, cwd: root, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })),
   }
   const noReview = { sessionIds: async () => new Set<string>(), isMarkedNoReview: async () => false }
   const workspaceOf = async (cwd: string | undefined) => cwd

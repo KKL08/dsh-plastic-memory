@@ -4,6 +4,10 @@ import type { SessionLog } from '../session-log.ts'
 export interface HostSessionEntry {
   id: string
   cwd: string | undefined
+  /** 直接父对话。用户分叉出来的也有，是不是派出来的看委派深度。 */
+  parentSessionId: string | undefined
+  /** 主会话为 0。 */
+  delegationDepth: number
   isSubagent: boolean
   isLive: boolean
 }

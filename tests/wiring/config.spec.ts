@@ -276,7 +276,7 @@ describe('原话工具共用解析后的工具结果配置', () => {
       ...messageBatch(texts.map((text, i) => ({ seq: i + 1, turnSeq: 0, segment: 0, speaker: ['user', 'assistant', 'tool'][i]!, text })), tokenizer), turns: [{ turnSeq: 0 }] })
     db.completeBuild(gen)
     const host = { ...sourceHost({ s: sessionLog([user(1, texts[0]!), assistant(2, texts[1]!)]) }),
-      listSessions: async () => [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }] }
+      listSessions: async () => [{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }] }
     const noReview = new NoReviewList(dir)
     const workspaceOf = async (cwd: string | undefined) => cwd
     const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => 1000 })

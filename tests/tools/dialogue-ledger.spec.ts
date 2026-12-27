@@ -109,7 +109,7 @@ async function setup(opts: SetupOptions) {
     sessionTitleOf: vi.fn(async (id: string) => `会话${id}`),
     listSessions: vi.fn(async () => {
       if (state.isListBroken) throw new Error('会话清单读不出')
-      return listed.map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: id === 'cur' }))
+      return listed.map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: id === 'cur' }))
     }),
     contextOf: vi.fn(contextOf),
     toolResultPrunerOf: () => state.service,

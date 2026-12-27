@@ -89,7 +89,7 @@ async function setup(opts: SetupOptions = {}) {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
   const all = logs()
   const listed = opts.sessions ?? ['a', 'b', 'c', 'e', 'd', 'cur', 'other', 'hidden']
-  const entry = (id: string) => ({ id, cwd: id === 'other' ? '/other' : '/proj', isSubagent: false, isLive: id === 'cur' })
+  const entry = (id: string) => ({ id, cwd: id === 'other' ? '/other' : '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: id === 'cur' })
   const context: SearchContext = { workspacePath: '/proj', ...opts.context, session: { id: 'cur', lastSeq: 102, ...readsOf({ surface: { nodes: [] } }), ...opts.context?.session } }
   const host = {
     readSessionLog: vi.fn(async (id: string) => all[id] ?? null),

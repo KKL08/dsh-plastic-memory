@@ -448,7 +448,7 @@ function rig(path: string, logs: Map<string, RawEvent[]>, use: { tokenizer: Dial
   const catchup = new DialogueCatchup({
     store, log: { info() {}, warn() {}, error() {} },
     host: {
-      listSessions: async () => [...logs.keys()].map(id => ({ id, cwd: '/w/app', isSubagent: false, isLive: true })),
+      listSessions: async () => [...logs.keys()].map(id => ({ id, cwd: '/w/app', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: true })),
       readSessionLog: async id => ({ header: { id, isSeeded: false }, inheritedEventCount: 0, events: [...logs.get(id) ?? []] }),
     },
     noReview: { isMarkedNoReview: async () => false, sessionIds: async () => new Set() },

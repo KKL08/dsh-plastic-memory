@@ -231,7 +231,7 @@ async function runEntry(route: '解锁恢复' | '交给用户' | '锁定通知' 
         tier: () => 'gatekeep', focusTypes: () => ['decision'], noReview: { isMarkedNoReview: async () => false },
         host: {
           readSessionLog: async id => sessions.get(id) ?? null,
-          listSessions: async () => [...sessions.keys()].map(id => ({ id, cwd: undefined, isSubagent: false, isLive: false })),
+          listSessions: async () => [...sessions.keys()].map(id => ({ id, cwd: undefined, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })),
           archivedSessionIds: async () => new Set<string>(),
         },
       })],

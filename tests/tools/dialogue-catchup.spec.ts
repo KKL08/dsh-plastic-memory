@@ -48,7 +48,7 @@ function fakeHost() {
   return {
     sessions,
     add(id: string, events: RawEvent[], extra: Partial<HostSessionEntry> = {}) {
-      sessions.set(id, { entry: { id, cwd: APP, isSubagent: false, isLive: false, ...extra }, events })
+      sessions.set(id, { entry: { id, cwd: APP, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false, ...extra }, events })
     },
     setListable(value: boolean) { isListable = value },
     async listSessions() { return isListable ? [...sessions.values()].map(s => s.entry) : null },

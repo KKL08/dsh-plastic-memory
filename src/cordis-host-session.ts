@@ -312,6 +312,8 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
       return records.flatMap((r): HostSessionEntry[] => (typeof r.header?.id !== 'string' ? [] : [{
         id: r.header.id,
         cwd: typeof r.header.cwd === 'string' ? r.header.cwd : undefined,
+        parentSessionId: r.header.parentSession,
+        delegationDepth: r.header.delegationDepth ?? 0,
         isSubagent: (r.header.delegationDepth ?? 0) >= 1 || r.header.origin === 'subagent',
         isLive: r.live === true,
       }]))

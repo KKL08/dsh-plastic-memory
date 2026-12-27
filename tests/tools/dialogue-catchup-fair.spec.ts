@@ -52,7 +52,7 @@ function rig() {
   const reads: Array<{ id: string; at: number }> = []
   const host = {
     async listSessions(): Promise<HostSessionEntry[]> {
-      return [...sessions].map(([id, s]) => ({ id, cwd: PROJECT, isSubagent: false, isLive: s.isLive }))
+      return [...sessions].map(([id, s]) => ({ id, cwd: PROJECT, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: s.isLive }))
     },
     async readSessionLog(id: string): Promise<SessionLog | null> {
       const s = sessions.get(id)

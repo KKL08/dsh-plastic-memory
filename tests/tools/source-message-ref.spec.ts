@@ -34,7 +34,7 @@ function build(segments = [seg(1, '前轮'), seg(11, '正文'), seg(12, '工具�
 async function setup() {
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   await store.put(record({ id: 'mem_a', scope: 'workspace', workspacePath: '/proj', source: { sessionId: 's', eventRange: [0, 2], sourceMode: 'user-explicit' } }))
-  const host = { ...sourceHost({ s: sessionLog([user(1, '记忆出处')]) }, { s: '标题' }), listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj/sub', isSubagent: false, isLive: false }]) }
+  const host = { ...sourceHost({ s: sessionLog([user(1, '记忆出处')]) }, { s: '标题' }), listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj/sub', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }]) }
   return { store, host, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true, dialogueToolResults: () => false, noReview: new NoReviewList(dir), workspaceOf: async () => '/proj' }
 }
 beforeEach(async () => {
@@ -113,7 +113,7 @@ it('不存在的序号及库中无记录或已删的会话拒绝引用', async (
   expect(await executeSource({ messageRef: ref(999) }, ctx, deps)).toMatchObject({ code: 'reference-not-found' })
   db.removeSession('s')
   expect(await executeSource({ messageRef: ref() }, ctx, deps)).toMatchObject({ code: 'reference-not-found' })
-  deps.host.listSessions.mockResolvedValue([{ id: 'invented', cwd: '/proj', isSubagent: false, isLive: false }])
+  deps.host.listSessions.mockResolvedValue([{ id: 'invented', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }])
   expect(await executeSource({ messageRef: ref(11, 'invented') }, ctx, deps)).toMatchObject({ code: 'reference-not-found' })
 })
 it('会话表无此会话或跨项目以及不回看均禁止读取', async () => {
@@ -126,7 +126,7 @@ it('会话表无此会话或跨项目以及不回看均禁止读取', async () =
 it.each(['parent', 'sibling'])('子 agent 读不了 %s 会话，读得了自己的', async other => {
   build(); const deps = await setup()
   // 会话 s 在这里就是那个父会话或兄弟会话；子 agent 自己的会话是 child
-  deps.host.listSessions.mockResolvedValue([{ id: 's', cwd: '/proj', isSubagent: other === 'sibling', isLive: false }, { id: 'child', cwd: '/proj', isSubagent: true, isLive: true }])
+  deps.host.listSessions.mockResolvedValue([{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: other === 'sibling' ? 1 : 0, isSubagent: other === 'sibling', isLive: false }, { id: 'child', cwd: '/proj', parentSessionId: undefined, delegationDepth: 1, isSubagent: true, isLive: true }])
   expect(await executeSource({ messageRef: ref() }, { ...ctx, delegation: {}, session: { id: 'child' } }, deps)).toMatchObject({ code: 'subagent-restricted' })
   expect(await executeSource({ messageRef: ref() }, { ...ctx, delegation: {}, session: { id: 's' } }, deps)).toMatchObject({ kind: 'ok' })
 })
@@ -214,13 +214,13 @@ it('等会话表的时候重建切到了新的一代：读新的一代，合法�
   const s = db.startSession(gen, 's', { cwd: '/proj', isSubagent: false })!
   db.commitBatch({ gen, sessionId: 's', revision: s.revision, dictionary: 'dict', fromWatermark: -1, watermark: 30, segments: [seg(11, '正文')], index: needleIndex([seg(11, '正文')]), turns: [{ turnSeq: 10 }] })
   const deps = await setup()
-  deps.host.listSessions.mockImplementationOnce(async () => { db.completeBuild(gen); return [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }] })
+  deps.host.listSessions.mockImplementationOnce(async () => { db.completeBuild(gen); return [{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }] })
   expect(await executeSource({ messageRef: ref() }, ctx, deps)).toMatchObject({ kind: 'ok', via: 'reference' })
 })
 it('等会话表的时候库被删了：说暂不可用，不把空库建回来', async () => {
   build()
   const deps = await setup()
-  deps.host.listSessions.mockImplementationOnce(async () => { db.destroy(); return [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }] })
+  deps.host.listSessions.mockImplementationOnce(async () => { db.destroy(); return [{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }] })
   expect(await executeSource({ messageRef: ref() }, ctx, deps)).toMatchObject({ kind: 'unavailable' })
   expect(db.state().status).toBe('none')
 })
@@ -228,7 +228,7 @@ it('等会话表的时候原话功能关了：不给原话', async () => {
   build()
   let isEnabled = true
   const deps = { ...await setup(), isDialogueEnabled: () => isEnabled }
-  deps.host.listSessions.mockImplementationOnce(async () => { isEnabled = false; return [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }] })
+  deps.host.listSessions.mockImplementationOnce(async () => { isEnabled = false; return [{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }] })
   expect(await executeSource({ messageRef: ref() }, ctx, deps)).toMatchObject({ kind: 'unavailable' })
 })
 it.each([
@@ -244,7 +244,7 @@ it.each([
   deps.host.listSessions.mockImplementationOnce(async () => {
     if (scenario === '库被删了') db.destroy()
     else isEnabled = false
-    return [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }]
+    return [{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }]
   })
   const result = await executeSource({ messageRef: ref(), ...args }, ctx, deps)
   expect(result).toMatchObject({ kind: 'unavailable' })

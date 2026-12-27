@@ -40,7 +40,7 @@ async function setup(rows: Row[], query = 'alpha beta', nodes: number[] = [], in
   add('s', rows)
   add('filler', Array.from({ length: 100 }, (_, i) => ({ seq: i, turnSeq: i, text: '无关内容' })))
   db.completeBuild(gen)
-  const host = { ...sourceHost({ s: sessionLog([user(1, '无关')]), filler: sessionLog([user(1, '无关')]) }), listSessions: async () => ['s', 'filler'].map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: false })), sessionTitleOf: async (id: string) => id }
+  const host = { ...sourceHost({ s: sessionLog([user(1, '无关')]), filler: sessionLog([user(1, '无关')]) }), listSessions: async () => ['s', 'filler'].map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })), sessionTitleOf: async (id: string) => id }
   const noReview = { sessionIds: async () => new Set<string>(), isMarkedNoReview: async () => false }
   const workspaceOf = async (cwd: string | undefined) => cwd
   const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })

@@ -83,7 +83,7 @@ function rig(w: World, name: string, extra: Partial<DialogueCatchupDeps> = {}, p
   opened.push(store)
   const host = {
     async listSessions(): Promise<HostSessionEntry[]> {
-      return [...w.sessions].map(([id, s]) => ({ id, cwd: APP, isSubagent: false, isLive: s.isLive }))
+      return [...w.sessions].map(([id, s]) => ({ id, cwd: APP, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: s.isLive }))
     },
     async readSessionLog(id: string): Promise<SessionLog | null> {
       const s = w.sessions.get(id)

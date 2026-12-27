@@ -82,7 +82,7 @@ function rig(w: World, opts: { path?: string; loadSqlite?: () => SqliteModule | 
   const log = { info() {}, warn: (m: string) => { w.warnings.push(m) }, error: (m: string) => { w.warnings.push(m) } }
   const store = new DialogueRecordStore({ path: opts.path ?? storePath(), log, ...(opts.loadSqlite ? { loadSqlite: opts.loadSqlite } : {}) })
   opened.push(store)
-  const entries = (): HostSessionEntry[] => [...w.logs.keys()].map(id => ({ id, cwd: PROJECT, isSubagent: false, isLive: id === 'cur' }))
+  const entries = (): HostSessionEntry[] => [...w.logs.keys()].map(id => ({ id, cwd: PROJECT, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: id === 'cur' }))
   const host = {
     readSessionLog: async (id: string) => w.logs.get(id) ?? null,
     listSessions: async () => entries(),

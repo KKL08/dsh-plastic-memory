@@ -257,7 +257,7 @@ describe('补算期间的页缓存', () => {
     const catchup = new DialogueCatchup({
       store, log,
       host: {
-        listSessions: async () => [...logs.keys()].map(id => ({ id, cwd: '/w/app', isSubagent: false, isLive: true })),
+        listSessions: async () => [...logs.keys()].map(id => ({ id, cwd: '/w/app', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: true })),
         readSessionLog: async id => ({ header: { id, isSeeded: false }, inheritedEventCount: 0, events: [...logs.get(id) ?? []] }),
       },
       noReview: { isMarkedNoReview: async () => false, sessionIds: async () => new Set() },

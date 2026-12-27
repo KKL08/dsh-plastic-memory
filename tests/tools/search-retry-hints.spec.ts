@@ -76,7 +76,7 @@ async function library(texts: string[]) {
   const host = {
     readSessionLog: async (id: string) => id === 'past' ? log : null,
     sessionTitleOf: async () => '以前的会话',
-    listSessions: async () => [{ id: 'past', cwd: '/proj', isSubagent: false, isLive: false }],
+    listSessions: async () => [{ id: 'past', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }],
     contextOf: async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } }),
   }
   const noReview = new NoReviewList(dir)

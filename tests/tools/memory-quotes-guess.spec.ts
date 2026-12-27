@@ -85,7 +85,7 @@ interface SetupOptions { quotes?: boolean; source?: 'memory' | 'both'; unbuilt?:
 async function setup(logs: Record<string, SessionLog>, records: MemoryRecord[], opts: SetupOptions = {}) {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
   const ids = Object.keys(logs)
-  const entry = (id: string) => ({ id, cwd: '/proj', isSubagent: false, isLive: false })
+  const entry = (id: string) => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })
   const host = {
     readSessionLog: vi.fn(async (id: string): Promise<SessionLog | null> => logs[id] ?? null),
     sessionTitleOf: vi.fn(async () => undefined),

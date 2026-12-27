@@ -198,7 +198,7 @@ export async function dropWorld(w: ReviewWorld): Promise<void> {
 
 /** 宿主会话列表里的一项：缺省属于项目 /proj/a、不是子 agent。 */
 export function entry(id: string, extra: Partial<HostSessionEntry> = {}): HostSessionEntry {
-  return { id, cwd: '/proj/a', isSubagent: false, isLive: false, ...extra }
+  return { id, cwd: '/proj/a', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false, ...extra }
 }
 
 export function reviewDeps(w: ReviewWorld): SessionReviewDeps {

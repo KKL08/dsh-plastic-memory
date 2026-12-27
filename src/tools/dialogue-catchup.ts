@@ -107,7 +107,7 @@ export interface DialogueCatchupDeps {
   batchMessages?: number
 }
 
-type CatchupEntry = HostSessionEntry & { logSize?: number }
+type CatchupEntry = Pick<HostSessionEntry, 'id' | 'cwd' | 'isSubagent' | 'isLive'> & { logSize?: number }
 
 type SessionOutcome = 'done' | 'partial' | 'superseded' | 'unreadable' | 'removed' | 'stopped'
 
