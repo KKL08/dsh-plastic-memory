@@ -1,16 +1,21 @@
-import { expect } from 'vitest'
+import { expect, onTestFinished } from 'vitest'
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AdviceIgnoreStore } from '../../../../src/governance/advice-ignores.ts'
 import { SnapshotStore } from '../../../../src/governance/snapshots.ts'
 import type { SemanticLlm } from '../../../../src/governance/semantic-scan.ts'
 import { checkupKey } from '../../../../src/gui/contract.ts'
-import type { CheckupRecord } from '../../../../src/storage/schema.ts'
-import { DREAM_SNAPSHOTS_DIR, GLOBAL_DIR, SNAPSHOTS_DIR, STATE_DIR } from '../../../../src/storage/paths.ts'
+import { DerivedIndex } from '../../../../src/storage/derived-index.ts'
+import { FileTable } from '../../../../src/storage/file-table.ts'
+import type { CheckupRecord, RecallStats } from '../../../../src/storage/schema.ts'
+import { DREAM_SNAPSHOTS_DIR, GLOBAL_DIR, SNAPSHOTS_DIR, STATE_DIR, WORKSPACE_MARKER } from '../../../../src/storage/paths.ts'
 import { RECALL_STATS_FILE } from '../../../../src/storage/sidecar.ts'
 import { UNSORTED_TITLE, readIndex } from '../../../../src/topic-index.ts'
 import { NOW, OTHER_WS, SESSION_WS, env, ok, root } from '../../../helpers/gui-command-env.ts'
+import { InMemoryKvTable } from '../../../helpers/in-memory-kv.ts'
+import { linkProjectOutside } from '../../../helpers/linked-project.ts'
 import { record } from '../../../helpers/record.ts'
 import { FAKE_SECRET } from '../../../helpers/secrets.ts'
 import { breakDirectory, breakMidway, failRead } from '../../../helpers/read-faults.ts'
@@ -281,6 +286,37 @@ export const SIDE_TABLE_ENTRIES: UnreadableEntry[] = [
         after: { redone: async () => {
           expect(ok(await setDefault(false)).isPartial).toBeUndefined()
           expect((await e.sidecar.dreams.get(OTHER_WS))?.reviewEpoch).toMatchObject({ isOn: false, allRev: 2 })
+        } },
+      }
+    },
+  },
+  {
+    entry: '彻底删除最近删除里的一条，从快照里清掉它换作用域之前的记录', fault: '记着同 id 的另一个项目是自己起名的链接，刚启动时标记连着三次读取失败',
+    async run() {
+      const e = env()
+      for (const workspacePath of [SESSION_WS, OTHER_WS]) await e.store.create(record({ id: 'mem_s', scope: 'workspace', workspacePath }))
+      const layer = { kind: 'workspace', workspacePath: SESSION_WS } as const
+      const copies = await Promise.all([SESSION_WS, OTHER_WS].map(async workspacePath => (await e.store.locate('mem_s', { workspacePath }))!.record))
+      const shot = await e.snapshots.capture({ operation: 'manual', description: '两个项目的', records: copies }, NOW)
+      await e.store.softDelete({ id: 'mem_s' }, { at: layer })
+      const outside = await mkdtemp(join(tmpdir(), 'pm-linked-'))
+      onTestFinished(() => rm(outside, { recursive: true, force: true }))
+      const marker = join(await linkProjectOutside(root, outside, OTHER_WS, 'my-project'), WORKSPACE_MARKER)
+      const index = new DerivedIndex({ path: join(outside, 'derived-index.sqlite'), log: console })
+      onTestFinished(() => { index.close() })
+      const restarted = env({ table: new FileTable({ root, stats: new InMemoryKvTable<RecallStats>(), log: console, index }) })
+      const fault = failRead(marker, 3)
+      const body = ok(await restarted.run({ cmd: 'hard-delete', memoryId: 'mem_s', layer }))
+      const isHit = fault.failed === 3
+      await fault.restore()
+      const left = async () => (await e.snapshots.get(shot.id))?.data ?? []
+      return {
+        isHit,
+        expectKept: async () => { expect(await left()).toContainEqual(copies[1]) },
+        expectReported: () => { expect(body.isPartial).toBe(true) },
+        after: { rest: async () => {
+          expect(await left()).toHaveLength(1)
+          expect(await restarted.store.locate('mem_s', layer)).toBeUndefined()
         } },
       }
     },

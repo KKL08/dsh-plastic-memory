@@ -3,15 +3,16 @@ import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { conflictFingerprint } from '../../../../src/governance/decisions.ts'
+import { conflictFingerprint, suggestionBasis } from '../../../../src/governance/decisions.ts'
 import type { PendingDecision } from '../../../../src/governance/schema.ts'
 import type { MemoryCommandResult } from '../../../../src/gui/contract.ts'
 import { premiseDigest } from '../../../../src/links.ts'
 import type { MemoryRecord } from '../../../../src/record-schema.ts'
 import type { Scope } from '../../../../src/scope.ts'
-import { ARCHIVE_DIR, GLOBAL_DIR, STATE_DIR, workspaceDirName } from '../../../../src/storage/paths.ts'
+import { ARCHIVE_DIR, GLOBAL_DIR, STATE_DIR, WORKSPACE_MARKER, workspaceDirName } from '../../../../src/storage/paths.ts'
 import { refOf } from '../../../helpers/gui-command-edits.ts'
 import { OTHER_WS, SESSION_WS, env, err, ok, root, seedPair } from '../../../helpers/gui-command-env.ts'
+import { storeEvidence } from '../../../helpers/copy-evidence.ts'
 import { linkProjectOutside } from '../../../helpers/linked-project.ts'
 import { record } from '../../../helpers/record.ts'
 import { breakDirectory, breakMidway, clearReadFaults, corruptFile, failRead, type FailingRead } from '../../../helpers/read-faults.ts'
@@ -203,6 +204,46 @@ export const RULING_AND_MOVE_ENTRIES: UnreadableEntry[] = [
           await e.store.softDelete({ id: 'mem_y' }, { at: IN_WS })
           ok(await act())
           expect(await contentOf(e, 'mem_x')).toEqual(['旧正文', 'active'])
+        } },
+      }
+    },
+  },
+  {
+    entry: '写完处理建议再读一遍成员，有成员不在了就去掉这张卡', fault: '成员所在的项目是自己起名的链接，标记读取失败',
+    async run(logged) {
+      const e = env()
+      const pair = [record({ id: 'mem_a', name: '甲', ...inScope(IN_WS) }), record({ id: 'mem_b', name: '乙', ...inScope(IN_WS) })]
+      for (const r of pair) await e.store.create(r)
+      const outside = await mkdtemp(join(tmpdir(), 'pm-linked-'))
+      onTestFinished(() => rm(outside, { recursive: true, force: true }))
+      const marker = join(await linkProjectOutside(root, outside, SESSION_WS, 'my-project'), WORKSPACE_MARKER)
+      const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], workspaces: [SESSION_WS, SESSION_WS], summary: '说法不一', fingerprint: 'fp' }, 1)
+      const members = await Promise.all(pair.map(r => e.store.get(r.id, IN_WS)))
+      const basis = suggestionBasis(entry, members.map(r => r!))
+      const write = (at: number) => e.decisions.writeSuggestion(
+        entry.id, { failure: { basis, cause: { kind: 'unparseable' }, at } }, id => e.store.get(id, IN_WS), storeEvidence(e.store), { warn: message => console.warn(message) },
+      )
+      // 写下卡之后才读不出：写之前核对过两条都在
+      const cards = e.sidecar.pending
+      const put = cards.put.bind(cards)
+      let fault: FailingRead | undefined
+      cards.put = async (key, value) => {
+        await put(key, value)
+        fault ??= failRead(marker, Infinity)
+      }
+      await write(1)
+      return {
+        isHit: (fault?.failed ?? 0) > 0,
+        expectKept: async () => { expect(await e.decisions.get(entry.id)).toMatchObject({ memoryIds: ['mem_a', 'mem_b'] }) },
+        expectReported: () => expectLogged(logged(), '有成员读不全，条目和这次写入都留着'),
+        after: { redone: async () => {
+          await fault!.restore()
+          cards.put = async (key, value) => {
+            await put(key, value)
+            await e.store.hardDelete({ id: 'mem_b' }, { at: IN_WS })
+          }
+          expect(await write(2)).toBe('gone')
+          expect(await e.decisions.get(entry.id)).toBeUndefined()
         } },
       }
     },

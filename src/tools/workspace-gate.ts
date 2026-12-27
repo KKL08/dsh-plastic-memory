@@ -113,9 +113,10 @@ async function readEvidence(
 ): Promise<(id: string) => CopyEvidence> {
   const unknown = (): CopyEvidence => ({ kind: 'unknown' })
   try {
+    // 先看清单、后读：清单认出过这个项目的目录，读的那一次没认出来就会带说明，不会当成读到了一个空的项目
+    if (scope.kind === 'workspace' && !(await store.listWorkspaceDirs()).entries.some(e => e.workspacePath === scope.workspacePath)) return unknown
     const raw = await store.readRaw(scope, { includeArchive: true })
-    const isListed = scope.kind === 'global' || (await store.listWorkspaceDirs()).entries.some(e => e.workspacePath === scope.workspacePath)
-    if (!isListed || !isComplete(raw)) return unknown
+    if (!isComplete(raw)) return unknown
     return (id) => {
       const copies = raw.records.filter(l => l.record.id === id)
       if (copies.length === 0) return { kind: 'absent' }
