@@ -123,8 +123,8 @@ describe('裁决冲突，物理删掉含密钥的败方', () => {
     expect(await e.store.copiesOf('mem_b')).toEqual([])
     return { result, sentences: result.message.split(/[。；\n]/) }
   }
-  const aboutSnapshot = expect.stringMatching(/^(?=.*(?<!\d)1 份快照)(?=.*没)(?=.*[/\\]snapshots)/)
-  const aboutPack = expect.stringMatching(/^(?=.*1 份记忆梦境)(?=.*没)(?=.*dream-snapshots)/)
+  const aboutSnapshot = expect.stringMatching(/^(?=.*(?<!\d)1 份快照)(?=.*未能)(?=.*[/\\]snapshots)/)
+  const aboutPack = expect.stringMatching(/^记忆梦境有 1 份(?=.*未能)(?=.*dream-snapshots)/)
 
   it('都处理到了：说快照里的副本已脱敏，不带「只做成一部分」', async () => {
     const { result } = await resolved({})

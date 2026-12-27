@@ -91,7 +91,7 @@ it('退回时有一个文件读不出：错误里说有 1 处没处理、在哪�
   const r = await w.undo()
   if (r.kind !== 'error') throw new Error('该撤不成')
   expect(await w.store.copiesOf('mem_r')).toEqual([])
-  expect(r.message.split('。')).toContainEqual(`有 1 处读不出，可能还有同 id 的副本，没有删除，在 ${join(root, GLOBAL_DIR)}`)
+  expect(r.message.split('。')).toContainEqual(`有 1 处读不出，可能还有同 id 的副本未删除，在 ${join(root, GLOBAL_DIR)}`)
 })
 
 it('写保留的那条时出错、退回时又有一个文件读不出：错误照抛，日志里说哪里没处理', async () => {
@@ -106,7 +106,7 @@ it('写保留的那条时出错、退回时又有一个文件读不出：错误�
   }
   await expect(w.undo()).rejects.toThrow('磁盘满了')
   expect(await w.store.copiesOf('mem_r')).toEqual([])
-  expect(warnings).toContainEqual(expect.stringContaining(`有 1 处读不出，可能还有同 id 的副本，没有删除，在 ${join(root, GLOBAL_DIR)}`))
+  expect(warnings).toContainEqual(expect.stringContaining(`有 1 处读不出，可能还有同 id 的副本未删除，在 ${join(root, GLOBAL_DIR)}`))
 })
 
 it('保留的那条现在的文件解析不了：说读不出、不说后来改过，刚写回的退回', async () => {
@@ -137,7 +137,7 @@ describe('在最近删除里的一条，归档文件解析不了', () => {
     expect((await e.resolve(entry.id)).kind).toBe('resolved')
     const before = await filesOf()
     const fault = await corruptArchived(e)
-    expect(await e.undo(entry.id)).toMatchObject({ kind: 'error', code: 'stale', undoBlock: { memoryId: 'mem_b', reason: 'unreadable' }, message: expect.stringContaining('读不出') })
+    expect(await e.undo(entry.id)).toMatchObject({ kind: 'error', code: 'stale', undoBlock: { memoryId: 'mem_b', reason: 'unreadable' }, message: '记忆 mem_b 现在的文件或所在目录读不出，恢复可读后再撤销，未做任何改动' })
     expect(await filesOf()).toEqual(before)
     await fault.restore()
   })

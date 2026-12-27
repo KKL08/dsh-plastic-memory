@@ -443,7 +443,7 @@ export class SnapshotStore {
       const last = written.size > 0 ? await this.table.getChecked(snapshot.id) : undefined
       if (last?.isReadable === false) {
         isSettled = false
-        this.log.warn(`[plastic-memory] 快照 ${snapshot.id} 读不出，分不清恢复途中有没有记忆被彻底删除，刚写回的都留着`)
+        this.log.warn(`[plastic-memory] 快照 ${snapshot.id} 读不出，分不清恢复途中有没有记忆被彻底删除，这次不撤回刚写入的记忆`)
       }
       const after = last?.value && recordsById(last.value)
       // 整份快照过期被清扫：不是彻底删除，刚写回的都留着

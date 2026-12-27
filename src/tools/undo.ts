@@ -94,7 +94,7 @@ const changed = (id: string, reason: 'changed' | 'kept-third-party' | 'redacted'
   undoBlock: { memoryId: id, reason: reason === 'kept-third-party' ? 'kept-third-party' : 'changed' },
 })
 /** 按快照写回时，这条现在的文件或所在目录读不出，写了会多出一份。 */
-const unreadableTarget = (id: string): UndoError => ({ ...error('stale', `记忆 ${id} 现在的文件或所在目录读不出，修好之前不能撤销，未做任何改动`, 'unreadable'), undoBlock: { memoryId: id, reason: 'unreadable' } })
+const unreadableTarget = (id: string): UndoError => ({ ...error('stale', `记忆 ${id} 现在的文件或所在目录读不出，恢复可读后再撤销，未做任何改动`, 'unreadable'), undoBlock: { memoryId: id, reason: 'unreadable' } })
 const inRecentlyDeleted = (id: string): UndoError => ({ ...error('stale', `记忆 ${id} 在最近删除里，恢复后才能撤销，未做任何改动`, 'deleted'), undoBlock: { memoryId: id, reason: 'deleted' } })
 /** 撤不了时按目标此刻的样子给原因：在最近删除里（期望状态不是已删的）回 deleted，其余回 changed。 */
 const blockedOn = (id: string, current: MemoryRecord | undefined, expected?: MemoryRecord['status']) =>

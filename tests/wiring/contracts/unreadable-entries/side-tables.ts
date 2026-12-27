@@ -178,7 +178,7 @@ export const SIDE_TABLE_ENTRIES: UnreadableEntry[] = [
       const expectKept = async () => { expect(await e.store.get('mem_s')).toMatchObject({ status: 'active', content: '拍快照时的正文' }) }
       return {
         isHit, expectKept,
-        expectReported: () => expectLogged(logged(), '分不清恢复途中有没有记忆被彻底删除'),
+        expectReported: () => expectLogged(logged(), '分不清恢复途中有没有记忆被彻底删除，这次不撤回刚写入的记忆'),
         after: { rest: async () => { expect(outcome).toEqual({ restored: ['mem_s'], skipped: [], redacted: [], isSettled: false }) } },
       }
     },

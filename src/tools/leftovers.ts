@@ -18,11 +18,11 @@ export interface Leftover {
 }
 
 const TEXT: Record<Leftover['what'], (count: number, dirs: string) => string> = {
-  snapshot: (count, dirs) => `有 ${count} 份快照没有脱敏，里面可能还有原文，在 ${dirs}`,
+  snapshot: (count, dirs) => `有 ${count} 份快照未能确认脱敏，里面可能还有原文，在 ${dirs}`,
   'snapshot-dir': (_count, dirs) => `快照目录列不出，里面的快照没能确认脱敏，在 ${dirs}`,
-  copy: (count, dirs) => `有 ${count} 处读不出，可能还有同 id 的副本，没有删除，在 ${dirs}`,
-  history: (count, dirs) => `有 ${count} 处没能确认有没有历史版本，没有删除，在 ${dirs}`,
-  'dream-pack': (count, dirs) => `有 ${count} 份记忆梦境的快照没有清掉，里面可能还有原文，在 ${dirs}`,
+  copy: (count, dirs) => `有 ${count} 处读不出，可能还有同 id 的副本未删除，在 ${dirs}`,
+  history: (count, dirs) => `有 ${count} 个位置的历史版本未能核实或清理，在 ${dirs}`,
+  'dream-pack': (count, dirs) => `记忆梦境有 ${count} 份快照或还原记录未能清理，里面可能还有原文，在 ${dirs}`,
   'dream-dir': (_count, dirs) => `记忆梦境的快照没有查全，里面可能还有原文，在 ${dirs}`,
 }
 
