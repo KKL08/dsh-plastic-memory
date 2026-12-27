@@ -14,6 +14,16 @@ export const DREAM_SNAPSHOTS_DIR = 'dream-snapshots'
 /** 每个记忆目录下的归档子目录：deleted / superseded 的文件住这里。隐藏目录不会被宿主 grep 工具搜到，已遗忘的内容不出现在搜索结果里。 */
 export const ARCHIVE_DIR = '.archive'
 
+/**
+ * 环境变量指的目录，按宿主解析 DSH_HOME 的规则：没设或空白用 fallback，开头的 ~ 展开成家目录，再转成绝对路径。
+ * 记忆根和本机状态目录不走这里：它们直接用 DSH_HOME 的原文，改了会让这样设的用户换一个记忆根。
+ */
+export function resolveEnvDir(raw: string | undefined, fallback: string): string {
+  const path = raw === undefined || raw.trim() === '' ? fallback : raw
+  if (path === '~') return homedir()
+  return resolve(/^~[/\\]/.test(path) ? join(homedir(), path.slice(2)) : path)
+}
+
 export function resolveMemoryRoot(configured: string): string {
   if (configured) return configured
   const dshHome = process.env.DSH_HOME

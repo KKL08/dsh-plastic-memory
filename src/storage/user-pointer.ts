@@ -1,7 +1,9 @@
+import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { absolutePath, createContractFile, readContractFile, writeContractFile, type ContractRead } from './contract-file.ts'
+import { resolveEnvDir } from './paths.ts'
 
 /**
  * 用户目录和里面的路径指针：这台机器上的几个宿主靠它找到同一个记忆根。位置和格式发出去之后就难改。
@@ -15,9 +17,9 @@ const DEFAULT_USER_DIR = ['.lightcone', 'plastic-memory'] as const
 const POINTER_FILE = 'pointer.json'
 const CANDIDATES_DIR = 'candidates'
 
-/** 用户目录，每次现取。 */
+/** 用户目录的绝对路径，每次现取。环境变量是空白时当没设，开头的 ~ 展开成家目录。 */
 export function userDir(): string {
-  return process.env[USER_DIR_ENV] ?? join(homedir(), ...DEFAULT_USER_DIR)
+  return resolveEnvDir(process.env[USER_DIR_ENV], join(homedir(), ...DEFAULT_USER_DIR))
 }
 
 /**
@@ -59,4 +61,9 @@ export async function readPointerCandidate(host: string): Promise<ContractRead<M
 
 export async function writePointerCandidate(host: string, value: MemoryPointer): Promise<void> {
   await writeContractFile(pointerCandidatePath(host), value)
+}
+
+/** 删掉这个宿主的候选；本来就没有也算删成。 */
+export async function deletePointerCandidate(host: string): Promise<void> {
+  await rm(pointerCandidatePath(host), { force: true })
 }

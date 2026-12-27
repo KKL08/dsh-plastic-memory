@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import {
-  createPointer, readPointer, readPointerCandidate, userDir, writePointer, writePointerCandidate,
+  createPointer, deletePointerCandidate, readPointer, readPointerCandidate, userDir, writePointer, writePointerCandidate,
 } from '../../src/storage/user-pointer.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
 
@@ -124,9 +124,33 @@ describe('只创建、不覆盖地写指针', () => {
   })
 })
 
+describe('删自己的候选', () => {
+  it('只删这个宿主的一份，别的宿主的留着；本来就没有不报错', async () => {
+    await writePointerCandidate('dsh', full)
+    await writePointerCandidate('x', full)
+    await deletePointerCandidate('dsh')
+    expect(await readdir(join(home, 'candidates'))).toEqual(['x.json'])
+    await deletePointerCandidate('dsh')
+  })
+})
+
 describe('用户目录在哪', () => {
   it('PLASTIC_MEMORY_HOME 指的就是里层这个目录', () => {
     expect(userDir()).toBe(home)
+  })
+
+  it.each(['', '  ', '\t'])('PLASTIC_MEMORY_HOME 是空白（%j）时当没设', blank => {
+    vi.stubEnv('PLASTIC_MEMORY_HOME', blank)
+    expect(userDir()).toBe(join(homedir(), '.lightcone', 'plastic-memory'))
+  })
+
+  it.each([
+    ['~', []],
+    ['~/别处/记忆', ['别处', '记忆']],
+    ['~\\别处', ['别处']],
+  ])('PLASTIC_MEMORY_HOME 以 ~ 开头（%s）时展开成家目录', (raw, below) => {
+    vi.stubEnv('PLASTIC_MEMORY_HOME', raw)
+    expect(userDir()).toBe(join(homedir(), ...below))
   })
 
   it('没设时是家目录下的 .lightcone/plastic-memory；外层有别的东西时只多出自己这一层', async () => {
