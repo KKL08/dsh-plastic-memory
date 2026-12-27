@@ -1,0 +1,105 @@
+{
+  "version": 27,
+  "generatedAt": 1790841600000,
+  "governanceEnabled": true,
+  "defaultFrequency": "manual",
+  "allResult": null,
+  "model": null,
+  "selections": {
+    "checkup": null,
+    "expansion": null,
+    "dreams": null
+  },
+  "dreams": {
+    "isComplete": true,
+    "defaultEnabled": false,
+    "defaultSessionReview": false,
+    "weekTokens": 0,
+    "weekCap": 2000000,
+    "minIntervalDays": 7,
+    "restoreSnapshots": true
+  },
+  "scopes": [
+    {
+      "checkupDuty": "full",
+      "dreams": {
+        "enabled": false,
+        "isOwn": false,
+        "run": {
+          "state": "never"
+        }
+      },
+      "scope": {
+        "kind": "global"
+      },
+      "isCheckable": true,
+      "frequency": "manual",
+      "isOwn": false,
+      "lastCheckupAt": null,
+      "nextCheckupAt": null,
+      "isDue": false,
+      "isInProgress": false,
+      "failure": null,
+      "modelUnavailable": null,
+      "lastResult": null
+    },
+    {
+      "checkupDuty": "full",
+      "dreams": {
+        "enabled": false,
+        "isOwn": false,
+        "sessionReview": {
+          "enabled": false,
+          "isOwn": false,
+          "isEffective": false
+        },
+        "run": {
+          "state": "never"
+        }
+      },
+      "scope": {
+        "kind": "workspace",
+        "workspacePath": "<work>/projects/alpha"
+      },
+      "isCheckable": true,
+      "frequency": "manual",
+      "isOwn": false,
+      "lastCheckupAt": null,
+      "nextCheckupAt": null,
+      "isDue": false,
+      "isInProgress": false,
+      "failure": null,
+      "modelUnavailable": null,
+      "lastResult": null
+    },
+    {
+      "checkupDuty": "full",
+      "dreams": {
+        "enabled": false,
+        "isOwn": false,
+        "sessionReview": {
+          "enabled": false,
+          "isOwn": false,
+          "isEffective": false
+        },
+        "run": {
+          "state": "never"
+        }
+      },
+      "scope": {
+        "kind": "workspace",
+        "workspacePath": "<work>/projects/beta"
+      },
+      "isCheckable": true,
+      "frequency": "manual",
+      "isOwn": false,
+      "lastCheckupAt": null,
+      "nextCheckupAt": null,
+      "isDue": false,
+      "isInProgress": false,
+      "failure": null,
+      "modelUnavailable": null,
+      "lastResult": null
+    }
+  ]
+}

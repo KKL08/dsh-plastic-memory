@@ -1,0 +1,35 @@
+{
+  "version": 27,
+  "generatedAt": 1790841660000,
+  "items": [
+    {
+      "memory": {
+        "id": "mem_a_gone",
+        "name": "临时分支名",
+        "type": "knowledge",
+        "scope": "workspace",
+        "workspacePath": "<work>/projects/alpha",
+        "summary": "临时分支名的摘要",
+        "content": "临时分支名的正文。",
+        "tags": [],
+        "sourceMode": "user-explicit",
+        "sourceSessionId": "s",
+        "createdAt": 1789977600000,
+        "updatedAt": 1790755200000,
+        "lastConfirmedAt": 1790755200000,
+        "filePath": "<work>/memories/alpha-<hash>/.archive/mem_a_gone.md",
+        "digest": "2c83595c66978e132f9106ec96e42ba56e8e5766"
+      },
+      "deletedAt": 1790582400000,
+      "purgeAt": 1791792000000
+    }
+  ],
+  "typeLabels": {
+    "profile": "用户画像",
+    "preference": "行为偏好",
+    "knowledge": "事实与经验",
+    "project": "项目信息",
+    "reference": "参考引用"
+  },
+  "retentionMs": 1209600000
+}

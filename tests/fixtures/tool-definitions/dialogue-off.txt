@@ -1,0 +1,510 @@
+===== memory_save =====
+在任务过程中主动记下跨会话有用的信息，标准是以后的你会因为这条做得更好。用户要你记的和你判断值得记的，都按最贴合的类型记。界面会把存下的记忆展示给用户，回复里不用再提，也不用说 id 和类型；没有调用成功，就不要说已经记下。
+这些不记：做到第几步之类的进度、还没落地的探索、你提了但没被采纳的建议、AGENTS.md 和 CLAUDE.md 里已有的内容、项目里随时能读到的代码和文件、没有依据的猜测、琐碎的事。
+要记的和 AGENTS.md、CLAUDE.md 对不上时，告诉用户哪里不一致，问要不要改指令文件。
+
+一条记忆记多少，新建还是更新：
+- 一条只记一件事或一个状态。两部分内容会在不同场景用到或各自变化，就分开记；不同主体的事、不同日期的独立事件也分开。同一件事的前因后果、拿不准要不要分的，合成一条。
+- 记过的事状态变了或多了细节，更新那条；相关的另一件事新建一条，用 topic 归到同一主题，或用 related 连起来。拿不准记没记过，先用 memory_search 查。
+- 持续推进的事项用一条记当前状态；它的决定、事实、资料入口单独成条，用 related 连过去。
+
+怎么调用：
+- 新建：action=create，带 name、type、scope、content、summary。
+- 更新：action=update，带 id。只改几处用 edits；重写整条用 content，同时带 name、type、summary、tags，动手前先用 memory_search 读全文（query 填 id）。
+- 只改事实时间或有效期：传 id、change 和要改的那一项。
+- 只添加 related、premises 或只换 topic 时，不带 change；其他更新都要带。
+- 以后还需要单独查到旧状态时，给新状态另建一条，用 related 连上；旧那条里现在不成立的部分照下面第 3 问改。
+
+change 按顺序问：
+1. 正文、有效期、事实时间都不用改，只是同一件事又被提到：corroborate，只刷新确认时间、记下这次的出处。
+2. 旧内容现在仍然全部成立，只是补细节、条件、原因、步骤、例外、进展或换个说法：refine，旧内容里成立的信息都留着。
+3. 旧内容现在不成立了：当时成立、现在情况换了，用 state-change，正文写成现在的样子，旧正文存成历史版本；当时就记错了，用 correct，直接改掉，不留历史；说不清当时成不成立，用 replace，旧正文存成历史版本，由插件标为未核实。
+当前状态以时间上最新的信息为准：晚到的旧消息只作为过去的情况补进去，分不清先后的不改当前状态；确认现在已经变了、只是不知道哪天变的，照常更新，时间按已知的精度写。
+
+正文怎么写：
+- 先写结论，原因、依据接在句号后面，同一段写完，不放进括号。
+- 用第三人称，写明主体，提到用户写「用户」。
+- 用自己的话写，让没看过对话的人也能读懂：谁、什么情况、定了什么都写上。人名、数字、命令、路径照原样写，适用范围和确定程度照原话。
+- 相对时间换成具体日期；确定不了的保留原精度，不编日期。
+- 记决定时写清谁定了什么、依据、没选的方案和原因、前提。
+- 只写有依据的内容，不替用户编理由。行号、临时路径这类很快过时的细节不写；记下的时间和经过由插件记录，也不写。
+- 提到别的记忆时写它的名称，id 填进 related 或 premises。
+
+各类型记什么、什么时候记：
+- profile（用户画像）：用户本人相对稳定的背景和特点。以「用户」开头，同一方面合成一条。例：用户说「我在上海做平面设计，下班后在自学日语，目标是考过 N1」→ 记两条：「用户在上海做平面设计」「用户业余时间在自学日语，目标是通过 N1 考试」
+  什么时候记：用户说到身份、工作或学习、所在地、语言、生活习惯（作息、饮食、出行）、家庭、兴趣、长期目标，或言行显出对某项知识、技能、工具熟悉还是生疏（「这块我很熟」「第一次接触这个」）。用户没明说的性别、年龄等，不从姓名或上下文推断。
+- preference（行为偏好）：用户对你做事方式的长期要求，一条只写一项。写明什么事上要你怎么做，句号后写「原因：」；用户没说原因，就写「背景：」和当时在做的事。
+  什么时候记：用户对做法、工具、交付格式、沟通方式提出以后都适用的要求，纠正你的做法并要求以后照新的来，明确认可某个做法，或者反复改写、撤销、拒绝同一类做法。
+- knowledge（事实与经验）：确认过、以后还用得上的事实和经验。成立条件（版本、环境、适用范围）写进句子；出处是资料的，句号后写「依据：」；没找到、行不通的结论，写明在什么范围试过；推测的写明是推测。例：用户说「财务刚通知，25 号以后交的报销都算下个月」→ 记「公司报销每月 25 日截止，之后提交的计入下月。依据：财务部门通知。」
+  什么时候记：确认了以后还会用到的规章制度、工具或设备的行为，查明了问题原因，验证了做法有没有效，或者用户贴来的、你查到的资料（报错、接口结构、数据格式）里有以后用得上的事实，这时记事实本身。
+- project（项目信息）：进行中的项目或个人事项现在的状态，一件事项一条，写明相关日期。例：用户说「学院礼堂要装修，答辩提前到 12 月 10 日了，我得 11 月底前把初稿交给导师」→ 记「用户的论文答辩提前到 12 月 10 日，初稿要在 11 月 30 日前交给导师。原因：礼堂要装修。」
+  什么时候记：目标、范围、里程碑、截止日期、分工和对接人、采用的方案定下或改了，里程碑完成，或出现影响后续安排的进展、阻塞（用户告知，或你从资料、执行结果里确认）。
+- reference（参考引用）：和项目有关的资料在哪里、里面有什么、什么时候该看。summary 带上位置。
+  什么时候记：用户指出和项目有关的资料在哪里（路径、链接、外部系统），或者你找到以后会反复用到的资料入口。
+
+子 agent 会话里：新建的类型只能是当前场景里的 knowledge、project，project 只记观察到的项目状态，不记决定和目标，新建条数有上限。存下的记录待确认，由委派方决定去留，存完在回复里报出 id 和摘要。被判重复或和指令文件矛盾时，也告诉委派方。有疑似密钥的，把密钥换成它的存放位置再存。
+----- parameters -----
+{
+  "type": "object",
+  "required": [
+    "action",
+    "sourceMode"
+  ],
+  "properties": {
+    "action": {
+      "type": "string",
+      "description": "create 新建；update 改已有的一条。",
+      "enum": [
+        "create",
+        "update"
+      ]
+    },
+    "topic": {
+      "type": "string",
+      "description": "主题名。和现有主题的名字或曾用名相同就归进去，没有就新建；update 时传它可换主题。memory_search 的 topic 传 * 列出现有主题。"
+    },
+    "topicAbout": {
+      "type": "string",
+      "description": "新主题的一句说明，和 topic 一起传。"
+    },
+    "id": {
+      "type": "string",
+      "description": "要更新的记忆的 id，update 时必填。"
+    },
+    "change": {
+      "type": "string",
+      "description": "这次改动的性质。update 改内容或记 corroborate 时必填，怎么选见说明。",
+      "enum": [
+        "corroborate",
+        "refine",
+        "correct",
+        "state-change",
+        "replace"
+      ]
+    },
+    "changeReason": {
+      "type": "string",
+      "description": "state-change、replace 时可填，一句话说明为什么变了。"
+    },
+    "previous": {
+      "type": "string",
+      "description": "state-change 时可填，从旧正文逐字摘一句原来的说法，以后按旧说法也能搜到。"
+    },
+    "name": {
+      "type": "string",
+      "description": "简短标题，2-16 字，新建时必填。"
+    },
+    "type": {
+      "type": "string",
+      "description": "记忆类型，新建时必填，各类型见说明里的列表。",
+      "enum": [
+        "profile",
+        "preference",
+        "knowledge",
+        "project",
+        "reference"
+      ]
+    },
+    "scope": {
+      "type": "string",
+      "description": "新建时必填，通常填 workspace；用户明说所有项目都适用才填 global，这时也先存在当前项目，用户确认后才提升。",
+      "enum": [
+        "global",
+        "workspace"
+      ]
+    },
+    "content": {
+      "type": "string",
+      "description": "整条正文，新建时必填；update 时替换全部旧正文。"
+    },
+    "edits": {
+      "type": "array",
+      "description": "update 时用它只改几处，不和 content 同传。按顺序应用，有一处对不上就整次不写。",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "oldString": {
+            "type": "string",
+            "description": "从当前正文原样摘取，默认只能命中一处。"
+          },
+          "newString": {
+            "type": "string",
+            "description": "换成的文字；空字符串表示删掉。"
+          },
+          "replaceAll": {
+            "type": "boolean",
+            "description": "替换每一处。"
+          }
+        },
+        "required": [
+          "oldString",
+          "newString"
+        ]
+      }
+    },
+    "summary": {
+      "type": "string",
+      "description": "一句话说清讲什么，不重复 name，新建时必填。"
+    },
+    "tags": {
+      "type": "array",
+      "description": "以后可能用来搜它、但正文、name、summary 里没有的词，如同义词、中英文别名、缩写。重写整条时不传就清空。",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sourceMode": {
+      "type": "string",
+      "description": "信息从哪来。user-explicit：用户明说的。agent-action-confirmed：你做的事经用户确认有效或被采纳。user-behavior：用户反复做出的同类动作。environment-observed：从文件、命令输出、配置里直接读到的。agent-inferred：中间有一步是你推出来的。不是用户本人发起的轮次（定时任务、别的 agent）只能填后两种。",
+      "enum": [
+        "user-explicit",
+        "agent-action-confirmed",
+        "user-behavior",
+        "environment-observed",
+        "agent-inferred"
+      ]
+    },
+    "supersedes": {
+      "type": "array",
+      "description": "新建时用，填被这条整个接替的旧记忆 id。同一作用域里的随即失效，搜不到。",
+      "items": {
+        "type": "string"
+      }
+    },
+    "factTime": {
+      "type": "string",
+      "description": "这件事发生或成立的时间：YYYY、YYYY-MM、YYYY-MM-DD 或带时刻的 ISO 8601。按用户说的精度写，没说不填。update 传 \"\" 清除。"
+    },
+    "validFrom": {
+      "type": "string",
+      "description": "用户说了从什么时候起才成立时填，到点前搜不到。本机时间 \"YYYY-MM-DD HH:mm\"，没说时刻只写 \"YYYY-MM-DD\"，update 传 \"\" 清除。"
+    },
+    "validTo": {
+      "type": "string",
+      "description": "用户给了截止时间，或信息本身有确定的到期日才填，过期后搜不到。格式同 validFrom，update 传 \"\" 清除。"
+    },
+    "allowSecret": {
+      "type": "boolean",
+      "description": "疑似密钥被拦下、用户确认不是密钥后，带 true 重发。"
+    },
+    "related": {
+      "type": "array",
+      "description": "相关记忆的 id，追加在已有的后面。",
+      "items": {
+        "type": "string"
+      }
+    },
+    "premises": {
+      "type": "array",
+      "description": "这条内容的前提写在别的记忆里时，填它们的 id，前提以后变了能看出来。追加在已有的后面。",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
+----- other fields -----
+{
+  "output": {
+    "schema": {}
+  }
+}
+
+===== memory_search =====
+查长期记忆（本项目和全局）和本项目过往对话的原话。找记忆用这个工具，代码和项目文件用 grep：记忆目录里混着已删除和别的项目的记忆，grep 也不排序。
+
+几种查法：
+- 关键词：query 填关键词，按相关性返回。
+- 取一条的当前全文：query 填它的 id，source 传 memory。
+- 看历史：id 配 history: true 列出版本，id 配 version 读某一版。
+- 按类型列出：只给 types。
+- 按主题：只给 topic 列出这个主题的记忆，配 query 在主题内查；topic 传 * 列出全部主题。
+
+查询写法：
+- 写要找的那段内容里会一起出现的几个词，空格分开；版本号、路径可以原样写。记忆和原话共用一个查询。
+- 中英文写法不互通，混在一个查询里只算部分命中。记忆和原话的说法可能和用户不同：索引里的说法、用户这次的说法、意思相近的写法、另一种语言，各搜一次。
+- 原话里代码标识符的写法互通：getUserName、get_user_name、getusername 搜任一种都能找到另外两种；只写 user 找不到全小写连写的 getusername。
+- 搜几次、什么时候停，看结果是否已经回答了问题。
+
+原话：
+- 当前上下文里还看得到的消息不在结果里。
+- 原话照当时的原文给，可能含密钥等敏感内容。
+- 很长的消息只有开头能搜到。结果里每条消息带引用，memory_source 带上引用能读整条和前后各一轮。
+- 原话不翻页；结果里写着会接着给时，原样带上 query 再搜一次。连着搜原话有次数上限。
+----- parameters -----
+{
+  "type": "object",
+  "properties": {
+    "source": {
+      "type": "string",
+      "description": "查哪里，缺省跟随用户设置。memory 只查记忆，dialogue 只查原话，both 都查。",
+      "enum": [
+        "memory",
+        "dialogue",
+        "both"
+      ]
+    },
+    "topic": {
+      "type": "string",
+      "description": "主题名或曾用名；传「未整理」看没归主题的记忆，传 * 列出全部主题。只查记忆。"
+    },
+    "offset": {
+      "type": "number",
+      "description": "跳过前面多少条，缺省 0，下一页的 offset 结果里会给。原话不翻页。"
+    },
+    "id": {
+      "type": "string",
+      "description": "记忆 id，配 history 或 version 用。"
+    },
+    "history": {
+      "type": "boolean",
+      "description": "配 id 设为 true，列出历史版本，新的在前。"
+    },
+    "version": {
+      "type": "string",
+      "description": "配 id 读一版全文，填 history 列出的版本标识。"
+    },
+    "query": {
+      "type": "string",
+      "description": "空格分隔的关键词，比对记忆的名称、摘要、标签、正文、主题名，以及状态变化时记下的旧说法。填记忆 id 时取它的当前全文。"
+    },
+    "types": {
+      "type": "array",
+      "description": "按类型筛选，不填查全部。只给 types 时按置信度和最近确认时间列出。别的场景和已退役类型的名字也能用。当前场景的类型：profile（用户画像，通常已在开头带入）、preference（行为偏好，通常已在开头带入）、knowledge（事实与经验）、project（项目信息）、reference（参考引用）",
+      "items": {
+        "type": "string"
+      }
+    },
+    "scope": {
+      "type": "string",
+      "description": "缺省 all-visible，即全局加当前项目。",
+      "enum": [
+        "global",
+        "workspace",
+        "all-visible"
+      ]
+    },
+    "limit": {
+      "type": "number",
+      "description": "记忆每页最多几条，缺省 10，最大 50。原话一次最多 8 组，不归它管。"
+    },
+    "match": {
+      "type": "string",
+      "description": "缺省 any，返回全部命中，按命中程度排；all 只要含全部关键词的记忆。",
+      "enum": [
+        "any",
+        "all"
+      ]
+    }
+  }
+}
+----- other fields -----
+{
+  "output": {
+    "schema": {}
+  }
+}
+
+===== memory_forget =====
+把一条或多条记忆标记为已删除（软删除，不再注入和检索）。删除前自动快照，保留期内可恢复。含密钥的记忆例外：立即物理删除，不进最近删除、不可恢复，所有快照里的副本一并脱敏。用户明确要求遗忘、或确认记忆已错误/过期时使用；批量清理时一次传入全部 id。
+子 agent 会话里不可用（返回 subagent-readonly）：把要记的事实或治理动作带回主会话。
+----- parameters -----
+{
+  "type": "object",
+  "properties": {
+    "ids": {
+      "type": "array",
+      "description": "要遗忘的记忆 id 列表，单条也用数组",
+      "items": {
+        "type": "string"
+      }
+    },
+    "reason": {
+      "type": "string",
+      "description": "为何遗忘"
+    },
+    "allowCrossWorkspace": {
+      "type": "boolean",
+      "description": "缺省 false，只操作当前项目和全局记忆。用户明确要求处理其他项目（或全部项目）的记忆时才传 true；用户只要处理本项目时不传。"
+    }
+  },
+  "required": [
+    "ids",
+    "reason"
+  ]
+}
+----- other fields -----
+{
+  "output": {
+    "schema": {}
+  }
+}
+
+===== memory_source =====
+回到原始会话看上下文：给 memoryId 读一条长期记忆的出处，给 messageRef 读原话检索结果里的一条消息，两个给一个。只读，只能读当前项目和全局记忆；原始会话读不到时会明确告知。只给 messageRef，读这条消息和前后各一轮；只给 memoryId，读出处附近的上下文。想多看、翻页、按关键词找、接着读被截断的消息，分别用 window、cursor、mode: find、offset，结果里会写明下一步带什么。引用的那条消息一次最多给 8000 字符，其余每条最多 400 字符。
+----- parameters -----
+{
+  "type": "object",
+  "properties": {
+    "messageRef": {
+      "type": "string",
+      "description": "原话检索结果里给的消息引用"
+    },
+    "memoryId": {
+      "type": "string",
+      "description": "要读出处的记忆 id（mem_ 开头）"
+    },
+    "anchor": {
+      "type": "number",
+      "description": "记忆有多个出处时读第几个，从 1 起，缺省 1（最新的）"
+    },
+    "mode": {
+      "type": "string",
+      "description": "读法。find：按关键词找，配 query。window 和 page 可以不写：读哪里由 cursor、offset 决定，开窗和翻页读多少由 window 决定",
+      "enum": [
+        "window",
+        "page",
+        "find"
+      ]
+    },
+    "cursor": {
+      "type": "string",
+      "description": "翻页的位置：填结果末尾给的 before:<seq> 或 after:<seq>"
+    },
+    "query": {
+      "type": "string",
+      "description": "配 mode: find，要找的文字，1–200 个字符；整段当一串连续文字找，不拆词、不分大小写。一次最多给 8 处，还有更多时结果末尾给接着找的 cursor"
+    },
+    "include": {
+      "type": "string",
+      "description": "text（缺省）读对话文字，工具调用和结果默认不带。all 把它们带上：这类内容一般是噪声，判断确实要看某次工具调用的具体信息时再用",
+      "enum": [
+        "text",
+        "all"
+      ]
+    },
+    "hop": {
+      "type": "string",
+      "description": "配 memoryId：parent 读父会话委派前后，child 读子会话的原始过程",
+      "enum": [
+        "parent",
+        "child"
+      ]
+    },
+    "offset": {
+      "type": "number",
+      "description": "配 messageRef，接着读被截断的那条消息：填结果里给的数字，从这个字符位置起再给最多 8000 字符"
+    },
+    "window": {
+      "type": "number",
+      "description": "读多少条会话事件，上限 24。配 messageRef 是围绕引用的消息读这么多条，配 memoryId 是在出处附近读这么多条，带 cursor 翻页时是这一页的条数。不带时按默认范围读。实际返回可能多带两三条背景。"
+    }
+  }
+}
+----- other fields -----
+{
+  "output": {
+    "schema": {}
+  }
+}
+
+===== memory_confirm =====
+处理记忆的确认和裁决：
+- action=refresh：确认某条记忆仍然准确，刷新新鲜度。
+- action=accept-subagent：接受子 agent 存的待确认记忆，接受后和其他记忆一样带入、检索。一批用 memoryIds 一次接受，结果会标出近乎重复、和已有记忆重叠的几条；要合成一条，用 memory_save 把合并后的内容写进留下的那条，其余的用 memory_forget。
+- action=resolve：裁决待处理发现。
+
+每种发现能用的裁决：
+- 矛盾（conflict）：adopt 以外的全部；记忆和指令文件之间的矛盾不能用 as-versions。
+- 和指令文件里的规则矛盾（rule-conflict）：keep-left、keep-right、keep-both、dismiss、not-conflict、exception。
+- 漏记的变化（missed-change）：as-versions、not-conflict、dismiss。
+- 依据已变（premise-changed）、例外（exception）、跨项目重复（cross-duplicate）、指令文件里规则的例外（rule-exception）：只能 dismiss。
+- 重要、等你定（important-pending）：按它原来的发现种类裁决，带梦境方案的还能用 adopt。
+
+裁决的效果：
+- keep-left、keep-right：两条记忆之间，保留发现里 memoryIds 的第一条或第二条，删掉另一条；记忆和指令文件之间，keep-left 保留记忆，keep-right 删除记忆，都不改指令文件。
+- keep-both 两边都留；not-conflict 确实不冲突；exception 记成例外；dismiss 忽略这条发现。
+- as-versions：两条记忆之间，用 current 那条替换另一条，另一条进最近删除、可撤销。
+- adopt：采纳记忆梦境给的方案。
+选错会误删记忆，拿不准先用 memory_source 回查记忆的出处，和指令文件矛盾的再读指令文件现在的内容；含高危密钥的记忆删掉后不能恢复。
+子 agent 会话里不可用（返回 subagent-readonly）：把要记的事实或治理动作带回主会话。
+----- parameters -----
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "refresh",
+        "resolve",
+        "accept-subagent"
+      ]
+    },
+    "memoryId": {
+      "type": "string",
+      "description": "refresh 时必填；accept-subagent 时接受一条，和 memoryIds 只给一个。"
+    },
+    "memoryIds": {
+      "type": "array",
+      "description": "accept-subagent 时一次接受一批的 id，和 memoryId 只给一个。",
+      "items": {
+        "type": "string"
+      }
+    },
+    "decisionId": {
+      "type": "string",
+      "description": "resolve 时必填，待处理发现的 id（pd_ 开头）。"
+    },
+    "verdict": {
+      "type": "string",
+      "description": "resolve 时必填，效果见说明。",
+      "enum": [
+        "keep-left",
+        "keep-right",
+        "keep-both",
+        "dismiss",
+        "not-conflict",
+        "exception",
+        "as-versions",
+        "adopt"
+      ]
+    },
+    "current": {
+      "type": "string",
+      "description": "as-versions 时必填，留作当前状态页的那条 id。"
+    },
+    "allowCrossWorkspace": {
+      "type": "boolean",
+      "description": "缺省 false，只操作当前项目和全局记忆。用户明确要求处理其他项目（或全部项目）的记忆时才传 true；用户只要处理本项目时不传。"
+    }
+  },
+  "required": [
+    "action"
+  ]
+}
+----- other fields -----
+{
+  "output": {
+    "schema": {}
+  }
+}
+
+===== memory_load_tools =====
+加载四个默认不在工具列表里的记忆工具。要做下面的事、工具列表里又没有对应的工具时，先调用它，不用带参数：
+- memory_snapshot：恢复误删或改坏的记忆，大清理前手动备份，查看备份和现在的差别。
+- memory_scan：体检记忆，找出矛盾、重复、过期、疑似密钥、和指令文件冲突等问题。
+- memory_health：查看健康分、待处理发现和处理建议。
+- memory_promote：把项目记忆提升到全局，或写进 AGENTS.md。
+这次返回后，这四个工具就能调用；同一个会话加载一次就够。
+----- parameters -----
+{
+  "type": "object",
+  "properties": {}
+}
+----- other fields -----
+{
+  "output": {
+    "schema": {}
+  }
+}
