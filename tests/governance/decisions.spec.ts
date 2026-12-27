@@ -9,7 +9,7 @@ import { PendingDecisionsStore, baselineBasisOf, baselineFingerprint, conflictFi
 import { pendingDecisionSchema, verdictLoser, type PendingDecision, type StoredSuggestion } from '../../src/governance/schema.ts'
 
 import type { MemoryRecord } from '../../src/record-schema.ts'
-import type { CasKvTable, CheckedListKvTable, ClaimKvTable, KvTable } from '../../src/kv-table.ts'
+import type { CasKvTable, CheckedListKvTable, ClaimKvTable } from '../../src/kv-table.ts'
 import { RETENTION_MS } from '../../src/retention.ts'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
 import { InMemoryKvTable } from '../helpers/in-memory-kv.ts'
@@ -23,9 +23,9 @@ function makeStore() {
  * 让 table 的第一次整表读取（list，或带完整性的 listChecked）读完后停住，等 open() 再返回：模拟一次挂账在「读账本之后、put 之前」被另一次挂账插进来。
  * listed 在第一次读完时兑现。之后的读取照常返回。
  */
-function pauseFirstList<T>(table: KvTable<T> & Partial<CheckedListKvTable<T>>) {
+function pauseFirstList<T>(table: CheckedListKvTable<T>) {
   const list = table.list.bind(table)
-  const listChecked = table.listChecked?.bind(table)
+  const listChecked = table.listChecked.bind(table)
   let open!: () => void
   const gate = new Promise<void>(resolve => { open = resolve })
   let onListed!: () => void
@@ -43,12 +43,10 @@ function pauseFirstList<T>(table: KvTable<T> & Partial<CheckedListKvTable<T>>) {
     await pause()
     return rows
   }
-  if (listChecked !== undefined) {
-    table.listChecked = async () => {
-      const read = await listChecked()
-      await pause()
-      return read
-    }
+  table.listChecked = async () => {
+    const read = await listChecked()
+    await pause()
+    return read
   }
   return { listed, open }
 }
@@ -514,6 +512,7 @@ describe('处理建议存在账本条目上', () => {
     const wrapped: ClaimKvTable<PendingDecision> & Pick<CasKvTable<PendingDecision>, 'deleteIf'> = {
       get: key => table.get(key),
       list: () => table.list(),
+      listChecked: () => table.listChecked(),
       delete: key => table.delete(key),
       deleteIf: (key, isStill) => table.deleteIf(key, isStill),
       claim: key => table.claim(key),
@@ -670,19 +669,20 @@ describe('账本清理与条目重开交错', () => {
   it('清理读到过期的已裁决条目后，条目被重开：不删重开的条目', async () => {
     const table = new InMemoryKvTable<PendingDecision>()
     let reopen: (() => Promise<void>) | undefined
+    const afterRead = async <R>(snapshot: R) => {
+      const run = reopen
+      reopen = undefined
+      await run?.()
+      return snapshot
+    }
     const wrapped: ClaimKvTable<PendingDecision> & Pick<CasKvTable<PendingDecision>, 'deleteIf'> = {
       get: key => table.get(key),
       put: (key, value) => table.put(key, value),
       delete: key => table.delete(key),
       deleteIf: (key, isStill) => table.deleteIf(key, isStill),
       claim: key => table.claim(key),
-      list: async () => {
-        const snapshot = await table.list()
-        const run = reopen
-        reopen = undefined
-        await run?.()
-        return snapshot
-      },
+      list: async () => afterRead(await table.list()),
+      listChecked: async () => afterRead(await table.listChecked()),
     }
     const s = new PendingDecisionsStore(wrapped)
     const { entry } = await s.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器', fingerprint: 'fp' }, 1)

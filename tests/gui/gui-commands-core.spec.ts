@@ -255,20 +255,21 @@ describe('并发裁决', () => {
     let decisionId = ''
     let isArmed = false
     let ruling: MemoryCommandResult | undefined
+    const afterRead = async <R>(snapshot: R) => {
+      if (isArmed) {
+        isArmed = false
+        ruling = await rule(decisionId)
+      }
+      return snapshot
+    }
     const wrap: EnvOpts['wrapPending'] = table => ({
       get: key => table.get(key),
       put: (key, value) => table.put(key, value),
       delete: key => table.delete(key),
       deleteIf: (key, isStill) => table.deleteIf(key, isStill),
       claim: key => table.claim(key),
-      list: async () => {
-        const snapshot = await table.list()
-        if (isArmed) {
-          isArmed = false
-          ruling = await rule(decisionId)
-        }
-        return snapshot
-      },
+      list: async () => afterRead(await table.list()),
+      listChecked: async () => afterRead(await table.listChecked()),
     })
     const e = scanner(wrap)
     decisionId = (await seedPair(e)).id
@@ -405,6 +406,7 @@ describe('并发裁决', () => {
         delete: key => table.delete(key),
         deleteIf: (key, isStill) => table.deleteIf(key, isStill),
         list: () => table.list(),
+        listChecked: () => table.listChecked(),
         claim: async (key) => {
           if (key === entryId) await table.delete(key)
           return table.claim(key)

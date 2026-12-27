@@ -525,19 +525,19 @@ class MapFileTable<T> implements BatchKvTable<T> {
 }
 
 export class SidecarStore<S extends { id: string }, P extends { id: string }, C extends { id: string }, I extends { id: string }> {
-  readonly snapshots: CasKvTable<S> & CheckedListKvTable<S> & CheckedGetKvTable<S>
-  readonly pending: ClaimKvTable<P> & CheckedListKvTable<P> & CasKvTable<P> & CheckedGetKvTable<P>
-  readonly scanCache: CasKvTable<C> & CheckedListKvTable<C> & CheckedGetKvTable<C>
+  readonly snapshots: CasKvTable<S> & CheckedGetKvTable<S>
+  readonly pending: ClaimKvTable<P> & CasKvTable<P> & CheckedGetKvTable<P>
+  readonly scanCache: CasKvTable<C> & CheckedGetKvTable<C>
   readonly recallStats: BatchKvTable<RecallStats>
-  readonly adviceIgnores: CasKvTable<I> & CheckedListKvTable<I> & CheckedGetKvTable<I>
-  readonly checkups: CasKvTable<CheckupRecord> & CheckedListKvTable<CheckupRecord> & RefreshableClaimKvTable<CheckupRecord> & CheckedGetKvTable<CheckupRecord>
+  readonly adviceIgnores: CasKvTable<I> & CheckedGetKvTable<I>
+  readonly checkups: CasKvTable<CheckupRecord> & RefreshableClaimKvTable<CheckupRecord> & CheckedGetKvTable<CheckupRecord>
   readonly autoCheckups: CheckedListKvTable<AutoCheckupSetting> & CheckedGetKvTable<AutoCheckupSetting>
   readonly modelSelections: CheckedListKvTable<ModelSelectionRow> & CheckedGetKvTable<ModelSelectionRow>
-  readonly dreams: CasKvTable<DreamsRecord> & CheckedListKvTable<DreamsRecord> & CheckedGetKvTable<DreamsRecord>
-  readonly dreamMarks: CasKvTable<DreamMarks> & CheckedListKvTable<DreamMarks> & CheckedGetKvTable<DreamMarks>
+  readonly dreams: CasKvTable<DreamsRecord> & CheckedGetKvTable<DreamsRecord>
+  readonly dreamMarks: CasKvTable<DreamMarks> & CheckedGetKvTable<DreamMarks>
   readonly workspaceBindings: WorkspaceBindingTable
-  readonly activity: CasKvTable<ActivityEntry> & CheckedListKvTable<ActivityEntry> & CheckedGetKvTable<ActivityEntry>
-  readonly pendingHolds: CasKvTable<PendingHold> & CheckedListKvTable<PendingHold> & CheckedGetKvTable<PendingHold>
+  readonly activity: CasKvTable<ActivityEntry> & CheckedGetKvTable<ActivityEntry>
+  readonly pendingHolds: CasKvTable<PendingHold> & CheckedGetKvTable<PendingHold>
 
   private readonly stateDir: string
   private readonly opts: SidecarOptions<S, P, C, I>

@@ -226,13 +226,6 @@ describe('不写的几种情形', () => {
     expect(table.writes).toEqual([])
   })
 
-  it('表只有普通列表、没有读全校验：不当成读全', async () => {
-    const { table, store } = setup()
-    await table.put('pd_open', card('pd_open', 'fp-g', [A, B]))
-    Object.defineProperty(table, 'listChecked', { value: undefined })
-    expect(await store.readGlobalDefaultLedger()).toBeUndefined()
-  })
-
   it('同一段里前一次的写入对后一次可见：同一条记忆同步两次只建一条', async () => {
     const { table, store } = setup()
     const ledger = (await store.readGlobalDefaultLedger())!

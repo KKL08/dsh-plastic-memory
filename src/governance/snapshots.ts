@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { MemoryRecord } from '../record-schema.ts'
-import type { CasKvTable, CheckedGet, CheckedGetKvTable, CheckedListKvTable, CheckedReadMark } from '../kv-table.ts'
+import type { CasKvTable, CheckedGet, CheckedGetKvTable, CheckedReadMark } from '../kv-table.ts'
 import { UnreadableEntryError } from '../errors.ts'
 import { REDACTED_PLACEHOLDER, genId, type MemorySnapshot, type SnapshotRecord } from './schema.ts'
 import { RETENTION_MS } from '../retention.ts'
@@ -140,12 +140,12 @@ export interface CheckedSnapshots extends CheckedReadMark<typeof checkedSnapshot
 }
 
 export class SnapshotStore {
-  private table: CasKvTable<MemorySnapshot> & CheckedListKvTable<MemorySnapshot> & CheckedGetKvTable<MemorySnapshot>
+  private table: CasKvTable<MemorySnapshot> & CheckedGetKvTable<MemorySnapshot>
   private findGone: SnapshotStoreOptions['findGone']
   private readonly readRetentionMs: () => number
   private readonly log: Pick<MemoryLogger, 'warn'>
 
-  constructor(table: CasKvTable<MemorySnapshot> & CheckedListKvTable<MemorySnapshot> & CheckedGetKvTable<MemorySnapshot>, options: SnapshotStoreOptions = {}) {
+  constructor(table: CasKvTable<MemorySnapshot> & CheckedGetKvTable<MemorySnapshot>, options: SnapshotStoreOptions = {}) {
     this.table = table
     this.findGone = options.findGone
     this.readRetentionMs = options.retentionMs ?? (() => SNAPSHOT_RETENTION_MS)

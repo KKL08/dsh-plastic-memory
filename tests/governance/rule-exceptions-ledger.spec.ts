@@ -8,7 +8,6 @@ import { readCopyEvidenceForDeletion, readScopeEvidence } from '../../src/tools/
 import { MemoryStore } from '../../src/store.ts'
 import { FileTable } from '../../src/storage/file-table.ts'
 import type { RecallStats } from '../../src/storage/schema.ts'
-import type { ClaimKvTable } from '../../src/kv-table.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { record } from '../helpers/record.ts'
 
@@ -28,16 +27,6 @@ describe('账本：连同已结清的一起读', () => {
     expect(all.entries.map(e => e.id).sort()).toEqual(['pd_dismissed', 'pd_exception', 'pd_open'])
     table.isComplete = false
     expect((await decisions.listAllChecked()).isComplete).toBe(false)
-  })
-
-  it('表没有完整性读取能力时，照样列出条目，但不算读全', async () => {
-    const inner = new InMemoryKvTable<PendingDecision>()
-    await inner.put(open.id, open)
-    const bare: ClaimKvTable<PendingDecision> & Pick<InMemoryKvTable<PendingDecision>, 'deleteIf'> = {
-      get: k => inner.get(k), list: () => inner.list(), put: (k, v) => inner.put(k, v), delete: k => inner.delete(k), claim: k => inner.claim(k), deleteIf: (k, p) => inner.deleteIf(k, p),
-    }
-    const all = await new PendingDecisionsStore(bare).listAllChecked()
-    expect(all).toEqual({ entries: [open], isComplete: false })
   })
 
   it('按 id 读回已结清的条目（get 看不到它）', async () => {

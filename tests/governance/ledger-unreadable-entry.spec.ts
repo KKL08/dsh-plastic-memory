@@ -6,11 +6,10 @@ import { PendingDecisionsStore, type PendingTable, type UpsertInput } from '../.
 import type { PendingDecision, PendingKind } from '../../src/governance/schema.ts'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
 import { STATE_DIR } from '../../src/storage/paths.ts'
-import { InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 
 // 账本里有一条和这次挂账无关、读不出的条目时，挂账照旧：可读的条目照样参与匹配、合并、结清命中，
-// 读没读全只影响例外能不能直接记成已忽略（这里一律不会）。表不带完整性读取时可读条目同样参与匹配。
+// 读没读全只影响例外能不能直接记成已忽略（这里一律不会）。
 
 const NOW = 1_800_000_000_000
 const W = '/proj/w'
@@ -50,29 +49,16 @@ async function brokenLedger(): Promise<{ table: PendingTable; s: PendingDecision
   return { table: sidecar.pending, s }
 }
 
-/** 只有 list 的表：不提供带完整性的读取。 */
-function plainLedger(): { table: PendingTable; s: PendingDecisionsStore } {
-  const inner = new InMemoryKvTable<PendingDecision>()
-  const table: PendingTable = {
-    get: k => inner.get(k), list: () => inner.list(), put: (k, v) => inner.put(k, v), delete: k => inner.delete(k),
-    deleteIf: (k, f) => inner.deleteIf(k, f), claim: k => inner.claim(k),
-  }
-  return { table, s: new PendingDecisionsStore(table) }
-}
-
 const existingOf = (c: Case, id: string, extra: Partial<PendingDecision> = {}): PendingDecision => {
   const { recheck: _r, canDismissOnArrival: _c, ...rest } = c.input
   return { id, ...rest, ...(c.input.kind !== undefined && c.input.kind !== 'conflict' ? { kind: c.input.kind } : {}), firstSeenAt: NOW - 1, ...extra }
 }
 const readable = async (table: PendingTable) => (await table.list()).map(([, e]) => e)
 
-describe.each([
-  ['账本里有一个读不出的条目文件', brokenLedger],
-  ['表不提供带完整性的读取', async () => plainLedger()],
-] as const)('%s', (_name, make) => {
+describe('账本里有一个读不出的条目文件', () => {
   describe.each(CASES)('$kind', (c) => {
     it('没有目标条目时照常新建；例外不直接记成已忽略', async () => {
-      const { table, s } = await make()
+      const { table, s } = await brokenLedger()
       const r = await s.upsert({ ...c.input, canDismissOnArrival: always }, NOW)
       expect(r.created).toBe(true)
       expect(r.isDismissedOnArrival).toBeUndefined()
@@ -82,7 +68,7 @@ describe.each([
     })
 
     it('已有可读的未决条目时沿用原 id，条目数不增加；例外不直接记成已忽略', async () => {
-      const { table, s } = await make()
+      const { table, s } = await brokenLedger()
       await table.put('pd_open', existingOf(c, 'pd_open'))
       const r = await s.upsert({ ...c.input, canDismissOnArrival: always }, NOW)
       expect(r).toMatchObject({ created: false, entry: { id: 'pd_open' } })
@@ -93,7 +79,7 @@ describe.each([
     })
 
     it('已有仍成立的同种类结清时照常命中，不挂账', async () => {
-      const { table, s } = await make()
+      const { table, s } = await brokenLedger()
       await table.put('pd_settled', existingOf(c, 'pd_settled', { settled: { verdict: c.verdict, at: NOW - 1 } }))
       const r = await s.upsert({ ...c.input, canDismissOnArrival: always }, NOW)
       expect(r).toMatchObject({ settled: true, entry: { id: 'pd_settled' } })

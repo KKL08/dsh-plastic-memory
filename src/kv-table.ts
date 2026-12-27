@@ -10,7 +10,7 @@ export interface KvTable<T> {
 }
 
 /** 带排他认领的 KV：待决账本用，同一条目同时只许一次裁决改它。文件实现跨进程有效（见 storage/sidecar.ts）。 */
-export interface ClaimKvTable<T> extends KvTable<T> {
+export interface ClaimKvTable<T> extends CheckedListKvTable<T> {
   /** 认领 key：拿到返回释放函数；已被别人持有返回 undefined，不等待。认领与条目是否存在无关。 */
   claim(key: string): Promise<(() => Promise<void>) | undefined>
 }
@@ -23,7 +23,7 @@ export interface RefreshableClaim {
 }
 
 /** 带心跳认领的 KV：体检记录表用，同一个范围同时只体检一次。一次体检可能跑几分钟，持有者要刷新，久不刷新算残留。 */
-export interface RefreshableClaimKvTable<T> extends KvTable<T> {
+export interface RefreshableClaimKvTable<T> extends CheckedListKvTable<T> {
   /** 认领 key：拿到返回认领；已被别人持有返回 undefined，不等待。by 写进认领，刷新时一直带着。 */
   claimRefreshable(key: string, by?: ClaimHolder): Promise<RefreshableClaim | undefined>
   /** key 此刻是否被认领着（持有者还在、也没超时不刷新）。 */
@@ -34,7 +34,7 @@ export interface RefreshableClaimKvTable<T> extends KvTable<T> {
 
 /** 带条件写删的 KV：建议忽略表的清理、扫描缓存与体检记录的「不回退」写入用。在表的写锁内重读，按当前值决定写不写、删不删——
  *  判定之后本进程别处刚写入的新值不会被盖掉或删掉。 */
-export interface CasKvTable<T> extends KvTable<T> {
+export interface CasKvTable<T> extends CheckedListKvTable<T> {
   /** 删掉 key，前提是此刻它还在、且 isStill(当前值) 为真；删了返回 true。 */
   deleteIf(key: string, isStill: (current: T) => boolean): Promise<boolean>
   /**

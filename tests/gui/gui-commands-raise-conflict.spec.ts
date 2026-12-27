@@ -99,7 +99,7 @@ function wrapTable(hooks: {
   listChecked?: (real: () => Promise<CheckedList<PendingDecision>>) => Promise<CheckedList<PendingDecision>>
 }) {
   return (table: PendingTable): PendingTable => {
-    const real = table as PendingTable & Required<Pick<PendingTable, 'getChecked' | 'listChecked'>>
+    const real = table as PendingTable & Required<Pick<PendingTable, 'getChecked'>>
     return {
       get: key => real.get(key),
       list: () => real.list(),

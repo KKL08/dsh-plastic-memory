@@ -758,7 +758,7 @@ describe('executeScan 完成记录（上次体检）', () => {
     const controller = new AbortController()
     const cache = new InMemoryKvTable<ScanCacheEntry>()
     const aborting: CasKvTable<ScanCacheEntry> = {
-      get: k => cache.get(k), list: () => cache.list(), put: (k, v) => cache.put(k, v), delete: k => cache.delete(k), deleteIf: (k, f) => cache.deleteIf(k, f),
+      get: k => cache.get(k), list: () => cache.list(), listChecked: () => cache.listChecked(), put: (k, v) => cache.put(k, v), delete: k => cache.delete(k), deleteIf: (k, f) => cache.deleteIf(k, f),
       update: async (k, fn) => { const written = await cache.update(k, fn); controller.abort(); return written },
     }
     const { checkups, deps } = withCheckups({ cache: aborting })

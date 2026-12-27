@@ -418,6 +418,7 @@ describe('就地提升（对话卡片、右侧栏「这次新写入的」）：p
         deleteIf: (key, isStill) => table.deleteIf(key, isStill),
         claim: key => table.claim(key),
         list: () => table.list(),
+        listChecked: () => table.listChecked(),
       }),
     })
     sync = () => e.decisions.syncPromoteCandidates(SESSION_WS, [], new Set(), e.clock.now)
@@ -433,6 +434,10 @@ describe('就地提升（对话卡片、右侧栏「这次新写入的」）：p
   it('就地留下时体检刚把它挂进等你决定（点的时候账本里还没有）：结清那一条，不另记一条，之后体检也不再提', async () => {
     let lists = 0
     let raceIn = async () => {}
+    const afterRead = async <R>(rows: R) => {
+      if (++lists === 1) await raceIn()
+      return rows
+    }
     const e = env({
       llm: quietLlm,
       wrapPending: table => ({
@@ -442,11 +447,8 @@ describe('就地提升（对话卡片、右侧栏「这次新写入的」）：p
         deleteIf: (key, isStill) => table.deleteIf(key, isStill),
         claim: key => table.claim(key),
         // 命令第一次读账本（还没有条目）之后，体检挂进一条
-        list: async () => {
-          const rows = await table.list()
-          if (++lists === 1) await raceIn()
-          return rows
-        },
+        list: async () => afterRead(await table.list()),
+        listChecked: async () => afterRead(await table.listChecked()),
       }),
     })
     const memoryId = await saveCandidate(e)

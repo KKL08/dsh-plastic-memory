@@ -496,7 +496,7 @@ describe('apply-proposal（采纳融合建议：保留方改写成融合稿，�
 
     /** 包一层账本侧表：写进结清的条目时出错（写进去之前、或写进去之后）。 */
     const ledgerFailing = (when: 'before' | 'after', fault = { isFired: false }) => (table: PendingTable): PendingTable => ({
-      get: k => table.get(k), list: () => table.list(), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
+      get: k => table.get(k), list: () => table.list(), listChecked: () => table.listChecked(), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
       put: async (k, v) => {
         const isPlan = v.settled?.verdict === 'plan-applied'
         if (isPlan && when === 'before') throw new Error('账本写不进去')
@@ -556,7 +556,7 @@ describe('apply-proposal（采纳融合建议：保留方改写成融合稿，�
       const holder: { purge?: () => Promise<void> } = {}
       const { e, entry, suggestion } = await merged({
         wrapPending: (table: PendingTable): PendingTable => ({
-          get: k => table.get(k), list: () => table.list(), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
+          get: k => table.get(k), list: () => table.list(), listChecked: () => table.listChecked(), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
           put: async (k, v) => {
             if (v.settled?.verdict === 'plan-applied') { await holder.purge?.(); await table.delete(k) }
             await table.put(k, v)
@@ -1074,7 +1074,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
       const { e, entry } = await seeded({
         llm, memory: { scope: 'global', workspacePath: undefined },
         wrapPending: (table: PendingTable): PendingTable => ({
-          get: k => table.get(k), list: () => table.list(), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
+          get: k => table.get(k), list: () => table.list(), listChecked: () => table.listChecked(), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
           put: async (k, v) => {
             const baseline = v.suggestion?.basis.baseline
             await table.put(k, baseline === undefined ? v : { ...v, suggestion: { ...v.suggestion!, basis: { ...v.suggestion!.basis, baseline: { ...baseline, workspace: OTHER_WS } } } })
@@ -1207,7 +1207,7 @@ describe('垂直冲突（记忆和指令文件）用处理卡', () => {
       const holder: { purge?: () => Promise<void> } = {}
       const { e, entry, suggestion } = await suggested('rewrite', DRAFT, {
         wrapPending: (table: PendingTable): PendingTable => ({
-          get: k => table.get(k), list: () => table.list(), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
+          get: k => table.get(k), list: () => table.list(), listChecked: () => table.listChecked(), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
           put: async (k, v) => {
             if (v.settled?.verdict === 'plan-applied') { await holder.purge?.(); await table.delete(k) }
             await table.put(k, v)

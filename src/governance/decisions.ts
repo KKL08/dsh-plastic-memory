@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import type { CasKvTable, CheckedGetKvTable, CheckedListKvTable, ClaimKvTable } from '../kv-table.ts'
+import type { CasKvTable, CheckedGetKvTable, ClaimKvTable } from '../kv-table.ts'
 import type { RootLock } from '../root-lock.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { OverflowLevel, RuleEditBlockReason, RuleEditWriteFailure } from '../contract-codes.ts'
@@ -549,7 +549,7 @@ export function reopenedOf(entry: PendingDecision): PendingDecision {
  */
 /** 账本用的表：带排他认领，清理用条件删除。 */
 export type PendingTable = ClaimKvTable<PendingDecision> & Pick<CasKvTable<PendingDecision>, 'deleteIf'> & Partial<Pick<CasKvTable<PendingDecision>, 'revision'>>
-  & Partial<CheckedListKvTable<PendingDecision>> & Partial<CheckedGetKvTable<PendingDecision>>
+  & Partial<CheckedGetKvTable<PendingDecision>>
 
 /** 清账候选：列出时的整条条目和它的修订号（读修订号、读条目、再读修订号，两次相等才成立）。 */
 export type RuleEntrySnapshot = { entry: PendingDecision & { baselineTarget: BaselineTarget; workspaces: string[] }; revision: string }
@@ -697,17 +697,15 @@ export class PendingDecisionsStore {
 
   /** 已裁决条目，带账本读没读全（梦境报告用：有条目读不出时说没列全，不当成没有）。顺序同 listSettled。 */
   async listSettledChecked(): Promise<{ entries: PendingDecision[]; isComplete: boolean }> {
-    // 表不带完整性读取的（只有测试里包一层的表）按读全了算
-    const { entries, isComplete } = await (this.table.listChecked?.() ?? this.table.list().then(all => ({ entries: all, isComplete: true })))
+    const { entries, isComplete } = await this.table.listChecked()
     return { entries: entries.map(([, e]) => e).filter(e => e.settled).sort((a, b) => a.settled!.at - b.settled!.at), isComplete }
   }
 
   /**
-   * 全部条目（未决和已结清），带账本读没读全。表没有完整性读取能力时照样列出，但 isComplete 固定为假：
-   * 例外表据它整体重算，拿不到「读全了」的证据就不能把没列出的当成没有。
+   * 全部条目（未决和已结清），带账本读没读全：例外表据它整体重算，没读全就不能把没列出的当成没有。
    */
   async listAllChecked(): Promise<{ entries: PendingDecision[]; isComplete: boolean }> {
-    const { entries, isComplete } = await (this.table.listChecked?.() ?? this.table.list().then(all => ({ entries: all, isComplete: false })))
+    const { entries, isComplete } = await this.table.listChecked()
     return { entries: entries.map(([, e]) => e), isComplete }
   }
 
@@ -735,8 +733,7 @@ export class PendingDecisionsStore {
    * 不在 ids 里的不能当成已经收过或已经不在。
    */
   async listUnfinishedRuns(): Promise<{ ids: string[]; isComplete: boolean }> {
-    // 表不带完整性读取的（只有测试里包一层的表）按读全了算
-    const { entries, isComplete } = await (this.table.listChecked?.() ?? this.table.list().then(all => ({ entries: all, isComplete: true })))
+    const { entries, isComplete } = await this.table.listChecked()
     return { ids: entries.filter(([, e]) => e.settled !== undefined && e.changes !== undefined && e.receipts === undefined).map(([id]) => id), isComplete }
   }
 
