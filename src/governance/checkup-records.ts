@@ -1,5 +1,5 @@
 import { isAbsolute } from 'node:path'
-import type { CasKvTable, CheckedGetKvTable, RefreshableClaim, RefreshableClaimKvTable } from '../kv-table.ts'
+import type { CasKvTable, CheckedGet, CheckedGetKvTable, CheckedList, RefreshableClaim, RefreshableClaimKvTable } from '../kv-table.ts'
 import { UnreadableEntryError } from '../errors.ts'
 import type { CheckupCompletion, CheckupRecord } from '../storage/schema.ts'
 import type { ScanCacheEntry } from './schema.ts'
@@ -34,10 +34,10 @@ export interface CheckupStateGuard {
 }
 
 export class CheckupRecordStore {
-  private readonly table: CasKvTable<CheckupRecord> & RefreshableClaimKvTable<CheckupRecord>
+  private readonly table: CasKvTable<CheckupRecord> & RefreshableClaimKvTable<CheckupRecord> & CheckedGetKvTable<CheckupRecord>
   private readonly guard: CheckupStateGuard | undefined
 
-  constructor(table: CasKvTable<CheckupRecord> & RefreshableClaimKvTable<CheckupRecord>, guard?: CheckupStateGuard) {
+  constructor(table: CasKvTable<CheckupRecord> & RefreshableClaimKvTable<CheckupRecord> & CheckedGetKvTable<CheckupRecord>, guard?: CheckupStateGuard) {
     this.table = table
     this.guard = guard
   }
@@ -73,6 +73,15 @@ export class CheckupRecordStore {
 
   async list(): Promise<CheckupRecord[]> {
     return (await this.table.list()).map(([, r]) => r)
+  }
+
+  /** 同 list，带读没读全；没读全时按键用 getChecked 再问。判断到不到期用这两个：读不出不等于没体检过。 */
+  listChecked(): Promise<CheckedList<CheckupRecord>> {
+    return this.table.listChecked()
+  }
+
+  getChecked(key: string): Promise<CheckedGet<CheckupRecord>> {
+    return this.table.getChecked(key)
   }
 
   /** 失败晚于完成记录所属体检的开始时刻时，按失败重试；没有这类记录或读不出时，不改变原来的到期判断。 */

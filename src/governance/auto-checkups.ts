@@ -1,5 +1,5 @@
 import { isAbsolute } from 'node:path'
-import type { KvTable } from '../kv-table.ts'
+import type { CheckedGet, CheckedGetKvTable, CheckedList, CheckedListKvTable } from '../kv-table.ts'
 import type { AutoCheckupSetting } from '../storage/schema.ts'
 import { AUTO_CHECKUP_FOLLOW, checkupKey, type AutoCheckupFrequency, type ScopeOrAll } from '../base/shapes.ts'
 
@@ -11,15 +11,24 @@ import { AUTO_CHECKUP_FOLLOW, checkupKey, type AutoCheckupFrequency, type ScopeO
  * 不放配置文件：设置要被桌面版、`dsh web`、命令行几个进程共用，各 profile 的配置文件做不到。
  */
 export class AutoCheckupSettingStore {
-  private readonly table: KvTable<AutoCheckupSetting>
+  private readonly table: CheckedListKvTable<AutoCheckupSetting> & CheckedGetKvTable<AutoCheckupSetting>
 
-  constructor(table: KvTable<AutoCheckupSetting>) {
+  constructor(table: CheckedListKvTable<AutoCheckupSetting> & CheckedGetKvTable<AutoCheckupSetting>) {
     this.table = table
   }
 
   /** 设置表的内容：范围键 → 设了的频率。 */
   async read(): Promise<Map<string, AutoCheckupFrequency>> {
     return new Map((await this.table.list()).map(([, s]) => [s.id, s.frequency]))
+  }
+
+  /** 同 read，带读没读全；没读全时按键用 getChecked 再问。判断到不到期用这两个：读不出不等于没设。 */
+  listChecked(): Promise<CheckedList<AutoCheckupSetting>> {
+    return this.table.listChecked()
+  }
+
+  getChecked(key: string): Promise<CheckedGet<AutoCheckupSetting>> {
+    return this.table.getChecked(key)
   }
 
   /** 写一个范围的设置；follow 删掉它（本来就没有也算成功）。 */

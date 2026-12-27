@@ -40,7 +40,7 @@ import type { ReadInstructions } from '../../src/governance/instructions.ts'
 import type { MemoryLogger } from '../../src/store.ts'
 import { breakModelSelection } from '../helpers/model-selection-file.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
-import { clearReadFaults, failRead } from '../helpers/read-faults.ts'
+import { clearReadFaults, corruptFile, failRead } from '../helpers/read-faults.ts'
 
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
@@ -1633,4 +1633,57 @@ it.each([true, false])('体检记录读不出时保留原到期判断：%s', asy
   await e.checkups.complete([scope], { startedAt: at, completedAt: at, by: 'agent' })
   await e.scheduler.recheck()
   expect(e.llm.requests).toHaveLength(isDue ? 1 : 0)
+})
+
+describe('一个范围的设置或体检记录读不出时的自动体检', () => {
+  const fileOf = (dir: string, key: string) => join(root, STATE_DIR, dir, `${createHash('sha1').update(key).digest('hex')}.json`)
+  /** 「全部」每天一次；项目 a 刚体检过，项目 b 没体检过。 */
+  async function world() {
+    const e = env()
+    await e.store.create(record({ id: 'mem_a', content: '项目 a 的记忆', scope: 'workspace', workspacePath: OTHER_A }))
+    await e.store.create(record({ id: 'mem_b', content: '项目 b 的记忆', scope: 'workspace', workspacePath: OTHER_B }))
+    await e.set({ kind: 'all' }, 1)
+    const at = NOW - HOUR
+    await e.checkups.complete([ws(OTHER_A)], { startedAt: at, completedAt: at, by: 'manual' })
+    return { e, at, checked: () => e.llm.requests.map(scopeOfRequest) }
+  }
+
+  it('体检记录读取失败：不到期、没有下次时间，这次不体检它，别的项目照常；记录原样', async () => {
+    const { e, at, checked } = await world()
+    const fault = failRead(fileOf('checkups', OTHER_A), Infinity)
+    await e.scheduler.recheck()
+    expect(fault.failed).toBeGreaterThan(0)
+    expect(checked()).toEqual([OTHER_B])
+    expect((await e.readView()).scopes.find(s => checkupKey(s.scope) === OTHER_A)).toMatchObject({ frequency: 1, isDue: false, nextCheckupAt: null })
+    await fault.restore()
+    expect((await e.completed())[OTHER_A]).toEqual({ startedAt: at, completedAt: at, by: 'manual' })
+  })
+
+  it('体检记录解析不了：当成没体检过，照常体检，写一份新的', async () => {
+    const { e, checked } = await world()
+    await corruptFile(fileOf('checkups', OTHER_A))
+    await e.scheduler.recheck()
+    expect(checked()).toEqual([OTHER_A, OTHER_B])
+    expect((await e.completed())[OTHER_A]).toMatchObject({ startedAt: NOW, by: 'auto' })
+  })
+
+  it('仅手动的设置解析不了，之前又记过一次没做完、已经到了重试时间：不重试', async () => {
+    const { e, checked } = await world()
+    await e.checkups.recordFailure(ws(OTHER_A), { kind: 'error' }, NOW - 30 * 60_000, NOW - 30 * 60_000)
+    await e.set(ws(OTHER_A), 'manual')
+    e.clock.now += 2 * HOUR
+    await corruptFile(fileOf('auto-checkups', OTHER_A))
+    await e.scheduler.recheck()
+    expect(checked()).toEqual([OTHER_B])
+  })
+
+  it('列设置表时读失败一次、再读就读得出：按读到的设置判', async () => {
+    const { e, checked } = await world()
+    await e.set(ws(OTHER_B), 'manual')
+    const fault = failRead(fileOf('auto-checkups', OTHER_B))
+    const view = await collectCheckupView({ store: e.store, checkups: e.checkups, autoCheckups: e.autoCheckups, cache: e.cache, now: () => e.clock.now })
+    expect(fault.failed).toBe(1)
+    expect(view.scopes.find(s => checkupKey(s.scope) === OTHER_B)).toMatchObject({ frequency: 'manual', isOwn: true, isDue: false })
+    expect(checked()).toEqual([])
+  })
 })

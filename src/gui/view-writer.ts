@@ -1,7 +1,7 @@
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { MemoryStore, MemoryLogger } from '../store.ts'
-import type { KvTable } from '../kv-table.ts'
+import type { CheckedGet, CheckedList, KvTable } from '../kv-table.ts'
 import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import type { RootLock } from '../root-lock.ts'
 import { isWorkspaceGone, type ProjectGoneCheck } from '../storage/project-folder.ts'
@@ -188,8 +188,8 @@ export interface CheckupSourceDeps {
   /** 运行前快照的开关（用时读配置 brewingDreams.restoreSnapshots）；缺省视为开着。 */
   isRestoreSnapshotsOn?: () => boolean
   store: Pick<MemoryStore, 'listWorkspaceDirs'>
-  checkups: Pick<CheckupRecordStore, 'list' | 'claimOf'>
-  autoCheckups: Pick<AutoCheckupSettingStore, 'read'>
+  checkups: Pick<CheckupRecordStore, 'listChecked' | 'getChecked' | 'claimOf'>
+  autoCheckups: Pick<AutoCheckupSettingStore, 'listChecked' | 'getChecked'>
   /** 后台模型的选择表：体检视图写出自动体检、梦境选的模型；缺省当没选。 */
   selections?: Pick<ModelSelectionStore, 'read'>
   /** 语义缓存：还没有完成记录（升级前体检过）的范围，上次体检暂取缓存的时间。 */
@@ -200,22 +200,46 @@ export interface CheckupSourceDeps {
 }
 
 /**
+ * 一张小侧表里这几个键的值。整张表读全了就用那一次；没读全时漏掉的各再读一次，读到的补上，还读不出的连同原因记进 unread：
+ * 它们有没有值不知道，不能当成没有。
+ */
+async function readKeys<T>(
+  table: { getChecked(key: string): Promise<CheckedGet<T>> }, listed: CheckedList<T>, keys: readonly string[],
+): Promise<{ values: Map<string, T>; unread: Map<string, 'read-failed' | 'corrupt'> }> {
+  const values = new Map(listed.entries)
+  const unread = new Map<string, 'read-failed' | 'corrupt'>()
+  if (listed.isComplete) return { values, unread }
+  for (const key of keys) {
+    if (values.has(key)) continue
+    const got = await table.getChecked(key)
+    if (!got.isReadable) unread.set(key, got.reason)
+    else if (got.value !== undefined) values.set(key, got.value)
+  }
+  return { values, unread }
+}
+
+/**
  * 体检视图：只读目录清单、两张小侧表、各范围的认领文件和缓存的时间，不读记忆文件，调度器每次检查都可以读。
  * 列目录里的全部项目（同全局视图的读取范围）和记忆目录列不出的项目，加上还没有自己记忆、单独设了自动体检、记忆梦境或回看补记的项目（菜单才显示得出它的设置）；
  * 可不可体检同体检的口径（checkupScanWorkspaces）：列不出的项目不当成没有记忆，其余体检清单之外的标成不可体检。
+ * 自己的设置读不出（可能设的是仅手动）、体检记录读取失败（可能刚体检过）的范围算不到期，别的范围照常；
+ * 体检记录解析不了的当没体检过：内容已经坏了，体检做完会写一份新的。
  */
 export async function collectCheckupView(deps: CheckupSourceDeps): Promise<CheckupView> {
   const now = deps.now?.() ?? Date.now()
   const listing = await deps.store.listWorkspaceDirs()
   const checkable = new Set(checkupScanWorkspaces(listing))
-  const [settings, records, checkup, dreamsModel, dreamsState] = await Promise.all([
-    deps.autoCheckups.read(), deps.checkups.list(), deps.selections?.read('checkup') ?? null,
+  const [listedSettings, listedRecords, checkup, dreamsModel, dreamsState] = await Promise.all([
+    deps.autoCheckups.listChecked(), deps.checkups.listChecked(), deps.selections?.read('checkup') ?? null,
     deps.selections?.read('dreams') ?? null, deps.dreams === undefined ? undefined : readCheckupDuties(deps.dreams),
   ])
   // 单独设了记忆梦境或回看补记的项目也列上（还没有记忆时界面才看得到它的开关）
   const dreamsKeys = dreamsState === undefined ? [] : [...dreamsState.settings.keys(), ...(dreamsState.reviewSettings?.keys() ?? [])]
-  const scopes = scheduledScopes([...listing.entries.map(e => e.workspacePath), ...checkable], [...settings.keys(), ...dreamsKeys])
-  const byKey = new Map(records.map(r => [r.id, r]))
+  const scopes = scheduledScopes([...listing.entries.map(e => e.workspacePath), ...checkable], [...listedSettings.entries.map(([key]) => key), ...dreamsKeys])
+  const keys = [SCOPE_KEYS.all, ...scopes.map(checkupKey)]
+  const own = await readKeys(deps.autoCheckups, listedSettings, keys)
+  const settings = new Map([...own.values].map(([key, s]) => [key, s.frequency]))
+  const { values: byKey, unread: unreadRecords } = await readKeys(deps.checkups, listedRecords, keys)
   const last = new Map<Scope, number | null>()
   const claims = new Map<Scope, Awaited<ReturnType<CheckupRecordStore['claimOf']>>>()
   for (const scope of scopes) {
@@ -229,6 +253,7 @@ export async function collectCheckupView(deps: CheckupSourceDeps): Promise<Check
     now, governanceEnabled: deps.isGovernanceEnabled?.() ?? true, settings, scopes,
     isCheckable: scope => scope.kind === 'global' || checkable.has(scope.workspacePath),
     lastCheckupAt: scope => last.get(scope) ?? null, claim: scope => claims.get(scope), record: scope => byKey.get(checkupKey(scope)),
+    isDueUnknown: scope => own.unread.has(checkupKey(scope)) || unreadRecords.get(checkupKey(scope)) === 'read-failed',
     // 扩查一项照旧写 null：上一个发布版的进程读同一份视图，要求它在（contract.ts checkupViewSchema）
     allRecord: byKey.get(SCOPE_KEYS.all), selections: { checkup, expansion: null, dreams: dreamsModel },
   })

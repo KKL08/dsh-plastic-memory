@@ -261,6 +261,8 @@ export class AutoCheckupScheduler {
   /** 迟到的完成记录盖不住更新的失败；重试时间仍按当前频率计算。 */
   private async isDue(status: CheckupView['scopes'][number], now: number): Promise<boolean> {
     if (!status.isCheckable || status.frequency === 'manual') return false
+    // 会自动体检的范围要么有下次时间、要么没体检过就到期；两样都没有的是设置或体检记录读不出（见 collectCheckupView），失败的重试也先不做
+    if (!status.isDue && status.nextCheckupAt === null) return false
     const retryAt = await this.deps.checkups.retryAtAfterCompletion(status.scope, status.frequency)
     return retryAt !== undefined ? retryAt <= now : status.isDue && (status.failure === null || status.failure.retryAt <= now)
   }
