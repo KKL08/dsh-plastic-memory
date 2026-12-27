@@ -54,8 +54,11 @@ export interface DreamsState {
   reviewSwitchRev?: number
 }
 
-/** 写开关的结果：written 写下了；unknown 开关表读不全，什么都没写（读不出的那条可能就是默认值或这个范围自己的设置）。 */
-export type SwitchWriteOutcome = 'written' | 'unknown'
+/**
+ * 写开关的结果：written 写下了；unknown 开关表读不全，什么都没写（读不出的那条可能就是默认值或这个范围自己的设置）；
+ * partial 默认值写下了、已经生效，failures 里的范围（键是范围键）没能跟着推进开关代次，同一个设置再写一次就补齐。
+ */
+export type SwitchWriteOutcome = 'written' | 'unknown' | { kind: 'partial'; failures: Array<{ key: string; error: unknown }> }
 
 /**
  * 推回看补记水位的结果：written 写下了；lost 记录里的没做完已不是这次运行；off 补记已不生效或换了开启期；
@@ -141,7 +144,8 @@ export class DreamsStore {
    * 下一次开关写入（含重试）对齐它时按改前是关算，开着就开新的开启期，不把中间可能关着的那段读进来（见 withEpoch）。
    * 开关表读不全时什么都不写、回 unknown：读不出的默认值会被当成没有，项目就会接上默认值的旧开启期，把关着那段的消息读进来。
    * 核对和写入在同一段里，段内别的开关写入插不进来。要推进哪些项目按核对时读全的那份清单，不另列一遍：再列时漏读一条，
-   * 那个项目就没推进，却答 written。逐条改时有一条读不出，update 抛错。
+   * 那个项目就没推进，却答 written。默认值写下之后有一条没改成（读不出、写不进）时，其余的照常推进，最后回 partial：停在那一条的话，
+   * 后面一直开着的项目也对不齐，重试时会开新的开启期，漏掉中间那段消息。
    */
   private async writeSwitch(key: string, change: (cur: DreamsRecord) => DreamsRecord): Promise<SwitchWriteOutcome> {
     return this.lock.run(async () => {
@@ -171,14 +175,19 @@ export class DreamsStore {
       })
       const revBefore = allBefore?.reviewSwitchRev ?? 0
       const revAfter = allAfter?.reviewSwitchRev ?? 0
+      const failures: Array<{ key: string; error: unknown }> = []
       for (const [k, rec] of entries) {
         if (k === DREAMS_ALL_KEY || k === DREAMS_USAGE_KEY) continue
         if (rec.enabled === undefined && rec.sessionReview?.enabled === undefined && rec.reviewEpoch === undefined) continue
-        await this.records.update(k, cur => (cur === undefined
-          ? undefined
-          : withEpoch(cur, allBefore?.reviewEpoch, isAligned(cur, revBefore) && isReviewSwitchOn(cur, allBefore), isReviewSwitchOn(cur, allAfter), now, revAfter)))
+        try {
+          await this.records.update(k, cur => (cur === undefined
+            ? undefined
+            : withEpoch(cur, allBefore?.reviewEpoch, isAligned(cur, revBefore) && isReviewSwitchOn(cur, allBefore), isReviewSwitchOn(cur, allAfter), now, revAfter)))
+        } catch (error) {
+          failures.push({ key: k, error })
+        }
       }
-      return 'written'
+      return failures.length === 0 ? 'written' : { kind: 'partial', failures }
     })
   }
 

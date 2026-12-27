@@ -242,7 +242,7 @@ describe('水位提交和开关写入', () => {
       if (isCrashing && key === '/proj/a') throw new Error('写到一半')
       return update(key, fn)
     }
-    await expect(w.dreams.setSessionReview('all', true)).rejects.toThrow()
+    expect(await w.dreams.setSessionReview('all', true)).toMatchObject({ kind: 'partial', failures: [{ key: '/proj/a' }] })
     isCrashing = false
     await w.dreams.setSessionReview('all', true)
     const after = resolveSessionReview(await w.dreams.read(), W)
@@ -985,10 +985,10 @@ describe('跟随默认的项目，默认开关关和开都写到一半', () => {
       return update(key, fn)
     }
     w.switchAt = sec(20)
-    await expect(w.dreams.setSessionReview('all', false)).rejects.toThrow()
+    expect(await w.dreams.setSessionReview('all', false)).toMatchObject({ kind: 'partial', failures: [{ key: '/proj/a' }] })
     w.sessions.set('s1', logOf('s1', [...w.sessions.get('s1')!.events, user(7, '关闭期间的私人话', sec(21)), user(8, '重新开启后的话', sec(40))]))
     w.switchAt = sec(30)
-    await expect(w.dreams.setSessionReview('all', true)).rejects.toThrow()
+    expect(await w.dreams.setSessionReview('all', true)).toMatchObject({ kind: 'partial', failures: [{ key: '/proj/a' }] })
     expect(resolveSessionReview(await w.dreams.read(), W).isOn).toBe(false)
     isCrashing = false
     await w.dreams.setSessionReview('all', true)

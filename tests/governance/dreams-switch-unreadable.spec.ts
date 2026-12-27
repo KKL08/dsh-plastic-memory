@@ -35,19 +35,20 @@ async function world() {
     return () => read?.failed ?? 0
   }
   const review = async () => resolveSessionReview(await store.read(), WS)
-  return { sidecar, store, clock, failNth, review }
+  const reviewOf = async (workspacePath: string) => resolveSessionReview(await store.read(), { kind: 'workspace', workspacePath })
+  return { sidecar, store, clock, failNth, review, reviewOf }
 }
 
-it('改默认开关，逐个推进项目时有一个项目的记录没读出来：不答写下了；再写一次就对齐，关着的那段不算进开启期', async () => {
+it('改默认开关，逐个推进项目时有一个项目的记录没读出来：答有项目没完成；再写一次就对齐，关着的那段不算进开启期', async () => {
   const w = await world()
   await w.store.setEnabled('all', true)
   await w.store.setSessionReview(WS, true)
   expect(await w.review()).toEqual({ isOn: true, gen: 1, since: 100 })
   const failed = w.failNth(KEY, 2)
   w.clock.now = 200
-  const outcome = await w.store.setEnabled('all', false).catch((error: unknown) => String(error))
+  const outcome = await w.store.setEnabled('all', false)
   expect(failed()).toBe(1)
-  expect(outcome).not.toBe('written')
+  expect(outcome).toMatchObject({ kind: 'partial', failures: [{ key: KEY }] })
   w.clock.now = 300
   expect(await w.store.setEnabled('all', false)).toBe('written')
   expect((await w.sidecar.dreams.get(KEY))?.reviewEpoch).toMatchObject({ isOn: false, allRev: 2 })
@@ -76,4 +77,23 @@ it('改默认开关时它自己的记录没读出来：答不知道，默认开�
   expect(await w.store.setEnabled('all', false)).toBe('unknown')
   expect(failed()).toBe(1)
   expect(await w.sidecar.dreams.list()).toEqual(before)
+})
+
+it('改默认开关时一个项目的记录没读出来：其他项目照常推进，一直开着的项目重试后仍从原来的时刻算起', async () => {
+  const w = await world()
+  const projects = ['/proj/a', '/proj/b', '/proj/c']
+  await w.store.setSessionReview('all', true)
+  for (const workspacePath of projects) await w.store.setEnabled({ kind: 'workspace', workspacePath }, true)
+  // 侧表按文件名逐条推进：让排在中间的那个读不出，它后面的不能跟着落下
+  const [first, middle, last] = (await w.sidecar.dreams.list()).map(([key]) => key).filter(key => key !== 'all')
+  const failed = w.failNth(middle!, 2)
+  w.clock.now = 200
+  expect(await w.store.setEnabled('all', false)).toMatchObject({ kind: 'partial', failures: [{ key: middle }] })
+  expect(failed()).toBe(1)
+  for (const key of [first!, last!]) expect(await w.reviewOf(key)).toEqual({ isOn: true, gen: 1, since: 100 })
+  expect(await w.reviewOf(middle!)).toEqual({ isOn: false })
+  w.clock.now = 300
+  expect(await w.store.setEnabled('all', false)).toBe('written')
+  for (const key of [first!, last!]) expect(await w.reviewOf(key)).toEqual({ isOn: true, gen: 1, since: 100 })
+  expect(await w.reviewOf(middle!)).toEqual({ isOn: true, gen: 2, since: 300 })
 })
