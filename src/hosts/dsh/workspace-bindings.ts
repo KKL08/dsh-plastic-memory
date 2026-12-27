@@ -1,5 +1,6 @@
 import type { WorkspaceBinding } from '../../base/shapes.ts'
 import type { RootLock } from '../../root-lock.ts'
+import { folderPresence } from '../../storage/project-folder.ts'
 import type { RootLockTimers } from '../../storage/root-lock.ts'
 import type { WorkspaceBindingTable } from '../../storage/sidecar.ts'
 import type { MemoryLogger, MemoryStore } from '../../store.ts'
@@ -33,6 +34,7 @@ export interface WorkspaceBindings {
    * 一个项目键现在对应哪个文件夹；答不出为 undefined，列不出工作区也是。只查不写，还没有对照的工作区按它会用的键算。
    * 看登记着的工作区谁在用这个键：主文件夹只有一个就是它，不一样没有答案。没有谁在用时，真实路径的键就是它自己，
    * 除非那个路径现在是用着别的键的工作区的主文件夹，那里的文件属于后来的项目；另起的键不是真实路径，没有答案。
+   * 名字像另起的键、但没有对照用它、又真有这个文件夹的，是真实路径。
    */
   folderOf(projectKey: string): Promise<string | undefined>
 }
@@ -154,8 +156,11 @@ export function createWorkspaceBindings({ workspaces, table, store, lock, log, n
         const folders = new Set(users.map(w => w.mainDirectory))
         return folders.size === 1 ? users[0]!.mainDirectory : undefined
       }
-      const isForked = isForkedFrom(projectKey.slice(0, projectKey.lastIndexOf('#')), projectKey)
-      return isForked || registered.some(w => w.mainDirectory === projectKey) ? undefined : projectKey
+      if (registered.some(w => w.mainDirectory === projectKey)) return undefined
+      if (!isForkedFrom(projectKey.slice(0, projectKey.lastIndexOf('#')), projectKey)) return projectKey
+      // 真实的文件夹也会叫这样的名字。不建对照的宿主上也要看整张表：共用记忆根的别的宿主会留下另起的键
+      const isBound = (await table.list()).some(([, row]) => row.projectKey === projectKey)
+      return !isBound && await folderPresence(projectKey) === 'present' ? projectKey : undefined
     },
   }
 }

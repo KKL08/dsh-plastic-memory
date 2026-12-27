@@ -76,7 +76,7 @@ export interface CoreEnvironment {
 export interface CoreCapabilities {
   /** 会话、模型和工具结果上限，一个对象满足全部几组：整个往下传，不挑方法另拼。 */
   host: CallerIdentity & SessionLogs & ModelSource & ToolResultLimit & SessionProjectSource
-  /** 核心用它按目录认项目，建库、回看列到的会话也经它：给不往会话归属对照里记的那个。 */
+  /** 核心用它按目录认项目、问项目现在的文件夹，建库、回看列到的会话也经它：给不往会话归属对照里记的那个。 */
   attribution: ProjectAttributor
   /** 按引用名取凭据的值；没有为 undefined。 */
   resolveCredential(ref: string): Promise<string | undefined>
@@ -233,7 +233,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   const selections = new ModelSelectionStore(sidecar.modelSelections)
   // 指令文件（AGENTS.md / CLAUDE.md）按作用域现读，用宿主自己的指令文件包：
   // 体检、垂直冲突的建议与采纳都按记忆对应的那份，不随会话
-  const instructions = createInstructionReader(capabilities.loadInstructions)
+  const instructions = createInstructionReader(capabilities.loadInstructions, projectKey => capabilities.attribution.folderOf(projectKey))
 
   const workspaceOf = async (cwd: string | undefined) => (await capabilities.attribution.ofDirectory(cwd)).projectKey
   const tokenizer = { userDictionaryPath: () => settings.search.userDictionaryPath.get(), log }

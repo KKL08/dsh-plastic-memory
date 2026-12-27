@@ -518,6 +518,8 @@ describe('项目现在的文件夹', () => {
     const second = await w.open(A)
     w.host.deleteWorkspace(second.id)
     expect(await w.bindings.folderOf(second.key!)).toBeUndefined()
+    // 对照没写成的另起键也一样：没有对照用它，这个路径上也没有文件夹
+    expect(await w.bindings.folderOf(`${A}#deadbeef`)).toBeUndefined()
     expect(await w.bindings.folderOf(A)).toBe(A)
     expect(await w.bindings.folderOf(C)).toBe(C)
   })

@@ -14,7 +14,7 @@ import type { BaselineTarget, SuggestionBasis } from './schema.ts'
 import { baselineBasisOf, type BaselineBasis } from './decisions.ts'
 
 /**
- * 指令文件（AGENTS.md / CLAUDE.md）按作用域现读：一个项目的指令文件 = 在它的 workspacePath 开新会话时模型读到的那段，
+ * 指令文件（AGENTS.md / CLAUDE.md）按作用域现读：一个项目的指令文件 = 在它现在的文件夹开新会话时模型读到的那段，
  * 用宿主自己的发现和渲染规则（宿主指令文件包的 loadBaselineInstructions），和会话无关。项目取全局层加项目层；
  * 全局只取全局层（项目候选文件名、项目根标记都给空）。子目录里的指令文件、会话中途追加的都不算。只读，不写任何东西。
  */
@@ -30,7 +30,7 @@ export interface InstructionsModule {
 
 /**
  * 一个作用域的指令文件：found 同时保存现读来源和宿主渲染文本；isTruncated 只表示宿主截断，prompt 在读取时准备一次。
- * none 是发现结果为空；unavailable 是作用域取不到（宿主包加载不了、发现或渲染抛错），带原因。
+ * none 是发现结果为空；unavailable 是作用域取不到（宿主包加载不了、发现或渲染抛错、答不出项目现在的文件夹），带原因。
  */
 export type InstructionFiles =
   | { kind: 'found'; texts: readonly string[]; isTruncated: boolean; files: InstructionSource[]; prompt: InstructionPrompt; rendered: { omitted: string[]; truncated: string[] } }
@@ -47,14 +47,23 @@ export interface ReadInstructions {
 /**
  * 读取器。load 加载宿主指令文件包（装配入口动态 import，解析到宿主自己那份）；加载失败或读取抛错都算取不到，不往外抛。
  * 全局层的位置由宿主按进程环境变量（DSH_HOME、DSH_AGENTS_HOME）定。
+ * folderOf 答一个项目键现在对应哪个文件夹：换过主文件夹的项目，键不再是它所在的目录。答不出时整个作用域算取不到，不算没有指令文件：
+ * 「没有」会让体检按条目记下的旧路径认定文件已不在，把还成立的规则冲突清掉。缺省拿键当目录，装配时要给。
  */
-export function createInstructionReader(load: () => Promise<InstructionsModule>): ReadInstructions {
+export function createInstructionReader(
+  load: () => Promise<InstructionsModule>, folderOf: (projectKey: string) => Promise<string | undefined> = async projectKey => projectKey,
+): ReadInstructions {
+  const optionsOf = async (scope: Scope) => {
+    if (scope.kind === 'global') return globalOptions()
+    const cwd = await folderOf(scope.workspacePath)
+    return cwd === undefined ? undefined : { cwd, maxBytes: INSTRUCTION_MAX_BYTES }
+  }
   const read = async (scope: Scope): Promise<InstructionFiles> => {
     try {
+      const options = await optionsOf(scope)
+      if (options === undefined) return { kind: 'unavailable', reason: '认不出这个项目现在在哪个文件夹' }
       const host = await load()
-      const globalOptions = instructionOptions({ kind: 'global' })
-      const global = await host.discoverBaselineInstructionFiles(globalOptions)
-      const options = instructionOptions(scope)
+      const global = await host.discoverBaselineInstructionFiles(globalOptions())
       const discovered = scope.kind === 'workspace' ? await host.discoverBaselineInstructionFiles(options) : global
       const globalPaths = new Set(global.map(f => f.absolutePath))
       const groups = new Map<string, Map<string, string>>()
@@ -97,8 +106,10 @@ export function createInstructionReader(load: () => Promise<InstructionsModule>)
   }
   return Object.assign(read, { readRendered: async (scope: Scope) => {
     try {
+      const options = await optionsOf(scope)
+      if (options === undefined) return null
       const host = await load()
-      const rendered = await host.loadBaselineInstructions(instructionOptions(scope))
+      const rendered = await host.loadBaselineInstructions(options)
       return rendered === undefined || rendered.text.length === 0 ? null : [rendered.text]
     } catch {
       return null
@@ -106,10 +117,8 @@ export function createInstructionReader(load: () => Promise<InstructionsModule>)
   } })
 }
 
-function instructionOptions(scope: Scope) {
-  return scope.kind === 'workspace' ? { cwd: scope.workspacePath, maxBytes: INSTRUCTION_MAX_BYTES }
-    : { cwd: homedir(), maxBytes: INSTRUCTION_MAX_BYTES, instructionFileCandidates: [], localInstructionFileCandidates: [], projectRootMarkers: [] }
-}
+/** 只取全局层的读法。家目录每次现取。 */
+const globalOptions = () => ({ cwd: homedir(), maxBytes: INSTRUCTION_MAX_BYTES, instructionFileCandidates: [], localInstructionFileCandidates: [], projectRootMarkers: [] })
 
 function normalizeInstructionText(text: string): string {
   return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')

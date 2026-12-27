@@ -1,9 +1,11 @@
-import { mkdir, readdir, readFile, realpath } from 'node:fs/promises'
+import { mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { expect, it, vi } from 'vitest'
 import { GUI_VIEW_DIR, GUI_WORKSPACE_MAP_FILE, workspaceMapViewSchema } from '../../src/gui/contract.ts'
 import { apply, Config } from '../../src/index.ts'
-import { makeTmpRoot, mockCtx, registerPluginCleanup, sidecarAt, startupViewsWritten, workspaceMapWritten } from '../helpers/plugin-host.ts'
+import { fakeExec } from '../helpers/exec.ts'
+import { makeTmpRoot, mockCtx, registerPluginCleanup, seedProjectMemory, sidecarAt, startupViewsWritten, workspaceMapWritten } from '../helpers/plugin-host.ts'
 import { fakeWorkspaceHost, type FakeWorkspaceHost } from '../helpers/workspace-host.ts'
 
 // 启动时给宿主登记的工作区建对照：登记表可能晚于插件挂上，也可能一直没有。
@@ -14,10 +16,12 @@ registerPluginCleanup()
 async function pluginOn(host: FakeWorkspaceHost) {
   const memoryRoot = join(await makeTmpRoot(), 'memories')
   const base = mockCtx({ commands: { register: () => () => {} } })
+  const tools = new Map<string, { execute(args: unknown, exec: unknown): Promise<unknown> }>()
   let isMounted = false
   const waiting: Array<() => unknown> = []
   const ctx = {
     ...base, logger: { info() {}, warn() {}, error() {} },
+    tools: { register: (def: { name: string; execute(args: unknown, exec: unknown): Promise<unknown> }) => { tools.set(def.name, def); return () => {} } },
     get: (name: string) => (name === 'workspaceRegistry' ? (isMounted ? host.ctx.get(name) : undefined) : base.get(name)),
     inject: (deps: string[], callback: (child: Record<string, unknown>) => unknown) => {
       if (deps.includes('workspaceRegistry')) waiting.push(() => callback({}))
@@ -25,8 +29,8 @@ async function pluginOn(host: FakeWorkspaceHost) {
       return () => {}
     },
   }
-  await apply(ctx as never, new Config({ memoryRoot } as never))
-  return { ctx, memoryRoot, mount: () => { isMounted = true; for (const callback of waiting.splice(0)) callback() } }
+  await apply(ctx as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
+  return { ctx, tools, memoryRoot, mount: () => { isMounted = true; for (const callback of waiting.splice(0)) callback() } }
 }
 
 it('登记表挂上之后，不等有对话就给每个工作区建好对照', async () => {
@@ -50,4 +54,26 @@ it('宿主一直没有登记表：加载时不碰记忆根，第一个对话照�
   const map = workspaceMapViewSchema.parse(JSON.parse(await readFile(join(memoryRoot, GUI_VIEW_DIR, GUI_WORKSPACE_MAP_FILE), 'utf8')))
   expect(map.cwds).toEqual({ [cwd]: cwd })
   expect(await readdir(join(memoryRoot, '.state'))).not.toContain('workspace-bindings')
+})
+
+it('工作区换过主文件夹：体检按它现在的主文件夹读项目的指令文件', async () => {
+  const dir = await realpath(await makeTmpRoot())
+  const [before, now] = [join(dir, 'before'), join(dir, 'now')]
+  for (const [folder, rule] of [[before, '原来的文件夹里的规则'], [now, '现在的文件夹里的规则']] as const) {
+    await mkdir(folder)
+    await writeFile(join(folder, 'AGENTS.md'), rule)
+  }
+  const host = fakeWorkspaceHost('0.4.0')
+  const id = host.createWorkspace(before)
+  const { ctx, tools, memoryRoot, mount } = await pluginOn(host)
+  mount()
+  await vi.waitFor(async () => { expect(await sidecarAt(memoryRoot).workspaceBindings.get(id)).toMatchObject({ projectKey: before }) })
+  host.moveMainDirectory(id, now)
+  await seedProjectMemory(memoryRoot, before)
+  await tools.get('memory_scan')!.execute({ scope: before, layers: 'semantic' }, fakeExec({
+    agent: { session: { header: { id: 'sess-1', cwd: now }, seq: 0, requestHeader: () => undefined }, options: { provider: 'deepseek', model: 'deepseek-chat' } } as unknown as ToolRunContext['agent'],
+  }))
+  const sent = JSON.stringify(ctx.llmRequests)
+  expect(sent).toContain('现在的文件夹里的规则')
+  expect(sent).not.toContain('原来的文件夹里的规则')
 })
