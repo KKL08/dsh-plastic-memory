@@ -1,10 +1,11 @@
-import { sep } from 'node:path'
+import { basename, dirname, sep } from 'node:path'
 import { premiseDigest } from './links.ts'
 import type { MemoryRecord } from './record-schema.ts'
 import { resolveHistoryRetention, versionsToThin, type HistoryRetention, type RawHistoryRetention, type ThinCandidate } from './retention.ts'
 import { GLOBAL_SCOPE_KEY, scopeKey, scopeOfMemory } from './scope.ts'
 import { isDigestShaped } from './storage/frontmatter.ts'
 import { layerOf, type HistoryLayer, type HistoryVersion } from './storage/history.ts'
+import { ARCHIVE_DIR } from './storage/paths.ts'
 import { isCompleteRead, isIncompleteNote, type LocatedRecord, type ScopeReadResult } from './storage/table.ts'
 import type { MemoryLogger, MemoryStore, QueryScope } from './store.ts'
 
@@ -61,6 +62,11 @@ interface Plan { dir: string; memoryId: string; layer: HistoryLayer }
 
 const isUnder = (path: string, dir: string) => path === dir || path.startsWith(dir + sep)
 const isLive = (l: LocatedRecord) => l.record.status !== 'deleted'
+/** 记忆文件所在的记忆目录：顶层的是它的目录，.archive/ 里的再往上一层。 */
+const memoryDirOf = (filePath: string) => {
+  const level = dirname(filePath)
+  return basename(level) === ARCHIVE_DIR ? dirname(level) : level
+}
 
 /**
  * 对 scope 涉及的每个记忆目录疏化历史版本（规则见 retention.ts 的 versionsToThin），整段在一个写入段里。
@@ -184,9 +190,8 @@ async function decide(deps: ThinDeps, plans: readonly Plan[], retention: History
   for (const entry of [...listing.entries, ...(listing.unreadable ?? [])]) scopeOfDir.set(entry.dir, entry.workspacePath)
   const badScopes = new Set<string>()
   let isAllBad = before === undefined
-  const dirs = [...scopeOfDir.keys()]
   const markBad = (path: string) => {
-    const dir = dirs.find(d => isUnder(path, d))
+    const dir = [...scopeOfDir.keys()].find(d => isUnder(path, d))
     if (dir === undefined) isAllBad = true
     else badScopes.add(scopeOfDir.get(dir)!)
   }
@@ -198,7 +203,7 @@ async function decide(deps: ThinDeps, plans: readonly Plan[], retention: History
   const readPaths = new Set(everything.records.map(l => l.filePath))
   for (const path of before?.fencedCompanions ?? []) if (!readPaths.has(path)) markBad(path)
   // 列项目目录、读全部记忆各自认一遍根下的项目，有一次没认出来不会报：名单快照扫到的记忆文件都要读到，所在目录也都要在清单里
-  for (const path of before?.memoryFiles ?? []) if (!readPaths.has(path) || !dirs.some(d => isUnder(path, d))) markBad(path)
+  for (const path of before?.memoryFiles ?? []) if (!readPaths.has(path) || !scopeOfDir.has(memoryDirOf(path))) markBad(path)
 
   // 前提表：目标 id → 摘要和出处作用域（undefined = 认不出作用域，对谁都算）。引用可能出现的位置都算：记忆文件（顶层、.archive/），
   // 快照记录，每个目录里每条记忆的每个历史版本（按这次疏化之前的算，删掉的版本里的前提也算）。同一条里的每个前提都算
