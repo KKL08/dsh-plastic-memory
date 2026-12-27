@@ -4,9 +4,9 @@ import { fileURLToPath } from 'node:url'
 import { posix } from 'node:path'
 import { zh as clientZh } from '../../../client/locales.ts'
 
-// 依赖方向守门：叶子 ← storage ← 记忆层 ← governance ← tools 执行器 ← GUI 层（gui/*）← tools 绑定层 ← 接线层（index.ts、domain-spec、宿主会话适配器）。
+// 依赖方向守门：叶子 ← storage ← 记忆层 ← governance ← tools 执行器 ← GUI 层（gui/*）← tools 绑定层 ← 接线层（index.ts、domain-spec、宿主会话适配器、hosts/dsh/*）。
 // 每层只能 import 本层及更低层（GUI 层可 import 执行器、不 import 绑定层，执行器不 import GUI 层）；框架包（@deepseek-ai/*）的运行时 import 只许绑定层与接线层
-// （index.ts、domain-spec、宿主会话适配器）碰；执行器层及以下连类型也不引，登记的例外除外。
+// （见 ENTRY_MODULES 与 hosts/dsh/*）碰；执行器层及以下连类型也不引，登记的例外除外。
 // 静态读文件 + 正则扫描，不执行源码。
 
 const SRC_DIR = fileURLToPath(new URL('../../../src/', import.meta.url))
@@ -54,6 +54,7 @@ function layerOf(mod: string): LayerName | undefined {
   if (LEAF_MODULES.has(mod)) return 'leaf'
   if (MEMORY_MODULES.has(mod)) return 'memory'
   if (ENTRY_MODULES.has(mod)) return 'entry'
+  if (/^hosts\/dsh\/[^/]+$/.test(mod)) return 'entry'
   if (/^(base|capabilities)\/[^/]+$/.test(mod)) return 'leaf'
   if (/^storage\/[^/]+$/.test(mod)) return 'storage'
   if (/^governance\/[^/]+$/.test(mod)) return 'governance'
