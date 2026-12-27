@@ -4,7 +4,6 @@ import type { Context } from '@deepseek-ai/cordis'
 import { assembleCore } from '../../assembly/core.ts'
 import { memoryDomainSpec } from '../../domain-spec.ts'
 import type { LegacyKvTables } from '../../storage/legacy-kv-import.ts'
-import { resolveMemoryRoot } from '../../storage/paths.ts'
 import { assertFormatSupported } from '../../storage/root-contract.ts'
 import { VectorBackfill } from '../../vector/backfill.ts'
 import { createSemanticSettings } from '../../gui/semantic-settings.ts'
@@ -28,6 +27,7 @@ import { UNKNOWN_SESSION_ID } from '../../tools/host-session.ts'
 import { createCordisHostSession, DSH_USES_GLOBAL, factsOf } from '../../cordis-host-session.ts'
 import { createDshAttributor, createProjectLookup } from './attribution.ts'
 import { RegistryManifest } from './registry-manifest.ts'
+import { fixedRoots, locateRoots } from './relocation.ts'
 import { RootSync } from './root-sync.ts'
 import { createListedAttribution } from './listed-attribution.ts'
 import { createSessionAttribution } from './session-attribution.ts'
@@ -107,13 +107,14 @@ export async function apply(ctx: Context, config: Config) {
   const savedIds = new Map<string, string[]>()
 
   // 核心装配不认识宿主：DSH 上的位置和服务在这里换成它要的环境和能力。它同步跑完，返回时补做步骤的处理器都已登记
-  const memoryRoot = resolveMemoryRoot(config.memoryRoot)
+  // 位置不用看盘就能定时，apply 从头到尾同步跑完；要看盘的先等看完，宿主等 apply 返回才算装好
+  const { memoryRoot, localStateDir } = fixedRoots(config.memoryRoot) ?? await locateRoots(config.memoryRoot, ctx.logger)
   // 早于核心装配：格式不认识时抛错停用插件，盘上什么都不动
   assertFormatSupported(memoryRoot)
   const homeDir = homedir()
   const core = assembleCore({
     environment: {
-      memoryRoot, homeDir,
+      memoryRoot, localStateDir, homeDir,
       sessionStore: process.env.DSH_HOME ?? join(homeDir, '.dsh'),
       // 从 DSH_HOME 独立解析（不从 memoryRoot 反推——自定义 root 时会指向 dsh 不读的文件）
       agentsMdFile: agentsMdPath(),
@@ -168,7 +169,7 @@ export async function apply(ctx: Context, config: Config) {
   // 工作区对照：每个工作区用哪份项目记忆，项目现在在哪个文件夹
   const workspaces = createDshWorkspaces(ctx)
   // 登记清单：例行同步和建对照共用这一个，同时只写一份
-  const registryManifest = new RegistryManifest({ memoryRoot, workspaces })
+  const registryManifest = new RegistryManifest({ memoryRoot, localStateDir, workspaces })
   let isUnloading = false
   const bindings = createWorkspaceBindings({
     // 卸载之后还在跑的解析不再写清单，免得盖掉重载后新实例写的；拿不到清单，对照也就不建
@@ -426,7 +427,7 @@ export async function apply(ctx: Context, config: Config) {
     created.start()
     // 把别的宿主要读的几样（宿主自述、共享设置、登记清单、路径指针）写到位，再给新登记的工作区建对照，第一次在加载五秒后的第一拍
     const rootSync = new RootSync({
-      memoryRoot, settings: config, typeSettings: core.typeSettings, registryManifest, bindings, log: ctx.logger,
+      memoryRoot, localStateDir, settings: config, typeSettings: core.typeSettings, registryManifest, bindings, log: ctx.logger,
       profileName: () => (ctx.get('profileContext') as { name: string } | undefined)?.name,
     })
     // 三项工作共用宿主的五秒计时器，各自单飞。只查记忆也能回填，检索本身不触发回填。

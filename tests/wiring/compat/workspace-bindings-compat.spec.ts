@@ -7,7 +7,7 @@ import { RegistryManifest } from '../../../src/hosts/dsh/registry-manifest.ts'
 import { createWorkspaceBindings } from '../../../src/hosts/dsh/workspace-bindings.ts'
 import { createDshWorkspaces } from '../../../src/hosts/dsh/workspaces.ts'
 import type { Scope } from '../../../src/scope.ts'
-import { workspaceDirName } from '../../../src/storage/paths.ts'
+import { workspaceDirName, localStateDir } from '../../../src/storage/paths.ts'
 import { createProjectGoneCheck } from '../../../src/storage/project-folder.ts'
 import { createRootLock } from '../../../src/storage/root-lock.ts'
 import { SidecarStore } from '../../../src/storage/sidecar.ts'
@@ -47,7 +47,7 @@ async function folder(name: string): Promise<string> {
 
 function hosted(env: ReturnType<typeof plugin>, host = fakeWorkspaceHost('0.4.0')) {
   const workspaces = createDshWorkspaces(host.ctx)
-  const registryManifest = new RegistryManifest({ memoryRoot: root, workspaces })
+  const registryManifest = new RegistryManifest({ memoryRoot: root, localStateDir: localStateDir(root), workspaces })
   const bindings = createWorkspaceBindings({ workspaces, registryManifest, table: env.sidecar.workspaceBindings, store: env.store, lock: env.lock, log })
   return { host, bindings, keyOf: (id: string) => bindings.keyOf(workspaces.list()!.find(w => w.id === id)!) }
 }

@@ -28,7 +28,7 @@ it('0.2.0 在已有共享文件的记忆根上读写和清扫，不改动这些�
 
   await writeHostDescription(root, DSH_HOST, { version: 1, host: DSH_HOST })
   await writeSharedSettings(root, { version: 1, values: { template: 'coding' } })
-  const manifest = new RegistryManifest({ memoryRoot: root, workspaces: { list: () => [], tracksSessions: () => true } })
+  const manifest = new RegistryManifest({ memoryRoot: root, localStateDir: localStateDir(root), workspaces: { list: () => [], tracksSessions: () => true } })
   await manifest.sync()
   await writePointer({ version: 1, memoryRoot: root, localStateDir: localStateDir(root), writtenBy: DSH_HOST })
 

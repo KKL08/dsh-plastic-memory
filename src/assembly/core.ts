@@ -36,7 +36,7 @@ import type { LegacyKvTables } from '../storage/legacy-kv-import.ts'
 import { NoReviewList } from '../storage/no-review.ts'
 import { OpJournal } from '../storage/op-journal.ts'
 import { createProjectGoneCheck } from '../storage/project-folder.ts'
-import { CHECKUP_CACHE_FILE, DERIVED_INDEX_FILE, DIALOGUE_RECORDS_FILE, DREAM_SNAPSHOTS_DIR, OP_JOURNAL_FILE, STATE_DIR, localStateDir } from '../storage/paths.ts'
+import { CHECKUP_CACHE_FILE, DERIVED_INDEX_FILE, DIALOGUE_RECORDS_FILE, DREAM_SNAPSHOTS_DIR, OP_JOURNAL_FILE, STATE_DIR } from '../storage/paths.ts'
 import { createRootLock } from '../storage/root-lock.ts'
 import { SidecarStore } from '../storage/sidecar.ts'
 import { atomicWrite } from '../storage/state-files.ts'
@@ -65,6 +65,8 @@ import type { CoreSettings } from './settings.ts'
 /** 这台机器上各样东西的位置，由接线解析好。 */
 export interface CoreEnvironment {
   memoryRoot: string
+  /** 这个记忆根的本机状态目录：操作日志、派生索引、体检结果、对话记录和向量的库都在里面。 */
+  localStateDir: string
   /** 宿主的会话日志存在哪：换了地方，对话记录库里的行就不是这批会话的了。 */
   sessionStore: string
   /** 用户级指令文件，提升为全局规则的记忆写进它。 */
@@ -119,7 +121,7 @@ export interface CoreCleanup {
  * 所以补做步骤的处理器一定先于第一次写入登记好。
  */
 export function assembleCore({ environment, settings, usesGlobal, log, capabilities, callbacks }: CoreInputs) {
-  const { memoryRoot } = environment
+  const { memoryRoot, localStateDir } = environment
   const { host, getReadEvent } = capabilities
   const cleanups: CoreCleanup[] = []
 
@@ -158,21 +160,21 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
     log,
   })
   // 操作日志库在记忆根之外、每台机器一份：懒打开，不可用时写入照常进行。卸载时关连接，迟到的写入会重新打开
-  const journal = new OpJournal({ path: join(localStateDir(memoryRoot), OP_JOURNAL_FILE), log })
+  const journal = new OpJournal({ path: join(localStateDir, OP_JOURNAL_FILE), log })
   cleanups.push({ label: 'op journal', run: () => { journal.close() } })
   // 派生索引库同样在记忆根之外、每台机器一份：存的都能从记忆文件重算，不可用时查找改回逐个读文件
-  const derivedIndex = new DerivedIndex({ path: join(localStateDir(memoryRoot), DERIVED_INDEX_FILE), log })
+  const derivedIndex = new DerivedIndex({ path: join(localStateDir, DERIVED_INDEX_FILE), log })
   cleanups.push({ label: 'derived index', run: () => { derivedIndex.close() } })
   const { semantic } = settings.search
   const resolveEmbeddingKey = () => capabilities.resolveCredential(semantic.apiKeyRef.get())
-  const vectors = new VectorLayer(localStateDir(memoryRoot), resolveEmbeddingKey, log)
+  const vectors = new VectorLayer(localStateDir, resolveEmbeddingKey, log)
   const configureVectors = () => vectors.configure({
     enabled: semantic.enabled.get(), baseUrl: semantic.baseUrl.get(), model: semantic.model.get(), dimensions: semantic.dimensions.get() ?? undefined,
   })
   configureVectors()
   cleanups.push({ label: 'vectors', run: () => { vectors.close() } })
   // 体检结果库也在记忆根之外、每台机器一份：存内容检查按批的结论，丢了只多花 token。token 上限每次体检现读配置
-  const checkupCachePath = join(localStateDir(memoryRoot), CHECKUP_CACHE_FILE)
+  const checkupCachePath = join(localStateDir, CHECKUP_CACHE_FILE)
   const checkupCache = new CheckupCache({ path: checkupCachePath, log })
   cleanups.push({ label: 'checkup cache', run: () => { checkupCache.close() } })
 
@@ -243,7 +245,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   // 「不回看」清单在记忆根里，几个进程同一份；标上之后把这个会话已经收进本机的对话记录清掉
   const noReview = new NoReviewList(memoryRoot, sessionId => dialogueCatchup.dropSession(sessionId))
   const isDialogueEnabled = () => settings.search.source.get() !== 'memory' || settings.search.memoryQuotes.get()
-  const dialogueStore = new DialogueRecordStore({ path: join(localStateDir(memoryRoot), DIALOGUE_RECORDS_FILE), log })
+  const dialogueStore = new DialogueRecordStore({ path: join(localStateDir, DIALOGUE_RECORDS_FILE), log })
   const dialogueCatchup = new DialogueCatchup({
     store: dialogueStore,
     host,

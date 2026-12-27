@@ -1,6 +1,5 @@
 import { mkdir, realpath } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { localStateDir } from '../../storage/paths.ts'
 import { DSH_HOST, assertFormatSupported, instanceId, writeRegistryFile, type RegistryFile } from '../../storage/root-contract.ts'
 import { dshDataDir } from './data-dir.ts'
 import { readPluginVersion } from './plugin-version.ts'
@@ -8,6 +7,8 @@ import type { DshWorkspaces } from './workspaces.ts'
 
 export interface RegistryManifestDeps {
   memoryRoot: string
+  /** 插件这次实际用的本机状态目录。 */
+  localStateDir: string
   workspaces: Pick<DshWorkspaces, 'list' | 'tracksSessions'>
 }
 
@@ -26,7 +27,6 @@ type RegistryContent = Pick<RegistryFile, 'bindsWorkspaces' | 'workspaces'>
 export class RegistryManifest {
   private readonly deps: RegistryManifestDeps
   private readonly home = dshDataDir()
-  /** 插件这次实际用的本机状态目录。 */
   private readonly localStateDir: string
   private running: Promise<SyncedRegistry | undefined> | undefined
   /** 排在 running 后面、还没开始的那一次。 */
@@ -37,7 +37,7 @@ export class RegistryManifest {
 
   constructor(deps: RegistryManifestDeps) {
     this.deps = deps
-    this.localStateDir = resolve(localStateDir(deps.memoryRoot))
+    this.localStateDir = resolve(deps.localStateDir)
   }
 
   /**

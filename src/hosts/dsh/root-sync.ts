@@ -1,7 +1,6 @@
 import { resolve } from 'node:path'
 import type { CoreSettings } from '../../assembly/settings.ts'
 import { DSH_HOST, assertFormatSupported, instanceId, writeHostDescription, writeSharedSettings } from '../../storage/root-contract.ts'
-import { localStateDir } from '../../storage/paths.ts'
 import { describeError, errnoCode } from '../../storage/state-files.ts'
 import type { MemoryLogger } from '../../storage/table.ts'
 import {
@@ -15,6 +14,7 @@ import type { WorkspaceBindings } from './workspace-bindings.ts'
 
 export interface RootSyncDeps {
   memoryRoot: string
+  localStateDir: string
   settings: Pick<CoreSettings, 'retention' | 'history' | 'governance' | 'index'>
   /** 最近一次成功建类型表用的那六项设置：用户把类型配置改坏时，插件沿用原来的类型表，发出去的也要是原来的。 */
   typeSettings(): TypeRegistryConfig
@@ -48,8 +48,8 @@ export class RootSync {
 
   constructor(deps: RootSyncDeps) {
     this.deps = deps
-    const { memoryRoot } = deps
-    this.pointer = { version: 1, memoryRoot: resolve(memoryRoot), localStateDir: resolve(localStateDir(memoryRoot)), writtenBy: DSH_HOST }
+    const { memoryRoot, localStateDir } = deps
+    this.pointer = { version: 1, memoryRoot: resolve(memoryRoot), localStateDir: resolve(localStateDir), writtenBy: DSH_HOST }
   }
 
   /** 对一遍，把变了的写下。不抛错；上一遍还没完时不另起，返回那一遍。 */

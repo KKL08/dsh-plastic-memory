@@ -8,6 +8,7 @@ import { createDshWorkspaces } from '../../src/hosts/dsh/workspaces.ts'
 import { createProjectGoneCheck } from '../../src/storage/project-folder.ts'
 import { createRootLock } from '../../src/storage/root-lock.ts'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
+import { localStateDir } from '../../src/storage/paths.ts'
 import { createPluginEnv, sidecarSchemas } from '../helpers/plugin-env.ts'
 import { removeTree } from '../helpers/remove-tree.ts'
 import { fakeWorkspaceHost, type FakeWorkspaceHost } from '../helpers/workspace-host.ts'
@@ -33,7 +34,7 @@ function world(host: FakeWorkspaceHost = fakeWorkspaceHost('0.4.0')) {
   const sidecar = new SidecarStore({ root, lock, log, schemas: sidecarSchemas })
   const { store } = createPluginEnv(sidecar, { root, lock, log, stats: sidecar.recallStats }, { log })
   const workspaces = createDshWorkspaces({ get: name => w.ctx.get(name) })
-  const registryManifest = new RegistryManifest({ memoryRoot: root, workspaces })
+  const registryManifest = new RegistryManifest({ memoryRoot: root, localStateDir: localStateDir(root), workspaces })
   const bindings = createWorkspaceBindings({ workspaces, registryManifest, table: sidecar.workspaceBindings, store, lock, log })
   const check = createProjectGoneCheck(sidecar.workspaceBindings, bindings.folderOf)
   return Object.assign(w, {
