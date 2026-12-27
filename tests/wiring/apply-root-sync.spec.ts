@@ -11,13 +11,13 @@ import { fakeExec } from '../helpers/exec.ts'
 import { fsTrace } from '../helpers/fs-trace.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
 import { setup } from '../helpers/plugin-setup.ts'
-import { makeTmpRoot, mockCtx, registerPluginCleanup, seedMemory } from '../helpers/plugin-host.ts'
-import { fakeWorkspaceHost } from '../helpers/workspace-host.ts'
+import { makeTmpRoot, mockCtx, registerPluginCleanup, seedMemory, sidecarAt } from '../helpers/plugin-host.ts'
+import { fakeWorkspaceHost, type WorkspaceHostShape } from '../helpers/workspace-host.ts'
 
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/fs-trace.ts')).tracePromises(await importOriginal()))
 vi.mock('node:fs', async importOriginal => (await import('../helpers/fs-trace.ts')).traceFs(await importOriginal()))
 
-// 例行同步：五秒一拍，把宿主自述、共享设置、路径指针写到位。每条用例的家目录和用户目录都是自己的临时目录。
+// 例行同步：五秒一拍，把宿主自述、共享设置、登记清单、路径指针写到位，再给没有对照的工作区建对照。每条用例的家目录和用户目录都是自己的临时目录。
 
 registerPluginCleanup()
 
@@ -77,7 +77,7 @@ async function boot(raw: object = {}, services: Record<string, unknown> = {}) {
   }
   // 原话检索关掉：这里不看建库
   await apply(ctx as never, new Config({ search: { source: 'memory', memoryQuotes: false }, ...raw } as never))
-  return { ...clock, syncLogs: () => logs.filter(line => line.includes('例行同步')), dispose: base.dispose, search: () => tools.get('memory_search')!.execute({ query: '内容' }, fakeExec()) }
+  return { ...clock, listeners: base.listeners, syncLogs: () => logs.filter(line => line.includes('例行同步')), dispose: base.dispose, search: () => tools.get('memory_search')!.execute({ query: '内容' }, fakeExec()) }
 }
 
 const hostFile = (memoryRoot: string) => join(memoryRoot, '.state/hosts/dsh.json')
@@ -458,6 +458,128 @@ describe('登记清单', () => {
     await disposing
     expect((await manifestIn(memoryRoot)).workspaces).toHaveLength(2)
     await running
+  })
+})
+
+describe('比对登记表时建工作区对照', () => {
+  const bindingsDir = (memoryRoot: string) => join(memoryRoot, '.state/workspace-bindings')
+  const registriesDir = (memoryRoot: string) => join(memoryRoot, '.state/registries')
+  const boundIds = async (memoryRoot: string) => (await sidecarAt(memoryRoot).workspaceBindings.list()).map(([id]) => id).sort()
+  /** 登记表已挂上，启动时不另外触发建对照：这里只看每一拍做了什么。 */
+  async function bootOn(shape: WorkspaceHostShape = '0.4.0') {
+    const host = fakeWorkspaceHost(shape)
+    const memoryRoot = await makeTmpRoot()
+    const t = await boot({ memoryRoot }, { workspaceRegistry: host.ctx.get('workspaceRegistry') })
+    return { host, memoryRoot, t }
+  }
+  /** 清单写了几次（整份替换先写临时文件，按它数）。 */
+  async function manifestWrites(work: () => Promise<unknown>): Promise<number> {
+    fsTrace.calls = []
+    fsTrace.on = true
+    try {
+      await work()
+    } finally {
+      fsTrace.on = false
+    }
+    return fsTrace.calls.filter(call => /^fs\/promises\.writeFile\(.*[\\/]registries[\\/]/.test(call)).length
+  }
+
+  it('开着的时候新建工作区、不开对话：下一拍它的对照就建好了', async () => {
+    const { host, memoryRoot, t } = await bootOn()
+    const app = host.createWorkspace('/work/app')
+    await t.step()
+    expect(await boundIds(memoryRoot)).toEqual([app])
+    const site = host.createWorkspace('/work/site')
+    await t.step()
+    expect(await boundIds(memoryRoot)).toEqual([app, site])
+    expect(await sidecarAt(memoryRoot).workspaceBindings.get(site)).toMatchObject({ projectKey: '/work/site', mainFolder: '/work/site' })
+    expect(t.syncLogs()).toEqual([])
+  })
+
+  it('清单写成、对照写不进：同一种错只记一条日志；写得进了，登记没变、清单不重写，下一拍照样建好', async () => {
+    const { host, memoryRoot, t } = await bootOn()
+    const app = host.createWorkspace('/work/app')
+    fsTrace.hold = call => (call.startsWith(`writeFile(${bindingsDir(memoryRoot)}`) ? Promise.reject(new Error('盘满了')) : undefined)
+    await t.step()
+    await t.step()
+    expect(await boundIds(memoryRoot)).toEqual([])
+    expect(await readdir(registriesDir(memoryRoot))).toHaveLength(1)
+    expect(t.syncLogs()).toEqual([expect.stringContaining('对照')])
+    fsTrace.hold = undefined
+    expect(await manifestWrites(t.step)).toBe(0)
+    expect(await boundIds(memoryRoot)).toEqual([app])
+  })
+
+  it('接连新建两个、先在前一个里开对话：对话只给前一个建，后一个下一拍也建好，不用等它有对话', async () => {
+    const { host, memoryRoot, t } = await bootOn()
+    const [first, second] = [host.createWorkspace('/work/first'), host.createWorkspace('/work/second')]
+    host.createSession('s1')
+    host.attachSession(first, 's1')
+    t.listeners.get('session/created')!({ header: { id: 's1', cwd: '/work/first' } })
+    await vi.waitFor(async () => { expect(await boundIds(memoryRoot)).toEqual([first]) })
+    await t.step()
+    expect(await boundIds(memoryRoot)).toEqual([first, second])
+  })
+
+  it('清单写不进的那几拍：不建对照；写得进了下一拍建好', async () => {
+    const { host, memoryRoot, t } = await bootOn()
+    const app = host.createWorkspace('/work/app')
+    await mkdir(join(memoryRoot, '.state'))
+    await writeFile(registriesDir(memoryRoot), '清单目录的位置被一个文件占着')
+    await t.step()
+    expect(await exists(bindingsDir(memoryRoot))).toBe(false)
+    await rm(registriesDir(memoryRoot))
+    await t.step()
+    expect(await boundIds(memoryRoot)).toEqual([app])
+  })
+
+  it.each(['legacy', 'unmounted'] as const)('宿主不能按对话查工作区（%s）：不建对照，不记日志', async shape => {
+    const { host, memoryRoot, t } = await bootOn(shape)
+    host.createWorkspace('/work/app')
+    await t.step()
+    await t.step()
+    expect(await exists(bindingsDir(memoryRoot))).toBe(false)
+    expect(t.syncLogs()).toEqual([])
+  })
+
+  it('对照卡在写盘：路径指针已经写好；卸载等它写完才返回', async () => {
+    vi.stubEnv('DSH_HOME', undefined)
+    const { host, memoryRoot, t } = await bootOn()
+    const app = host.createWorkspace('/work/app')
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const started = new Promise<void>(resolve => {
+      fsTrace.hold = call => {
+        if (!call.startsWith(`writeFile(${bindingsDir(memoryRoot)}`)) return undefined
+        resolve()
+        return gate
+      }
+    })
+    t.tick()
+    await started
+    expect(await exists(join(userDir, 'pointer.json'))).toBe(true)
+    let isDisposed = false
+    const disposing = t.dispose().then(() => { isDisposed = true })
+    await settle()
+    expect(isDisposed).toBe(false)
+    release()
+    await disposing
+    expect(await boundIds(memoryRoot)).toEqual([app])
+  })
+
+  it('卸载之后才解析到新工作区：清单不再写，也不建对照', async () => {
+    const { host, memoryRoot, t } = await bootOn()
+    const app = host.createWorkspace('/work/app')
+    await t.step()
+    await t.dispose()
+    const site = host.createWorkspace('/work/site')
+    host.createSession('s1')
+    host.attachSession(site, 's1')
+    expect(await manifestWrites(async () => {
+      t.listeners.get('session/created')!({ header: { id: 's1', cwd: '/work/site' } })
+      await settle()
+    })).toBe(0)
+    expect(await boundIds(memoryRoot)).toEqual([app])
   })
 })
 

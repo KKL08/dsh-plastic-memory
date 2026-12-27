@@ -6,6 +6,7 @@ import type { HostSessionEntry } from '../../src/capabilities/session-logs.ts'
 import type { DelegationHeader } from '../../src/cordis-session-reads.ts'
 import { createDshAttributor } from '../../src/hosts/dsh/attribution.ts'
 import { createListedAttribution } from '../../src/hosts/dsh/listed-attribution.ts'
+import { RegistryManifest } from '../../src/hosts/dsh/registry-manifest.ts'
 import { createWorkspaceBindings } from '../../src/hosts/dsh/workspace-bindings.ts'
 import { createDshWorkspaces } from '../../src/hosts/dsh/workspaces.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
@@ -41,8 +42,9 @@ beforeEach(async () => {
   root = join(base, 'memory')
   ;[a, b, lib] = [join(base, 'a'), join(base, 'b'), join(base, 'a', 'lib')]
   for (const dir of [root, b, lib]) await mkdir(dir, { recursive: true })
+  vi.stubEnv('DSH_HOME', join(base, 'dsh'))
 })
-afterEach(() => { removeTree(base) })
+afterEach(() => { vi.unstubAllEnvs(); removeTree(base) })
 
 const log = { info() {}, warn() {}, error() {} }
 
@@ -53,7 +55,8 @@ function world(host: FakeWorkspaceHost = fakeWorkspaceHost('0.4.0')) {
   const { store } = createPluginEnv(sidecar, { root, lock, log, stats: sidecar.recallStats }, { log })
   const table = sidecar.workspaceBindings
   const workspaces = createDshWorkspaces(host.ctx)
-  const bindings = createWorkspaceBindings({ workspaces, table, store, lock, log })
+  const registryManifest = new RegistryManifest({ memoryRoot: root, workspaces })
+  const bindings = createWorkspaceBindings({ workspaces, registryManifest, table, store, lock, log })
   const headers = new Map<string, DelegationHeader>()
   const ofListed = createListedAttribution({
     workspaces, bindings, records: table, ofDirectory: createDshAttributor(host.ctx).ofDirectory, headerOf: async id => headers.get(id), log,

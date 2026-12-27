@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { projectAttributionSchema, type ProjectAttribution, type SessionFacts } from '../../src/capabilities/project-attribution.ts'
 import type { DelegationHeader } from '../../src/cordis-session-reads.ts'
 import { createDshAttributor } from '../../src/hosts/dsh/attribution.ts'
+import { RegistryManifest } from '../../src/hosts/dsh/registry-manifest.ts'
 import { createSessionAttribution } from '../../src/hosts/dsh/session-attribution.ts'
 import { createWorkspaceBindings } from '../../src/hosts/dsh/workspace-bindings.ts'
 import { createDshWorkspaces } from '../../src/hosts/dsh/workspaces.ts'
@@ -31,8 +32,9 @@ beforeEach(async () => {
   root = join(base, 'memory')
   ;[a, b, lib] = [join(base, 'a'), join(base, 'b'), join(base, 'a', 'lib')]
   for (const dir of [root, b, lib]) await mkdir(dir, { recursive: true })
+  vi.stubEnv('DSH_HOME', join(base, 'dsh'))
 })
-afterEach(() => { removeTree(base) })
+afterEach(() => { vi.unstubAllEnvs(); removeTree(base) })
 
 /** 一个宿主上的一份插件，共用同一个记忆根。ctx 缺省是假宿主的；waitTimers 管「等写入多久就先返回键」。 */
 function world(host: FakeWorkspaceHost = fakeWorkspaceHost('0.4.0'), opts: { ctx?: FakeWorkspaceHost['ctx']; waitTimers?: RootLockTimers; now?: () => number } = {}) {
@@ -45,7 +47,8 @@ function world(host: FakeWorkspaceHost = fakeWorkspaceHost('0.4.0'), opts: { ctx
   const { store } = createPluginEnv(sidecar, { root, lock, log, stats: sidecar.recallStats }, { log })
   const table = sidecar.workspaceBindings
   const workspaces = createDshWorkspaces(ctx)
-  const bindings = createWorkspaceBindings({ workspaces, table, store, lock, log, now: opts.now ?? (() => ++clock), timers: opts.waitTimers })
+  const registryManifest = new RegistryManifest({ memoryRoot: root, workspaces })
+  const bindings = createWorkspaceBindings({ workspaces, registryManifest, table, store, lock, log, now: opts.now ?? (() => ++clock), timers: opts.waitTimers })
   const headers = new Map<string, DelegationHeader>()
   const turns = new Map<string, ProjectAttribution>()
   const ofSession = createSessionAttribution({

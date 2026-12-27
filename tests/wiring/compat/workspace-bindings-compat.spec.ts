@@ -1,8 +1,9 @@
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { collectGlobalViews } from '../../../src/gui/view-writer.ts'
+import { RegistryManifest } from '../../../src/hosts/dsh/registry-manifest.ts'
 import { createWorkspaceBindings } from '../../../src/hosts/dsh/workspace-bindings.ts'
 import { createDshWorkspaces } from '../../../src/hosts/dsh/workspaces.ts'
 import type { Scope } from '../../../src/scope.ts'
@@ -28,8 +29,9 @@ let root: string
 beforeEach(async () => {
   dir = await realpath(await mkdtemp(join(tmpdir(), 'pm-bindings-compat-')))
   root = join(dir, 'memories')
+  vi.stubEnv('DSH_HOME', join(dir, 'dsh'))
 })
-afterEach(() => { removeTree(dir) })
+afterEach(() => { vi.unstubAllEnvs(); removeTree(dir) })
 
 function plugin() {
   const lock = createRootLock({ root, log })
@@ -46,7 +48,8 @@ async function folder(name: string): Promise<string> {
 function hosted(env: ReturnType<typeof plugin>) {
   const host = fakeWorkspaceHost('0.4.0')
   const workspaces = createDshWorkspaces(host.ctx)
-  const bindings = createWorkspaceBindings({ workspaces, table: env.sidecar.workspaceBindings, store: env.store, lock: env.lock, log })
+  const registryManifest = new RegistryManifest({ memoryRoot: root, workspaces })
+  const bindings = createWorkspaceBindings({ workspaces, registryManifest, table: env.sidecar.workspaceBindings, store: env.store, lock: env.lock, log })
   return { host, bindings, keyOf: (id: string) => bindings.keyOf(workspaces.list()!.find(w => w.id === id)!) }
 }
 

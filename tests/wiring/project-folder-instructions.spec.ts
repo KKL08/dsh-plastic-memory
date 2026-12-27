@@ -6,6 +6,7 @@ import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
 import { ruleId } from '../../src/governance/instruction-rules.ts'
 import { createInstructionReader } from '../../src/governance/instructions.ts'
 import { locateRuleLine, locateUndoLine } from '../../src/governance/rule-edit.ts'
+import { RegistryManifest } from '../../src/hosts/dsh/registry-manifest.ts'
 import { createWorkspaceBindings } from '../../src/hosts/dsh/workspace-bindings.ts'
 import { createDshWorkspaces } from '../../src/hosts/dsh/workspaces.ts'
 import type { Scope } from '../../src/scope.ts'
@@ -65,7 +66,8 @@ async function world() {
     cwds: [] as string[],
   }
   const workspaces = createDshWorkspaces({ get: name => w.host.ctx.get(name) })
-  const bindings = createWorkspaceBindings({ workspaces, table: sidecar.workspaceBindings, store: e.store, lock, log })
+  const registryManifest = new RegistryManifest({ memoryRoot: e.memoryRoot, workspaces })
+  const bindings = createWorkspaceBindings({ workspaces, registryManifest, table: sidecar.workspaceBindings, store: e.store, lock, log })
   const read = e.deps.instructions = createInstructionReader(async () => {
     const host = await import('@deepseek-ai/dsh-agent-instructions')
     return {

@@ -167,7 +167,18 @@ export async function apply(ctx: Context, config: Config) {
   } = core
   // 工作区对照：每个工作区用哪份项目记忆，项目现在在哪个文件夹
   const workspaces = createDshWorkspaces(ctx)
-  const bindings = createWorkspaceBindings({ workspaces, table: sidecar.workspaceBindings, store, lock: rootLock, log: ctx.logger })
+  // 登记清单：例行同步和建对照共用这一个，同时只写一份
+  const registryManifest = new RegistryManifest({ memoryRoot, workspaces })
+  let isUnloading = false
+  const bindings = createWorkspaceBindings({
+    // 卸载之后还在跑的解析不再写清单，免得盖掉重载后新实例写的；拿不到清单，对照也就不建
+    workspaces, registryManifest: { sync: async () => (isUnloading ? undefined : registryManifest.sync()) },
+    table: sidecar.workspaceBindings, store, lock: rootLock, log: ctx.logger,
+  })
+  ctx.effect(() => async () => {
+    isUnloading = true
+    await registryManifest.dispose()
+  }, 'plastic-memory: registry manifest')
   const attributionDeps = { workspaces, bindings, records: sidecar.workspaceBindings, ofDirectory, headerOf: host.headerOf, log: ctx.logger }
   const attributeSession = createSessionAttribution({ ...attributionDeps, turnAttributionOf: host.turnAttributionOf })
   const attributeListed = createListedAttribution(attributionDeps)
@@ -412,10 +423,9 @@ export async function apply(ctx: Context, config: Config) {
     dreamsScheduler = dreamsCreated
     dreamsCreated.start()
     created.start()
-    // 把别的宿主要读的几样（宿主自述、共享设置、登记清单、路径指针）写到位，第一次写在加载五秒后的第一拍
-    const registryManifest = new RegistryManifest({ memoryRoot, workspaces: createDshWorkspaces(ctx) })
+    // 把别的宿主要读的几样（宿主自述、共享设置、登记清单、路径指针）写到位，再给新登记的工作区建对照，第一次在加载五秒后的第一拍
     const rootSync = new RootSync({
-      memoryRoot, settings: config, typeSettings: core.typeSettings, registryManifest, log: ctx.logger,
+      memoryRoot, settings: config, typeSettings: core.typeSettings, registryManifest, bindings, log: ctx.logger,
       profileName: () => (ctx.get('profileContext') as { name: string } | undefined)?.name,
     })
     // 三项工作共用宿主的五秒计时器，各自单飞。只查记忆也能回填，检索本身不触发回填。
@@ -438,7 +448,6 @@ export async function apply(ctx: Context, config: Config) {
       if (dreamsScheduler === dreamsCreated) dreamsScheduler = undefined
       if (activityBoard === board) activityBoard = undefined
       await rootSync.dispose()
-      await registryManifest.dispose()
       await created.dispose()
       await dreamsCreated.dispose()
       await board.dispose()

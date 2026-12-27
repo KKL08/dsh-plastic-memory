@@ -6,9 +6,12 @@ import { expect, it, vi } from 'vitest'
 import { GUI_VIEW_DIR, GUI_WORKSPACE_MAP_FILE, workspaceMapViewSchema } from '../../src/gui/contract.ts'
 import { apply, Config } from '../../src/index.ts'
 import { fakeExec } from '../helpers/exec.ts'
+import { fsTrace } from '../helpers/fs-trace.ts'
 import { hostSession } from '../helpers/host-session.ts'
 import { makeTmpRoot, mockCtx, registerPluginCleanup, seedProjectMemory, sidecarAt, startupViewsWritten, workspaceMapWritten } from '../helpers/plugin-host.ts'
 import { fakeWorkspaceHost, type FakeWorkspaceHost } from '../helpers/workspace-host.ts'
+
+vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/fs-trace.ts')).tracePromises(await importOriginal()))
 
 // 启动时给宿主登记的工作区建对照：登记表可能晚于插件挂上，也可能一直没有。
 
@@ -43,6 +46,35 @@ it('登记表挂上之后，不等有对话就给每个工作区建好对照', a
   const { workspaceBindings } = sidecarAt(memoryRoot)
   await vi.waitFor(async () => { expect(await workspaceBindings.list()).toHaveLength(2) })
   expect((await Promise.all(ids.map(id => workspaceBindings.get(id)))).map(row => row?.projectKey)).toEqual(['/work/a', '/work/b'])
+})
+
+it('没有计时服务的入口：启动时先写好登记清单再建对照，卸载等在途的清单写完才返回', async () => {
+  const host = fakeWorkspaceHost('0.4.0')
+  const id = host.createWorkspace('/work/a')
+  const { ctx, memoryRoot, mount } = await pluginOn(host)
+  const registries = join(memoryRoot, '.state', 'registries')
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const started = new Promise<void>(resolve => {
+    fsTrace.hold = call => {
+      if (!call.startsWith(`writeFile(${registries}`)) return undefined
+      resolve()
+      return gate
+    }
+  })
+  mount()
+  await started
+  expect(await sidecarAt(memoryRoot).workspaceBindings.list()).toEqual([])
+  let isDisposed = false
+  const disposing = ctx.dispose().then(() => { isDisposed = true })
+  for (let i = 0; i < 100; i++) await new Promise<void>(resolve => { setImmediate(resolve) })
+  expect(isDisposed).toBe(false)
+  release()
+  await disposing
+  const [name] = await readdir(registries)
+  expect(JSON.parse(await readFile(join(registries, name!), 'utf8'))).toMatchObject({ workspaces: [{ id }] })
+  // 清单写完，这次启动的对照接着建好，写入收尾后再清临时目录
+  await vi.waitFor(async () => { expect(await sidecarAt(memoryRoot).workspaceBindings.get(id)).toMatchObject({ projectKey: '/work/a' }) })
 })
 
 it('宿主一直没有登记表：加载时不碰记忆根，第一个对话照常写出视图，第一轮按目录认项目，不建对照', async () => {

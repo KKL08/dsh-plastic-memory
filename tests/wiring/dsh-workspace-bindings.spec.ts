@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { RegistryManifest } from '../../src/hosts/dsh/registry-manifest.ts'
 import { createWorkspaceBindings } from '../../src/hosts/dsh/workspace-bindings.ts'
 import { createDshWorkspaces } from '../../src/hosts/dsh/workspaces.ts'
 import { WORKSPACE_MARKER, workspaceDirName } from '../../src/storage/paths.ts'
 import { createRootLock, type RootLockTimers } from '../../src/storage/root-lock.ts'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
+import { fsTrace } from '../helpers/fs-trace.ts'
 import { writesDuring } from '../helpers/fs-writes.ts'
 import { createPluginEnv, sidecarSchemas } from '../helpers/plugin-env.ts'
 import { record } from '../helpers/record.ts'
@@ -15,17 +17,30 @@ import { removeTree } from '../helpers/remove-tree.ts'
 import { manualTimers } from '../helpers/manual-timers.ts'
 import { fakeWorkspaceHost, type FakeWorkspaceHost } from '../helpers/workspace-host.ts'
 
-vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/fs-writes.ts')).recordWrites(await importOriginal()))
+vi.mock('node:fs/promises', async importOriginal => {
+  const { recordWrites } = await import('../helpers/fs-writes.ts')
+  return (await import('../helpers/fs-trace.ts')).tracePromises(recordWrites(await importOriginal<Record<string, unknown>>()))
+})
 
-// 每个工作区用哪份项目记忆：真实的对照表和记忆表，宿主用假宿主。
+// 每个工作区用哪份项目记忆：真实的对照表、记忆表和登记清单，宿主用假宿主。
 
 const A = '/work/a'
 const B = '/work/b'
 const C = '/work/c'
 
+let base: string
 let root: string
-beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pm-bindings-')) })
-afterEach(() => { removeTree(root) })
+beforeEach(async () => {
+  base = await mkdtemp(join(tmpdir(), 'pm-bindings-'))
+  root = join(base, 'memories')
+  await mkdir(root)
+  vi.stubEnv('DSH_HOME', join(base, 'dsh'))
+})
+afterEach(() => {
+  fsTrace.hold = undefined
+  vi.unstubAllEnvs()
+  removeTree(base)
+})
 
 /** 一个宿主上的一份插件。ctx 缺省是假宿主的；waitTimers 管「等写入多久就先返回键」，lockTimers 管等写锁。 */
 function world(host: FakeWorkspaceHost = fakeWorkspaceHost('0.4.0'), opts: { ctx?: FakeWorkspaceHost['ctx']; waitTimers?: RootLockTimers; lockTimers?: RootLockTimers } = {}) {
@@ -37,10 +52,11 @@ function world(host: FakeWorkspaceHost = fakeWorkspaceHost('0.4.0'), opts: { ctx
   const env = createPluginEnv(sidecar, { root, lock, log, stats: sidecar.recallStats }, { log })
   const workspaces = createDshWorkspaces(opts.ctx ?? host.ctx)
   const table = sidecar.workspaceBindings
-  const bindings = createWorkspaceBindings({ workspaces, table, store: env.store, lock, log, now: () => ++clock, timers: opts.waitTimers })
+  const registryManifest = new RegistryManifest({ memoryRoot: root, workspaces })
+  const bindings = createWorkspaceBindings({ workspaces, registryManifest, table, store: env.store, lock, log, now: () => ++clock, timers: opts.waitTimers })
   const keyOf = (id: string) => bindings.keyOf(workspaces.list()!.find(w => w.id === id)!)
   return {
-    ...env, host, lock, sidecar, table, bindings, warnings, keyOf,
+    ...env, host, lock, sidecar, table, bindings, registryManifest, warnings, keyOf,
     /** 新建工作区并解析一次，返回它的 id 和项目键。 */
     async open(mainDirectory: string) {
       const id = host.createWorkspace(mainDirectory)
@@ -72,6 +88,8 @@ const bindingFiles = async () => {
 }
 /** 一个工作区的对照文件。 */
 const fileOf = (id: string) => join(root, '.state', 'workspace-bindings', `${createHash('sha1').update(id).digest('hex')}.json`)
+/** 登记清单的文件。 */
+const MANIFEST_FILE = expect.stringMatching(/^\.state[\\/]registries[\\/][0-9a-f]{16}\.json$/)
 const BINDING_FILE = expect.stringMatching(/^\.state[\\/]workspace-bindings[\\/][0-9a-f]{40}\.json$/)
 
 describe('工作区用哪个项目键', () => {
@@ -132,13 +150,14 @@ describe('工作区用哪个项目键', () => {
     expect(await w.table.get(id)).toMatchObject({ projectKey: B, mainFolder: B })
   })
 
-  it('手里的工作区刚从宿主里删掉：照手里这份的主文件夹定', async () => {
+  it('手里的工作区刚从宿主里删掉：键照手里这份的主文件夹定，不建对照', async () => {
     const w = world()
     const id = w.host.createWorkspace(A)
     const [deleted] = createDshWorkspaces(w.host.ctx).list()!
     w.host.deleteWorkspace(id)
     expect(await w.bindings.keyOf(deleted!)).toBe(A)
-    expect(await w.table.get(id)).toMatchObject({ projectKey: A, mainFolder: A })
+    expect(await w.table.get(id)).toBeUndefined()
+    expect(w.warnings).toEqual([])
   })
 
   it('被别处的工作区接用过的键，换回自己的之后仍算用过', async () => {
@@ -153,22 +172,22 @@ describe('工作区用哪个项目键', () => {
 })
 
 describe('建对照时写什么', () => {
-  it('用路径键、共用别的工作区的键：只写一个对照文件，不建项目目录', async () => {
+  it('用路径键、共用别的工作区的键：登记清单之后只写一个对照文件，不建项目目录', async () => {
     const w = world()
     const first = w.host.createWorkspace(A)
-    expect(await filesPlaced(() => w.keyOf(first))).toEqual([BINDING_FILE])
+    expect(await filesPlaced(() => w.keyOf(first))).toEqual([MANIFEST_FILE, BINDING_FILE])
     const second = w.host.createWorkspace(B)
     w.host.moveMainDirectory(second, A)
-    expect(await filesPlaced(() => w.keyOf(second))).toEqual([BINDING_FILE])
+    expect(await filesPlaced(() => w.keyOf(second))).toEqual([MANIFEST_FILE, BINDING_FILE])
     expect(await readdir(root)).toEqual(['.state'])
   })
 
-  it('另起键：先建好项目目录和标记，再写对照', async () => {
+  it('另起键：先写登记清单，再建好项目目录和标记，最后写对照', async () => {
     const w = world()
     w.host.deleteWorkspace((await w.open(A)).id)
     const id = w.host.createWorkspace(A)
     const dir = workspaceDirName(forked(A, id))
-    expect(await filesPlaced(() => w.keyOf(id))).toEqual([join(dir, WORKSPACE_MARKER), BINDING_FILE])
+    expect(await filesPlaced(() => w.keyOf(id))).toEqual([MANIFEST_FILE, join(dir, WORKSPACE_MARKER), BINDING_FILE])
     expect(await readFile(join(root, dir, WORKSPACE_MARKER), 'utf8')).toBe(`${forked(A, id)}\n`)
   })
 
@@ -197,7 +216,7 @@ describe('建对照时记下要不要问接回', () => {
     await w.remember(A)
     w.host.deleteWorkspace(old.id)
     const id = w.host.createWorkspace(A)
-    expect(await filesPlaced(() => w.keyOf(id))).toEqual([join(workspaceDirName(forked(A, id)), WORKSPACE_MARKER), BINDING_FILE])
+    expect(await filesPlaced(() => w.keyOf(id))).toEqual([MANIFEST_FILE, join(workspaceDirName(forked(A, id)), WORKSPACE_MARKER), BINDING_FILE])
     expect(await w.table.get(id)).toMatchObject({ projectKey: forked(A, id), reconnect: PENDING })
   })
 
@@ -358,6 +377,167 @@ describe('启动时给全部工作区建对照', () => {
   })
 })
 
+describe('先有登记清单，再建对照', () => {
+  const registries = () => join(root, '.state', 'registries')
+  /** 清单目录的位置被一个文件占着，写不进；调用返回的函数恢复。 */
+  async function blockManifest(): Promise<() => Promise<void>> {
+    await mkdir(join(root, '.state'), { recursive: true })
+    await rm(registries(), { recursive: true, force: true })
+    await writeFile(registries(), '占着')
+    return () => rm(registries())
+  }
+  /** 挂起写清单；started 在写盘发起时兑现。 */
+  function holdManifest() {
+    let release!: () => void
+    let markStarted!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const started = new Promise<void>(resolve => { markStarted = resolve })
+    fsTrace.hold = call => {
+      if (!call.startsWith(`writeFile(${registries()}`)) return undefined
+      markStarted()
+      return gate
+    }
+    return { started, release }
+  }
+  type World = ReturnType<typeof world>
+  /** 比对一次登记表，和例行同步一样把清单里的全部工作区交过去。 */
+  const compare = async (w: World) => { await w.bindings.bindMissing((await w.registryManifest.sync())!) }
+  const bindBy: Array<[string, (w: World, id: string) => Promise<unknown>]> = [
+    ['启动', w => w.bindings.bindAll()],
+    ['解析到它', (w, id) => w.keyOf(id)],
+    ['比对登记表', w => compare(w)],
+  ]
+
+  it.each(bindBy)('%s：对照写上的时候，清单里已经有这个工作区', async (_label, bind) => {
+    const w = world()
+    await w.open(A)
+    const id = w.host.createWorkspace(B)
+    let published: string[] | undefined
+    fsTrace.hold = call => {
+      if (!call.startsWith(`rename(${fileOf(id)}.tmp-`)) return undefined
+      fsTrace.hold = undefined
+      return (async () => {
+        const [name] = await readdir(registries())
+        published = (JSON.parse(await readFile(join(registries(), name!), 'utf8')) as { workspaces: Array<{ id: string }> }).workspaces.map(x => x.id)
+      })()
+    }
+    await bind(w, id)
+    expect(published).toContain(id)
+    expect(await w.table.get(id)).toMatchObject({ projectKey: B })
+  })
+
+  it('启动时列出来、写进清单之前被删掉的工作区：不建，别的照建', async () => {
+    const w = world()
+    const [deleted, kept] = [w.host.createWorkspace(A), w.host.createWorkspace(B)]
+    const held = holdManifest()
+    const running = w.registryManifest.sync()
+    await held.started
+    // 清单正在写，启动这次要等它写完、重新读一遍登记表
+    const binding = w.bindings.bindAll()
+    w.host.deleteWorkspace(deleted)
+    held.release()
+    await Promise.all([running, binding])
+    expect(await w.table.get(deleted)).toBeUndefined()
+    expect(await w.table.get(kept)).toMatchObject({ projectKey: B })
+  })
+
+  it.each(bindBy.slice(0, 2))('%s时清单写不进：不建对照，记日志；写得进了再来一次就建好', async (_label, bind) => {
+    const w = world()
+    const id = w.host.createWorkspace(A)
+    const restore = await blockManifest()
+    await bind(w, id)
+    expect(await bindingFiles()).toEqual({})
+    expect(w.warnings).toEqual([expect.stringContaining('登记清单')])
+    await restore()
+    await bind(w, id)
+    expect(await w.table.get(id)).toMatchObject({ projectKey: A })
+  })
+
+  it('清单写不进：解析照样拿到算出来的键，启动照样核对已有的对照', async () => {
+    const w = world()
+    const { id } = await w.open(A)
+    w.host.moveMainDirectory(id, B)
+    await blockManifest()
+    expect((await w.open(C)).key).toBe(C)
+    await w.bindings.bindAll()
+    expect(await w.table.get(id)).toMatchObject({ projectKey: A, mainFolder: B })
+  })
+
+  it('宿主列不出全部工作区：解析照样拿到键，不建对照；列得出之后再解析就建', async () => {
+    const host = fakeWorkspaceHost('0.4.0')
+    const registry = host.ctx.get('workspaceRegistry') as { list(): unknown[]; resolveBySession(id: string): unknown; environments: unknown }
+    let canList = false
+    const resolveBySession = (id: string) => registry.resolveBySession(id)
+    const w = world(host, { ctx: { get: () => ({ resolveBySession, environments: registry.environments, ...(canList ? { list: () => registry.list() } : {}) }) } })
+    host.createWorkspace(A)
+    const workspace = createDshWorkspaces(host.ctx).list()![0]!
+    expect(await w.bindings.keyOf(workspace)).toBe(A)
+    expect(await bindingFiles()).toEqual({})
+    canList = true
+    expect(await w.bindings.keyOf(workspace)).toBe(A)
+    expect(await w.table.get(workspace.id)).toMatchObject({ projectKey: A })
+  })
+
+  it('清单卡在写盘：解析不到 1.5 秒就返回算出来的键，期间不占写锁；写完之后对照补上', async () => {
+    const waitTimers = manualTimers()
+    const w = world(fakeWorkspaceHost('0.4.0'), { waitTimers })
+    const id = w.host.createWorkspace(A)
+    const held = holdManifest()
+    const key = w.keyOf(id)
+    expect(await waitTimers.scheduled()).toBeLessThan(1500)
+    await held.started
+    await w.lock.run(async () => {})
+    waitTimers.fire()
+    expect(await key).toBe(A)
+    expect(await w.table.get(id)).toBeUndefined()
+    expect(w.warnings).toEqual([expect.stringContaining('对照')])
+    held.release()
+    await vi.waitFor(async () => { expect(await w.table.get(id)).toMatchObject({ projectKey: A }) })
+  })
+
+  it('比对只建没有的：已有的不核对，读不出的不重建，都有了就什么都不写', async () => {
+    const w = world()
+    const [moved, broken] = [await w.open(A), await w.open(B)]
+    w.host.moveMainDirectory(moved.id, C)
+    await writeFile(fileOf(broken.id), '{"id":')
+    const before = await bindingFiles()
+    await compare(w)
+    expect(await bindingFiles()).toEqual(before)
+    expect(await writesDuring(() => compare(w))).toEqual([])
+  })
+
+  it('比对时一个写不进：等别的都建完才抛错；下一次比对补上', async () => {
+    const w = world()
+    w.host.deleteWorkspace((await w.open(A)).id)
+    // 宿主把后登记的排在前面：写不进的先轮到
+    const [fine, blocked] = [w.host.createWorkspace(B), w.host.createWorkspace(A)]
+    const dir = join(root, workspaceDirName(forked(A, blocked)))
+    await writeFile(dir, '占着目录名的普通文件')
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const started = new Promise<void>(resolve => {
+      fsTrace.hold = call => {
+        if (!call.startsWith(`writeFile(${fileOf(fine)}.tmp-`)) return undefined
+        resolve()
+        return gate
+      }
+    })
+    let isSettled = false
+    const comparing = compare(w).finally(() => { isSettled = true })
+    const failing = expect(comparing).rejects.toThrow()
+    await started
+    for (let i = 0; i < 20; i++) await new Promise<void>(resolve => { setImmediate(resolve) })
+    expect(isSettled).toBe(false)
+    release()
+    await failing
+    expect(await w.table.get(blocked)).toBeUndefined()
+    expect(await w.table.get(fine)).toMatchObject({ projectKey: B })
+    await rm(dir)
+    await compare(w)
+    expect(await w.table.get(blocked)).toMatchObject({ projectKey: forked(A, blocked) })
+  })
+})
+
 describe('宿主不建对照时', () => {
   it('旧宿主：键是工作区的路径，不建、不写、不核对；已有的对照照读，文件字节不变', async () => {
     const w = world(fakeWorkspaceHost('legacy'))
@@ -368,6 +548,7 @@ describe('宿主不建对照时', () => {
     await w.table.update(bound, () => ({ id: bound, ...pair, usage: [pair], sessions: [], updatedAt: 1 }))
     const before = await bindingFiles()
     await w.bindings.bindAll()
+    await w.bindings.bindMissing({ workspaces: [{ id: unbound, mainFolder: B }] })
     expect(await w.keyOf(bound)).toBe(forked(C, bound))
     expect(await w.keyOf(unbound)).toBe(B)
     expect(await bindingFiles()).toEqual(before)
@@ -479,6 +660,39 @@ describe('对照写不进、读不出', () => {
     expect(await bindingFiles()).toEqual(before)
     expect(await readdir(root)).toEqual(['.state'])
     expect(w.warnings[0]).toContain(fileOf(id))
+  })
+})
+
+describe('别的工作区的对照读不出时', () => {
+  const bindBy: Array<[string, (w: ReturnType<typeof world>, id: string) => Promise<unknown>]> = [
+    ['启动', w => w.bindings.bindAll()],
+    ['解析到它', (w, id) => w.keyOf(id)],
+    ['比对登记表', async w => { await w.bindings.bindMissing((await w.registryManifest.sync())!) }],
+  ]
+
+  it.each(bindBy)('%s：不给新工作区建对照，读不出的文件不动；读得出之后再来一次，另起键并要问', async (_label, bind) => {
+    const w = world()
+    const old = await w.open(A)
+    await w.remember(A)
+    w.host.deleteWorkspace(old.id)
+    const intact = await readFile(fileOf(old.id), 'utf8')
+    await writeFile(fileOf(old.id), '{"id":')
+    const before = await bindingFiles()
+    const id = w.host.createWorkspace(A)
+    await bind(w, id)
+    expect(await bindingFiles()).toEqual(before)
+    await writeFile(fileOf(old.id), intact)
+    await bind(w, id)
+    expect(await w.table.get(id)).toMatchObject({ projectKey: forked(A, id), reconnect: { status: 'pending' } })
+  })
+
+  it('解析照样拿到算出来的键；已有对照的工作区照常核对', async () => {
+    const w = world()
+    const [broken, moved] = [await w.open(A), await w.open(B)]
+    await writeFile(fileOf(broken.id), '{"id":')
+    expect((await w.open(C)).key).toBe(C)
+    expect(await w.move(moved.id, `${B}/sub`)).toBe(B)
+    expect(await w.table.get(moved.id)).toMatchObject({ projectKey: B, mainFolder: `${B}/sub` })
   })
 })
 
