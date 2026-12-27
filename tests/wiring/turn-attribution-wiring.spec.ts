@@ -39,7 +39,12 @@ async function folders() {
 async function pluginOn(host: FakeWorkspaceHost, memoryRoot: string) {
   const tools = new Map<string, Tool>()
   const commands: Command[] = []
-  const base = mockCtx({ commands: { register: def => { commands.push(def as Command); return () => {} } } })
+  // 计时器从不走：只为让活动表就位，不让后台工作跑起来
+  const agents = new Map<Session, { session: Session; status: string }>()
+  const base = mockCtx({
+    commands: { register: def => { commands.push(def as Command); return () => {} } },
+    timer: { timeout: () => () => {}, interval: () => () => {} }, agents: { list: () => [...agents.values()] },
+  })
   let mount = () => {}
   await apply({
     ...base, logger: { info() {}, warn() {}, error() {} },
@@ -91,6 +96,37 @@ async function pluginOn(host: FakeWorkspaceHost, memoryRoot: string) {
       ) as { kind: string; record?: MemoryRecord }
       expect(saved).toMatchObject({ kind: 'saved' })
       return { id: saved.record!.id, workspacePath: saved.record!.workspacePath }
+    },
+    /** 子 agent 存一条项目记忆，留待父对话确认。 */
+    async saveAsChild(session: Session, content: string): Promise<{ id: string; workspacePath: string | undefined }> {
+      const saved = await tools.get('memory_save')!.execute(
+        { action: 'create', scope: 'workspace', type: 'knowledge', name: content, summary: content, content, sourceMode: 'agent-inferred' },
+        fakeExec({ agent: agentOf(session) as unknown as ToolRunContext['agent'] }),
+      ) as { kind: string; record?: MemoryRecord }
+      expect(saved).toMatchObject({ kind: 'saved', record: { delegation: { sessionId: session.header.id } } })
+      return { id: saved.record!.id, workspacePath: saved.record!.workspacePath }
+    },
+    /** 模型不带跨项目参数，接受子 agent 存的一条。 */
+    accept: async (session: Session, memoryId: string) => await tools.get('memory_confirm')!.execute(
+      { action: 'accept-subagent', memoryId }, fakeExec({ agent: agentOf(session) as unknown as ToolRunContext['agent'] }),
+    ) as { kind: string; code?: string },
+    /** 宿主结束这一轮：会话对象还在。 */
+    endTurn(session: Session, turn: number) {
+      base.listeners.get('session/event')!(session, session.append('turn/end', { turn, reason: { kind: 'completed' } }))
+    },
+    /** 宿主报这场对话在跑、停了。 */
+    status(session: Session, status: 'running' | 'idle') {
+      const agent = agents.get(session) ?? { session, status }
+      agent.status = status
+      agents.set(session, agent)
+      base.listeners.get('agent/status')!({ agent, status })
+    },
+    /** 活动表里此刻有对话在跑的项目键正好是这几个。 */
+    async expectRunning(keys: string[]) {
+      await vi.waitFor(async () => {
+        const rows = await sidecarAt(memoryRoot).activity.list()
+        expect(rows.flatMap(([, row]) => Object.entries(row.workspaces).filter(([, ws]) => ws.isRunning).map(([key]) => key)).sort()).toEqual([...keys].sort())
+      })
     },
     /** 用户借这场对话在记忆页确认一条记忆还对：不是这场对话项目里的会被拦下。 */
     async confirm(session: Session, memoryId: string, workspacePath: string): Promise<{ ok: boolean; code?: string }> {
@@ -237,23 +273,23 @@ describe('换主文件夹、删掉重建', () => {
   })
 })
 
-describe('一轮当中归属变了', () => {
-  /** 甲上的工作区删掉后重建，两份记忆各有一条；在重建的工作区里开了一场对话，走过第一轮。 */
-  async function rebuiltWorld() {
-    const { memoryRoot, a } = await folders()
-    const host = fakeWorkspaceHost('0.4.0')
-    const old = host.createWorkspace(a)
-    const p = await pluginOn(host, memoryRoot)
-    const { id: oldMemory } = await p.save(p.open(old, 's-old', a), '旧工作区里的偏好')
-    host.deleteWorkspace(old)
-    const id = host.createWorkspace(a)
-    const session = p.open(id, 's1', a)
-    await p.send(session, 1)
-    const key = (await p.keyOf(id))!
-    expect((await p.save(session, '新工作区里的偏好')).workspacePath).toBe(key)
-    return { memoryRoot, a, host, p, id, session, key, oldMemory }
-  }
+/** 甲上的工作区删掉后重建，两份记忆各有一条；在重建的工作区里开了一场对话，走过第一轮。 */
+async function rebuiltWorld() {
+  const { memoryRoot, a } = await folders()
+  const host = fakeWorkspaceHost('0.4.0')
+  const old = host.createWorkspace(a)
+  const p = await pluginOn(host, memoryRoot)
+  const { id: oldMemory } = await p.save(p.open(old, 's-old', a), '旧工作区里的偏好')
+  host.deleteWorkspace(old)
+  const id = host.createWorkspace(a)
+  const session = p.open(id, 's1', a)
+  await p.send(session, 1)
+  const key = (await p.keyOf(id))!
+  expect((await p.save(session, '新工作区里的偏好')).workspacePath).toBe(key)
+  return { memoryRoot, a, host, p, id, session, key, oldMemory }
+}
 
+describe('一轮当中归属变了', () => {
   it('对照里的键换掉：这一轮的保存还进已发快照的那份，记忆页的命令立刻用新键，下一轮快照和保存都换', async () => {
     const { a, p, id, session, key, oldMemory } = await rebuiltWorld()
     expect(await p.confirm(session, oldMemory, a)).toMatchObject({ ok: false, code: 'cross-workspace' })
@@ -288,6 +324,179 @@ describe('一轮当中归属变了', () => {
     expect((await p.save(session, '子目录里的偏好')).workspacePath).toBe(lib)
     expect(await p.send(session, 2)).not.toContain('子目录里的偏好')
     expect((await p.save(session, '下一轮的偏好')).workspacePath).toBe(repo)
+  })
+})
+
+describe('子 agent 跟父对话这一轮', () => {
+  it('一轮当中派出的和父对话同键，父对话直接接受它存的记忆', async () => {
+    const { p, session, key } = await rebuiltWorld()
+    const child = p.create('c1', { cwd: session.header.cwd, delegationDepth: 1, parentSession: 's1' })
+    expect(await p.send(child, 1)).toContain('新工作区里的偏好')
+    const saved = await p.saveAsChild(child, '子 agent 发现构建要两步')
+    expect(saved.workspacePath).toBe(key)
+    expect(await p.accept(session, saved.id)).toMatchObject({ kind: 'accepted' })
+  })
+
+  it('这一轮当中对照的键换掉之后才派出：仍和父对话同键，父对话直接接受', async () => {
+    const { a, p, id, session, key } = await rebuiltWorld()
+    await p.rebind(id, a)
+    const child = p.create('c1', { cwd: a, delegationDepth: 1, parentSession: 's1' })
+    const text = await p.send(child, 1)
+    expect(text).toContain('新工作区里的偏好')
+    expect(text).not.toContain('旧工作区里的偏好')
+    const saved = await p.saveAsChild(child, '子 agent 发现构建要两步')
+    expect(saved.workspacePath).toBe(key)
+    expect(await p.accept(session, saved.id)).toMatchObject({ kind: 'accepted' })
+  })
+
+  it.each(['子 agent 先存、父对话再进下一轮', '父对话先进下一轮、子 agent 再存'])('结果跨轮送达，键在中间变了，%s：记忆留在子 agent 那一轮的键里，父对话按跨项目处理', async order => {
+    const { a, p, id, session, key } = await rebuiltWorld()
+    const child = p.create('c1', { cwd: a, delegationDepth: 1, parentSession: 's1' })
+    await p.send(child, 1)
+    await p.rebind(id, a)
+    const saveIt = () => p.saveAsChild(child, '子 agent 发现构建要两步')
+    let saved = order.startsWith('子 agent') ? await saveIt() : undefined
+    expect(await p.send(session, 2)).toContain('旧工作区里的偏好')
+    saved ??= await saveIt()
+    expect(saved.workspacePath).toBe(key)
+    expect(await p.accept(session, saved.id)).toMatchObject({ kind: 'error', code: 'cross-workspace' })
+  })
+
+  it('没挂登记表的入口：父对话记过属于用另起键的工作区，目录相同的子 agent 读写同一份，父对话直接接受', async () => {
+    const { memoryRoot, a, p, key } = await rebuiltWorld()
+    const plain = p.create('s-plain', { cwd: a })
+    await p.send(plain, 1)
+    expect((await p.save(plain, '按路径认的偏好')).workspacePath).toBe(a)
+    const cli = await pluginOn(fakeWorkspaceHost('unmounted'), memoryRoot)
+    const parent = cli.create('s1', { cwd: a })
+    const child = cli.create('c1', { cwd: a, delegationDepth: 1, parentSession: 's1' })
+    for (const session of [parent, child]) {
+      const text = await cli.send(session, 1)
+      expect(text).toContain('新工作区里的偏好')
+      expect(text).not.toContain('按路径认的偏好')
+    }
+    expect((await cli.save(parent, '命令行里的偏好')).workspacePath).toBe(key)
+    const saved = await cli.saveAsChild(child, '子 agent 发现构建要两步')
+    expect(saved.workspacePath).toBe(key)
+    expect(await cli.accept(parent, saved.id)).toMatchObject({ kind: 'accepted' })
+  })
+
+  it('父对话不在这个进程里跑、已经结束：现查它在哪个工作区，用对照现在的键', async () => {
+    const { a, host, p, id, session } = await rebuiltWorld()
+    await p.rebind(id, a)
+    host.createSession('s-elsewhere')
+    host.attachSession(id, 's-elsewhere')
+    const orphan = p.create('c1', { cwd: a, delegationDepth: 1, parentSession: 's-elsewhere' })
+    expect(await p.send(orphan, 1)).toContain('旧工作区里的偏好')
+    p.raw.listeners.get('session/disposed')!(session)
+    const late = p.create('c2', { cwd: a, delegationDepth: 1, parentSession: 's1' })
+    expect(await p.send(late, 1)).toContain('旧工作区里的偏好')
+    expect((await p.saveAsChild(late, '子 agent 发现构建要两步')).workspacePath).toBe(a)
+  })
+})
+
+describe('父对话派出子 agent 之后，上级目录建了工作区，用户直接给子 agent 发消息', () => {
+  /** 父子各走过一轮，都按路径认到 lib；父对话按 parentState 处置后，用户在 repo 上建工作区、在里面存过一条，再开子 agent 的第二轮。 */
+  async function continued(parentState: '还在派出它的那一轮' | '那一轮已经结束，会话对象还在' | '会话销毁后重新打开，还没开新一轮') {
+    const { memoryRoot, repo, lib } = await folders()
+    const host = fakeWorkspaceHost('0.4.0')
+    const p = await pluginOn(host, memoryRoot)
+    let parent = p.create('parent', { cwd: lib })
+    await p.send(parent, 1)
+    await p.save(parent, '子目录里的偏好')
+    const childMeta = { cwd: lib, delegationDepth: 1, parentSession: 'parent' }
+    const first = p.create('child', childMeta)
+    expect(await p.send(first, 1)).toContain('子目录里的偏好')
+    p.endTurn(first, 1)
+    p.raw.listeners.get('session/disposed')!(first)
+    if (parentState !== '还在派出它的那一轮') p.endTurn(parent, 1)
+    if (parentState === '会话销毁后重新打开，还没开新一轮') {
+      p.raw.listeners.get('session/disposed')!(parent)
+      parent = p.create('parent', { cwd: lib })
+    }
+    const other = p.open(host.createWorkspace(repo), 'other', repo)
+    await p.send(other, 1)
+    await p.save(other, '整个项目的偏好')
+    const child = p.create('child', childMeta)
+    const text = await p.send(child, 2)
+    return { p, repo, lib, parent, text, saved: await p.saveAsChild(child, '子 agent 发现构建要两步') }
+  }
+
+  it('父对话还在派出它的那一轮：和父对话同键，父对话直接接受', async () => {
+    const { p, lib, parent, text, saved } = await continued('还在派出它的那一轮')
+    expect(text).toContain('子目录里的偏好')
+    expect(text).not.toContain('整个项目的偏好')
+    expect(saved.workspacePath).toBe(lib)
+    expect(await p.accept(parent, saved.id)).toMatchObject({ kind: 'accepted' })
+  })
+
+  it.each(['那一轮已经结束，会话对象还在', '会话销毁后重新打开，还没开新一轮'] as const)('父对话%s：子 agent 现查到新项目，父对话下一轮直接接受', async parentState => {
+    const { p, repo, parent, text, saved } = await continued(parentState)
+    expect(text).toContain('整个项目的偏好')
+    expect(text).not.toContain('子目录里的偏好')
+    expect(saved.workspacePath).toBe(repo)
+    await p.send(parent, 2)
+    expect(await p.accept(parent, saved.id)).toMatchObject({ kind: 'accepted' })
+  })
+
+  it('子 agent 这一轮开始之后父对话那一轮才结束：子 agent 这一轮的键不变', async () => {
+    const { a, p, id, session, key } = await rebuiltWorld()
+    const child = p.create('c1', { cwd: a, delegationDepth: 1, parentSession: 's1' })
+    await p.send(child, 1)
+    p.endTurn(session, 1)
+    await p.rebind(id, a)
+    expect(await p.send(child, 1)).toContain('新工作区里的偏好')
+    expect((await p.saveAsChild(child, '子 agent 发现构建要两步')).workspacePath).toBe(key)
+  })
+})
+
+describe('活动表记对话这一轮实际用的键', () => {
+  it('对话目录已经不存在、对话还挂在工作区上：记在原来的项目上', async () => {
+    const { memoryRoot, a, dir } = await folders()
+    const host = fakeWorkspaceHost('0.4.0')
+    const id = host.createWorkspace(a)
+    const p = await pluginOn(host, memoryRoot)
+    p.status(p.open(id, 's1', join(dir, 'gone')), 'running')
+    await p.expectRunning([a])
+  })
+
+  it('一直在跑，两轮之间键变了：改记到新键；停下后两边都没有在跑的', async () => {
+    const { a, p, id, session, key } = await rebuiltWorld()
+    p.status(session, 'running')
+    await p.expectRunning([key])
+    await p.send(session, 2)
+    await p.rebind(id, a)
+    await p.send(session, 2)
+    await p.expectRunning([key])
+    await p.send(session, 3)
+    await p.expectRunning([a])
+    p.status(session, 'idle')
+    await p.expectRunning([])
+  })
+
+  it('先报在跑、再到第一轮，两次认到的不一样：第一轮就改记', async () => {
+    const { a, host, p, id, key } = await rebuiltWorld()
+    const session = p.create('s2', { cwd: a })
+    p.status(session, 'running')
+    await p.expectRunning([a])
+    host.attachSession(id, 's2')
+    await p.send(session, 1)
+    await p.expectRunning([key])
+  })
+
+  it('活动表查键不往会话归属对照里记', async () => {
+    const { memoryRoot, a } = await folders()
+    const host = fakeWorkspaceHost('0.4.0')
+    const p = await pluginOn(host, memoryRoot)
+    const session = p.create('s1', { cwd: a })
+    const requested = vi.spyOn(ViewWriter.prototype, 'requestWorkspace')
+    try {
+      p.status(session, 'running')
+      await p.expectRunning([a])
+      expect(requested).not.toHaveBeenCalled()
+    } finally {
+      requested.mockRestore()
+    }
   })
 })
 

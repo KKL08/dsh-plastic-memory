@@ -44,7 +44,7 @@ const attributingHost = (keyOf: (session: object) => Promise<string | undefined>
       const projectKey = await keyOf(session)
       return projectKey === undefined ? { basis: 'none', isProvisional: false } : { projectKey, basis: 'session-folder', isProvisional: false }
     },
-    log: { warn: () => {} }, timers,
+    idOf: () => undefined, log: { warn: () => {} }, timers,
   }).at,
 })
 const cwdOf = (session: object) => (session as { header?: { cwd?: string } }).header?.cwd

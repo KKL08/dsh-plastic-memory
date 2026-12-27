@@ -78,7 +78,7 @@ export interface AgentActivitySource {
   onStatus(listener: (agent: object, status: string) => void): () => void
   /** 此刻活着的 agent 和各自的状态；宿主没有这个服务为 undefined。 */
   list(): Array<{ agent: object; status: string }> | undefined
-  /** 这个 agent 的会话所属的工作目录键：项目根；没有工作目录的是 GLOBAL_SCOPE_KEY。 */
+  /** 这个 agent 的会话所属的工作目录键：项目键；没有工作目录的是 GLOBAL_SCOPE_KEY。 */
   workspaceKeyOf(agent: object): Promise<string>
 }
 
@@ -146,6 +146,23 @@ export class ActivityBoard {
     return () => this.quietListeners.delete(listener)
   }
 
+  /**
+   * 会话定下这一轮归哪个项目时调：isAgent 认出的那次运行记着的键不是 key，就改记到 key。一次运行可以连着好几轮，
+   * 中间归的项目会变；第一轮定下的也可能和这里先查到的不一样。没在跑的不管。
+   */
+  rekey(isAgent: (agent: object) => boolean, key: string): void {
+    const run = [...this.running].find(([agent]) => isAgent(agent))?.[1]
+    if (run === undefined || run.key === key) return
+    if (run.key === UNKNOWN_WORKSPACE_KEY) return this.settle(run, key)
+    // 等于在旧的项目里停下、在新的项目里开始：旧的从现在起算空闲时间
+    const [previous, now] = [run.key, this.deps.now()]
+    run.key = key
+    this.touch(previous, now)
+    this.touch(key, now, true)
+    this.notifyIfQuiet(previous)
+    this.write()
+  }
+
   /** 各进程合起来的样子。本进程的取内存里的；别的进程的读侧表，maxAgeMs 之内读过就用上次的。 */
   async view(maxAgeMs = 0): Promise<ActivityView> {
     const now = this.deps.now()
@@ -190,13 +207,8 @@ export class ActivityBoard {
         this.log.warn('[plastic-memory] 会话的工作目录解析不出，按没有工作目录记', err)
         return GLOBAL_SCOPE_KEY
       }).then((key) => {
-        if (this.isDisposed) return
-        // 这一次运行的时刻补记到真正的工作目录上；解析回来时它已经停了的，停下的时刻也补上
-        run.key = key
-        this.touch(key, run.startedAt, true)
-        if (run.stoppedAt !== undefined) this.touch(key, run.stoppedAt)
-        if (--this.unresolved === 0) this.seen.delete(UNKNOWN_WORKSPACE_KEY)
-        this.write()
+        // 这期间改记过的以改记的为准
+        if (!this.isDisposed && run.key === UNKNOWN_WORKSPACE_KEY) this.settle(run, key)
       })
     } else {
       const run = this.running.get(agent)
@@ -204,10 +216,23 @@ export class ActivityBoard {
       this.running.delete(agent)
       run.stoppedAt = now
       this.touch(run.key, now)
-      if (!this.isRunningIn(run.key)) for (const listener of this.quietListeners) listener()
+      this.notifyIfQuiet(run.key)
     }
     this.write()
     this.syncHeartbeat()
+  }
+
+  /** 第一次定下这次运行的键：运行的时刻补记到它上面；这时已经停了的，停下的时刻也补上。 */
+  private settle(run: Run, key: string): void {
+    run.key = key
+    this.touch(key, run.startedAt, true)
+    if (run.stoppedAt !== undefined) this.touch(key, run.stoppedAt)
+    if (--this.unresolved === 0) this.seen.delete(UNKNOWN_WORKSPACE_KEY)
+    this.write()
+  }
+
+  private notifyIfQuiet(key: string): void {
+    if (!this.isRunningIn(key)) for (const listener of this.quietListeners) listener()
   }
 
   private isRunningIn(key: string): boolean {

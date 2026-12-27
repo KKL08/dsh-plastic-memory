@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, realpath, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { projectAttributionSchema, type SessionFacts } from '../../src/capabilities/project-attribution.ts'
+import { projectAttributionSchema, type ProjectAttribution, type SessionFacts } from '../../src/capabilities/project-attribution.ts'
 import type { DelegationHeader } from '../../src/cordis-session-reads.ts'
 import { createDshAttributor } from '../../src/hosts/dsh/attribution.ts'
 import { createSessionAttribution } from '../../src/hosts/dsh/session-attribution.ts'
@@ -47,11 +47,15 @@ function world(host: FakeWorkspaceHost = fakeWorkspaceHost('0.4.0'), opts: { ctx
   const workspaces = createDshWorkspaces(ctx)
   const bindings = createWorkspaceBindings({ workspaces, table, store, lock, log, now: opts.now ?? (() => ++clock), timers: opts.waitTimers })
   const headers = new Map<string, DelegationHeader>()
+  const turns = new Map<string, ProjectAttribution>()
   const ofSession = createSessionAttribution({
-    workspaces, bindings, records: table, ofDirectory: createDshAttributor(ctx).ofDirectory, headerOf: async id => headers.get(id), log,
+    workspaces, bindings, records: table, ofDirectory: createDshAttributor(ctx).ofDirectory, headerOf: async id => headers.get(id),
+    turnAttributionOf: id => turns.get(id), log,
   })
   return {
     host, table, bindings, warnings, headers,
+    /** 在本进程里跑着的对话 → 它这一轮的归属。 */
+    turns,
     /** 建一场对话，给出它的会话事实；parent 是会话头里的父对话，depth 不给就是用户自己开的（或分叉的）。 */
     session(id: string, cwd: string, { parent, depth = 0 }: { parent?: string; depth?: number } = {}): SessionFacts {
       host.createSession(id)
@@ -208,6 +212,46 @@ describe('子 agent 沿父对话认', () => {
     await w.record(second.id, 'parent')
     w.session('parent', a)
     expect(await w.attribute(w.session('child', a, { parent: 'parent', depth: 1 }))).toMatchObject({ projectKey: b, basis: 'parent-session' })
+  })
+})
+
+describe('父对话在本进程里有这一轮的归属', () => {
+  it('这一轮当中对照的键换掉了：子 agent 用父对话这一轮的结果，照样记进那个工作区', async () => {
+    const w = world()
+    const { id, key } = await w.openForked(a)
+    const parent = w.session('parent', a)
+    w.host.attachSession(id, 'parent')
+    const turn = await w.attribute(parent)
+    w.turns.set('parent', turn)
+    await w.table.update(id, row => row && { ...row, projectKey: a })
+    expect(await w.attribute(parent)).toMatchObject({ projectKey: a })
+    expect(await w.attribute(w.session('child', b, { parent: 'parent', depth: 1 }))).toStrictEqual({ ...turn, projectKey: key, basis: 'parent-session' })
+    expect(new Set(await w.recorded(id))).toEqual(new Set(['parent', 'child']))
+  })
+
+  it('从近到远找：直接父对话有就用它的，没有再看上一级的', async () => {
+    const w = world()
+    w.session('root', a)
+    w.session('child', a, { parent: 'root', depth: 1 })
+    const grandchild = w.session('grandchild', a, { parent: 'child', depth: 2 })
+    w.turns.set('root', { projectKey: '/root-turn', basis: 'host-membership', isProvisional: false })
+    expect(await w.attribute(grandchild)).toMatchObject({ projectKey: '/root-turn', basis: 'parent-session' })
+    w.turns.set('child', { projectKey: '/child-turn', basis: 'parent-session', isProvisional: false })
+    expect(await w.attribute(grandchild)).toMatchObject({ projectKey: '/child-turn', basis: 'parent-session' })
+  })
+
+  it('父对话这一轮没有项目：子 agent 也没有，不按自己的目录认', async () => {
+    const w = world()
+    w.session('parent', a)
+    w.turns.set('parent', { basis: 'none', isProvisional: false })
+    expect(await w.attribute(w.session('child', b, { parent: 'parent', depth: 1 }))).toStrictEqual(NONE)
+  })
+
+  it('用户分叉出来的对话不跟：它不是这一轮派出来的', async () => {
+    const w = world()
+    w.session('origin', a)
+    w.turns.set('origin', { projectKey: '/turn', basis: 'host-membership', isProvisional: false })
+    expect(await w.attribute(w.session('fork', b, { parent: 'origin' }))).toMatchObject({ projectKey: b, basis: 'session-folder' })
   })
 })
 

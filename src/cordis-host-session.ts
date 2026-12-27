@@ -19,8 +19,13 @@ export interface CordisHostSessionDeps {
   logger: { warn(message: string): void }
   /** 认会话归哪个项目。 */
   attribution: Pick<ProjectAttributor, 'ofSession'>
-  /** 每认一次交出对话目录和结果，暂定的也交；装配入口据此记会话归属对照。 */
+  /**
+   * 认出归属时交出对话目录和结果，暂定的也交；装配入口据此记会话归属对照。记忆页的命令认一次交一次；
+   * 每一轮的定下来才交，沿用上一轮的不重交；预热的在已经有一轮定下之后就不交：晚回来的旧结果不能盖掉新的。
+   */
   onAttributed?: (cwd: string | undefined, attribution: ProjectAttribution) => void
+  /** 对话的一轮定下归哪个项目时交出，见 TurnAttributionDeps.onSettled。 */
+  onTurnSettled?: (session: object, attribution: ProjectAttribution) => void
   timers?: TurnAttributionDeps['timers']
 }
 
@@ -50,10 +55,19 @@ export interface CordisHostSession extends CallerIdentity, CommandContextHost<Ca
   headerOf(sessionId: string): Promise<DelegationHeader | undefined>
   /** 对话一建出来就先认一次，已经挂在工作区上的早些建好对照、补上归属记录。结果不当这场对话的归属用，每一轮开头另认。 */
   prewarm(session: object): Promise<ProjectAttribution>
+  /** 按对话 id 查它正在进行的这一轮已经定下的归属，见 TurnAttribution.of。 */
+  turnAttributionOf(sessionId: string): ProjectAttribution | undefined
+  /** 对话的一轮结束、对话结束时都调，见 TurnAttribution.endTurn。 */
+  endTurn(session: object): void
 }
 
 /** DSH 的会话都用全局记忆。只在这里定：contextOf 填进上下文，装配入口另交给核心。 */
 export const DSH_USES_GLOBAL = true
+
+/** 从宿主的会话头取出认归属要的事实。 */
+export const factsOf = (header: SessionHeader | undefined): SessionFacts => ({
+  sessionId: header?.id, cwd: header?.cwd, parentSessionId: header?.parentSession, delegationDepth: header?.delegationDepth ?? 0,
+})
 
 /** 调用句柄就是宿主给工具的执行上下文，核心原样交回来，这里读它的 agent。 */
 const agentOf = (call: CallHandle): ToolRunContext['agent'] => (call as ToolRunContext).agent
@@ -185,18 +199,28 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
     }
   }
 
-  const factsOf = (header: SessionHeader | undefined): SessionFacts => ({
-    sessionId: header?.id, cwd: header?.cwd, parentSessionId: header?.parentSession, delegationDepth: header?.delegationDepth ?? 0,
-  })
-  const attribute = async (session: { header?: SessionHeader } | undefined, isPrewarm = false): Promise<ProjectAttribution> => {
-    const found = await attribution.ofSession(factsOf(session?.header))
-    const result = isPrewarm && PROVISIONAL_WHEN_PREWARMED.has(found.basis) ? { ...found, isProvisional: true } : found
-    deps.onAttributed?.(session?.header?.cwd, result)
+  type AttributedSession = { header?: SessionHeader } | undefined
+  const identify = (session: AttributedSession) => attribution.ofSession(factsOf(session?.header))
+  const record = (session: AttributedSession, result: ProjectAttribution) => { deps.onAttributed?.(session?.header?.cwd, result) }
+  const attribute = async (session: AttributedSession): Promise<ProjectAttribution> => {
+    const result = await identify(session)
+    record(session, result)
     return result
   }
-  const turns = createTurnAttribution({ resolve: attribute, log: logger, timers: deps.timers })
+  const turns = createTurnAttribution({
+    resolve: identify, idOf: (session: { header?: SessionHeader }) => session.header?.id, log: logger, timers: deps.timers,
+    onSettled: (session, result, isCarriedOver) => {
+      if (!isCarriedOver) record(session, result)
+      deps.onTurnSettled?.(session, result)
+    },
+  })
   const attributionAt = turns.at
-  const prewarm = (session: object) => attribute(session, true)
+  const prewarm = async (session: object): Promise<ProjectAttribution> => {
+    const found = await identify(session)
+    const result = PROVISIONAL_WHEN_PREWARMED.has(found.basis) ? { ...found, isProvisional: true } : found
+    if (!turns.hasSettled(session)) record(session, result)
+    return result
+  }
 
   // 子 agent 会话（深度 ≥ 1）另带委派上下文：直接父会话取 header.parentSession（深度 0 的会话也可能带它，那是用户 fork，不算委派）
   const contextWith = async (call: CallHandle, attributionOf: (session: Session | undefined) => Promise<ProjectAttribution>): Promise<CallContext> => {
@@ -340,5 +364,5 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
     return scoped ?? deps.lookup('toolResultPruner')
   }
 
-  return { toolResultPrunerOf, archivedSessionIds, sessionLogSizes, listSessions, sessionTitleOf, contextOf, commandContextOf, saveContextOf, sessionOf, llmOf, defaultLlm, llmForRoute, modelCatalog, modeOf, hasEarlierTurns, remember, headerOf, prewarm, attributionAt, ownSessionIdOf, readSessionLog }
+  return { toolResultPrunerOf, archivedSessionIds, sessionLogSizes, listSessions, sessionTitleOf, contextOf, commandContextOf, saveContextOf, sessionOf, llmOf, defaultLlm, llmForRoute, modelCatalog, modeOf, hasEarlierTurns, remember, headerOf, prewarm, attributionAt, turnAttributionOf: turns.of, endTurn: turns.endTurn, ownSessionIdOf, readSessionLog }
 }

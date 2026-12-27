@@ -268,6 +268,82 @@ describe('工作目录异步解析和会话启停交错', () => {
   })
 })
 
+describe('对话这一轮定下的项目和记着的不一样', () => {
+  const only = (agent: object) => (candidate: object) => candidate === agent
+
+  it('这次运行改记到新项目：新项目有会话在跑；旧项目不再有，从这一刻起算空闲，并通知一次', async () => {
+    const h = harness()
+    await h.board.start()
+    const agent = {}
+    await h.emit(agent, 'running')
+    let quiet = 0
+    h.board.onQuiet(() => { quiet++ })
+    h.clock.now += 2 * IDLE
+    h.board.rekey(only(agent), B)
+    await h.board.whenWritten()
+    const view = await h.board.view()
+    expect([isAnyRunning(view, wsA), isAnyRunning(view, wsB)]).toEqual([false, true])
+    expect([isIdle(view, wsA, IDLE, h.clock.now), isIdle(view, wsB, IDLE, h.clock.now)]).toEqual([false, false])
+    expect([isIdle(view, wsA, IDLE, h.clock.now + IDLE), isIdle(view, wsB, IDLE, h.clock.now + IDLE)]).toEqual([true, false])
+    // 改记之前就开跑的梦境也要给它让路：它是这一刻才进这个项目的
+    expect(isAnyRunning(view, wsB, h.clock.now - 1)).toBe(true)
+    expect(quiet).toBe(1)
+    expect(mergeActivity([(await h.table.get('me'))!], h.clock.now)).toEqual(view.workspaces)
+    h.clock.now += MIN
+    await h.emit(agent, 'idle')
+    expect((await h.board.view()).workspaces.get(B)).toMatchObject({ isRunning: false, lastActiveAt: h.clock.now })
+  })
+
+  it('旧项目里还有别的会话在跑：只改这一个，不通知', async () => {
+    const h = harness()
+    await h.board.start()
+    const [moved, stays] = [{}, {}]
+    await h.emit(moved, 'running')
+    await h.emit(stays, 'running')
+    let quiet = 0
+    h.board.onQuiet(() => { quiet++ })
+    h.board.rekey(only(moved), B)
+    const view = await h.board.view()
+    expect([isAnyRunning(view, wsA), isAnyRunning(view, wsB), quiet]).toEqual([true, true, 0])
+  })
+
+  it('和记着的一样、会话没在跑：什么都不改', async () => {
+    const h = harness()
+    await h.board.start()
+    const agent = {}
+    await h.emit(agent, 'running')
+    const before = await h.board.view()
+    h.clock.now += MIN
+    h.board.rekey(only(agent), A)
+    h.board.rekey(only({}), B)
+    expect((await h.board.view()).workspaces).toEqual(before.workspaces)
+    await h.emit(agent, 'idle')
+    h.board.rekey(only(agent), B)
+    expect((await h.board.view()).workspaces.has(B)).toBe(false)
+  })
+
+  it('活动表自己还在查：直接按定下的记，开始时刻不变；晚回来的结果不算', async () => {
+    const h = harness()
+    await h.board.start()
+    const agent = {}
+    let resolve!: (key: string) => void
+    h.keys.set(agent, new Promise<string>((r) => { resolve = r }))
+    await h.emit(agent, 'running')
+    h.clock.now += MIN
+    h.board.rekey(only(agent), B)
+    const settled = await h.board.view()
+    expect([...settled.workspaces]).toEqual([[B, { isRunning: true, lastActiveAt: NOW, lastStartedAt: NOW }]])
+    resolve(A)
+    await new Promise(r => setImmediate(r))
+    await h.board.whenWritten()
+    expect((await h.board.view()).workspaces).toEqual(settled.workspaces)
+    expect(Object.keys((await h.table.get('me'))!.workspaces)).toEqual([B])
+    // 之后别的会话照常查、照常记
+    await h.emit({}, 'running')
+    expect([...(await h.board.view()).workspaces.keys()].sort()).toEqual([A, B])
+  })
+})
+
 describe('合并时的开始时刻', () => {
   it('只取还在跑的会话的：别的进程里已经停了的会话开始得再晚，也不把一直在跑的那个算成新开的', () => {
     const view = viewOf([

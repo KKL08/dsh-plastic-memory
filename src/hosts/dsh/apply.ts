@@ -25,7 +25,7 @@ import { sourceDefinition } from '../../tool-defs/source.ts'
 import { toRegistrableTool } from '../../tools/dsh-tool.ts'
 import type { WriteGateDeps } from '../../tool-defs/subagent-gate.ts'
 import { UNKNOWN_SESSION_ID } from '../../tools/host-session.ts'
-import { createCordisHostSession, DSH_USES_GLOBAL } from '../../cordis-host-session.ts'
+import { createCordisHostSession, DSH_USES_GLOBAL, factsOf } from '../../cordis-host-session.ts'
 import { createDshAttributor } from './attribution.ts'
 import { RegistryManifest } from './registry-manifest.ts'
 import { RootSync } from './root-sync.ts'
@@ -86,7 +86,11 @@ export async function apply(ctx: Context, config: Config) {
   const { ofDirectory } = createDshAttributor(ctx)
   const ofSession: ProjectAttributor['ofSession'] = facts => attributeSession(facts)
   // 宿主会话的读取集中在适配器：探测、退化、同一会话只警告一次是它的内部规则
-  const host = createCordisHostSession({ lookup: name => ctx.get(name), logger: ctx.logger, attribution: { ofSession }, onAttributed: recordWorkspace })
+  const host = createCordisHostSession({
+    lookup: name => ctx.get(name), logger: ctx.logger, attribution: { ofSession }, onAttributed: recordWorkspace,
+    // 活动表跟着这一轮定下的项目走：它在对话开始跑时只查一次，之后每一轮归的项目可能变
+    onTurnSettled: (session, { projectKey }) => { activityBoard?.rekey(agent => (agent as { session?: object }).session === session, projectKey ?? GLOBAL_SCOPE_KEY) },
+  })
   // memory_source、体检回查出处、生成处理建议都用它读事件。sessionQuery 是 base bundle 默认服务，
   // 但按 llm 同款惯例 per-call 探测 + try/catch——某些 profile 缺席时工具内优雅降级，不挂载失败
   const getReadEvent = (): ReadEventFn | null => {
@@ -163,7 +167,7 @@ export async function apply(ctx: Context, config: Config) {
   // 工作区对照：每个工作区用哪份项目记忆，项目现在在哪个文件夹
   const workspaces = createDshWorkspaces(ctx)
   const bindings = createWorkspaceBindings({ workspaces, table: sidecar.workspaceBindings, store, lock: rootLock, log: ctx.logger })
-  const attributeSession = createSessionAttribution({ workspaces, bindings, records: sidecar.workspaceBindings, ofDirectory, headerOf: host.headerOf, log: ctx.logger })
+  const attributeSession = createSessionAttribution({ workspaces, bindings, records: sidecar.workspaceBindings, ofDirectory, headerOf: host.headerOf, turnAttributionOf: host.turnAttributionOf, log: ctx.logger })
 
   // 工具从定义投影；定义上写着要过写入门的一并套上：子 agent 会话（delegationDepth ≥ 1）调用即拒，定义带放行条件的才放行。
   // 门内的执行结束后请求重写全局视图：模型改了记忆或账本，记忆页跟着变。
@@ -347,7 +351,7 @@ export async function apply(ctx: Context, config: Config) {
           return agents?.list?.().map(agent => ({ agent, status: agent.status }))
         },
         // 不经会话适配器：这里只为判空闲，不往会话归属对照里记
-        workspaceKeyOf: async agent => (await workspaceOf((agent as { session?: { header?: { cwd?: string } } }).session?.header?.cwd)) ?? GLOBAL_SCOPE_KEY,
+        workspaceKeyOf: async agent => (await attributeSession(factsOf((agent as { session?: SessionLike }).session?.header))).projectKey ?? GLOBAL_SCOPE_KEY,
       },
     })
     activityBoard = board
@@ -489,7 +493,7 @@ export async function apply(ctx: Context, config: Config) {
   // session/* 事件由常驻的 @deepseek-ai/dsh-session 提供，但其 cordis Events 增广不在本插件的
   // 类型图内（该包非直接依赖），故按最小结构签名订阅；运行时事件名只是字符串，行为不受影响。
   const lifecycle = ctx as unknown as {
-    on(name: 'session/created', fn: (session: SessionLike) => void): () => void
+    on(name: 'session/created' | 'session/disposed', fn: (session: SessionLike) => void): () => void
     on(name: 'session/event', fn: (session: object, event: { type: string; time?: number; data?: unknown }) => void): () => void
   }
   lifecycle.on('session/created', session => {
@@ -503,8 +507,11 @@ export async function apply(ctx: Context, config: Config) {
       void views.request()
     }
   })
+  lifecycle.on('session/disposed', session => { host.endTurn(session) })
   lifecycle.on('session/event', (session, event) => {
     callCap.observe(session, event)
+    // 这一轮定下的项目只给这一轮派出的子 agent 跟着用，结束后会话对象可能还留着
+    if (event.type === 'turn/end') host.endTurn(session)
     // 快照按 session 冻结，压缩结束后由下一个发送点重建。
     // 带 error 的结束是失败的压缩（如摘要不比被遮蔽内容小），什么都没遮蔽：旧快照还在可见面上，
     // 这时重建会让下一个发送点再发一份；阈值附近它几乎每步失败一次，所以只在成功时标过期。

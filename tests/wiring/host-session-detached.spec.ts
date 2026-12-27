@@ -41,6 +41,8 @@ const CASES: { [K in keyof CordisHostSession]: [args: Parameters<CordisHostSessi
   ownSessionIdOf: [[child], 'sess-child'],
   headerOf: [['sess-main'], expect.objectContaining({ id: 'sess-main' })],
   attributionAt: [[child, 1], expect.objectContaining({ projectKey: '/repo', isProvisional: false })],
+  turnAttributionOf: [['sess-main'], undefined],
+  endTurn: [[child], undefined],
   prewarm: [[child], expect.objectContaining({ projectKey: '/repo', isProvisional: true })],
   sessionTitleOf: [['sess-main'], '标题'],
   readSessionLog: [['sess-main'], expect.objectContaining({ inheritedEventCount: 0 })],

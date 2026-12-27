@@ -17,9 +17,10 @@ function world() {
   const timers = manualTimers()
   const asked: SessionFacts[] = []
   const recorded: Array<[cwd: string | undefined, attribution: ProjectAttribution]> = []
+  const settled: Array<[session: object, projectKey: string | undefined]> = []
   const warnings: string[] = []
   const w = {
-    timers, asked, recorded, warnings, session: hostSession('s1', { cwd: '/dir' }),
+    timers, asked, recorded, settled, warnings, session: hostSession('s1', { cwd: '/dir' }),
     /** 此刻问归属会得到什么；用例随时可换。 */
     answer: async (): Promise<ProjectAttribution> => attributedTo('/a'),
   }
@@ -27,6 +28,7 @@ function world() {
     lookup: () => undefined, logger: { warn: message => { if (!message.includes('turnBoundary')) warnings.push(message) } }, timers,
     attribution: { ofSession: facts => { asked.push(facts); return w.answer() } },
     onAttributed: (cwd, attribution) => { recorded.push([cwd, attribution]) },
+    onTurnSettled: (session, attribution) => { settled.push([session, attribution.projectKey]) },
   })
   return Object.assign(w, {
     host,
@@ -245,5 +247,178 @@ describe('认的时候出错', () => {
     await expect(w.tool()).rejects.toThrow('读盘出错')
     w.answer = async () => attributedTo('/a')
     expect([await w.send(1), await w.tool()]).toEqual(['/a', '/a'])
+  })
+})
+
+describe('每一轮定下来时交出去', () => {
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+
+  it('一轮交一次，键没变也交；预热和记忆页的命令不交', async () => {
+    const w = world()
+    await w.host.prewarm(w.session)
+    await w.command()
+    expect(w.settled).toEqual([])
+    await Promise.all([w.send(1), w.send(1), w.tool()])
+    await w.send(1)
+    expect(w.settled).toEqual([[w.session, '/a']])
+    await w.send(2)
+    w.answer = async () => attributedTo('/b')
+    await w.send(3)
+    expect(w.settled.map(([, key]) => key)).toEqual(['/a', '/a', '/b'])
+  })
+
+  it('这一轮认得慢、沿用上一轮：交的是沿用的那个，晚回来的不交', async () => {
+    const w = world()
+    await w.send(1)
+    const slow = pending()
+    w.answer = slow.answer
+    const second = w.send(2)
+    while (w.timers.pending > 0) w.timers.fire()
+    await second
+    slow.settle(attributedTo('/b'))
+    await flush()
+    expect(w.settled.map(([, key]) => key)).toEqual(['/a', '/a'])
+  })
+
+  it('第一轮过了时限：这时不交，认出来时交', async () => {
+    const w = world()
+    const slow = pending()
+    w.answer = slow.answer
+    const first = w.send(1)
+    while (w.timers.pending > 0) w.timers.fire()
+    await first
+    expect(w.settled).toEqual([])
+    slow.settle(attributedTo('/a'))
+    await flush()
+    expect(w.settled).toEqual([[w.session, '/a']])
+  })
+
+  it('已经开了下一轮，上一轮的结果才回来：不交', async () => {
+    const w = world()
+    const slow = pending()
+    w.answer = slow.answer
+    void w.send(1)
+    w.answer = async () => attributedTo('/b')
+    await w.send(2)
+    slow.settle(attributedTo('/a'))
+    await flush()
+    expect(w.settled.map(([, key]) => key)).toEqual(['/b'])
+  })
+})
+
+describe('按对话 id 找这一轮的归属', () => {
+  it('这一轮定下之后找得到，跟着每一轮走；只查不认，预热和记忆页的命令的结果不算', async () => {
+    const w = world()
+    await w.host.prewarm(w.session)
+    await w.command()
+    const asked = w.asked.length
+    expect(w.host.turnAttributionOf('s1')).toBeUndefined()
+    expect(w.asked).toHaveLength(asked)
+    await w.send(1)
+    w.answer = async () => attributedTo('/b')
+    expect(w.host.turnAttributionOf('s1')).toEqual(attributedTo('/a'))
+    await w.send(2)
+    expect(w.host.turnAttributionOf('s1')).toEqual(attributedTo('/b'))
+    expect(w.host.turnAttributionOf('s2')).toBeUndefined()
+  })
+
+  it('这一轮结束后找不到，开了下一轮又找得到；下一轮认得慢时照旧沿用', async () => {
+    const w = world()
+    await w.send(1)
+    w.host.endTurn(w.session)
+    expect(w.host.turnAttributionOf('s1')).toBeUndefined()
+    w.answer = pending().answer
+    const second = w.send(2)
+    expect(w.host.turnAttributionOf('s1')).toBeUndefined()
+    while (w.timers.pending > 0) w.timers.fire()
+    expect(await second).toBe('/a')
+    expect(w.host.turnAttributionOf('s1')).toEqual(attributedTo('/a'))
+  })
+
+  it('热重载之后由工具先认出来、那一轮已经结束：被下一轮认领后又找得到', async () => {
+    const w = world()
+    await w.tool()
+    w.host.endTurn(w.session)
+    expect(w.host.turnAttributionOf('s1')).toBeUndefined()
+    await w.send(7)
+    expect(w.host.turnAttributionOf('s1')).toEqual(attributedTo('/a'))
+  })
+
+  it('对话结束后找不到；同一个 id 已经重新打开的，结束的是旧的那个就不影响', async () => {
+    const w = world()
+    await w.send(1)
+    w.host.endTurn(w.session)
+    expect(w.host.turnAttributionOf('s1')).toBeUndefined()
+    const reopened = hostSession('s1', { cwd: '/dir' })
+    await w.host.attributionAt(reopened, 1)
+    w.host.endTurn(w.session)
+    expect(w.host.turnAttributionOf('s1')).toEqual(attributedTo('/a'))
+  })
+})
+
+describe('会话归属视图只记没有被取代的结果', () => {
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  const keys = (w: ReturnType<typeof world>) => w.recorded.map(([, attribution]) => attribution.projectKey)
+
+  it('上一轮的结果晚回来，这时下一轮已经定了：不记', async () => {
+    const w = world()
+    const slow = pending()
+    w.answer = slow.answer
+    const first = w.send(1)
+    while (w.timers.pending > 0) w.timers.fire()
+    await first
+    w.answer = async () => attributedTo('/b')
+    await w.send(2)
+    slow.settle(attributedTo('/a'))
+    await flush()
+    expect(keys(w)).toEqual(['/b'])
+  })
+
+  it('预热晚回来，这时已经有一轮定了：不记，下一轮正在认的时候也不记', async () => {
+    const w = world()
+    const [early, late] = [pending(), pending()]
+    w.answer = early.answer
+    const first = w.host.prewarm(w.session)
+    w.answer = late.answer
+    const second = w.host.prewarm(w.session)
+    w.answer = async () => attributedTo('/b')
+    await w.send(1)
+    early.settle(attributedTo('/a'))
+    await first
+    w.answer = pending().answer
+    void w.send(2)
+    late.settle(attributedTo('/a'))
+    await second
+    expect(keys(w)).toEqual(['/b'])
+  })
+
+  it('这一轮认得慢、沿用上一轮：晚回来的不记；沿用的也不重记，盖不掉记忆页的命令刚认出的', async () => {
+    const w = world()
+    await w.send(1)
+    w.answer = async () => attributedTo('/b')
+    await w.command()
+    const slow = pending()
+    w.answer = slow.answer
+    const second = w.send(2)
+    while (w.timers.pending > 0) w.timers.fire()
+    await second
+    slow.settle(attributedTo('/c'))
+    await flush()
+    expect(keys(w)).toEqual(['/a', '/b'])
+  })
+
+  it('第一轮过了时限才认出来、还没有下一轮：照记；记忆页的命令每次都记', async () => {
+    const w = world()
+    const slow = pending()
+    w.answer = slow.answer
+    const first = w.send(1)
+    while (w.timers.pending > 0) w.timers.fire()
+    await first
+    slow.settle(attributedTo('/a'))
+    await flush()
+    w.answer = async () => attributedTo('/b')
+    await w.command()
+    await w.command()
+    expect(keys(w)).toEqual(['/a', '/b', '/b'])
   })
 })
