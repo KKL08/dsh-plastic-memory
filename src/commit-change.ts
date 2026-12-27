@@ -3,7 +3,7 @@ import { applyChange, applyMeta, stateStartOf, type Change, type ChangeAnchor, t
 import { memoryRecordSchema, type ChangeKind, type MemoryRecord } from './record-schema.ts'
 import type { LocateTarget, MemoryLogger, MemoryStore } from './store.ts'
 import type { SnapshotStore } from './governance/snapshots.ts'
-import { layerOf, newVersionId, REPLACED_VERSION, STATE_CHANGE_VERSION, type HistoryLayer, type HistoryVersion, type VersionHistory } from './storage/history.ts'
+import { freeVersionId, layerOf, newVersionId, REPLACED_VERSION, STATE_CHANGE_VERSION, type HistoryLayer, type HistoryVersion, type VersionHistory } from './storage/history.ts'
 import { INDEX_ROW_STEP } from './storage/file-table.ts'
 import { newWriteOp, type TopicIntent, type OpStep, type OpStepHandler } from './storage/table.ts'
 import { scopeOfMemory } from './scope.ts'
@@ -39,7 +39,9 @@ const pendingBefore = new Map<string, { record: MemoryRecord; extras: Record<str
 
 /**
  * 历史版本步骤的处理器。能重复执行：按这一步计划写入的版本 id 读那一版，里面已记着这次操作就不再做（不列全部版本，写入不随版本数变慢）。
- * 改前的内容正常取暂存的那份，中断后补做时取改前快照里的；快照已经不在（过期、被彻底删除抹掉）就留不了档，只记日志。
+ * 补做时那个版本 id 已经被别的写入占了（两次改动的结束时刻相同），另取一个，不盖掉已有的那版。
+ * 改前的内容正常取暂存的那份，中断后补做时取改前快照里的；快照已经不在（过期、被彻底删除抹掉）或内容坏了，就留不了档，只记日志。
+ * 这条记忆定位不到、又有地方读不出，或快照文件这次没读出来：抛错，这一步留在操作日志里下次再做。
  */
 export function historySteps(store: MemoryStore, snapshots: SnapshotStore, log: MemoryLogger = console): Record<string, OpStepHandler> {
   return {
@@ -47,11 +49,13 @@ export function historySteps(store: MemoryStore, snapshots: SnapshotStore, log: 
       const step = raw as HistoryStep
       if (record === undefined) return
       const scope = scopeOfMemory(record)
-      const found = scope === undefined ? undefined : await store.locate(record.id, scope)
-      if (found === undefined) return
-      const layer = layerOf(found)
+      const found = scope === undefined ? undefined : await store.locateChecked(record.id, scope)
+      if (found?.isReadable === false) throw new Error(`记忆 ${record.id} 的修改已经保存，不要重复提交。它这一刻读不出，改前的内容还没留成历史版本。`)
+      if (found?.value === undefined) return
+      const layer = layerOf(found.value)
       const planned = await store.history.read(layer, record.id, step.versionId)
-      if (planned.kind === 'found' && planned.version.writes.some(w => w.op === op)) return
+      const isOwn = (version: HistoryVersion) => version.writes.some(w => w.op === op)
+      if (planned.kind === 'found' && isOwn(planned.version)) return
       // 原因不进操作日志（日志不留记忆里的文字）：从写成的那一版的最近一次内容改动里取
       const reason = record.lastChange?.op === op ? record.lastChange.reason : undefined
       const write = { op, at: step.at, snapshot: step.snapshotId, ...(reason !== undefined ? { reason } : {}) }
@@ -59,14 +63,22 @@ export function historySteps(store: MemoryStore, snapshots: SnapshotStore, log: 
         if (planned.kind === 'found') await store.history.write(layer, { ...planned.version, writes: [...planned.version.writes, write] })
         return
       }
+      let { versionId } = step
+      if (planned.kind !== 'missing') {
+        // 上次补做可能已经另取版本 id 写下，只是没来得及销账
+        if ((await store.history.list(layer, record.id)).versions.some(isOwn)) return
+        versionId = freeVersionId(versionId, await store.history.versionIds(layer, record.id))
+      }
       const stashed = pendingBefore.get(op)
-      const before = stashed?.record ?? (await snapshots.get(step.snapshotId))?.data.find(r => r.id === record.id && r.redacted !== true)
+      const snapshot = stashed === undefined ? await snapshots.getChecked(step.snapshotId) : undefined
+      if (snapshot?.isReadable === false && snapshot.reason === 'read-failed') throw new Error(`快照 ${step.snapshotId} 这一刻读不出，记忆 ${record.id} 改前的内容还没留成历史版本`)
+      const before = stashed?.record ?? snapshot?.value?.data.find(r => r.id === record.id && r.redacted !== true)
       if (before === undefined) {
-        log.warn(`[plastic-memory] 操作 ${op} 改前的内容已不在快照 ${step.snapshotId} 里，记忆 ${record.id} 这次改动没有留下历史版本`)
+        log.warn(`[plastic-memory] 操作 ${op} 改前的内容从快照 ${step.snapshotId} 里取不到了，记忆 ${record.id} 这次改动没有留下历史版本`)
         return
       }
       const version: HistoryVersion = {
-        versionId: step.versionId,
+        versionId,
         record: before,
         extras: stashed?.extras ?? {},
         startedAt: step.startedAt ?? before.createdAt,
@@ -264,9 +276,11 @@ export async function commitChange<Stop = never>(input: CommitChangeInput<Stop>,
       && !(await isCurrentPremise(store, target))
     if ((kind === 'state-change' || isReplace) && snapshot !== undefined && !isAppended) {
       const scope = scopeOfMemory(target)
-      const found = scope === undefined ? undefined : await store.locate(target.id, scope)
-      if (found !== undefined) {
-        const layer = layerOf(found)
+      const found = scope === undefined ? undefined : await store.locateChecked(target.id, scope)
+      // 刚才还读得到：不能当成没有而不留档，紧接着落盘又读得出的话，改前的内容就只剩快照里那份了
+      if (found?.isReadable === false) throw new Error(`记忆 ${target.id} 这一刻读不出，改前的内容留不成历史版本，这次没有改动它；稍后重试`)
+      if (found?.value !== undefined) {
+        const layer = layerOf(found.value)
         const windowMs = deps.mergeWindowMs ?? MERGE_WINDOW_MINUTES_DEFAULT * 60_000
         // 并不了的（窗口 0、替换、没有会话）不解析全部版本：重名避让只要目录里的文件名，起点只在记录缺状态起点时读最新的一版
         const plan = !isReplace && windowMs > 0 && input.sessionId !== undefined
@@ -280,7 +294,7 @@ export async function commitChange<Stop = never>(input: CommitChangeInput<Stop>,
           ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
           ...(isReplace ? { versionKind: REPLACED_VERSION } : {}),
         }
-        before = { record: target, extras: found.extras }
+        before = { record: target, extras: found.value.extras }
       }
     }
     if (history !== undefined && !store.hasStep(HISTORY_STEP)) store.registerSteps(historySteps(store, deps.snapshots, deps.log))
