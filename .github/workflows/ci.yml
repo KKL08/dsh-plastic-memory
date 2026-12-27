@@ -16,23 +16,44 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
+  # The unit tests, split into three parts per host so that they run side by side.
+  # Together, the three parts run each of that host's test files once.
+  # `pinned` is the host version in package.json; `floor` is the oldest host the
+  # peer range admits (the `>=x` part on the dsh-* peers); `0-3` is the last 0.3
+  # release of the host. For the two older hosts the dev dependencies are rewritten
+  # first, so a change that needs a newer host fails here instead of on users.
+  unit:
+    name: unit (${{ matrix.host }}, ${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        node: ['24']
+        host: [pinned, floor, '0-3']
+        shard: [1, 2, 3]
+        include:
+          - host: pinned
+            install: --frozen-lockfile
+            test: pnpm test
+          - host: floor
+            use-host: 'true'
+            install: --no-frozen-lockfile
+            # The client tests import nothing from the host, so they don't change with its version.
+            test: pnpm exec vitest run --project node
+          - host: '0-3'
+            use-host: 'true'
+            host-version: 0.3.0-rc.5
+            install: --no-frozen-lockfile
+            test: pnpm exec vitest run --project node
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: ${{ matrix.node }}
+          node-version: '24'
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: scripts/check-no-local-paths.sh
-      - run: pnpm typecheck
-      - run: pnpm lint
+      - if: matrix.use-host
+        run: node scripts/use-host.cjs ${{ matrix.host-version }}
+      - run: pnpm install ${{ matrix.install }}
       - name: Record runner resources
         run: |
           mkdir -p test-results
@@ -52,119 +73,85 @@ jobs:
           done > test-results/pressure.log 2>&1 &
           sampler=$!
           trap 'kill "$sampler"' EXIT
-          pnpm test --reporter=default --reporter=junit --reporter=./scripts/ci-timing-reporter.mjs --outputFile.junit=test-results/junit.xml
+          ${{ matrix.test }} --shard=${{ matrix.shard }}/3 --reporter=default --reporter=junit --reporter=./scripts/ci-timing-reporter.mjs --outputFile.junit=test-results/junit.xml
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: test-results-check-node${{ matrix.node }}
+          name: test-results-${{ matrix.host }}-${{ matrix.shard }}
           path: test-results/
           retention-days: 14
-      - run: pnpm build
-      - run: scripts/check-pack-whitelist.sh
-      - name: Cache the pinned dsh host
+
+  # Everything else, once per host: type checks, lint, and the plugin loaded into a
+  # real host (smoke and contract). The pinned host also builds the package and
+  # checks what goes into it.
+  verify:
+    name: verify (${{ matrix.host }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [pinned, floor, '0-3']
+        include:
+          - host: pinned
+            install: --frozen-lockfile
+            cache-key: dsh-host
+          - host: floor
+            use-host: 'true'
+            install: --no-frozen-lockfile
+            cache-key: dsh-host-floor
+          - host: '0-3'
+            use-host: 'true'
+            host-version: 0.3.0-rc.5
+            install: --no-frozen-lockfile
+            cache-key: dsh-host-0-3
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+      - if: matrix.use-host
+        run: node scripts/use-host.cjs ${{ matrix.host-version }}
+      - run: pnpm install ${{ matrix.install }}
+      - if: matrix.host == 'pinned'
+        run: scripts/check-no-local-paths.sh
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - if: matrix.host == 'pinned'
+        run: pnpm build
+      - if: matrix.host == 'pinned'
+        run: scripts/check-pack-whitelist.sh
+      - name: Cache the dsh host
         uses: actions/cache@v6
         with:
           path: ~/.cache/dsh-plastic-memory
-          key: dsh-host-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package.json') }}
+          key: ${{ matrix.cache-key }}-${{ runner.os }}-node24-${{ hashFiles('package.json') }}
       - run: pnpm host:smoke
       - run: pnpm host:contract
 
-  # The oldest host the peer range admits (the `>=x` part on the dsh-* peers). The job
-  # above runs on the pinned host; this one rewrites the dev dependencies to the
-  # floor so a change that needs a newer host fails here instead of on users.
+  # The three checks that branch protection requires. Each passes only when every
+  # unit test part and every verify job passed, on all three hosts.
+  check:
+    name: check (24)
+    if: always()
+    needs: [unit, verify]
+    runs-on: ubuntu-latest
+    steps:
+      - run: '[ "${{ needs.unit.result }}" = success ] && [ "${{ needs.verify.result }}" = success ]'
   host-floor:
+    if: always()
+    needs: [unit, verify]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-          cache: pnpm
-      - run: node scripts/use-host.cjs
-      - run: pnpm install --no-frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm lint
-      - name: Record runner resources
-        run: |
-          mkdir -p test-results
-          node -e "const os = require('node:os'); console.log(JSON.stringify({ node: process.version, parallelism: os.availableParallelism(), memoryBytes: os.totalmem() }))" | tee test-results/runner.json
-      # Same timing records as in the check job.
-      # The client tests import nothing from the host, so they don't change with its version.
-      - name: Run unit tests
-        env:
-          CI_TEST_TIMING: '1'
-        run: |
-          while sleep 1; do
-            printf '%s' "$(date +%s)"
-            for r in cpu io memory; do printf ' | %s %s' "$r" "$(tr '\n' ' ' < /proc/pressure/$r)"; done
-            echo
-          done > test-results/pressure.log 2>&1 &
-          sampler=$!
-          trap 'kill "$sampler"' EXIT
-          pnpm exec vitest run --project node --reporter=default --reporter=junit --reporter=./scripts/ci-timing-reporter.mjs --outputFile.junit=test-results/junit.xml
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: test-results-host-floor-node24
-          path: test-results/
-          retention-days: 14
-      - name: Cache the floor dsh host
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/dsh-plastic-memory
-          key: dsh-host-floor-${{ runner.os }}-${{ hashFiles('package.json') }}
-      - run: pnpm host:smoke
-      - run: pnpm host:contract
-
-  # The same steps as host-floor, against the last 0.3 release of the host.
+      - run: '[ "${{ needs.unit.result }}" = success ] && [ "${{ needs.verify.result }}" = success ]'
   host-0-3:
+    if: always()
+    needs: [unit, verify]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-          cache: pnpm
-      - run: node scripts/use-host.cjs 0.3.0-rc.5
-      - run: pnpm install --no-frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm lint
-      - name: Record runner resources
-        run: |
-          mkdir -p test-results
-          node -e "const os = require('node:os'); console.log(JSON.stringify({ node: process.version, parallelism: os.availableParallelism(), memoryBytes: os.totalmem() }))" | tee test-results/runner.json
-      # Same timing records as in the check job.
-      # The client tests import nothing from the host, so they don't change with its version.
-      - name: Run unit tests
-        env:
-          CI_TEST_TIMING: '1'
-        run: |
-          while sleep 1; do
-            printf '%s' "$(date +%s)"
-            for r in cpu io memory; do printf ' | %s %s' "$r" "$(tr '\n' ' ' < /proc/pressure/$r)"; done
-            echo
-          done > test-results/pressure.log 2>&1 &
-          sampler=$!
-          trap 'kill "$sampler"' EXIT
-          pnpm exec vitest run --project node --reporter=default --reporter=junit --reporter=./scripts/ci-timing-reporter.mjs --outputFile.junit=test-results/junit.xml
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: test-results-host-0-3-node24
-          path: test-results/
-          retention-days: 14
-      - name: Cache the 0.3 dsh host
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/dsh-plastic-memory
-          key: dsh-host-0-3-${{ runner.os }}-${{ hashFiles('package.json') }}
-      - run: pnpm host:smoke
-      - run: pnpm host:contract
+      - run: '[ "${{ needs.unit.result }}" = success ] && [ "${{ needs.verify.result }}" = success ]'
 
   # Compares refine, corroborate and state-change write medians for 1,000 and
   # 5,000 memories within the same run, then measures the conversation record
