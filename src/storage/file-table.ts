@@ -614,6 +614,10 @@ export class FileTable implements MemoryTable {
     return { entries, directoryNotes, ...(unreadable.length > 0 ? { unreadable } : {}) }
   }
 
+  async ensureWorkspaceDir(workspacePath: string): Promise<void> {
+    await this.locked(() => this.workspaceDirFor(workspacePath))
+  }
+
   /** 提示 workspace 的目录：先算确定性目录名并校验标记；算不出或标记不符时经清单找（覆盖手工改名的目录）。
    *  listing：调用方已读过的清单，给了就不再重读。onListing：这次自己读了清单时交给调用方（要看清单里的目录说明）。 */
   private async hintDirs(workspacePath: string, listing?: WorkspaceDirListing, onListing?: (read: WorkspaceDirListing) => void): Promise<ScopeDir[]> {
@@ -1840,13 +1844,15 @@ export class FileTable implements MemoryTable {
     return JSON.stringify(proj(a)) === JSON.stringify(proj(b))
   }
 
-  /** 记录该落的目录。workspace 目录：确定性目录名的标记匹配就用它；缺标记则建目录写标记；标记不符（手工改名的目录）走清单找。 */
+  /** 记录该落的目录。 */
   private async dirFor(record: MemoryRecord): Promise<string> {
-    if (record.scope === 'global') {
-      await mkdir(this.globalDir, { recursive: true })
-      return this.globalDir
-    }
-    const wsPath = record.workspacePath!
+    if (record.scope !== 'global') return this.workspaceDirFor(record.workspacePath!)
+    await mkdir(this.globalDir, { recursive: true })
+    return this.globalDir
+  }
+
+  /** 项目的目录：确定性目录名的标记匹配就用它；缺标记则建目录写标记；标记不符（手工改名的目录）走清单找。 */
+  private async workspaceDirFor(wsPath: string): Promise<string> {
     const dir = join(this.opts.root, workspaceDirName(wsPath))
     let marker: string | undefined
     try { marker = await this.readMarker(dir) } catch { marker = undefined }

@@ -271,6 +271,8 @@ export interface MemoryTable {
   /** 按 id 定位。别的写入正在挪这个文件时锁外扫描可能新旧两处都看不到：实现在这种情况下到写锁内再确认，见 LocateOptions。 */
   locate(id: string, target: LocateTarget, opts?: LocateOptions): Promise<LocatedFile | undefined>
   listWorkspaceDirs(): Promise<WorkspaceDirListing>
+  /** 给一个还没存过记忆的项目建好目录和 .workspace 标记；已经有目录就什么都不做。 */
+  ensureWorkspaceDir(workspacePath: string): Promise<void>
   /** 新 id：不定位，排他占名落盘（撞名追加 id 片段，不覆盖别的记录）。 */
   create(record: MemoryRecord, op?: WriteOp): Promise<void>
   /** 锁内 locate（from 是现有那份所在的目标；跨 scope 搬家时调用方传原记录的作用域，定位到的才是要搬的那份；写到哪里由 value 自己的作用域决定）→ 写；

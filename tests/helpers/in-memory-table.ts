@@ -94,6 +94,9 @@ export class InMemoryTable implements MemoryTable {
     return new Map(await Promise.all(ids.map(async id => [id, await this.copiesOf(id)] as const)))
   }
 
+  /** 内存表只认记忆文件，没有空的项目目录可建。 */
+  async ensureWorkspaceDir(): Promise<void> {}
+
   async listWorkspaceDirs(): Promise<WorkspaceDirListing> {
     const byDir = new Map<string, { workspacePath: string; hasActiveTopLevel: boolean }>()
     for (const s of this.slots.values()) {

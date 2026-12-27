@@ -401,6 +401,9 @@ function workspaceBindings(table: EntryFileTable<WorkspaceBinding>) {
   }
 }
 
+/** 工作区对照表的读写入口。 */
+export type WorkspaceBindingTable = ReturnType<typeof workspaceBindings>
+
 /** 整张表一个 JSON 文件（召回统计）。写在锁内读改写；读按 inode/mtime/size 签名缓存解析结果——
  *  FileTable 加载时逐条 get，不缓存就是每条记录重读、重校验整个文件。rename 换文件必换 inode，
  *  别的进程写入后签名必变。 */
@@ -511,7 +514,7 @@ export class SidecarStore<S extends { id: string }, P extends { id: string }, C 
   readonly modelSelections: CheckedGetKvTable<ModelSelectionRow>
   readonly dreams: CasKvTable<DreamsRecord> & CheckedListKvTable<DreamsRecord>
   readonly dreamMarks: CasKvTable<DreamMarks> & CheckedListKvTable<DreamMarks>
-  readonly workspaceBindings: ReturnType<typeof workspaceBindings>
+  readonly workspaceBindings: WorkspaceBindingTable
   readonly activity: CasKvTable<ActivityEntry> & CheckedListKvTable<ActivityEntry>
   readonly pendingHolds: CasKvTable<PendingHold>
 

@@ -638,6 +638,7 @@ function tapTable(t: MemoryTable, mode: 'strip' | 'spy', seen: ScopeReadOptions[
     },
     locate: (id, target) => t.locate(id, target),
     listWorkspaceDirs: () => t.listWorkspaceDirs(),
+    ensureWorkspaceDir: p => t.ensureWorkspaceDir(p),
     create: r => t.create(r),
     put: (v, from, skipIf) => t.put(v, from, skipIf),
     update: (id, from, fn) => t.update(id, from, fn),
