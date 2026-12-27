@@ -26,6 +26,7 @@
  * 第八趟起网页端，经真实 HTTP 查面板通道：登录后的读写命令、没登录和会话不存在时的拒绝。
  * 第九趟（HOST_CONTRACT_PHASE=search-raise）也起网页端，检索输出上限配成 12000，在按宿主自带预设起的会话里查：
  * 检索一次之后，这个预设里的裁剪阈值调到了够用。
+ * 第十趟（HOST_CONTRACT_PHASE=workspaces）用自己的 DSH_HOME，查项目记忆跟着工作区走（workspaces.ts，无 key）；只跑这一趟用 HOST_CONTRACT_ONLY=workspaces。
  * run.sh 始终用合成凭据起第三趟（HOST_CONTRACT_PHASE=bad-key），仅替换 HTTP 响应：
  * 验证无会话的默认模型自动体检落盘、带出处的处理建议（H20b：先核对请求里两段出处，再回固定建议）、认证错误脱敏、普通 550 记失败，
  * 550 带认证类型时仍归 AUTH，选了别的体检模型时按所选模型发请求，以及工具结果经宿主派发后原样进入下一次请求。
@@ -74,13 +75,14 @@ import { FIXED_SUGGESTION, fixedAssignments, fixedFinding, httpFixture } from '.
 import { CheckupDiagnostics } from './checkup-diagnostics.ts'
 import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
+import { runWorkspaceCases } from './workspaces.ts'
 
 export const name = 'dsh-plastic-memory-host-contract'
 export const inject = ['tools', 'sessions']
 
 interface Outcome { id: string; ok: boolean; skipped?: boolean; detail: string }
 type ModelOpts = { provider?: string; model?: string }
-type Exec = { agent: { session: unknown; options: ModelOpts }; signal: AbortSignal }
+export type Exec = { agent: { session: unknown; options: ModelOpts }; signal: AbortSignal }
 type ToolDef = { execute(args: unknown, exec: unknown): Promise<unknown> }
 /** get 不给 scope 时是插件作用域（全局）看到的工具，给了 agent 时是这个 agent 看到的（它作用域里注册的盖过全局）。 */
 type Tools = { get(name: string, scope?: unknown): ToolDef | undefined; schemas?(): Array<{ name: string }>; getAll?(): readonly unknown[] }
@@ -118,15 +120,15 @@ type SessionLike = {
   deriveMessages(): Array<{ source: { kind: string; form?: string }; content?: Array<{ type: string; text?: string }> }>
 }
 /** H15 读 pre-step 返回的 decision：只看消息来源与正文文本。 */
-type DecisionLike = { kind: string; messages?: Array<{ source: { kind: string }; content: Array<{ type: string; text?: string }> }> }
+export type DecisionLike = { kind: string; messages?: Array<{ source: { kind: string }; content: Array<{ type: string; text?: string }> }> }
 /** 宿主真 Agent 的最小契约：H14 读状态、入队用户消息（followup）、读可见历史；H22–H30 另用 id 和等空闲。 */
 type LiveAgent = { id: string; status: string; session: SessionLike; inbox: { nextTurn: readonly unknown[] }; followup(message: unknown): void; whenIdle(): Promise<void> }
-type AgentHandle = { agent: LiveAgent; dispose(): Promise<void> }
+export type AgentHandle = { agent: LiveAgent; dispose(): Promise<void> }
 /**
  * 宿主 agent 工厂（agents 服务）的最小契约：建真 Agent 与它的会话，用完由持有者销毁。H14、H15、H19 只用 create；
  * H22–H30 另建带种子的会话、续接已落盘会话的 resume、按 id 取和列出活 agent。
  */
-type Agents = {
+export type Agents = {
   create(options: {
     sessionId: string; meta?: { cwd?: string; parentSession?: string; isSeeded?: boolean; origin?: 'subagent'; delegationDepth?: number }
     seed?: readonly unknown[]; inheritedEventCount?: number; agentOptions?: ModelOpts
@@ -548,6 +550,22 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         } finally {
           await handle.dispose()
         }
+      })
+      finish()
+      return
+    }
+    if (process.env.HOST_CONTRACT_PHASE === 'workspaces') {
+      const loader = ctx.get('loader') as Loader
+      const entry = [...loader.entries()].find(e => e.options.id === 'plastic-memory')!
+      await runWorkspaceCases({
+        ctx: ctx as never, call, attempt, mkFolder: mkWs, memoriesRoot, bindings: sidecar.workspaceBindings,
+        reloadPlugin: async () => {
+          for (const disabled of [true, false]) {
+            await entry.update({ disabled })
+            await loader.await()
+          }
+        },
+        hostVersion: process.env.HOST_CONTRACT_HOST_VERSION ?? '',
       })
       finish()
       return
