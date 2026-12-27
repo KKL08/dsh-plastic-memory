@@ -286,6 +286,20 @@ it('记忆只抬高同轮排序最前的消息，未命中轮不进入独立原�
   expect(text).not.toContain('无关的出处')
 })
 
+it('库里还没收到锚终点的记忆不投给任何一轮', async () => {
+  const { deps } = await setup([{ seq: 1, text: 'alpha beta' }])
+  const { record } = await import('../helpers/record.ts')
+  const { memoryLane } = await import('../../src/tools/memory-quotes.ts')
+  const read = deps.dialogue!.evidence.open()
+  if (read.status === 'none') throw new Error('未建库')
+  const tokenizer = await deps.dialogue!.tokenizer()
+  const targets = (end: number) => memoryLane([{ record: record({ content: 'alpha', source: { sessionId: 's', eventRange: [1, end], sourceMode: 'user-explicit' } }) }],
+    'alpha', { evidence: read, tokenizer, allowed: new Set(['s']) }).lane.items.map(item => item.target)
+  // 夹具把水位记在 10000
+  expect(targets(10000)).toEqual(['["s",0]'])
+  expect(targets(10001)).toEqual([])
+})
+
 it.each([
   ['alpha beta', 'alpha', 'DIALOGUE_OR_FALLBACK_NOTE'],
   ['alpha beta gamma delta', 'alpha', 'DIALOGUE_LOW_COVERAGE_NOTE'],

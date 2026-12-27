@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { searchDialogue } from '../../src/tools/dialogue-search.ts'
+import { DIALOGUE_COVERAGE_PENDING } from '../../src/search/dialogue-format.ts'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -76,6 +77,23 @@ it('等待会话表期间换代时从新可读代查到原话', async () => {
     return [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }]
   })
   expect(await search(deps, 'dialogue', '换代独有词')).toContain('用户：换代独有词')
+})
+it('追库之后切到新的一代：照常查新的一代，但不说已经查全', async () => {
+  const { deps, host, gen, tokenizer } = await setup()
+  const context = await host.contextOf()
+  // 追库这一步定在两边都建好、没有欠账的状态，只剩切代这一个差别
+  deps.dialogue!.catchup = { isOutOfScope: () => false,
+    beforeSearch: async () => ({ kind: 'ready', gen, status: 'ready', isCaughtUp: true, coverage: { sessions: 1, queued: 0, coveredUntil: undefined } }) }
+  expect((await searchDialogue({ query: '部署' }, context, deps.dialogue!)).notes).not.toContain(DIALOGUE_COVERAGE_PENDING)
+  host.listSessions.mockImplementationOnce(async () => {
+    const state = db.prepare({ segmentRule: 2, tokenizer: 1, intake: 1 }, tokenizer.dictionaryVersion ?? '', '/sessions')
+    if (state.status === 'none') throw new Error('未建库')
+    db.completeBuild(state.write.gen)
+    return [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }]
+  })
+  const { notes } = await searchDialogue({ query: '部署' }, context, deps.dialogue!)
+  expect(db.state()).toMatchObject({ status: 'ready', read: { gen: gen + 1 } })
+  expect(notes).toContain(DIALOGUE_COVERAGE_PENDING)
 })
 it('库不可用时不再列会话且只留默认说明', async () => {
   const { deps, host } = await setup()

@@ -356,6 +356,15 @@ describe('取不到', () => {
     expect(host.readSessionLog.mock.calls.map(c => c[0])).not.toContain('seeded')
   })
 
+  it('库在重建时，整个不收的会话写还在整理：读的那一代下不了没有收录的结论', async () => {
+    const r = withAnchors([anchor('seeded', [10, 12])], { id: 'mem_s', content: '写锁' })
+    const { deps } = await setup([r], { context: CURRENT })
+    expect(quoteOf((await run(deps)).result, 'mem_s')).toContain(QUOTE_NOT_COLLECTED)
+    db.prepare({ segmentRule: 99, tokenizer: 1, intake: 1 }, 'dict', '/sessions')
+    expect(quoteOf((await run(deps)).result, 'mem_s')).toContain(QUOTE_PENDING)
+    expect(db.state().status).toBe('rebuilding')
+  })
+
   it('会话的行标了移出库、对账又把它排回待建队列（标过不回看、后来取消）：写还在整理，取原话不读会话日志', async () => {
     const r = withAnchors([anchor('gone', [10, 12])], { id: 'mem_x', content: '写锁' })
     const { deps, host, catchup } = await setup([r], { context: CURRENT })

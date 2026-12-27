@@ -233,3 +233,12 @@ it('当前会话不在放行范围时不计数，也不透露上下文命中条�
   expect(count).not.toHaveBeenCalled()
   expect(result.notes.join('')).not.toContain('条消息也含这些词')
 })
+
+it('读一条消息的段时去掉还在上下文里的，总段数照实给', async () => {
+  const { context, gen } = await setup()
+  const { messageReader } = await import('../../src/tools/dialogue-search.ts')
+  const messageOf = messageReader(evidenceReadOf(db, gen), false, createContextFilter(context).isInContext)
+  expect(messageOf({ sessionId: 'cur', seq: 11 })).toEqual({ segments: [], segmentCount: 2 })
+  expect(messageOf({ sessionId: 'cur', seq: 12 }).segments.map(segment => segment.text)).toEqual(['alpha beta 旧回答'])
+  expect(messageOf({ sessionId: 'other', seq: 11 }).segments.map(segment => segment.text)).toEqual(['alpha beta 别的会话'])
+})
