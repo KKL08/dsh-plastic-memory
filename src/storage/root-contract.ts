@@ -29,7 +29,11 @@ const formatVersionSchema = z.looseObject({
 })
 export type FormatVersion = z.infer<typeof formatVersionSchema>
 
-const formatVersionPath = (memoryRoot: string) => join(memoryRoot, STATE_DIR, FORMAT_FILE)
+/** 这一版插件认到第几版格式：`read`、`write` 比它大，就是更新的版本升级过这个记忆根。 */
+export const SUPPORTED_FORMAT_VERSION = 1
+
+/** 格式版本文件的位置：报错文案里要给出它。 */
+export const formatVersionPath = (memoryRoot: string) => join(memoryRoot, STATE_DIR, FORMAT_FILE)
 
 /** 同步读：装配时要在建任何存储对象之前就知道结果。 */
 export function readFormatVersion(memoryRoot: string): ContractRead<FormatVersion> {
@@ -44,6 +48,26 @@ export function readFormatVersion(memoryRoot: string): ContractRead<FormatVersio
     return failure
   }
   return parseContract(text, formatVersionSchema)
+}
+
+/** 格式更新时排查用的细节，放进报错的 cause。 */
+const newerFormat = (path: string, { read, write }: FormatVersion) => new Error(`格式版本文件要求 read ${read}、write ${write}，这一版认到 ${SUPPORTED_FORMAT_VERSION}：${path}`)
+
+/**
+ * 启动时认一次格式版本，不认识就抛错，由宿主停用整个插件。要在建任何存储对象之前调：库的版本对不上时会删掉重建。
+ * 文件不在就是第 1 版，照常往下走。
+ */
+export function assertFormatSupported(memoryRoot: string): void {
+  const format = readFormatVersion(memoryRoot)
+  if (format.kind === 'missing') return
+  const path = formatVersionPath(memoryRoot)
+  if (format.kind === 'unreadable') {
+    // 更新的版本写的也会落在这里（文件自己的 version 更高），所以先让用户升级，免得当成坏文件删掉
+    throw new Error(`记忆库的格式版本文件读不出来，请升级本插件；升级后仍然这样，请检查这个文件的读取权限：${path}`, { cause: format.error })
+  }
+  if (Math.max(format.value.read, format.value.write) > SUPPORTED_FORMAT_VERSION) {
+    throw new Error('这个记忆库已经被更新版本的插件升级，请升级本插件。', { cause: newerFormat(path, format.value) })
+  }
 }
 
 export async function writeFormatVersion(memoryRoot: string, value: FormatVersion): Promise<void> {

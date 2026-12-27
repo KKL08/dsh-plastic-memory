@@ -5,6 +5,7 @@ import { assembleCore } from '../../assembly/core.ts'
 import { memoryDomainSpec } from '../../domain-spec.ts'
 import type { LegacyKvTables } from '../../storage/legacy-kv-import.ts'
 import { resolveMemoryRoot } from '../../storage/paths.ts'
+import { assertFormatSupported } from '../../storage/root-contract.ts'
 import { VectorBackfill } from '../../vector/backfill.ts'
 import { createSemanticSettings } from '../../gui/semantic-settings.ts'
 import { CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_BACKGROUND_INTERVAL_MS } from '../../tools/dialogue-catchup.ts'
@@ -103,6 +104,8 @@ export async function apply(ctx: Context, config: Config) {
 
   // 核心装配不认识宿主：DSH 上的位置和服务在这里换成它要的环境和能力。它同步跑完，返回时补做步骤的处理器都已登记
   const memoryRoot = resolveMemoryRoot(config.memoryRoot)
+  // 早于核心装配：格式不认识时抛错停用插件，盘上什么都不动
+  assertFormatSupported(memoryRoot)
   const homeDir = homedir()
   const core = assembleCore({
     environment: {
