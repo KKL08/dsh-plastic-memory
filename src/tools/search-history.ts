@@ -1,6 +1,7 @@
 import { historyWithMerged, readHistoryVersion } from '../merged-history.ts'
 import { byVersionEnd, REPLACED_VERSION, versionReason, type HistoryVersion } from '../storage/history.ts'
 import { byPosition } from '../storage/table.ts'
+import { sessionScopeOf } from '../scope.ts'
 import { maskSecrets, maskSecretSurface } from '../secrets.ts'
 import { sourceNote } from '../index-line.ts'
 import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT } from './search.ts'
@@ -93,18 +94,23 @@ export interface HistorySearchOutcome {
   version?: HistoryVersionInfo
 }
 
+/** 会话不用全局记忆、检索却指明要全局范围时的说明；和没有工作目录却要项目范围共用一个码。 */
+export const GLOBAL_NOT_USED_NOTE = '当前会话不使用全局记忆，没有可查的全局记忆。'
+
 /**
  * 按 id 定位记忆（scope 照普通检索的语义：缺省会话视角、当前项目优先），再列它的历史或读一版。
  * 定位不到、在最近删除里：memory-not-found；被取代的照常读。失败与读不全的处理见各说明码。
  */
 export async function executeHistorySearch(args: HistorySearchArgs, exec: CallHandle, deps: SearchToolDeps): Promise<HistorySearchOutcome> {
-  const { workspacePath } = await deps.host.contextOf(exec)
+  const context = await deps.host.contextOf(exec)
+  const { workspacePath } = context
   if (args.scope === 'workspace' && workspacePath === undefined) return { hits: [], noteCode: 'no-workspace', note: '当前会话没有工作目录，无法限定项目范围；查全局记忆请用 scope: "global"。' }
+  if (args.scope === 'global' && !sessionScopeOf(context).usesGlobal) return { hits: [], noteCode: 'no-workspace', note: GLOBAL_NOT_USED_NOTE }
   const target = args.scope === 'global' ? { kind: 'global' as const }
     : args.scope === 'workspace' ? { kind: 'workspace' as const, workspacePath: workspacePath! } : { workspacePath }
   const found = await deps.store.locate(args.id, target)
   if (found === undefined || byPosition(found).status === 'deleted'
-    || (target.kind === undefined && !isVisible(found.record, { workspacePath }))) return { hits: [], noteCode: 'memory-not-found', note: '当前范围内找不到可读的这条记忆，请核对 id 和 scope；最近删除里的记忆可先恢复再查历史。' }
+    || (target.kind === undefined && !isVisible(found.record, context))) return { hits: [], noteCode: 'memory-not-found', note: '当前范围内找不到可读的这条记忆，请核对 id 和 scope；最近删除里的记忆可先恢复再查历史。' }
   if (args.history === true) {
     const listing = await historyWithMerged(deps.store, found)
     const total = listing.versions.length

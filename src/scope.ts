@@ -62,6 +62,11 @@ export function visibleScope(session: SessionScope): { kind: 'visible' } & Sessi
   return { kind: 'visible', workspacePath: session.workspacePath, usesGlobal: session.usesGlobal }
 }
 
+/** 这条记忆是全局的、而这场会话不用全局记忆：对它按别的项目的记忆处理。各处判可见都先问这里，再比项目。 */
+export function isGlobalHidden(record: { scope: 'global' | 'workspace' }, session: SessionScope): boolean {
+  return record.scope === 'global' && !session.usesGlobal
+}
+
 /**
  * 按 id 定位到记录之后，写回和删除它用的目标：按记录自己的项目做会话视角定位，和存储的缺省目标相同。
  * 入口算好显式传给存储，不靠存储的缺省。

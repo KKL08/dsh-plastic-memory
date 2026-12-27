@@ -1,6 +1,7 @@
 import type { MemoryRecord } from '../record-schema.ts'
 import type { SessionLog } from '../session-log.ts'
 import type { SessionLogs } from '../capabilities/session-logs.ts'
+import { isVisible } from './workspace-gate.ts'
 
 /** 一个会话当下的读取事实，每次现查。isMarkedNoReview：用户不让回看这个会话（没给清单时为 false）。 */
 export interface SessionFacts { exists: boolean; log: SessionLog | null; isMarkedNoReview: boolean }
@@ -13,13 +14,13 @@ export async function sessionFacts(
   return { exists: log !== null, log, isMarkedNoReview }
 }
 
-/** 凭记忆的锚读会话：先隔离项目，再限制子 agent 只能读自己的出处。 */
+/** 凭记忆的锚读会话：先看会话看不看得见这条记忆，再限制子 agent 只能读自己的出处。 */
 export function anchorReadPolicy(
   record: Pick<MemoryRecord, 'scope' | 'workspacePath'>,
   anchorSessionId: string,
-  context: { workspacePath: string | undefined; session?: { id: string }; delegation?: object },
+  context: { workspacePath: string | undefined; usesGlobal?: boolean; session?: { id: string }; delegation?: object },
 ): { ok: true } | { ok: false; kind: 'forbidden' } | { ok: false; kind: 'rejected'; code: 'subagent-restricted'; reason: string } {
-  if (record.scope === 'workspace' && (record.workspacePath === undefined || record.workspacePath !== context.workspacePath)) return { ok: false, kind: 'forbidden' }
+  if (!isVisible(record, context)) return { ok: false, kind: 'forbidden' }
   if (context.delegation !== undefined && anchorSessionId !== context.session?.id) {
     return { ok: false, kind: 'rejected', code: 'subagent-restricted', reason: '这条记忆的出处在别的会话，带回主会话查' }
   }
@@ -39,7 +40,7 @@ export interface CheckedAnchor {
 export function checkAnchor(
   record: Pick<MemoryRecord, 'id' | 'scope' | 'workspacePath'>,
   anchorSessionId: string,
-  context: { workspacePath: string | undefined; session?: { id: string }; delegation?: object },
+  context: { workspacePath: string | undefined; usesGlobal?: boolean; session?: { id: string }; delegation?: object },
 ): { ok: true; anchor: CheckedAnchor } | Exclude<ReturnType<typeof anchorReadPolicy>, { ok: true }> {
   const policy = anchorReadPolicy(record, anchorSessionId, context)
   if (!policy.ok) return policy

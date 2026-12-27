@@ -28,7 +28,7 @@ import { memoryBridgeCandidates, MEMORY_BRIDGE_DEADLINE_MS } from './memory-brid
 import { sourceNote, formatIndexLine, injectionText, searchChangeNotes } from '../index-line.ts'
 import { stalenessNote } from '../record-freshness.ts'
 import { exposedPath, maskSecretSurface, maskSecrets } from '../secrets.ts'
-import { executeHistorySearch, UNVERIFIED_VERSION_NOTE, type HistoryListing, type HistoryVersionInfo } from './search-history.ts'
+import { executeHistorySearch, GLOBAL_NOT_USED_NOTE, UNVERIFIED_VERSION_NOTE, type HistoryListing, type HistoryVersionInfo } from './search-history.ts'
 import { findTopicCandidates, type TopicScope } from '../search/topic-context.ts'
 import { usableMembers, topicDisplayName, topicDisplayAbout } from '../topic-members.ts'
 import { ALL_TOPICS, WEAK_SEARCH_NOTE_CODES } from '../contract-codes.ts'
@@ -482,12 +482,14 @@ async function executeMemorySearch(
   if (a.scope === 'workspace' && workspacePath === undefined) {
     return { hits: [], noteCode: 'no-workspace', note: '当前会话没有工作目录，无法限定项目范围；查全局记忆请用 scope: "global"。' }
   }
+  const sessionScope = sessionScopeOf(context)
+  if (a.scope === 'global' && !sessionScope.usesGlobal) return { hits: [], noteCode: 'no-workspace', note: GLOBAL_NOT_USED_NOTE }
   const limit = Math.min(a.limit ?? DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT)
   const scopeFilter: QueryScope = a.scope === 'global'
     ? { kind: 'global' }
     : a.scope === 'workspace' && workspacePath
       ? { kind: 'workspace', workspacePath }
-      : visibleScope(sessionScopeOf(context))
+      : visibleScope(sessionScope)
   const found = await findTopicCandidates({ query: a.query ?? '', types: a.types, scope: scopeFilter, topic: a.topic, includesPriorState: true }, deps)
   const now = found.at
   const { topics } = found

@@ -2,7 +2,7 @@ import type { MemoryRecord } from '../record-schema.ts'
 import { isCompleteRead, pickLiveFirst, type ScopeReadResult } from '../storage/table.ts'
 import type { GovernanceRejectCode } from '../contract-codes.ts'
 import type { LocateOptions, MemoryStore } from '../store.ts'
-import { ledgerLabel, scopeAt, scopeKey, scopeOfMemory, type Scope } from '../scope.ts'
+import { isGlobalHidden, ledgerLabel, scopeAt, scopeKey, scopeOfMemory, sessionScopeOf, type Scope } from '../scope.ts'
 import { hasSecret } from '../secrets.ts'
 import { editFingerprint } from '../governance/snapshots.ts'
 import type { CopyEvidence } from '../governance/premise-check.ts'
@@ -13,10 +13,10 @@ const RECHECKED: LocateOptions = { isMissRechecked: true }
 
 /**
  * 跨 workspace 门：治理工具只在用户明确要求处理其他项目时才动其他项目的记录。
- * 可见集合 = global + 当前 workspace；判定只看定位结果的 scope / workspacePath。
+ * 可见集合 = global + 当前 workspace（会话不用全局记忆时没有 global）；判定只看定位结果的 scope / workspacePath。
  */
 
-/** 治理执行器的会话上下文。无工作目录的会话 workspacePath 为 undefined，可见集合只剩 global。 */
+/** 治理执行器的会话上下文。无工作目录的会话 workspacePath 为 undefined，可见集合里没有项目。 */
 export interface GovernanceContext {
   workspacePath: string | undefined
   /** 这场会话用不用全局记忆，执行器从调用上下文原样传来；不给按用（见 sessionScopeOf）。 */
@@ -44,8 +44,9 @@ export const ALLOW_CROSS_WORKSPACE_PARAM = {
   description: '缺省 false，只操作当前项目和全局记忆。用户明确要求处理其他项目（或全部项目）的记忆时才传 true；用户只要处理本项目时不传。',
 } as const
 
+/** 会话看不看得见这条记忆：当前项目的，加上全局的（会话不用全局记忆时没有）。 */
 export function isVisible(record: Pick<MemoryRecord, 'scope' | 'workspacePath'>, context: GovernanceContext): boolean {
-  return isVisibleTo(scopeAt(context.workspacePath))(record)
+  return !isGlobalHidden(record, sessionScopeOf(context)) && isVisibleTo(scopeAt(context.workspacePath))(record)
 }
 
 /** 同 id 在几个作用域里各有一份时，target 指明哪一份（GUI 按页面上那一份操作）。 */

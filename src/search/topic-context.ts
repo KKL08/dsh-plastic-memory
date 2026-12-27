@@ -78,7 +78,7 @@ export interface TopicCandidateSet extends MemoryCandidateSet {
  */
 export async function findTopicCandidates(q: TopicCandidateQuery, deps: TopicCandidateDeps): Promise<TopicCandidateSet> {
   const hint = q.scope.kind === 'global' ? undefined : q.scope.workspacePath
-  const scopes: TopicScope[] = q.scope.kind === 'global' ? ['global'] : q.scope.kind === 'workspace' ? ['workspace'] : hint !== undefined ? ['workspace', 'global'] : ['global']
+  const scopes: TopicScope[] = q.scope.kind !== 'visible' ? [q.scope.kind] : [...(hint !== undefined ? ['workspace' as const] : []), ...(q.scope.usesGlobal ? ['global' as const] : [])]
   const files = new Map<TopicScope, IndexFiles | undefined>()
   const unreadable: TopicScope[] = []
   for (const scope of scopes) {

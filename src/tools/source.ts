@@ -70,7 +70,7 @@ export type SourceTarget =
   | { via: 'reference'; sessionId: string; seq: number }
   | { via: 'anchor'; record: MemoryRecord; anchors: ListedAnchor[]; anchorIndex: number; sessionId: string; range: [number, number]; anchorTime: number }
 
-type SourceContext = { workspacePath: string | undefined; session?: { id: string }; delegation?: object }
+type SourceContext = { workspacePath: string | undefined; usesGlobal?: boolean; session?: { id: string }; delegation?: object }
 
 /** 下钻结果：计数只包含本会话、此次范围内的事件。 */
 type AnchorSourceResult =
@@ -218,7 +218,7 @@ async function locateAnchor(args: SourceArgs & { memoryId: string }, context: So
   const found = await deps.store.locate(args.memoryId, { workspacePath: context.workspacePath })
   const record = found === undefined ? undefined : byPosition(found)
   if (!record || record.status === 'deleted') return { kind: 'not-found', memoryId: args.memoryId }
-  const project = anchorReadPolicy(record, '', { workspacePath: context.workspacePath })
+  const project = anchorReadPolicy(record, '', { workspacePath: context.workspacePath, usesGlobal: context.usesGlobal })
   if (!project.ok) return { kind: 'forbidden', memoryId: args.memoryId }
   const anchors: ListedAnchor[] = anchorsOf(record).map(anchor => ({ anchor }))
   try {
