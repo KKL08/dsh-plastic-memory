@@ -4,12 +4,12 @@ import { basename, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createGunzip, createGzip, type Gunzip } from 'node:zlib'
-import { ARCHIVE_DIR, deriveFileId, HISTORY_DIR, isCompanionLikeFileName, isDerivedFileId, isMemoryFileName } from './paths.ts'
+import { ARCHIVE_DIR, HISTORY_DIR, isCompanionLikeFileName, isMemoryFileName } from './paths.ts'
 import { renameFile } from '../rename-file.ts'
 import { errnoCode, tmpPathFor } from './state-files.ts'
 import { INDEX_DIR, INDEX_ENTRY_FILE, INDEX_TOPICS_DIR } from './index-store.ts'
 import { TarFormatError, tarChunks, tarEntries, type TarEntry, type TarSource } from './tar-stream.ts'
-import { decodeFile, type FileLocation } from './frontmatter.ts'
+import { decodeFile, writtenIdOf, type FileLocation } from './frontmatter.ts'
 import { decodeVersion, type HistoryVersion } from './history.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { memberKey, withoutMemberKeys, type IndexFiles } from '../topic-index.ts'
@@ -252,45 +252,94 @@ async function signatureAt(path: string): Promise<Signature | undefined> {
 }
 
 /**
+ * 包里的一个条目和要去掉的几条记忆的关系：target 整个是它们的（记忆文件、历史版本），Buffer 是去掉它们成员行之后的索引页，
+ * unsure 分不清（解析不了，或路径认不出是什么，又没写着是别的记忆），other 与它们无关。
+ */
+type EntryMatch = 'target' | 'unsure' | 'other' | Buffer
+
+/** 表头里的 id 行，值不带引号（插件自己写的都是这样）。 */
+const ID_LINE = Buffer.from('\nid: ')
+const CLOSE_FENCE = Buffer.from('\n---')
+const isLetter = (byte: number | undefined) => byte !== undefined && ((byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a))
+
+/** 表头里不带引号写着一个 id：字节里搜不到要找的 id 时，它就是别的记忆的，不用解析。 */
+function hasPlainId(data: Buffer): boolean {
+  const at = data.indexOf(ID_LINE)
+  return at >= 0 && at < data.indexOf(CLOSE_FENCE, 3) && isLetter(data[at + ID_LINE.length])
+}
+
+/**
+ * 逐条判断包里的条目是不是 ids 这几条记忆的，清包和只看不清共用。loc 是这个范围的位置（解析记忆文件要带）。
+ *
+ * 包里有几万个条目，逐条只做必要的判断：历史版本按路径认；记忆文件的字节里没有这几个 id、表头又明写着别的 id 的不解析。
+ * id 加了引号或转义、折了行、没写（按路径派生）的，字节里搜不到也可能是它，照样解析；伴生文件形态的可能本来就解析不了，也解析。逐条解析、转成字符串的小分配会让进程峰值涨过上限。
+ */
+function entryMatcher(ids: ReadonlySet<string>, loc: FileLocation): (entry: TarEntry) => EntryMatch {
+  const historyMarks = [...ids].map(id => `/${HISTORY_DIR}/${encodeURIComponent(id)}/`)
+  const idBytes = [...ids].map(id => Buffer.from(id))
+  // 不带引号的 id 里有空白时可以折行写，字节里就搜不到
+  const hasSpace = [...ids].some(id => /\s/.test(id))
+  const memberIds = new Set([...ids].map(memberKey))
+  /**
+   * 解析不了的一份：id 行写着别的 id 的是别的记忆的；没有表头、又没提到它们的，是系统或编辑器自己放的伴生文件、
+   * 不带目录名前缀的旧格式包里的索引页，也不算。
+   */
+  const matchUnread = (entry: TarEntry, text: string): EntryMatch => {
+    const written = writtenIdOf(text)
+    if (typeof written === 'string') return ids.has(written) ? 'unsure' : 'other'
+    const isForeignFile = written === undefined && !/^\uFEFF?---/.test(text) && (isCompanionLikeFileName(basename(entry.path)) || splitPackPath(entry.path) === undefined)
+    return isForeignFile && !idBytes.some(id => entry.data.includes(id)) ? 'other' : 'unsure'
+  }
+  return (entry) => {
+    if (entry.path.includes(`/${HISTORY_DIR}/`)) return historyMarks.some(mark => entry.path.includes(mark)) ? 'target' : 'other'
+    if (entry.path.includes(`/${INDEX_DIR}/`)) {
+      const text = entry.data.toString('utf8')
+      const kept = withoutMemberKeys(text, memberIds)
+      return kept === text ? 'other' : Buffer.from(kept)
+    }
+    const isMentioned = idBytes.some(id => entry.data.includes(id))
+    if (!isMemoryPath(entry.path)) return isMentioned ? matchUnread(entry, entry.data.toString('utf8')) : 'other'
+    if (!isMentioned && !hasSpace && hasPlainId(entry.data) && !isCompanionLikeFileName(basename(entry.path))) return 'other'
+    const text = entry.data.toString('utf8')
+    // 包里的路径就是相对记忆根的路径（记忆目录都在记忆根下）：没写 id 的文件按它派生 id，同记忆表读文件
+    const decoded = decodeFile(text, { path: entry.path, loc, relPath: entry.path, mtimeMs: entry.mtimeMs })
+    if (decoded.ok) return ids.has(decoded.record.id) ? 'target' : 'other'
+    return matchUnread(entry, text)
+  }
+}
+
+/** 一份范围包里还有没有这几条记忆的原文（同 purgeScopePack 会去掉的，加上分不清的）；只看不清。包读不出时抛错。 */
+export async function scopePackHolds(path: string, ids: ReadonlySet<string>, loc: FileLocation): Promise<boolean> {
+  const match = entryMatcher(ids, loc)
+  for await (const entry of tarEntries(gunzipped(path))) if (match(entry) !== 'other') return true
+  return false
+}
+
+/**
  * 彻底删除、密钥硬删之后，从一份范围包里去掉这几条记忆的原文：它们的记忆文件（各目录的顶层和 .archive/ 里的，按解析出的 id 认）、
  * 各目录 .history/<id>/ 下的历史版本、_index/ 各页里它们的成员行（名称和摘要在行里）。别的条目原样拷过去。
- * 解析不了的记忆文件认不出 id，原样留着。loc 是这个范围的位置（解析记忆文件要带）。
+ * 分不清是不是它们的条目（见 entryMatcher）也原样留着，这时 isComplete 为假：里面可能还有原文。loc 是这个范围的位置（解析记忆文件要带）。
  *
  * 读包、写临时文件在段外（几份大包要好几秒，不拖住别的写入）；换上新包、删包在写入段 inLock 里做，先核对这份包从开始读到现在变没变
  * （签名同拍包的锁内复核）：没变才换上；被换成了别的（开始了一次还原、另一次清包先换上了）就丢掉临时文件、按现在这份重来；
  * 已经不在（被清扫、还原删掉）就跳过，不复活。包本身格式坏了（gzip 解不开、tar 半截或坏了，见 isMalformedPack）时在段内删掉它，
  * 同样先核对；文件系统层面读不出（没有权限、磁盘出错）不删，同写临时文件、改名的错误一样照旧抛出。
- *
- * 包里有几万个条目，逐条只做必要的判断：历史版本按路径认；记忆文件先看原文里有没有这几个 id（id 原样写在表头里；
- * 带引号、反斜杠要转义写的 id 原文里对不上，认不出），有才解析，
- * 没写 id 的文件（按路径派生 id）在这几个 id 里有派生形态的才算一遍路径。逐条解析、转成字符串的小分配会让进程峰值涨过上限。
  */
-export async function purgeScopePack(path: string, ids: ReadonlySet<string>, loc: FileLocation, inLock: <T>(fn: () => Promise<T>) => Promise<T>): Promise<void> {
-  const historyMarks = [...ids].map(id => `/${HISTORY_DIR}/${encodeURIComponent(id)}/`)
-  const idBytes = [...ids].map(id => Buffer.from(id))
-  const hasDerived = [...ids].some(isDerivedFileId)
-  const memberIds = new Set([...ids].map(memberKey))
-  const edit = (entries: AsyncIterable<TarEntry>) => (async function* () {
-    for await (const entry of entries) {
-      if (entry.path.includes(`/${HISTORY_DIR}/`)) {
-        if (!historyMarks.some(mark => entry.path.includes(mark))) yield entry
-      } else if (entry.path.includes(`/${INDEX_DIR}/`)) {
-        const text = entry.data.toString('utf8')
-        const kept = withoutMemberKeys(text, memberIds)
-        yield kept === text ? entry : { path: entry.path, data: Buffer.from(kept), mtimeMs: entry.mtimeMs }
-      } else if (isMemoryPath(entry.path) && (idBytes.some(id => entry.data.includes(id)) || (hasDerived && ids.has(deriveFileId(entry.path))))) {
-        // 包里的路径就是相对记忆根的路径（记忆目录都在记忆根下）：没写 id 的文件按它派生 id，同记忆表读文件
-        const decoded = decodeFile(entry.data.toString('utf8'), { path: entry.path, loc, relPath: entry.path, mtimeMs: entry.mtimeMs })
-        if (!decoded.ok || !ids.has(decoded.record.id)) yield entry
-      } else {
-        yield entry
-      }
-    }
-  })()
+export async function purgeScopePack(path: string, ids: ReadonlySet<string>, loc: FileLocation, inLock: <T>(fn: () => Promise<T>) => Promise<T>): Promise<{ isComplete: boolean }> {
+  const match = entryMatcher(ids, loc)
   for (;;) {
     const seen = await signatureAt(path)
-    if (seen === undefined) return
+    if (seen === undefined) return { isComplete: true }
     const next = tmpPathFor(path)
+    let isComplete = true
+    const edit = async function* (entries: AsyncIterable<TarEntry>) {
+      for await (const entry of entries) {
+        const matched = match(entry)
+        if (matched === 'target') continue
+        if (matched === 'unsure') isComplete = false
+        yield typeof matched === 'string' ? entry : { path: entry.path, data: matched, mtimeMs: entry.mtimeMs }
+      }
+    }
     try {
       const source = gunzipped(path)
       let readError: unknown
@@ -304,13 +353,15 @@ export async function purgeScopePack(path: string, ids: ReadonlySet<string>, loc
       }
       const isSettled = await inLock(async () => {
         const now = await signatureAt(path)
-        if (now === undefined) return true
+        if (now === undefined) return isComplete = true
         if (!sameSignature(seen, now)) return false
-        if (isMalformed) await rm(path, { force: true })
-        else await renameFile(next, path)
+        if (isMalformed) {
+          await rm(path, { force: true })
+          isComplete = true
+        } else await renameFile(next, path)
         return true
       })
-      if (isSettled) return
+      if (isSettled) return { isComplete }
     } finally {
       await rm(next, { force: true })
     }

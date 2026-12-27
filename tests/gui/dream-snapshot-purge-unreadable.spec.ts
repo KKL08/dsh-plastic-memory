@@ -1,21 +1,24 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { createForgetTool } from '../../src/tools/forget-tool.ts'
 import { purgeDreamPacks, type ForgetResult } from '../../src/tools/forget.ts'
 import { leftoverSentences } from '../../src/tools/leftovers.ts'
 import { executeConfirm } from '../../src/tools/confirm.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
+import { RESTORE_FILE } from '../../src/governance/dream-snapshots.ts'
 import { scopeKey, type Scope } from '../../src/scope.ts'
 import { DREAM_SNAPSHOTS_DIR, SNAPSHOTS_DIR, STATE_DIR } from '../../src/storage/paths.ts'
 import { fakeExec } from '../helpers/exec.ts'
-import { env, NOW, OTHER_WS, root, SESSION_WS } from '../helpers/gui-command-env.ts'
+import { env, NOW, ok, OTHER_WS, root, SESSION_WS } from '../helpers/gui-command-env.ts'
 import { noInstructions } from '../helpers/instructions.ts'
 import { breakDirectory, corruptFile } from '../helpers/read-faults.ts'
 import { record } from '../helpers/record.ts'
 import { FAKE_SECRET } from '../helpers/secrets.ts'
+import { writeTopicIndex } from '../helpers/topic-fixture.ts'
+import { memberLine } from '../../src/topic-index.ts'
 
 // 彻底删除之后清记忆梦境快照包里的原文，包此刻读不出、没清成：删除照常算成功，结果里要说一句没清成。真实目录、真拍包。
 
@@ -192,6 +195,59 @@ describe('清记忆梦境的快照，报没清成的地方', () => {
     expect(await readFile(join(packDir(OTHER), 'run_2.tgz'))).toEqual(before)
   })
 
+  /** 另一个项目的还原记录：上次还原做完了，主题索引和挂回的卡照 kept 写。 */
+  const writeRecord = (kept: Record<string, unknown>) => writeFile(join(packDir(OTHER), RESTORE_FILE), JSON.stringify({
+    formatVersion: 1, scopeKey: scopeKey(OTHER), option: 'default', chains: ['run_2'], startedAt: NOW, state: 'completed', completedAt: NOW,
+    items: [], dreamOps: [], indexUndo: [], recovered: [], ...kept,
+  }))
+  const memberOf = (id: string) => memberLine({ id, name: FAKE_SECRET.sk, summary: '摘要', fileName: `${id}.md` })
+  const indexOf = (id: string) => ({ entry: '# 记忆索引\n', pages: { 't0.md': `# 发版\n\n${memberOf(id)}\n` } })
+  const findingOf = (id: string) => [{ kind: 'conflict', summary: `说法矛盾 ${FAKE_SECRET.sk}`, memoryIds: [id, 'mem_other'] }]
+
+  it.each([
+    ['要挂回的卡里有这条', { findings: findingOf('mem_a') }],
+    ['主题索引里有这条', { afterIndex: indexOf('mem_a') }],
+  ])('分不清另一个项目里的同 id 还在不在用，那边的包里没有这条、还原记录的%s：报还原记录，原样留着', async (_what, kept) => {
+    let before: string | undefined
+    const left = await purged(async (e) => {
+      await rm(join(packDir(OTHER), 'run_2.tgz'))
+      await writeRecord(kept)
+      before = await readFile(join(packDir(OTHER), RESTORE_FILE), 'utf8')
+      await breakDirectory((await e.store.scopeDirs(OTHER))[0]!)
+    })
+    expect(left).toEqual([{ what: 'dream-pack', path: join(packDir(OTHER), RESTORE_FILE), dir: packDir(OTHER) }])
+    expect(await readFile(join(packDir(OTHER), RESTORE_FILE), 'utf8')).toBe(before)
+  })
+
+  it('分不清另一个项目里的同 id 还在不在用，那边的还原记录里只有别的记忆：不报', async () => {
+    expect(await purged(async (e) => {
+      await rm(join(packDir(OTHER), 'run_2.tgz'))
+      await writeRecord({ findings: findingOf('mem_b'), afterIndex: indexOf('mem_b') })
+      await breakDirectory((await e.store.scopeDirs(OTHER))[0]!)
+    })).toEqual([])
+  })
+
+  it('分不清另一个项目里的同 id 还在不在用，那边的还原记录解析不了：报还原记录', async () => {
+    const left = await purged(async (e) => {
+      await rm(join(packDir(OTHER), 'run_2.tgz'))
+      await writeFile(join(packDir(OTHER), RESTORE_FILE), '{ 解析不了')
+      await breakDirectory((await e.store.scopeDirs(OTHER))[0]!)
+    })
+    expect(left).toEqual([{ what: 'dream-pack', path: join(packDir(OTHER), RESTORE_FILE), dir: packDir(OTHER) }])
+  })
+
+  it('分不清另一个项目里的同 id 还在不在用，那边的包里只剩主题页上它的那一行：报这份包', async () => {
+    const left = await purged(async (e) => {
+      const dir = (await e.store.scopeDirs(OTHER))[0]!
+      await e.store.hardDelete({ id: 'mem_a' }, { at: OTHER })
+      await writeTopicIndex(dir, [{ name: '发版', members: ['mem_a'] }])
+      await rm(join(packDir(OTHER), 'run_2.tgz'))
+      await e.dreamSnapshots!.take(OTHER, 'run_2')
+      await breakDirectory(dir)
+    })
+    expect(left).toEqual([{ what: 'dream-pack', path: join(packDir(OTHER), 'run_2.tgz'), dir: packDir(OTHER) }])
+  })
+
   it('有一个范围的说明读不出、认不出是哪个范围，里面有包：报这个目录', async () => {
     const left = await purged(async () => { await writeFile(join(packDir(OTHER), 'run_2.json'), '{ 解析不了') })
     expect(left).toEqual([{ what: 'dream-dir', path: packDir(OTHER), dir: packDir(OTHER) }])
@@ -212,5 +268,36 @@ describe('清记忆梦境的快照，报没清成的地方', () => {
   it.each(['整个目录', '删掉的那个范围的目录'])('%s是断掉的链接：报没有查全', async (which) => {
     const dir = which === '整个目录' ? join(root, STATE_DIR, DREAM_SNAPSHOTS_DIR) : packDir(GLOBAL)
     expect((await purged(() => breakDirectory(dir))).map(l => l.what)).toEqual(['dream-dir'])
+  })
+})
+
+describe('彻底删除含密钥的记忆，运行前包里有解析不了的同 id 副本', () => {
+  /** 拍包时记忆目录里另有一个 ._ 开头的文件，内容照 damage 从原文算；拍完就没有了。 */
+  async function removed(damage: (original: string) => string) {
+    const e = env({ withDreams: true, dreamSnapshots: {} })
+    await e.store.create(record({ id: 'mem_a', name: '甲', content: FAKE_SECRET.sk }))
+    await e.store.create(record({ id: 'mem_b', name: '乙', content: '乙的原文' }))
+    const { filePath } = (await e.store.locate('mem_a', GLOBAL))!
+    const companion = join(dirname(filePath), `._${basename(filePath)}`)
+    await writeFile(companion, damage(await readFile(filePath, 'utf8')))
+    const snaps = e.dreamSnapshots!
+    await e.store.writeSection(() => snaps.begin(GLOBAL, 'run_1', 'run_1'))
+    await snaps.take(GLOBAL, 'run_1')
+    await rm(companion)
+    await e.store.softDelete({ id: 'mem_a' }, { at: GLOBAL })
+    const result = ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_a', layer: GLOBAL }))
+    const { records } = await e.store.readScopePack(GLOBAL, packPath(), new Set(['mem_a', 'mem_b']))
+    return { result, inPack: [...records.keys()] }
+  }
+
+  it('报只做成一部分；读得出的那份照常清掉，别的记忆留着', async () => {
+    const { result, inPack } = await removed(s => s.replace(/^type: .*$/m, 'type: ['))
+    expect(result).toMatchObject({ isPartial: true })
+    expect(inPack).toEqual(['mem_b'])
+  })
+
+  it('那个文件是系统自己放的，里面没有这条：不算没清成', async () => {
+    const { result } = await removed(() => '\0\u0005\u0016\u0007 Mac OS X')
+    expect(result).not.toHaveProperty('isPartial')
   })
 })

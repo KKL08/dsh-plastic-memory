@@ -15,7 +15,7 @@ import { scopeKey, scopeOfMemory, type Scope, type SessionScope } from './scope.
 import type { IndexFiles } from './topic-index.ts'
 import type { IndexOp, IndexPlan } from './topic-ops.ts'
 import { RETENTION_MS } from './retention.ts'
-import { packEntries, packScopeDirs, purgeScopePack, readScopePack, type PackEntry, type ScopePackRead } from './storage/scope-pack.ts'
+import { packEntries, packScopeDirs, purgeScopePack, readScopePack, scopePackHolds, type PackEntry, type ScopePackRead } from './storage/scope-pack.ts'
 import { cleanStaleTmp, isAbandonedTmp } from './storage/stale-tmp.ts'
 import type { FileLocation } from './storage/frontmatter.ts'
 
@@ -318,10 +318,15 @@ export class MemoryStore {
 
   /**
    * 彻底删除、密钥硬删之后，从一份 packScope 拍的包里去掉这几条记忆的原文（见 storage/scope-pack.ts 的 purgeScopePack）：
-   * 读包、写临时文件在段外，核对这份包没变之后换上新包（格式坏了的删掉）在写入段里做。
+   * 读包、写临时文件在段外，核对这份包没变之后换上新包（格式坏了的删掉）在写入段里做。isComplete 为假：留着分不清是不是它们的条目。
    */
-  async purgePack(scope: Scope, path: string, ids: ReadonlySet<string>): Promise<void> {
-    await purgeScopePack(path, ids, locOfScope(scope), fn => this.writeSection(fn))
+  async purgePack(scope: Scope, path: string, ids: ReadonlySet<string>): Promise<{ isComplete: boolean }> {
+    return purgeScopePack(path, ids, locOfScope(scope), fn => this.writeSection(fn))
+  }
+
+  /** 一份 packScope 拍的包里还有没有这几条记忆的原文，分不清的也算（见 storage/scope-pack.ts 的 scopePackHolds）；只看不清。 */
+  async packHolds(scope: Scope, path: string, ids: ReadonlySet<string>): Promise<boolean> {
+    return scopePackHolds(path, ids, locOfScope(scope))
   }
 
   /**

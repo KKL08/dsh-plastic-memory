@@ -67,7 +67,7 @@ export type DreamSnapshotNote = z.infer<typeof dreamSnapshotNoteSchema>
 
 /** 还原要用的存储：拍包、读包、读这个范围、带范围写回、软删、主题索引、历史版本、维护；快照目录里的文件改动进它的写入段。 */
 export type RestoreStore = Pick<MemoryStore,
-  'packScope' | 'clearAbandonedTmp' | 'readScopePack' | 'packEntries' | 'purgePack' | 'scopeDirs' | 'readRaw' | 'locateChecked' | 'listWorkspaceDirs' | 'get' | 'newOp' | 'copiesOf' | 'update' | 'softDelete' | 'finishOp'
+  'packScope' | 'clearAbandonedTmp' | 'readScopePack' | 'packEntries' | 'purgePack' | 'packHolds' | 'scopeDirs' | 'readRaw' | 'locateChecked' | 'listWorkspaceDirs' | 'get' | 'newOp' | 'copiesOf' | 'update' | 'softDelete' | 'finishOp'
   | 'undoIndexPlan' | 'applyIndexOp' | 'removeEmptyTopicPages' | 'readIndex' | 'replaceIndex' | 'history' | 'maintain' | 'writeSection'>
 
 export interface DreamSnapshotsOptions {
@@ -210,6 +210,23 @@ type Stopped = (typeof STOPPED)[keyof typeof STOPPED]
 /** 有记忆读不出：不能当成已经没有。文件名里可能有密钥，只说在哪些目录；目录名里的遮掉。 */
 const unreadError = (unread: ReadonlyArray<Pick<UnreadPlace, 'dir'>>, stopped: Stopped) =>
   new Error(`有记忆读不出（在 ${[...new Set(unread.map(u => maskDiagnostic(u.dir)))].join('、')}），${stopped}`)
+
+/**
+ * 去掉这几条原文之后的还原记录：还原做完那一刻的主题索引（afterIndex）各文件里没有它们的成员行，要挂回的卡（findings）里没有含它们的。
+ * 没有可去的时为空。
+ */
+function withoutMemories(record: RestoreRecord, ids: ReadonlySet<string>): RestoreRecord | undefined {
+  const keys = new Set([...ids].map(memberKey))
+  const strip = (text: string) => withoutMemberKeys(text, keys)
+  const { findings: oldFindings, afterIndex: oldIndex, ...rest } = record
+  const afterIndex = oldIndex === undefined ? undefined : {
+    entry: strip(oldIndex.entry),
+    pages: Object.fromEntries(Object.entries(oldIndex.pages).map(([page, text]) => [page, strip(text)])),
+  }
+  const findings = (oldFindings ?? []).filter(f => !f.memoryIds.some(id => ids.has(id)))
+  if (isDeepStrictEqual(afterIndex, oldIndex) && findings.length === (oldFindings ?? []).length) return undefined
+  return { ...rest, ...(afterIndex !== undefined ? { afterIndex } : {}), ...(findings.length > 0 ? { findings } : {}) }
+}
 
 /** 一张批次条目上用户采纳稿产生的回执的操作 id：回看补记稿 draftState 是 adopted、下钻稿 state 是 adopted 的 receiptOp。 */
 export function adoptedOpsOf(entry: Pick<PendingDecision, 'drillDown' | 'sessionReview'>): Set<string> {
@@ -513,7 +530,7 @@ export class DreamSnapshots {
    * 换上新包、删包在写入段里，先核对包没变。正在读包的还原（继续还原、回到还原前、撤回）读的仍是改名之前的那份文件。
    * 每份包各自接住：一份清不成（没有权限、磁盘出错、写不进临时文件）告警，接着清下一份。
    * 各份包清完再清同一范围的还原记录（见 purgeRecord）：它存着还原做完那一刻的主题页（成员行里有名称和摘要）和要挂回的卡（发现描述可能引用它）。
-   * 返回没清成的文件。目录列不出时抛错。
+   * 返回没清成的文件：包括留着分不清是不是这几条的条目的包，读得出的照常清掉。目录列不出时抛错。
    */
   async purge(scope: Scope, ids: ReadonlySet<string>): Promise<string[]> {
     const dir = this.dirOf(scope)
@@ -521,7 +538,10 @@ export class DreamSnapshots {
     for (const name of (await namesIn(dir)).filter(isPackName).sort()) {
       const path = join(dir, name)
       try {
-        await this.opts.store.purgePack(scope, path, ids)
+        const { isComplete } = await this.opts.store.purgePack(scope, path, ids)
+        if (isComplete) continue
+        left.push(path)
+        this.opts.log.warn(`[plastic-memory] 彻底删除已经做完，这份快照包里有解析不了的文件，分不清是不是要删的，原样留着：${path}`)
       } catch (error) {
         left.push(path)
         this.opts.log.warn(`[plastic-memory] 彻底删除已经做完，这份快照包里的原文这次没清成：${path}`, error)
@@ -536,35 +556,27 @@ export class DreamSnapshots {
     return left
   }
 
-  /** 这个范围里还有这几条记忆的包（文件或历史版本），读不出的也算；只看不清。给分不清那里的同 id 是谁的、所以不清的范围用。 */
+  /** 这个范围里还有这几条记忆原文的包和还原记录（口径同 purge 会清的），读不出、分不清的也算；只看不清。给分不清那里的同 id 是谁的、所以不清的范围用。 */
   async packsWith(scope: Scope, ids: ReadonlySet<string>): Promise<string[]> {
     const dir = this.dirOf(scope)
     const found: string[] = []
     for (const name of (await namesIn(dir)).filter(isPackName).sort()) {
       const path = join(dir, name)
-      const read = await this.opts.store.readScopePack(scope, path, ids).catch(() => undefined)
-      if (read === undefined || read.records.size + read.history.size > 0) found.push(path)
+      if (await this.opts.store.packHolds(scope, path, ids).catch(() => true)) found.push(path)
     }
+    const isInRecord = await this.readRecordIn(dir).then(record => record !== undefined && withoutMemories(record, ids) !== undefined, () => true)
+    if (isInRecord) found.push(join(dir, RESTORE_FILE))
     return found
   }
 
   /**
-   * 从一个范围的还原记录里去掉这几条的原文：还原做完那一刻的主题索引（afterIndex）各文件里它们的成员行，要挂回的卡里含它们的整张（findings）。
-   * 撤回时它们已经不在，三方比对和挂卡都不受影响。没有还原记录、没有可去的时什么都不写。调用方在写入段里调用。
+   * 从一个范围的还原记录里去掉这几条的原文（见 withoutMemories）。撤回时它们已经不在，三方比对和挂卡都不受影响。
+   * 没有还原记录、没有可去的时什么都不写。调用方在写入段里调用。
    */
   private async purgeRecord(dir: string, ids: ReadonlySet<string>): Promise<void> {
     const record = await this.readRecordIn(dir)
-    if (record === undefined) return
-    const keys = new Set([...ids].map(memberKey))
-    const strip = (text: string) => withoutMemberKeys(text, keys)
-    const { findings: oldFindings, afterIndex: oldIndex, ...rest } = record
-    const afterIndex = oldIndex === undefined ? undefined : {
-      entry: strip(oldIndex.entry),
-      pages: Object.fromEntries(Object.entries(oldIndex.pages).map(([page, text]) => [page, strip(text)])),
-    }
-    const findings = (oldFindings ?? []).filter(f => !f.memoryIds.some(id => ids.has(id)))
-    const next: RestoreRecord = { ...rest, ...(afterIndex !== undefined ? { afterIndex } : {}), ...(findings.length > 0 ? { findings } : {}) }
-    if (isDeepStrictEqual(next, record)) return
+    const next = record && withoutMemories(record, ids)
+    if (next === undefined) return
     await this.opts.atomicWrite(join(dir, RESTORE_FILE), `${JSON.stringify(next)}\n`)
   }
 
