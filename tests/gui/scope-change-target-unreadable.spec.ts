@@ -134,3 +134,15 @@ describe.each(ENTRANCES.map(e => [e.what, e] as const))('%s，目标处已有同
     expect(await copiesIn(to)).toHaveLength(1)
   })
 })
+
+it('撤销移到项目，全局的最近删除列不出：说的是全局那里，不说这条读不出、也不说依据它的记忆', async () => {
+  const e = env()
+  const { to, prepare } = ENTRANCES.find(entrance => entrance.what === '撤销移到项目')!
+  await e.store.create(record({ id: 'mem_x', name: '要搬的' }))
+  await e.store.create(record({ id: 'mem_gone', name: '删掉的', status: 'deleted', deletedAt: 1 }))
+  const act = await prepare(e)
+  await breakDirectory(join(dirOf(to), ARCHIVE_DIR))
+  const result = err(await act())
+  expect(result).toMatchObject({ code: 'failed', detail: '全局记忆的目录读不出，看不出那里有没有记忆 mem_x，未做任何改动' })
+  expect(result).not.toHaveProperty('undoBlock')
+})

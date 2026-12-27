@@ -44,9 +44,10 @@ export interface UndoDeps {
 }
 
 /**
- * stale：之后又被改过（六种撤销共用），什么都没动，或停在第三方的版本。真失败（读写出错）直接抛出，由调用方回 failed。
+ * stale：之后又被改过（六种撤销共用），什么都没动，或停在第三方的版本。failed：搬回全局之前看不出那里能不能放，什么都没动。
+ * 真失败（读写出错）直接抛出，由调用方回 failed。
  */
-export type UndoErrorCode = 'not-found' | 'claimed' | 'cross-workspace' | 'stale' | 'target-taken' | 'lock-unavailable' | 'write-failed' | 'invalid-args'
+export type UndoErrorCode = 'not-found' | 'claimed' | 'cross-workspace' | 'stale' | 'target-taken' | 'lock-unavailable' | 'write-failed' | 'invalid-args' | 'failed'
 /**
  * 内部子码，只给测试和日志用，不进界面契约。no-entry：条目不在、未结清或已换了裁决；undone：已撤销过；
  * resettled：条目撤销后又重新结清过，已不是调用方看到的那次（改前快照对不上）；expired：改前快照已过保留窗口；
@@ -913,7 +914,7 @@ async function unlink(entry: UndoableEntry, allow: boolean | undefined, context:
 /**
  * 撤销移到项目：项目里那份此刻还是移过去时的内容，才把它搬回全局。一次搬家，全局那份回来的同时项目里那份就不在了，
  * 不会只做成一半；之后被改过、删掉、搬走的回 stale，全局又有了这个 id 的回 target-taken，
- * 全局的目录读不出、看不出有没有的回 unreadable，都什么都不动。
+ * 全局的目录读不出、看不出有没有的回 failed，都什么都不动。
  */
 async function relocate(entry: UndoableEntry, rule: UndoRule, allow: boolean | undefined, context: GovernanceContext, deps: UndoDeps): Promise<UndoResult> {
   const memoryId = entry.memoryIds[0] ?? ''
@@ -927,7 +928,7 @@ async function relocate(entry: UndoableEntry, rule: UndoRule, allow: boolean | u
   if (blocked !== undefined) return precheckError(blocked)
   const target = await targetStateOf(deps.store, memoryId, GLOBAL)
   if (target === 'taken') return error('target-taken', `全局已有记忆 ${memoryId}，搬回去会盖掉它，未做任何改动`)
-  if (target === 'unlisted') return unreadableTarget(memoryId)
+  if (target === 'unlisted') return error('failed', `全局记忆的目录读不出，看不出那里有没有记忆 ${memoryId}，未做任何改动`)
   let isMoved = false
   let dropped: DroppedLinks = { related: [], premises: [] }
   const droppedAtMove = entry.settled.droppedLinks
