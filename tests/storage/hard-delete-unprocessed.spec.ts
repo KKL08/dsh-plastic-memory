@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { FileTable } from '../../src/storage/file-table.ts'
 import { FileVersionHistory, STATE_CHANGE_VERSION } from '../../src/storage/history.ts'
-import { ARCHIVE_DIR, GLOBAL_DIR, workspaceDirName } from '../../src/storage/paths.ts'
+import { ARCHIVE_DIR, GLOBAL_DIR, WORKSPACE_MARKER, workspaceDirName } from '../../src/storage/paths.ts'
 import type { RecallStats } from '../../src/storage/schema.ts'
 import type { UnprocessedPlace } from '../../src/storage/table.ts'
 import { MemoryStore } from '../../src/store.ts'
@@ -103,4 +103,60 @@ it('根下有断掉的链接：到期的已删记忆照常清掉，连同它的�
   await table.maintain([globalDir()])
   expect(await isThere(expired)).toBe(false)
   expect(await table.history.memoryIds(globalDir())).toEqual([])
+})
+
+/** mem_a 现在在全局，以前住过 WS 那个项目、历史还留在那里；项目里另有一条 mem_b，按 breaking 弄坏它的文件。 */
+async function livedInWs(breaking: (path: string) => unknown) {
+  const other = await save({ id: 'mem_b', ...IN_WS, name: '旁观' })
+  await save({ id: 'mem_a' })
+  const wsDir = join(root, workspaceDirName(WS))
+  await saveVersion(wsDir)
+  await breaking(other)
+  return { wsDir, other }
+}
+const breakKeepingId = (path: string) => corruptFile(path, s => s.replace(/^type: .*$/m, 'type: ['))
+
+it('以前住过的目录里有一个无关的坏文件，id 行认得出是别的记忆：记忆和那里的历史照常删掉', async () => {
+  const { wsDir, other } = await livedInWs(breakKeepingId)
+  const unprocessed: UnprocessedPlace[] = []
+  expect(await store.hardDelete({ id: 'mem_a' }, { at: GLOBAL, unprocessed })).toBe(true)
+  expect(unprocessed).toEqual([])
+  expect(await table.locate('mem_a', GLOBAL)).toBeUndefined()
+  expect(await table.history.memoryIds(wsDir)).toEqual([])
+  expect(await isThere(other)).toBe(true)
+})
+
+it.each<[string, UnprocessedPlace['reason'], (path: string) => unknown]>([
+  ['连内容都读不出', 'unidentified', path => failRead(path, Infinity)],
+  ['整个写坏、没有 id 行', 'unidentified', path => corruptFile(path)],
+  ['id 行就是这条记忆、解析不了', 'same-id', path => corruptFile(path, s => s.replace('mem_b', 'mem_a').replace(/^type: .*$/m, 'type: ['))],
+])('以前住过的目录里有一个文件（%s）：记忆照常删掉，分不出是谁的历史留着并报出来', async (_what, reason, breaking) => {
+  const { wsDir } = await livedInWs(breaking)
+  const unprocessed: UnprocessedPlace[] = []
+  expect(await store.hardDelete({ id: 'mem_a' }, { at: GLOBAL, unprocessed })).toBe(true)
+  expect(unprocessed.map(u => [u.what, u.reason, u.dir])).toEqual([['history', reason, wsDir]])
+  expect(await table.locate('mem_a', GLOBAL)).toBeUndefined()
+  expect(await table.history.memoryIds(wsDir)).toEqual(['mem_a'])
+})
+
+it('以前住过的目录丢了标记：记忆照常删掉，那里的历史留着并报出来', async () => {
+  const { wsDir } = await livedInWs(() => rm(join(root, workspaceDirName(WS), WORKSPACE_MARKER)))
+  const unprocessed: UnprocessedPlace[] = []
+  expect(await store.hardDelete({ id: 'mem_a' }, { at: GLOBAL, unprocessed })).toBe(true)
+  expect(unprocessed.map(u => [u.what, u.reason, u.dir])).toEqual([['history', 'unlisted', wsDir]])
+  expect(await table.history.memoryIds(wsDir)).toEqual(['mem_a'])
+})
+
+it('到期清扫：以前住过的目录里有无关的坏文件照常清；有连内容都读不出的文件，记忆和历史这次都先不清', async () => {
+  const wsDir = join(root, workspaceDirName(WS))
+  const other = await save({ id: 'mem_b', ...IN_WS, name: '旁观' })
+  const expired = await save({ id: 'mem_a', status: 'deleted', deletedAt: 1 })
+  await saveVersion(wsDir)
+  const fault = failRead(other, Infinity)
+  await table.maintain([globalDir()])
+  expect([await isThere(expired), await table.history.memoryIds(wsDir)]).toEqual([true, ['mem_a']])
+  await fault.restore()
+  await breakKeepingId(other)
+  await table.maintain([globalDir()])
+  expect([await isThere(expired), await table.history.memoryIds(wsDir)]).toEqual([false, []])
 })

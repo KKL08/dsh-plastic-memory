@@ -250,7 +250,11 @@ export type CheckedLocate<T> = CheckedLocateMark & { readonly unread: readonly U
   | { readonly value: undefined; readonly isReadable: false }
 )
 
-/** 彻底删除时没处理的一处：copy 是可能有同 id 副本的文件或目录，history 是可能留着它历史版本、却核实不了的目录。原样留着没动。 */
+/**
+ * 彻底删除时没处理的一处，原样留着没动。
+ *  - copy：可能有同 id 副本的文件或目录。
+ *  - history：可能留着它历史版本的目录（path、dir 都是它）。目录核实不了，或里面有读不出的文件、分不出那里的历史是不是它的，原因见 reason。
+ */
 export interface UnprocessedPlace extends UnreadPlace {
   readonly what: 'copy' | 'history'
 }
@@ -338,7 +342,7 @@ export interface MemoryTable {
     isHistoryCarried?: boolean
     /** 给了就记进这次连带物理删掉的同 id 其余副本所在的作用域（同 update 的 removedCopies）。 */
     removedCopies?: Scope[]
-    /** 给了就记进这次没处理的地方：要清副本的目录里读不出的，和根下核实不了、可能留着它历史版本的条目。读得出的照删，不因它们拒绝。 */
+    /** 给了就记进这次没处理的地方：要清副本的目录里读不出的，和可能留着它历史版本、却核实不了或分不出是不是它的目录。读得出的照删，不因它们拒绝。 */
     unprocessed?: UnprocessedPlace[]
   }): Promise<boolean>
   /** 这个 id 在哪些作用域有副本（任何状态，含只在 .archive/ 里的）：全局在前，项目按路径排序，同一作用域只算一次。在写锁内扫（理由同 locate）。 */

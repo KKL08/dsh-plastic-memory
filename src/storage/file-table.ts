@@ -1310,14 +1310,26 @@ export class FileTable implements MemoryTable {
     return layers
   }
 
-  /** 这一层（顶层和 .archive/）有没有这个 id 的记忆，按解析出的 id 认。读不全返回 undefined。 */
-  private async holdsCopy(dir: string, id: string): Promise<boolean | undefined> {
+  /**
+   * 这一层（顶层和 .archive/）有没有这个 id 的记忆，按解析出的 id 认。没找到、又有可能是它的读不出时返回原因（同 UnreadPlace 的 reason）。
+   * 解析不了的文件，id 行写着别的 id 的不算；没有 id 行的认不出是谁的，不按路径派生的 id 排除：这里答「没有」就会删掉历史。
+   */
+  private async holdsCopy(dir: string, id: string): Promise<boolean | UnreadPlace['reason']> {
     const { scopeDirs, directoryNotes } = await this.resolveDirs([dir])
-    if (directoryNotes.length > 0) return undefined
+    if (directoryNotes.length > 0) return 'unlisted'
     if (scopeDirs.length === 0) return false   // 目录已经不在
     const read = await this.readDirs(scopeDirs, { includeArchive: true })
-    if (!isCompleteRead(read)) return undefined
-    return read.slots.some(slot => slot.record.id === id)
+    if (read.slots.some(slot => slot.record.id === id)) return true
+    if (!isListed(read.directoryNotes)) return 'unlisted'
+    const written = await Promise.all(read.quarantined.map(q => this.writtenId(q.path)))
+    if (written.includes(id)) return 'same-id'
+    return read.listedUnread.length > 0 || written.includes(undefined) ? 'unidentified' : false
+  }
+
+  /** 文件的 id 行写的 id。读不出、没有 id 行返回 undefined。 */
+  private async writtenId(filePath: string): Promise<string | undefined> {
+    const raw = await readFile(filePath, 'utf8').catch(() => '')
+    return HINT_ID_RE.exec(frontmatterOf(raw))?.[1] || undefined
   }
 
   /**
@@ -1377,7 +1389,8 @@ export class FileTable implements MemoryTable {
   /**
    * 删掉一条物理删除了的记忆在各层的历史，含它以前住过的层（旧版本搬家只搬了记忆文件）。cleared：这次删除清空了这个 id 的层，直接删。
    * 别的层里还有这个 id 的在用或已删副本时，那里的历史是那一份的，不动。
-   * 拿不准（记忆根目录列不出来、某层读不全）或删不掉时：isStrict 就抛错，彻底删除要在删记忆文件之前知道；否则记一笔，返回 false。
+   * 记忆根目录列不出来、或删不掉时：isStrict 就抛错，彻底删除要在删记忆文件之前知道；否则记一笔，返回 false。
+   * 某一层读不全、分不出那里的历史是不是它的：历史留着。isStrict 时记进 unprocessed、接着删别的，否则同样返回 false，这条下次再清。
    * 根下核实不了的条目（断链之类）看不到里面，跳过，不算拿不准：有的用户长期留着这样的链接。给了 unprocessed 就把它们记进去。
    */
   private async removeOwnedHistory(id: string, cleared: ReadonlySet<string>, isStrict: boolean, unprocessed?: UnprocessedPlace[]): Promise<boolean> {
@@ -1406,7 +1419,13 @@ export class FileTable implements MemoryTable {
         if (!cleared.has(layer)) {
           const holds = await this.holdsCopy(layer, id)
           if (holds === true) continue
-          if (holds === undefined) throw new Error(`${layer} 读不全，分不出那里的历史版本是不是这条记忆的`)
+          if (holds !== false) {
+            const unsure = `${layer} 读不全，分不出那里的历史版本是不是这条记忆的`
+            if (!isStrict) throw new Error(unsure)
+            this.log.warn(`[plastic-memory] ${unsure}，先留着`)
+            unprocessed?.push({ what: 'history', reason: holds, path: layer, dir: layer })
+            continue
+          }
         }
         await this.history.removeAll(layer, id)
       } catch (err) {
@@ -2388,7 +2407,7 @@ export class FileTable implements MemoryTable {
       }, [...(recent === undefined ? [] : [recent]), indexRow])
       // 历史版本先于记忆文件删：中途断掉最多是记忆还在、历史没了，不会留下记忆已删、旧内容（可能带密钥）还在的历史。
       // 要删的是这一层和（按会话定位时）全局里这个 id 的全部副本，这几层的历史直接删；它以前住过的层也删。
-      // 有哪一层删不掉或拿不准就在这里报错，记忆文件不动
+      // 有哪一层删不掉就在这里报错，记忆文件不动；分不出是不是它的留着，记进 unprocessed
       if (opts.isHistoryCarried === true && !(await this.carryHistory(slot.record))) throw new Error(`记忆 ${id} 并成的那一版没能放到它并入的那条名下，未删除`)
       await this.removeOwnedHistory(id, new Set(isScopeTarget(at) ? [slot.dir] : [slot.dir, this.globalDir]), true, opts.unprocessed)
       await this.removeFile(slot.filePath)

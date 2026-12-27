@@ -136,6 +136,42 @@ export const MEMORY_FILE_ENTRIES: UnreadableEntry[] = [
     await oldVersion(dir)
     return { path: join(dir, '.history', 'mem_a', '20231114T221320000Z.md'), place: basename(dir), breaking: () => breakDirectory(dir) }
   }),
+  hardDeletes('彻底删除，连同以前住过的目录里的历史版本', '那个目录里有一个文件读取失败', { what: 'history', reason: 'unidentified' }, async w => {
+    const lived = '/projects/lived'
+    await w.table.create(record({ id: 'mem_c', name: '那边的', scope: 'workspace', workspacePath: lived }))
+    const { filePath, dir } = (await w.table.locate('mem_c', { kind: 'workspace', workspacePath: lived }))!
+    await oldVersion(dir)
+    return { path: join(dir, '.history', 'mem_a', '20231114T221320000Z.md'), place: basename(dir), breaking: async () => failRead(filePath, Infinity) }
+  }),
+  {
+    entry: '软删记忆之后，去掉它在主题索引里的那一行', fault: '还在用的另一份解析不了',
+    async run(logged) {
+      const w = open()
+      await w.table.create(record({ id: 'mem_a', name: '发版步骤' }))
+      await w.table.create(record({ id: 'mem_other', name: '旁观' }))
+      await w.table.maintain([globalDir()])
+      await applied(w.table, globalDir(), { kind: 'assign', memoryIds: ['mem_a'], from: UNSORTED_TITLE, to: '发版' })
+      const first = (await w.table.locate('mem_a', GLOBAL))!.filePath
+      await w.table.create(record({ id: 'mem_a', name: '另一份' }))
+      const fault = await corruptKeepingId(first)
+      await w.table.update('mem_a', GLOBAL, r => ({ ...r, status: 'deleted' }))
+      const isHit = (await w.table.locateChecked('mem_a', GLOBAL)).unread.some(u => u.path === first)
+      const expectInTopic = async () => { expect((await placement(globalDir())).mem_a).toEqual(['发版']) }
+      return {
+        isHit,
+        expectKept: async () => {
+          await fault.restore()
+          await expectInTopic()
+        },
+        expectReported: () => expectLogged(logged(), '主题索引稍后补做'),
+        after: { redone: async () => {
+          await touch(w, '改一下')
+          await expectInTopic()
+          expect(await rowOf(globalDir(), 'mem_a')).toBe(await expectedRow(w.table, 'mem_a', GLOBAL))
+        } },
+      }
+    },
+  },
   {
     entry: '改写记忆之后，改它在主题索引里的那一行', fault: '刚写下的文件读取失败',
     async run(logged) {
