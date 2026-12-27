@@ -188,6 +188,9 @@ interface Claim { path: string; ino: number }
 
 interface ScopeDir { dir: string; loc: FileLocation }
 
+/** 项目目录清单，连同取它时根下核实不了的条目。两样出自同一次分类：清单里漏了哪个，不能靠再分类一次来判断。 */
+interface RootListing extends WorkspaceDirListing { unverified: Extract<RootEntry, { kind: 'unverified' }>[] }
+
 /** 记下读不出的一处；几条查找路径会碰到同一处，同一个路径只记一次。 */
 function noteUnread(unread: UnreadPlace[], reason: UnreadPlace['reason'], path: string, dir = path): void {
   if (!unread.some(u => u.path === path)) unread.push({ reason, path, dir })
@@ -568,6 +571,11 @@ export class FileTable implements MemoryTable {
   }
 
   async listWorkspaceDirs(): Promise<WorkspaceDirListing> {
+    const { unverified: _unverified, ...listing } = await this.listRoot()
+    return listing
+  }
+
+  private async listRoot(): Promise<RootListing> {
     const entries: WorkspaceDirListing['entries'] = []
     const directoryNotes: DirectoryNote[] = []
     const unreadable: NonNullable<WorkspaceDirListing['unreadable']> = []
@@ -581,10 +589,10 @@ export class FileTable implements MemoryTable {
         const probe = await this.probeDir(this.opts.root)
         if ('note' in probe) directoryNotes.push(probe.note)
       }
-      return { entries, directoryNotes }
+      return { entries, directoryNotes, unverified: [] }
     }
     for (const entry of rootEntries) {
-      // 核实不了的条目不进清单、不出说明（名单快照记它没核实）；global、.state、.archive 照旧不是项目目录
+      // 核实不了的条目不进清单、不出说明（单列在 unverified，名单快照也记它没核实）；global、.state、.archive 照旧不是项目目录
       if (entry.kind === 'unverified' || !isWorkspaceDirName(entry.name)) continue
       const { name } = entry
       const dir = entry.path   // 链接也用链接路径本身，不换成真实位置：读取、派生 id 和按项目读时一致
@@ -614,7 +622,7 @@ export class FileTable implements MemoryTable {
       if (!hasActiveTopLevel) directoryNotes.push(this.note('dir-empty', dir, `workspace 目录顶层没有记忆文件（只剩归档或全空），不进体检清单：${dir}`))
       entries.push({ workspacePath: loc.loc.workspacePath, dir, hasActiveTopLevel })
     }
-    return { entries, directoryNotes, ...(unreadable.length > 0 ? { unreadable } : {}) }
+    return { entries, directoryNotes, ...(unreadable.length > 0 ? { unreadable } : {}), unverified: rootEntries.filter(e => e.kind === 'unverified') }
   }
 
   async ensureWorkspaceDir(workspacePath: string): Promise<void> {
@@ -623,14 +631,18 @@ export class FileTable implements MemoryTable {
 
   /** 提示 workspace 的目录：先算确定性目录名并校验标记；算不出或标记不符时经清单找（覆盖手工改名的目录）。
    *  listing：调用方已读过的清单，给了就不再重读。onListing：这次自己读了清单时交给调用方（要看清单里的目录说明）。 */
-  private async hintDirs(workspacePath: string, listing?: WorkspaceDirListing, onListing?: (read: WorkspaceDirListing) => void): Promise<ScopeDir[]> {
+  private async hintDirs(workspacePath: string, listing?: WorkspaceDirListing, onListing?: (read: RootListing) => void): Promise<ScopeDir[]> {
     const loc: FileLocation = { scope: 'workspace', workspacePath }
     const dir = join(this.opts.root, workspaceDirName(workspacePath))
     try {
       if ((await this.readMarker(dir)) === workspacePath) return [{ dir, loc }]
     } catch { /* 不可读：走清单 */ }
-    const read = listing ?? await this.listWorkspaceDirs()
-    if (listing === undefined) onListing?.(read)
+    let read = listing
+    if (read === undefined) {
+      const fresh = await this.listRoot()
+      onListing?.(fresh)
+      read = fresh
+    }
     return read.entries.filter(e => e.workspacePath === workspacePath).map(e => ({ dir: e.dir, loc }))
   }
 
@@ -955,8 +967,8 @@ export class FileTable implements MemoryTable {
     return this.locked(async () => {
       const census = await this.census()
       if (census.unverified.length > 0) return undefined
-      const listing = await this.listWorkspaceDirs()
-      if (!isListed(listing.directoryNotes)) return undefined
+      const listing = await this.listRoot()
+      if (listing.unverified.length > 0 || !isListed(listing.directoryNotes)) return undefined
       const dirs: ScopeDir[] = [
         { dir: this.globalDir, loc: { scope: 'global' } },
         ...listing.entries.map(e => ({ dir: e.dir, loc: { scope: 'workspace', workspacePath: e.workspacePath } as FileLocation })),
@@ -1292,8 +1304,8 @@ export class FileTable implements MemoryTable {
    * 或有记忆文件读不出、解析不了，缺的那份可能就是要找的。
    */
   private async idLayers(own: ScopeDir): Promise<Map<string, Set<string>> | undefined> {
-    const listing = await this.listWorkspaceDirs()
-    if (listing.directoryNotes.some(isIncompleteNote) || (await classifyRootEntries(this.opts.root)).some(e => e.kind === 'unverified')) return undefined
+    const listing = await this.listRoot()
+    if (listing.unverified.length > 0 || !isListed(listing.directoryNotes)) return undefined
     const dirs = new Map<string, ScopeDir>([[own.dir, own], [this.globalDir, { dir: this.globalDir, loc: { scope: 'global' } }]])
     for (const e of listing.entries) dirs.set(e.dir, { dir: e.dir, loc: { scope: 'workspace', workspacePath: e.workspacePath } })
     const read = await this.readDirs([...dirs.values()], { includeArchive: true })
@@ -1328,7 +1340,7 @@ export class FileTable implements MemoryTable {
           const probe = await probePath(this.globalDir)
           if (probe.kind === 'broken-link' || (probe.kind === 'present' && (await this.holdsCopy(this.globalDir, id)) !== false)) throw unsure(`${this.globalDir} `)
         } else {
-          let listing: WorkspaceDirListing | undefined
+          let listing: RootListing | undefined
           const dirs = await this.hintDirs(scope.workspacePath, undefined, read => { listing = read })
           for (const { dir } of dirs) if ((await this.holdsCopy(dir, id)) !== false) throw unsure(`${dir} `)
           // 标准目录的标记没对上、经清单找的：清单对这个项目要读全（列不出的目录不在 dirs 里，去向那条可能就在那里），
@@ -1336,7 +1348,7 @@ export class FileTable implements MemoryTable {
           // 根下核实不了的条目（断链、打不开、标记读不出或没有标记的链接、不是文件夹的条目，见 classifyRootEntries）清单不列也不出说明，
           // 去向那条可能就在里面，有就拿不准（口径同 completeCopiesOf）。
           // 只看根下条目的归类，不看整份名单快照：别的项目列不出的目录照 isListedFor 不挡
-          if (listing !== undefined && (!isListedFor(listing, scope.workspacePath) || (await probePath(join(this.opts.root, workspaceDirName(scope.workspacePath)))).kind !== 'missing' || (await classifyRootEntries(this.opts.root)).some(e => e.kind === 'unverified'))) {
+          if (listing !== undefined && (!isListedFor(listing, scope.workspacePath) || (await probePath(join(this.opts.root, workspaceDirName(scope.workspacePath)))).kind !== 'missing' || listing.unverified.length > 0)) {
             throw unsure(`项目 ${scope.workspacePath} 的目录`)
           }
         }
@@ -1381,14 +1393,14 @@ export class FileTable implements MemoryTable {
       isClean = false
       this.log.warn(`[plastic-memory] 一条记忆的历史版本没删干净，下次维护再说（${describeError(err)}）`)
     }
-    const listing = await this.listWorkspaceDirs()
+    const listing = await this.listRoot()
     if (listing.directoryNotes.some(n => n.path === this.opts.root)) {
       fail(new Error(`记忆根目录列不出来，分不出这条记忆以前住过哪些层：${this.opts.root}`))
       return false
     }
     if (unprocessed !== undefined) {
       // .state、.archive 不是记忆目录，里面不会有历史版本
-      const places = (await classifyRootEntries(this.opts.root)).filter(e => e.kind === 'unverified' && (e.name === GLOBAL_DIR || isWorkspaceDirName(e.name)))
+      const places = listing.unverified.filter(e => e.name === GLOBAL_DIR || isWorkspaceDirName(e.name))
       unprocessed.push(...places.map(({ path }) => ({ what: 'history', reason: 'unlisted', path, dir: path }) as const))
     }
     // 读不了、缺标记的项目目录也看：它的 .history/ 里可能有
