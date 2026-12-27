@@ -1,12 +1,13 @@
-import { basename, dirname, sep } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
 import { premiseDigest } from './links.ts'
 import type { MemoryRecord } from './record-schema.ts'
 import { resolveHistoryRetention, versionsToThin, type HistoryRetention, type RawHistoryRetention, type ThinCandidate } from './retention.ts'
 import { GLOBAL_SCOPE_KEY, scopeKey, scopeOfMemory } from './scope.ts'
+import { logLine } from './secrets.ts'
 import { isDigestShaped } from './storage/frontmatter.ts'
 import { layerOf, type HistoryLayer, type HistoryVersion } from './storage/history.ts'
-import { ARCHIVE_DIR } from './storage/paths.ts'
-import { isCompleteRead, isIncompleteNote, type LocatedRecord, type ScopeReadResult } from './storage/table.ts'
+import { ARCHIVE_DIR, HISTORY_DIR, SNAPSHOTS_DIR, STATE_DIR } from './storage/paths.ts'
+import { isIncompleteNote, type LocatedRecord, type ScopeReadResult } from './storage/table.ts'
 import type { MemoryLogger, MemoryStore, QueryScope } from './store.ts'
 
 /**
@@ -57,6 +58,14 @@ export interface ThinOutcome {
   deferred: Array<{ dir?: string; memoryId?: string; reason: ThinDeferReason }>
 }
 
+/** 读不全、挡住疏化的一处：dir 是挡路的目录（或根目录下核实不了的那一项），只进日志。 */
+interface Blocker { dir: string; why: string }
+const UNREAD_MEMORY = '有记忆文件读不出或解析不了'
+const UNREAD_VERSION = '有历史版本读不出或解析不了'
+const UNREAD_DIR = '目录读不了或缺标记'
+const UNLISTED_HISTORY = '历史目录列不出'
+const UNRECOGNIZED_DIR = '认不出是哪个项目的目录'
+
 /** 预筛出来、有版本要删的一条记忆：layer 是它的历史所在。 */
 interface Plan { dir: string; memoryId: string; layer: HistoryLayer }
 
@@ -66,6 +75,14 @@ const isLive = (l: LocatedRecord) => l.record.status !== 'deleted'
 const memoryDirOf = (filePath: string) => {
   const level = dirname(filePath)
   return basename(level) === ARCHIVE_DIR ? dirname(level) : level
+}
+const historyDirOf = (dir: string, memoryId: string) => join(dir, HISTORY_DIR, encodeURIComponent(memoryId))
+/** 一次读取里第一处没读全的；读全了为 undefined（同 isCompleteRead）。 */
+function firstUnread(read: Pick<ScopeReadResult, 'quarantined' | 'directoryNotes' | 'listedUnread'>): Blocker | undefined {
+  const file = read.quarantined[0]?.path ?? read.listedUnread?.[0]
+  if (file !== undefined) return { dir: dirname(file), why: UNREAD_MEMORY }
+  const note = read.directoryNotes.find(isIncompleteNote)
+  return note === undefined ? undefined : { dir: note.path, why: UNREAD_DIR }
 }
 
 /**
@@ -88,7 +105,7 @@ const memoryDirOf = (filePath: string) => {
  *  4. 删之前再取一次名单快照，和第 2 步的不一样就全部推迟（changed-during-scan）。
  *  5. 按 versionsToThin 的先后逐个删版本文件；中途出错就停在这条，记一条 warn（记忆 id、已删几版、出错原因），
  *     记 remove-failed，接着做下一条。剩下的是应保留集合的超集，下次按同一规则重算到同样的结果。
- * 推迟的（remove-failed、stopped 之外）整次合记一条 warn。retention 是 keep-all 时直接返回空结果，不读任何文件。
+ * 推迟的（remove-failed、stopped 之外）整次合记一条 warn，因读不全推迟的带上第一个挡路的目录和原因。retention 是 keep-all 时直接返回空结果，不读任何文件。
  * shouldStop 为真时在下一个检查点（进段、完整核对之前、每个删除之前）停下，记一条 stopped，不再往下做。
  */
 export async function thinHistory(deps: ThinDeps, scope: QueryScope, retention: HistoryRetention, now: number, log: MemoryLogger): Promise<ThinOutcome> {
@@ -106,21 +123,22 @@ export async function thinHistory(deps: ThinDeps, scope: QueryScope, retention: 
       log.warn('[plastic-memory] 写锁这次只在本进程内互斥，别的进程的写入拦不住，历史版本这次不疏化')
       return { removed: [], deferred: [{ reason: 'not-exclusive' }] }
     }
-    const plans = await plansOf(store, await store.readRaw(scope, { includeArchive: true }), retention, now, outcome)
+    const blockers: Blocker[] = []
+    const plans = await plansOf(store, await store.readRaw(scope, { includeArchive: true }), retention, now, outcome, blockers)
     if (plans.length > 0 && isStopped()) {
-      warnDeferred(outcome, log)
+      warnDeferred(outcome, blockers, log)
       return outcome
     }
-    const decided = plans.length === 0 ? [] : await decide(deps, plans, retention, now, outcome)
+    const decided = plans.length === 0 ? [] : await decide(deps, plans, retention, now, outcome, blockers)
     for (const { plan, versionIds } of decided) {
       if (!await removeVersions(store, plan, versionIds, log, outcome, isStopped)) break
     }
-    warnDeferred(outcome, log)
+    warnDeferred(outcome, blockers, log)
     return outcome
   })
 }
 
-async function plansOf(store: ThinStore, read: ScopeReadResult, retention: HistoryRetention, now: number, outcome: ThinOutcome): Promise<Plan[]> {
+async function plansOf(store: ThinStore, read: ScopeReadResult, retention: HistoryRetention, now: number, outcome: ThinOutcome, blockers: Blocker[]): Promise<Plan[]> {
   const byDir = new Map<string, LocatedRecord[]>()
   for (const located of read.records) {
     const inDir = byDir.get(located.dir)
@@ -130,14 +148,15 @@ async function plansOf(store: ThinStore, read: ScopeReadResult, retention: Histo
   const plans: Plan[] = []
   for (const [dir, located] of [...byDir].sort(([a], [b]) => (a < b ? -1 : 1))) {
     // 这一层读不全：读不出的那份可能就是同 id 还在用的副本，或者就是引用某一版的决定
-    const isLayerComplete = isCompleteRead({
+    const unread = firstUnread({
       quarantined: read.quarantined.filter(q => isUnder(q.path, dir)),
       directoryNotes: read.directoryNotes.filter(n => isUnder(n.path, dir)),
       listedUnread: read.listedUnread?.filter(path => isUnder(path, dir)),
     })
-    const ids = isLayerComplete ? await store.history.memoryIds(dir).catch(() => undefined) : undefined
+    const ids = unread === undefined ? await store.history.memoryIds(dir).catch(() => undefined) : undefined
     if (ids === undefined) {
       outcome.deferred.push({ dir, reason: 'layer-incomplete' })
+      blockers.push(unread ?? { dir: join(dir, HISTORY_DIR), why: UNLISTED_HISTORY })
       continue
     }
     const liveById = new Map<string, LocatedRecord>()
@@ -151,6 +170,7 @@ async function plansOf(store: ThinStore, read: ScopeReadResult, retention: Histo
       const listing = listings[i]!
       if (!listing.isComplete) {
         outcome.deferred.push({ dir, memoryId, reason: 'history-incomplete' })
+        blockers.push({ dir: historyDirOf(dir, memoryId), why: UNREAD_VERSION })
         continue
       }
       const own = listing.versions.filter(v => v.mergedFrom === undefined)
@@ -178,7 +198,7 @@ const candidatesOf = (own: readonly HistoryVersion[], isPremise: (v: HistoryVers
   }))
 
 /** 第 2–4 步：完整核对一遍，逐条判出要删的版本；核对途中目录有变化就全部推迟。 */
-async function decide(deps: ThinDeps, plans: readonly Plan[], retention: HistoryRetention, now: number, outcome: ThinOutcome): Promise<Array<{ plan: Plan; versionIds: string[] }>> {
+async function decide(deps: ThinDeps, plans: readonly Plan[], retention: HistoryRetention, now: number, outcome: ThinOutcome, blockers: Blocker[]): Promise<Array<{ plan: Plan; versionIds: string[] }>> {
   const { store } = deps
   const before = await store.census()
   const listing = await store.listWorkspaceDirs()
@@ -188,22 +208,28 @@ async function decide(deps: ThinDeps, plans: readonly Plan[], retention: History
   // 每个作用域读没读全：读不全的路径落在哪个已知记忆目录下，就记到那个作用域；落不进任何一个（根目录、认不出的目录）就全都算没读全
   const scopeOfDir = new Map<string, string>([[store.globalDir, GLOBAL_SCOPE_KEY]])
   for (const entry of [...listing.entries, ...(listing.unreadable ?? [])]) scopeOfDir.set(entry.dir, entry.workspacePath)
-  const badScopes = new Set<string>()
-  let isAllBad = before === undefined
-  const markBad = (path: string) => {
+  // 作用域键 → 第一处没读全的；undefined 是对谁都算的
+  const blocked = new Map<string | undefined, Blocker>()
+  const root = dirname(store.globalDir)
+  const markBad = (path: string, why: string) => {
     const dir = [...scopeOfDir.keys()].find(d => isUnder(path, d))
-    if (dir === undefined) isAllBad = true
-    else badScopes.add(scopeOfDir.get(dir)!)
+    const key = dir === undefined ? undefined : scopeOfDir.get(dir)
+    // 日志只说到目录：文件换成它所在的目录，根下的条目就是它自己
+    if (!blocked.has(key)) blocked.set(key, { dir: dirname(path) !== root && /\.(md|json)$/.test(path) ? dirname(path) : path, why })
   }
-  for (const q of everything.quarantined) markBad(q.path)
-  for (const n of everything.directoryNotes) if (isIncompleteNote(n)) markBad(n.path)
-  for (const path of everything.listedUnread ?? []) markBad(path)
-  for (const path of before?.unverified ?? []) markBad(path)
+  if (before === undefined) markBad(root, '取不到名单快照')
+  for (const q of everything.quarantined) markBad(q.path, UNREAD_MEMORY)
+  for (const n of everything.directoryNotes) if (isIncompleteNote(n)) markBad(n.path, UNREAD_DIR)
+  for (const path of everything.listedUnread ?? []) markBad(path, UNREAD_MEMORY)
+  for (const path of before?.unverified ?? []) markBad(path, '核实不了：断链、读不了、缺标记或名字认不出')
   // 伴生文件形态、却像记忆的文件，读取层读不出、解析不了时不报（当它不是记忆）：没被读成记忆的，就算没读全
   const readPaths = new Set(everything.records.map(l => l.filePath))
-  for (const path of before?.fencedCompanions ?? []) if (!readPaths.has(path)) markBad(path)
+  for (const path of before?.fencedCompanions ?? []) if (!readPaths.has(path)) markBad(path, UNREAD_MEMORY)
   // 列项目目录、读全部记忆各自认一遍根下的项目，有一次没认出来不会报：名单快照扫到的记忆文件都要读到，所在目录也都要在清单里
-  for (const path of before?.memoryFiles ?? []) if (!readPaths.has(path) || !scopeOfDir.has(memoryDirOf(path))) markBad(path)
+  for (const path of before?.memoryFiles ?? []) {
+    if (!scopeOfDir.has(memoryDirOf(path))) markBad(memoryDirOf(path), UNRECOGNIZED_DIR)
+    else if (!readPaths.has(path)) markBad(path, UNREAD_MEMORY)
+  }
 
   // 前提表：目标 id → 摘要和出处作用域（undefined = 认不出作用域，对谁都算）。引用可能出现的位置都算：记忆文件（顶层、.archive/），
   // 快照记录，每个目录里每条记忆的每个历史版本（按这次疏化之前的算，删掉的版本里的前提也算）。同一条里的每个前提都算
@@ -223,13 +249,13 @@ async function decide(deps: ThinDeps, plans: readonly Plan[], retention: History
     const layer: HistoryLayer = { dir, loc: key === GLOBAL_SCOPE_KEY ? { scope: 'global' } : { scope: 'workspace', workspacePath: key } }
     const ids = await store.history.memoryIds(dir).catch(() => undefined)
     if (ids === undefined) {
-      markBad(dir)
+      markBad(join(dir, HISTORY_DIR), UNLISTED_HISTORY)
       continue
     }
     const reads = await inBatches(ids, memoryId => store.history.list(layer, memoryId))
     for (const [i, memoryId] of ids.entries()) {
       const read = reads[i]!
-      if (!read.isComplete) markBad(dir)
+      if (!read.isComplete) markBad(historyDirOf(dir, memoryId), UNREAD_VERSION)
       versionsOf.set(`${dir}\u0000${memoryId}`, read.versions)
       for (const v of read.versions) addCites(v.record)
     }
@@ -237,7 +263,8 @@ async function decide(deps: ThinDeps, plans: readonly Plan[], retention: History
   // 名单快照扫到的历史版本同样都要读到：没进清单的项目、有一次列成不存在的历史目录，上面都不会报
   for (const { dir, memoryId, versionIds } of before?.histories ?? []) {
     const readIds = new Set(versionsOf.get(`${dir}\u0000${memoryId}`)?.map(v => v.versionId))
-    if (!versionIds.every(id => readIds.has(id))) markBad(dir)
+    if (!scopeOfDir.has(dir)) markBad(dir, UNRECOGNIZED_DIR)
+    else if (!versionIds.every(id => readIds.has(id))) markBad(historyDirOf(dir, memoryId), UNREAD_VERSION)
   }
 
   // 快照表每个文件读成一份：前后名单没变时，读到的份数不少于扫到的文件数就是都读到了。按份数比，不按文件名：同步冲突留下的副本名字和 id 对不上
@@ -248,9 +275,14 @@ async function decide(deps: ThinDeps, plans: readonly Plan[], retention: History
     if (live === undefined) continue   // 预筛之后被删了：软删中的不动
     const target = scopeOfMemory(live.record)
     const key = target === undefined ? undefined : scopeKey(target)
-    const deferAs = (reason: ThinDeferReason) => outcome.deferred.push({ dir: plan.dir, memoryId: plan.memoryId, reason })
-    if (key === undefined || isAllBad || (key === GLOBAL_SCOPE_KEY ? badScopes.size > 0 : badScopes.has(key))) { deferAs('links-incomplete'); continue }
-    if (!areShotsRead) { deferAs('snapshots-incomplete'); continue }
+    const deferAs = (reason: ThinDeferReason, blocker?: Blocker) => {
+      outcome.deferred.push({ dir: plan.dir, memoryId: plan.memoryId, reason })
+      if (blocker !== undefined) blockers.push(blocker)
+    }
+    if (key === undefined) { deferAs('links-incomplete', { dir: plan.dir, why: '有记忆认不出作用域' }); continue }
+    const blocker = blocked.get(undefined) ?? (key === GLOBAL_SCOPE_KEY ? [...blocked.values()][0] : blocked.get(key))
+    if (blocker !== undefined) { deferAs('links-incomplete', blocker); continue }
+    if (!areShotsRead) { deferAs('snapshots-incomplete', { dir: join(root, STATE_DIR, SNAPSHOTS_DIR), why: '快照没有都读到' }); continue }
     const relevant = (cites.get(plan.memoryId) ?? []).filter(c => key === GLOBAL_SCOPE_KEY || c.from === undefined || c.from === key)
     if (relevant.some(c => !isDigestShaped(c.digest))) { deferAs('premise-unrecognized'); continue }
     const cited = new Set(relevant.map(c => c.digest))
@@ -291,13 +323,15 @@ async function removeVersions(
   return isGoingOn
 }
 
-/** 推迟的（删到一半出错的已经各记过）合成一条 warn：每种原因几处。 */
-function warnDeferred(outcome: ThinOutcome, log: MemoryLogger): void {
+/** 推迟的（删到一半出错的已经各记过）合成一条 warn：每种原因几处，读不全的说第一个挡路的目录和原因。 */
+function warnDeferred(outcome: ThinOutcome, blockers: readonly Blocker[], log: MemoryLogger): void {
   const counts = new Map<ThinDeferReason, number>()
   for (const d of outcome.deferred) if (d.reason !== 'remove-failed' && d.reason !== 'stopped') counts.set(d.reason, (counts.get(d.reason) ?? 0) + 1)
   if (counts.size === 0) return
   const detail = [...counts].map(([reason, n]) => `${reason} ${n} 处`).join('，')
-  log.warn(`[plastic-memory] 有历史版本这次没疏化（${detail}），下次维护再算`)
+  const [first] = blockers
+  const where = first === undefined ? '' : `。第一个挡路的目录：${logLine(first.dir)}（${first.why}）`
+  log.warn(`[plastic-memory] 有历史版本这次没疏化（${detail}），下次维护再算${where}`)
 }
 
 /**

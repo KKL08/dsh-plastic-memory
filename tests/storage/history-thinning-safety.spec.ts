@@ -16,6 +16,7 @@ import { createRootLock } from '../../src/storage/root-lock.ts'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { record } from '../helpers/record.ts'
+import { FAKE_SECRET } from '../helpers/secrets.ts'
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 import { spawnWorker } from '../helpers/spawn-worker.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
@@ -929,5 +930,86 @@ describe('放侧表的盘在读快照表那一刻短暂断开，名单快照前�
     expect(outcome.deferred).toEqual([])
     expect(await left(e, 'mem_s')).toEqual(CLEANED_LEFT)
     expect(warns).toEqual([])
+  })
+})
+
+describe('推迟时的那条 warn 点名第一个挡路的目录和原因', () => {
+  const inWs = { scope: 'workspace', workspacePath: WS } as const
+  const brokenMemory = '---\nid: mem_broken\nname: [没闭合\n---\n'
+  it.each<[string, () => Promise<[dir: string, reason: string]>]>([
+    ['点开头的目录标记是空的，里面有记忆', async () => {
+      const dir = join(root, '.synced')
+      await placeDecision(dir)
+      await writeFile(join(dir, '.workspace'), '\n')
+      return [dir, '认不出是哪个项目的目录']
+    }],
+    ['根目录里有一条断链', async () => {
+      const link = join(root, 'away-project')
+      await symlink(join(outside, 'away'), link, 'dir')
+      return [link, '核实不了：断链、读不了、缺标记或名字认不出']
+    }],
+    ['项目里有解析不了的记忆文件', async () => {
+      await mkdir(join(wsDir(), '.archive'), { recursive: true })
+      await writeFile(join(wsDir(), '.archive', 'broken.md'), brokenMemory)
+      return [join(wsDir(), '.archive'), '有记忆文件读不出或解析不了']
+    }],
+    ['全局这一层有解析不了的记忆文件', async () => {
+      await writeFile(join(globalDir(), 'broken.md'), brokenMemory)
+      return [globalDir(), '有记忆文件读不出或解析不了']
+    }],
+    ['项目目录缺标记', async () => {
+      await rm(join(wsDir(), '.workspace'))
+      return [wsDir(), '目录读不了或缺标记']
+    }],
+    ['别的记忆的历史版本解析不了', async () => {
+      const dir = join(wsDir(), HISTORY_DIR, 'mem_other')
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, 'broken.md'), brokenMemory)
+      return [dir, '有历史版本读不出或解析不了']
+    }],
+    ['自己的历史版本解析不了', async () => {
+      const dir = join(globalDir(), HISTORY_DIR, 'mem_s')
+      await writeFile(join(dir, 'broken.md'), brokenMemory)
+      return [dir, '有历史版本读不出或解析不了']
+    }],
+    ['快照文件解析不了', async () => {
+      const dir = join(root, STATE_DIR, 'snapshots')
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, 'snap_broken.json'), '{ 没写完')
+      return [dir, '快照没有都读到']
+    }],
+  ])('%s', async (_label, block) => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withProject(e)
+    const [dir, reason] = await block()
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(outcome.removed).toEqual([])
+    expect(thinWarns().filter(w => w.includes('没疏化'))).toEqual([expect.stringContaining(`第一个挡路的目录：${dir}（${reason}）`)])
+  })
+
+  it('点名的是真挡住它的：别的项目也读不全时，说的是这个项目自己的', async () => {
+    const e = env()
+    await withChain(e, 'mem_p', wsLayer(), inWs)
+    await withProject(e, WS2)
+    await writeFile(join(wsDir(WS2), 'broken.md'), brokenMemory)
+    const own = join(wsDir(), HISTORY_DIR, 'mem_other')
+    await mkdir(own, { recursive: true })
+    await writeFile(join(own, 'broken.md'), brokenMemory)
+    await thinHistory(e.deps, IN_WS, CLEANUP, NOW, log)
+    expect(thinWarns().filter(w => w.includes('没疏化'))).toEqual([expect.stringContaining(`第一个挡路的目录：${own}（`)])
+  })
+
+  // Windows 的文件名里不能有换行
+  it.skipIf(process.platform === 'win32')('目录名里的密钥遮掉，换行折成一行', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const link = join(root, `away\n${FAKE_SECRET.sk}`)
+    await symlink(join(outside, 'away'), link, 'dir')
+    await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    const [warned] = thinWarns()
+    expect(warned).toContain('第一个挡路的目录：')
+    expect(warned).not.toContain(FAKE_SECRET.sk)
+    expect(warned).not.toContain('\n')
   })
 })
