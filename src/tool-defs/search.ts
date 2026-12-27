@@ -30,7 +30,7 @@ export const SEARCH_TOPIC_PARAMETER = { type: 'string', description: '主题名�
 /** 分页起点以结果给出的 offset 为准。 */
 export const SEARCH_OFFSET_PARAMETER = { type: 'number', description: '跳过前面多少条，缺省 0，下一页的 offset 结果里会给。原话不翻页。' } as const
 
-/** memory_search 的定义，执行逻辑在 tools/search.ts。types 说明在创建时从类型表生成，类型配置热更新后由 index.ts 重注册。 */
+/** memory_search 的定义，执行逻辑在 tools/search.ts。types 说明在创建时从类型表生成，类型配置热更新后由 hosts/dsh/apply.ts 重注册。 */
 export function searchDefinition(deps: SearchToolDeps) {
   return defineMemoryTool({
     name: 'memory_search',

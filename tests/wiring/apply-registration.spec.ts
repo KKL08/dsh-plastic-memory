@@ -47,7 +47,7 @@ describe('apply', () => {
     // Config 的 governance 嵌套对象会自动取默认值 {enabled:true,onWrite:true}（已实测），
     // 显式传 false 才关闭治理工具。forget 仍持有快照能力这一点不由本测试断言——
     // 是 mockCtx 的 tools.register 只记 name 把 deps 丢了（defineTool 的 stub 本身是原样返回的）——
-    // 该保证靠读 src/index.ts 里 forget 注册位于治理开关之上确认。
+    // 该保证靠读 src/hosts/dsh/apply.ts 里 forget 注册位于治理开关之上确认。
     // 治理关着时没有 memory_load_tools，而 forget 仍会拍快照：memory_snapshot 直接注册，
     // 否则 14 天保留窗口的快照就是死存储。
     const ctx = mockCtx()

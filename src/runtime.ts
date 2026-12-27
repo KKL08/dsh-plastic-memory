@@ -59,7 +59,7 @@ export async function prereadSnapshot(store: MemoryStore, workspacePath: string 
 
 /**
  * session 内冻结的 snapshot 缓存，按 session 隔离（WeakMap）。
- * 构建只发生在 assemble（index.ts 的发送点调用：pre-step、请求重试）：等 workspace 解析落定或超时 →
+ * 构建只发生在 assemble（hosts/dsh/apply.ts 的发送点调用：pre-step、请求重试）：等 workspace 解析落定或超时 →
  * 缓存缺失或已过期则先做维护点（global + 当前 workspace，含整份核对主题索引；同一个冻结点最多一次）→
  * 预读可见记录和两层主题索引、组装、冻结 → 带入全文的 core 记忆计召回（每会话每条一次）。
  * 冷启动文案由组装在可见集合为空时产出。发送点只在需要时调 assemble，冻结即等于模型可见。
@@ -106,7 +106,7 @@ export interface SnapshotCacheDeps {
   searchSource?: SearchSource
   /** 超出上限的处理，缺省 relax（与配置默认一致）。 */
   overflow?: OverflowMode
-  /** 宿主的会话搜索工具已启用：注入说明补一句。宿主目前不告诉插件这个工具是否启用，先不提：index.ts 不传，恒为缺省。 */
+  /** 宿主的会话搜索工具已启用：注入说明补一句。宿主目前不告诉插件这个工具是否启用，先不提：核心装配不传，恒为缺省。 */
   sessionSearch?: boolean
   /** 给出时，每次冻结按会话所属项目（无项目为 'global'）同步超限提醒。 */
   overflowLedger?: OverflowLedger
@@ -119,7 +119,7 @@ export interface SnapshotCacheDeps {
   snapshots?: { sweep(now: number, limit?: number): Promise<void> } & Partial<ThinSnapshots>
   /** 记忆梦境运行前快照的清扫口（governance/dream-snapshots.ts）：每次冻结清各范围过了保留期的包、用完的说明、崩溃留下的临时包。 */
   dreamSnapshots?: { sweep(now: number): Promise<void> }
-  /** 冻结之后调用（会话视图的写入口，接线在 index.ts）。失败只记日志。 */
+  /** 冻结之后调用（会话视图的写入口，接线在 hosts/dsh/apply.ts）。失败只记日志。 */
   onFrozen?: (session: object, info: FrozenSnapshotInfo) => void | Promise<void>
   /** 宿主会话。缺省（纯测试场景）时不自愈解析项目、来历按新开、不带本会话的待确认记录。 */
   host?: SnapshotHost

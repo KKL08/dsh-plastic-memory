@@ -1,6 +1,6 @@
 import type { CallHandle } from './call.ts'
 
-/** 语义层的 LLM 抽象：纯逻辑只依赖这个接口，真机接线在 index.ts。 */
+/** 语义层的 LLM 抽象：纯逻辑只依赖这个接口，DSH 上的实现在 cordis-host-session.ts。 */
 export interface SemanticLlm {
   /** 解析出的模型名（「让模型改」写在界面上）；宿主接线总会带上，测试桩可以不给。 */
   readonly model?: string

@@ -44,7 +44,7 @@ export interface HealthToolDeps {
   holds?: Pick<PendingHoldStore, 'list'>
   /** 自动体检设置表：自动体检开着的范围不提醒语义扫描过旧（插件会按时自己查）。缺省按全部仅手动算。 */
   autoCheckups?: Pick<AutoCheckupSettingStore, 'read'>
-  /** 触发阈值（由 index.ts 从 sensitivity 预设解析后注入）。 */
+  /** 触发阈值（由核心装配从 sensitivity 预设解析后注入）。 */
   thresholds: HealthThresholds
   /** 当前会话的 workspace（默认口径"当前项目"的来源）；带裁剪服务读取入口时报告检索输出上限是否偏低。 */
   host: ContextHost<{ workspacePath: string | undefined }> & Partial<ToolResultLimit>

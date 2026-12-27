@@ -55,7 +55,7 @@ export interface SaveToolDeps {
   snapshots: SnapshotStore
   /** 改写、替代后记撤销记录（对话卡、右侧栏的「撤销修改」）；生产接线传入已有实例，测试可缺省。 */
   decisions?: PendingDecisionsStore
-  /** 新建成功后调用（会话视图的 savedIds：右侧栏「这次新写入的」，接线在 index.ts）。 */
+  /** 新建成功后调用（会话视图的 savedIds：右侧栏「这次新写入的」，接线在 hosts/dsh/apply.ts）。 */
   onSaved?: (sessionId: string, memoryId: string) => void
   /** 子会话新建配额（配置 subagent.maxSavesPerSession），每次调用现读；缺省按管线的默认值。 */
   maxSubagentSaves?: () => number
