@@ -21,6 +21,7 @@ import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 // 记忆和原话一起检索时的输出预算：先省其他原话段，再动记忆命中；附原话的「从略」「出处同」按最终给出的内容判。
@@ -84,7 +85,7 @@ async function setup(records: MemoryRecord[], sessions: string[], opts: { thresh
     store, registry, host, now: () => 1000, sessionRecall: cache,
     ...(opts.ledger ? { fullTextLedger: new FullTextLedger() } : {}),
     searchSource: () => 'both', memoryQuotes: () => opts.quotes ?? true,
-    dialogue: { store: db, evidence: createDialogueEvidence(db), catchup, host: base, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+    dialogue: { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host: base, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
       ...(opts.dialogueTokens === undefined ? {} : { budget: () => opts.dialogueTokens }) },
   }
   const search = async (args: SearchArgs) => {

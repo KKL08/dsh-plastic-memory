@@ -72,6 +72,7 @@ import { MESSAGE_INDEX_RULE } from '../../src/search/segments.ts'
 import type { TestModelState } from './test-model.ts'
 import { FIXED_SUGGESTION, fixedAssignments, fixedFinding, httpFixture } from './http-fixture.ts'
 import { CheckupDiagnostics } from './checkup-diagnostics.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 export const name = 'dsh-plastic-memory-host-contract'
@@ -2102,7 +2103,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const searchSession = createSession({ cwd })
         const result = await executeSearch({ query: 'dialoguereferenceprobe', source: 'dialogue' }, { agent: { session: searchSession, options: {} }, signal: new AbortController().signal } as unknown as Parameters<typeof executeSearch>[1], {
           store: memoryStore, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host: probeHost, searchSource: () => 'dialogue',
-          dialogue: { store: records, evidence: createDialogueEvidence(records), catchup, host: probeHost, noReview, workspaceOf: async dir => dir, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
+          dialogue: { candidates: createIndexedCandidates({ store: records, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(records), catchup, host: probeHost, noReview, workspaceOf: async dir => dir, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
         })
         const ref = result.dialogueText?.match(/〔引用 ([^〕]+)〕/)?.[1]
         const source = ref === undefined ? undefined : await executeSource({ messageRef: ref }, { workspacePath: cwd, session: { id: pid } }, {

@@ -142,17 +142,13 @@ export interface Searched { text: string; sessions: string[]; isVectorDropped: b
  * 插件向量一路的候选：照 src/tools/search.ts 的 semanticDialogue 取前 50 条命中，再读成候选消息。
  * 查询向量由同一个缓存回包、打分是确定的，所以和工具里那次相同。
  */
-async function semanticOf(vectors: VectorLayer, query: string, retrieval: DialogueRetrieval, store: NonNullable<SearchToolDeps['dialogue']>['store']) {
+async function semanticOf(vectors: VectorLayer, query: string, retrieval: DialogueRetrieval) {
   const search = await vectors.prepareQuery(query, undefined, Date.now() + 60_000)
   if (!search) return undefined
-  const { gen, allowed } = retrieval
-  const sessions = [...allowed].flatMap(sessionId => {
-    const session = store.session(gen, sessionId)
-    return session && !session.isRemoved ? [{ sessionId, revision: session.revision }] : []
-  })
-  const hits = await search({ dialogue: { gen, sessions, excludeMessages: retrieval.contextFilter.excludeMessages } }, SEMANTIC_MESSAGE_LIMIT)
+  const scope = retrieval.evidence.vectorScope(retrieval.allowed)
+  const hits = await search({ dialogue: { ...scope, excludeMessages: retrieval.contextFilter.excludeMessages } }, SEMANTIC_MESSAGE_LIMIT)
   if (!hits?.messages.length) return undefined
-  const revisions = new Map(sessions.map(s => [s.sessionId, s.revision]))
+  const revisions = new Map(scope.sessions.map(s => [s.sessionId, s.revision]))
   const input: NonNullable<DialogueFusionInput['semantic']> = { deadline: Infinity, hits: hits.messages.map(hit => ({ ...hit, revision: revisions.get(hit.sessionId)! })) }
   const candidates: DialogueMessageCandidate[] = input.hits.flatMap(hit => {
     const { segments, segmentCount } = retrieval.messageOf(hit)
@@ -192,10 +188,10 @@ export async function searchIn(library: Library, args: Record<string, unknown>, 
   const retrieval = await retrieveDialogue({ query }, env.context, dialogueDeps, createContextFilter(env.context))
   assert(retrieval.kind === 'ready', '重算排名时原话检索没有成功')
   // 照工具的融合输入：查两者时记忆一路照样传（库里没有记忆，是空的）；只查原话时没有记忆一路
-  const { lane } = memoryLane([], query, { evidence: retrieval.evidence, tokenizer: retrieval.tokenizer, allowed: retrieval.allowed })
+  const { lane } = memoryLane([], query, { evidence: retrieval.evidence, tokenizer: await dialogueDeps.tokenizer(), allowed: retrieval.allowed })
   const baseInput: DialogueFusionInput = { wasGiven: given.wasGiven(prunerChars),
     ...(args.source === 'dialogue' ? {} : { memory: lane, attached: new Set(), given: new Set(), related: new Map() }) }
-  const semantic = vectors === undefined ? undefined : await semanticOf(vectors, query, retrieval, dialogueDeps.store)
+  const semantic = vectors === undefined ? undefined : await semanticOf(vectors, query, retrieval)
   const budget = searchBudgetFor({ kind: 'known', chars: prunerChars }, outputChars)
   const matches = (finished: FinishedDialogue) => renderSearchResult(finalizeSearch({ ...result, dialogue: finished, hits: [] }, budget, renderSearchResult)) === text
   let finished = await finishDialogue(retrieval, dialogueDeps, { ...baseInput, ...(semantic === undefined ? {} : { semantic: semantic.input }) })

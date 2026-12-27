@@ -30,6 +30,7 @@ import { record } from '../helpers/record.ts'
 import { findMemoryCandidates } from '../../src/search/memory-candidates.ts'
 import { sqliteProbe } from '../helpers/sqlite-probe.ts'
 import { readsOf } from '../helpers/session-reads.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 const LOG = { info() {}, warn() {}, error() {} }
@@ -112,7 +113,7 @@ async function setup(opts: SetupOptions = {}) {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => opts.source ?? 'both', memoryQuotes: () => opts.quotes ?? false,
     dialogue: {
-      store: db, evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+      candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
     },
   }
   host.readSessionLog.mockClear(); host.listSessions.mockClear()

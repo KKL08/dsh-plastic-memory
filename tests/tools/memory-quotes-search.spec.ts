@@ -26,6 +26,7 @@ import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { readsOf } from '../helpers/session-reads.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 const LOG = { info() {}, warn() {}, error() {} }
@@ -103,7 +104,7 @@ async function setup(records: MemoryRecord[], opts: { context?: Partial<SearchCo
   const deps: SearchToolDeps = {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => opts.source ?? 'memory', memoryQuotes: () => opts.quotes ?? true,
-    dialogue: { store: library, evidence: createDialogueEvidence(library), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => opts.hasTimer ?? true, tokenizer: async () => tokenizer },
+    dialogue: { candidates: createIndexedCandidates({ store: library, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(library), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => opts.hasTimer ?? true, tokenizer: async () => tokenizer },
   }
   host.readSessionLog.mockClear(); host.listSessions.mockClear()
   return { deps, host, noReview, catchup, store, clock }

@@ -174,10 +174,10 @@ type AnchorOutcome =
  * 给候选里排名靠前的记忆取出处原话。query 是这次检索的查询，和记忆正文一起用来在一轮里挑段。
  * isExcerpt：这条记忆这次只给了节选，不拿它的正文判哪段原话和它相同。
  * contextFilter：调用方在检索开始时读取的上下文快照，候选和背景共用这份快照。
- * readGen：原话要和别处已经取好的段对得上时传那些段所在的一代（融合时是原话检索读的那一代）；库没了或已经切到别的一代，这次不附原话。
+ * sameRead：原话要和别处已经取好的段对得上时传取那些段的那次读取（融合时是原话检索的那次）；库没了或已经切到别的一代，这次不附原话。
  */
 export async function quoteMemories(
-  candidates: ReadonlyArray<{ record: MemoryRecord; tier: CandidateTier; isExcerpt?: boolean }>, query: string, context: SearchContext, deps: MemoryQuoteDeps, contextFilter: DialogueContextFilter, readGen?: number,
+  candidates: ReadonlyArray<{ record: MemoryRecord; tier: CandidateTier; isExcerpt?: boolean }>, query: string, context: SearchContext, deps: MemoryQuoteDeps, contextFilter: DialogueContextFilter, sameRead?: Pick<DialogueEvidenceRead, 'gen'>,
 ): Promise<MemoryQuotes> {
   // 引用按下标接回检索结果，纯向量记忆要留在原位。
   let end = 0
@@ -193,7 +193,7 @@ export async function quoteMemories(
   // 从读库状态到取完所有段都不让出：等待期间可能删库或切代，读到的状态要和取段对得上
   const evidence = deps.evidence.open()
   // 等待期间切了代：两代的段号对不上，按段去重会失效
-  if (readGen !== undefined && (evidence.status === 'none' || evidence.gen !== readGen)) return { quotes: [], note: memoryQuoteStatus(QUOTE_PENDING) }
+  if (sameRead !== undefined && (evidence.status === 'none' || evidence.gen !== sameRead.gen)) return { quotes: [], note: memoryQuoteStatus(QUOTE_PENDING) }
   const reader: Reader = { table, evidence: evidence.status === 'none' ? undefined : evidence, tokenizer, contextFilter }
   const plans: Array<PlannedTurn[]> = []
   const statuses: Array<string | undefined> = []

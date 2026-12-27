@@ -22,6 +22,7 @@ import { fuseMessages, termMatchesOf, type DialogueMessageCandidate } from '../.
 import { DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_NO_HIT, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_REREAD_EMPTY_NOTE, omittedNote } from '../../src/search/dialogue-format.ts'
 import { resetJieba } from '../../src/search/jieba-segmenter.ts'
 import { readsOf } from '../helpers/session-reads.ts'
+import { queryTermsOf } from '../../src/search/dialogue-candidates.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 import { evidenceReadOf } from '../helpers/dialogue-evidence.ts'
 
@@ -1042,7 +1043,7 @@ function retrievalOf(store: DialogueRecordStore, gen: number, t: DialogueTokeniz
   const contextFilter = createContextFilter(ELSEWHERE)
   const evidence = evidenceReadOf(store, gen)
   return {
-    kind: 'ready', query: ranked.query, tokenizer: t, gen, evidence, notes: [], isComplete: true, contextFilter, allowed: new Set(sessionIds),
+    kind: 'ready', query: ranked.query, ...queryTermsOf(ranked.query, t), isTokenizerDegraded: t.degraded, excludedInContext: 0, evidence, notes: [], isComplete: true, contextFilter, allowed: new Set(sessionIds),
     messages: ranked.messages, fillCount: ranked.fillCount, isRereadEmpty: ranked.isRereadEmpty, includesCurrent: false, relaxation: ranked.relaxation,
     messageOf: messageReader(evidence, false, contextFilter.isInContext),
   }
@@ -1053,7 +1054,7 @@ function finish(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, s
   const retrieval = retrievalOf(store, gen, t, sessionIds, ranked)
   const unused = async () => { throw new Error('融合和装填不该调到这里') }
   const deps: DialogueSearchDeps = {
-    store, evidence: createDialogueEvidence(store), catchup: { beforeSearch: unused, isOutOfScope: () => false }, host: { listSessions: unused, sessionTitleOf: async () => undefined },
+    candidates: { prepare: unused }, evidence: createDialogueEvidence(store), catchup: { beforeSearch: unused, isOutOfScope: () => false }, host: { listSessions: unused, sessionTitleOf: async () => undefined },
     noReview: { sessionIds: unused }, workspaceOf: unused, tokenizer: async () => t, budget: () => 15000,
   }
   return finishDialogue(retrieval, deps, input)

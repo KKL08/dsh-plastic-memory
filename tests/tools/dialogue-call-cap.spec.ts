@@ -21,6 +21,7 @@ import { fakeExec, sessionOf } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { interleaveParams } from '../helpers/interleave.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 /** 用完名额时工具给的说明（原话检索说明码 dialogue-search-limit 的文案）。 */
@@ -225,7 +226,7 @@ async function world(opts: { source?: SearchSource; quotes?: boolean; isBroken?:
   const deps: SearchToolDeps = {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => configured, memoryQuotes: () => opts.quotes ?? false, callCap: cap,
-    dialogue: { store: library, evidence: createDialogueEvidence(library), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
+    dialogue: { candidates: createIndexedCandidates({ store: library, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(library), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
   }
   const setConfigured = (source: SearchSource) => { configured = source }
   return { deps, host, cap, library, setConfigured }

@@ -20,6 +20,7 @@ import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog, user, assistant } from '../helpers/source-host.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
 import { readsOf } from '../helpers/session-reads.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 describe('Config schema', () => {
@@ -281,7 +282,7 @@ describe('原话工具共用解析后的工具结果配置', () => {
     const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => 1000 })
     const context = { workspacePath: '/proj', session: { id: 's', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) } }
     return { config, context,
-      dialogue: { store: db, evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+      dialogue: { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
         budget: () => config.search.dialogueTokenBudget.get(), includeTools: () => config.search.dialogueToolResults.get() },
       source: { store: new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()), host, noReview, workspaceOf, dialogueEvidence: createDialogueEvidence(db),
         isDialogueEnabled: () => true, dialogueToolResults: () => config.search.dialogueToolResults.get() },

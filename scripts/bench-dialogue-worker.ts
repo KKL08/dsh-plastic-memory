@@ -96,6 +96,7 @@ class MeasuredStore extends DialogueRecordStore {
     return this.timed('turnsOf', () => super.turnsOf(...args))
   }
 }
+import { createIndexedCandidates } from '../src/search/dialogue-candidates.ts'
 import { createDialogueEvidence } from '../src/search/dialogue-evidence.ts'
 
 /** 中位数和 p95，口径同会话档原有各项。 */
@@ -136,7 +137,7 @@ async function run(job: Job) {
     const newCatchup = () => new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer,
       knownWorkspaces: async () => [job.root], isEnabled: () => true, sessionStore: job.logs, log })
     let catchup = newCatchup()
-    const dialogue = { store: db, evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, tokenizer: async () => tokenizer, includeTools: () => true, hasBackgroundTimer: () => true }
+    const dialogue = { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, tokenizer: async () => tokenizer, includeTools: () => true, hasBackgroundTimer: () => true }
     const ready = (r: Awaited<ReturnType<DialogueCatchup['advance']>>) => {
       if (r.kind === 'unavailable' && r.isBusy && job.mode === 'concurrent') return false
       assert.equal(r.kind, 'ready', '追赶应可用')
@@ -259,7 +260,7 @@ async function run(job: Job) {
       item = '原话段账本三种状态'
       const retrieval = await retrieveDialogue({ query: 'alpha beta' }, context, dialogue, createContextFilter(context))
       assert(retrieval.kind === 'ready')
-      const neighbors = [...db.neighborsOf(retrieval.gen, retrieval.messages, { excludeMessages: retrieval.contextFilter.excludeMessages }).values()]
+      const neighbors = [...db.neighborsOf(retrieval.evidence.gen, retrieval.messages, { excludeMessages: retrieval.contextFilter.excludeMessages }).values()]
         .flatMap(n => [n.before, n.after]).filter(segment => segment !== undefined)
       const entries = (segments: ReadonlyArray<{ sessionId: string; seq: number; segment: number; text: string }>) => segments.map(segment => ({ key: segmentKey(segment), text: segment.text }))
       const ledgerStates = {

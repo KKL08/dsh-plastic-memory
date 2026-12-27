@@ -18,6 +18,7 @@ import { sqliteProbe, type SqliteProbe } from '../helpers/sqlite-probe.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
 import { DIALOGUE_MAX_WINDOWS } from '../../src/search/dialogue-windows.ts'
 import { readsOf } from '../helpers/session-reads.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 const LOG = { info() {}, warn() {}, error() {} }
 let dir: string
@@ -43,7 +44,7 @@ async function setup(rows: Row[], query = 'alpha beta', nodes: number[] = [], in
   const noReview = { sessionIds: async () => new Set<string>(), isMarkedNoReview: async () => false }
   const workspaceOf = async (cwd: string | undefined) => cwd
   const catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
-  const deps: DialogueSearchDeps = { store: db, evidence: createDialogueEvidence(db), host, noReview, workspaceOf, catchup, tokenizer: async () => tokenizer, includeTools: () => includeTools, hasBackgroundTimer: () => true }
+  const deps: DialogueSearchDeps = { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), host, noReview, workspaceOf, catchup, tokenizer: async () => tokenizer, includeTools: () => includeTools, hasBackgroundTimer: () => true }
   const context: SearchContext = { workspacePath: '/proj', session: { id: 's', lastSeq: 10000, ...readsOf({ surface: { nodes } }) } }
   const retrieve = (q = query) => retrieveDialogue({ query: q }, context, deps, createContextFilter(context))
   const retrieval = await retrieve()
@@ -357,7 +358,7 @@ describe('补位消息的装填', () => {
   it('向量也找到的补位消息仍和全中那批一起按名次装，装不下计入没有列出的条数', async () => {
     const rows = [ANSWER_ROWS[0]!, row(0, 2, 'alpha beta ' + '答'.repeat(150)), ANSWER_ROWS[2]!, row(20, 22, 'beta ' + '长'.repeat(400))]
     const { retrieval, deps } = await setup(rows)
-    const semantic = vectorHit(retrieval.gen, 22)
+    const semantic = vectorHit(retrieval.evidence.gen, 22)
     const run = (r: Retrieval) => finishDialogue(r, { ...deps, budget: () => 300 }, { semantic })
     const before = await run(withoutFill(retrieval))
     const after = await run(retrieval)
@@ -371,7 +372,7 @@ describe('补位消息的装填', () => {
     const rows = [...Array.from({ length: 5 }, (_, i) => group(i * 10, '抄写锁定 timeout 第' + i + '处')).flat(), ...group(100, 'timeout 另一回')]
     const { retrieval, deps } = await setup(rows, '写锁 timeout')
     expect(retrieval.fillCount).toBeGreaterThan(0)
-    const semantic = vectorHit(retrieval.gen, 101)
+    const semantic = vectorHit(retrieval.evidence.gen, 101)
     const run = (r: Retrieval) => finishDialogue(r, { ...deps, budget: () => 3000 }, { semantic })
     const before = await run(withoutFill(retrieval))
     const after = await run(retrieval)
@@ -389,7 +390,7 @@ describe('补位消息的装填', () => {
       row(500, 501, 'timeout 只有一项'), row(500, 502, 'gamma 向量找到的'), ...[503, 504, 505].map(seq => row(500, seq, '闲话', { speaker: 'user' }))]
     const { retrieval, deps } = await setup(rows, '写锁 timeout')
     expect(retrieval.messages.slice(retrieval.messages.length - retrieval.fillCount).map(message => message.seq)).toContain(501)
-    const semantic = vectorHit(retrieval.gen, 502)
+    const semantic = vectorHit(retrieval.evidence.gen, 502)
     const memory = { name: 'memory', items: [{ id: 'm', target: quoteTurnKey('s', 500), rank: 1 }] }
     const run = (r: Retrieval) => finishDialogue(r, { ...deps, budget: () => 3000 }, { semantic, memory })
     const before = await run(withoutFill(retrieval))

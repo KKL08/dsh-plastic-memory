@@ -841,23 +841,22 @@ async function searchSources(args: SearchArgs, exec: CallHandle, deps: SearchToo
     const ctx = await contextOf()
     const retrieval = await retrieveDialogue({ query }, ctx, dialogue, contextFilter)
     if (retrieval.kind !== 'ready') return { result: retrieval }
-    const semantic = run.semantic && semanticDialogue(run.semantic, retrieval, dialogue)
-    const { tokenizer } = retrieval
+    const semantic = run.semantic && semanticDialogue(run.semantic, retrieval)
+    // 记忆一侧自己取分词器，在下面复核换没换代之前取好：复核之后到读库不让出
+    const tokenizer = await dialogue.tokenizer()
     if (source === 'dialogue') {
       const remainingMs = deadline - (DIALOGUE_PATH_BUDGET_MS - MEMORY_BRIDGE_DEADLINE_MS) - now()
       const bridge = retrieval.allowed.size > 0 && remainingMs > 0
         ? await runPath('bridge', async () => {
           const top = await memoryBridgeCandidates({ query, types: args.types, scope: args.scope }, ctx.workspacePath, deps)
           // 取记忆时可能删库或切代，投影读库前先复核。
-          const current = dialogue.store.state()
-          if (current.status === 'none' || current.read.gen !== retrieval.gen) return undefined
+          if (!retrieval.evidence.isCurrent()) return undefined
           const { lane } = memoryLane(top, query, { evidence: retrieval.evidence, tokenizer, allowed: retrieval.allowed })
           return lane
         }, remainingMs, now) : undefined
       const candidates = await semantic
       // 隔离单元返回也会让出；装填前复核，保持首轮库不可用的返回形状。
-      const current = dialogue.store.state()
-      if (current.status === 'none' || current.read.gen !== retrieval.gen) return { result: { kind: 'unavailable' as const, notes: [], windows: [] } }
+      if (!retrieval.evidence.isCurrent()) return { result: { kind: 'unavailable' as const, notes: [], windows: [] } }
       const lane = bridge?.ok ? bridge.value : undefined
       const input: DialogueFusionInput = { semantic: candidates, ...lane !== undefined && lane.items.length > 0 ? { memory: lane } : {}, wasGiven: run.wasGiven!, canContinue: run.canContinue, canRetry }
       return { result: await finishDialogue(retrieval, dialogue, input) }
@@ -866,7 +865,7 @@ async function searchSources(args: SearchArgs, exec: CallHandle, deps: SearchToo
     const memoryHits = (await memories()).hits
     const top = listing?.top ?? []
     const shown = shownOf(top, memoryHits)
-    const quotes = wantsQuotes && top.length > 0 ? await quoteMemories(shown, query, ctx, quoteDepsOf(dialogue, run), retrieval.contextFilter, retrieval.gen) : undefined
+    const quotes = wantsQuotes && top.length > 0 ? await quoteMemories(shown, query, ctx, quoteDepsOf(dialogue, run), retrieval.contextFilter, retrieval.evidence) : undefined
     if (quotes?.note !== undefined && retrieval.notes.includes(quotes.note)) delete quotes.note
     const blocks = quotes?.quotes ?? []
     const { lane, related } = memoryLane(top, query, { evidence: retrieval.evidence, tokenizer, allowed: retrieval.allowed })
@@ -903,20 +902,16 @@ async function searchSources(args: SearchArgs, exec: CallHandle, deps: SearchToo
 // 按消息取前五十名，保证多段长消息只占一个位置。
 const SEMANTIC_MESSAGE_LIMIT = 50
 
-async function semanticDialogue(query: NonNullable<SearchRun['semantic']>, retrieval: DialogueRetrieval, dialogue: DialogueSearchDeps) {
+async function semanticDialogue(query: NonNullable<SearchRun['semantic']>, retrieval: DialogueRetrieval) {
   const remaining = query.deadline - Date.now()
   if (remaining <= 0) return
   const result = await runPath('semantic', async () => {
     const search = await query.search
     if (!search) return
-    const { gen, allowed } = retrieval
-    const sessions = [...allowed].flatMap(sessionId => {
-      const session = dialogue.store.session(gen, sessionId)
-      return session && !session.isRemoved ? [{ sessionId, revision: session.revision }] : []
-    })
-    const hits = await search({ dialogue: { gen, sessions, excludeMessages: retrieval.contextFilter.excludeMessages } }, SEMANTIC_MESSAGE_LIMIT)
+    const scope = retrieval.evidence.vectorScope(retrieval.allowed)
+    const hits = await search({ dialogue: { ...scope, excludeMessages: retrieval.contextFilter.excludeMessages } }, SEMANTIC_MESSAGE_LIMIT)
     if (!hits?.messages.length) return
-    const revisions = new Map(sessions.map(s => [s.sessionId, s.revision]))
+    const revisions = new Map(scope.sessions.map(s => [s.sessionId, s.revision]))
     return { deadline: query.deadline, hits: hits.messages.map(hit => ({ ...hit, revision: revisions.get(hit.sessionId)! })) }
   }, remaining, Date.now)
   return result.ok ? result.value : undefined

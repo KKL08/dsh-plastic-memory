@@ -28,6 +28,7 @@ import { VectorLayer } from '../../src/vector/lifecycle.ts'
 import { equalEmbeddings, useVectorClock } from '../helpers/vector.ts'
 import { record } from '../helpers/record.ts'
 import { readsOf } from '../helpers/session-reads.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 // 同一个会话里给过全文的原话段，下一次检索只留一句带引用的说明。走真实的 executeSearch 接线：
@@ -128,7 +129,7 @@ async function setup(opts: SetupOptions) {
     searchSource: () => opts.source ?? 'both', memoryQuotes: () => opts.quotes ?? false,
     ...(opts.isLedgerMissing ? {} : { fullTextLedger: ledger }),
     dialogue: {
-      store: db, evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+      candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
       ...(opts.budget === undefined ? {} : { budget: () => opts.budget! }),
     },
   }

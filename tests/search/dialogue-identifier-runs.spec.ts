@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ANCHOR_TURN_MISMATCH_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, GUESSED_SOURCE_MARK } from '../../src/search/dialogue-format.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
 import { rankSegments } from '../../src/search/dialogue-rank.ts'
 import { dialogueTokenizer, identifierCandidates, DIALOGUE_TOKENIZER_VERSION, IDENTIFIER_GROUP_SEPARATOR } from '../../src/search/dialogue-tokenizer.ts'
 import type { DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
@@ -319,7 +320,7 @@ async function world({ loader, isDegraded }: IntakeMode, logs: Record<string, Se
   const deps: SearchToolDeps = {
     store: memories, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }),
     host, now: () => 1000, searchSource: () => source, memoryQuotes: () => source === 'memory',
-    dialogue: { store, evidence: createDialogueEvidence(store), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
+    dialogue: { candidates: createIndexedCandidates({ store, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(store), catchup, host, noReview, workspaceOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
   }
   return deps
 }

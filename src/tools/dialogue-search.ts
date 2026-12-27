@@ -1,16 +1,15 @@
 import type { DialogueSpeaker } from '../contract-codes.ts'
-import type { DialogueRecordStore } from '../storage/dialogue-records.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
-import { createSegmentRanker, fuseMessages, dialogueTerms } from '../search/dialogue-rank.ts'
+import { fuseMessages } from '../search/dialogue-rank.ts'
 import type { DialogueSegment, DialogueMessageCandidate, FusedDialogueMessage, FusionLane } from '../search/dialogue-rank.ts'
 import { identityOf, messageKey, segmentKey, turnKey, type MessageIdentity } from '../search/message-identity.ts'
 import type { DialogueEvidence, DialogueEvidenceRead } from '../search/dialogue-evidence.ts'
-import { messageReader, queryAndRank, type DialogueCandidateStore, type DialogueContextFilter, type DialogueRelaxation, type MessageOf } from '../search/dialogue-candidates.ts'
+import { messageReader, type DialogueCandidateProvider, type DialogueCandidates, type DialogueContextFilter, type DialogueRelaxation, type MessageOf } from '../search/dialogue-candidates.ts'
 import { isSameAsMemory } from '../search/memory-quotes.ts'
 import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING, givenBeforeNote } from '../search/dialogue-format.ts'
 import { buildWindows, trimWindows, DIALOGUE_MAX_WINDOWS } from '../search/dialogue-windows.ts'
 import type { DialogueWindow, DialogueWindowMessage, DialogueWindowFill, MergeLimit } from '../search/dialogue-windows.ts'
-import { groupQueryTerms, judgeTopHit } from '../search/coverage.ts'
+import { judgeTopHit } from '../search/coverage.ts'
 import { estimateTokens } from '../snapshot.ts'
 import type { SearchContext } from './search.ts'
 import type { HostSessionEntry, SessionLogs } from '../capabilities/session-logs.ts'
@@ -25,14 +24,15 @@ export { messageReader, queryAndRank, DIALOGUE_CANDIDATE_LIMIT, DIALOGUE_EVIDENC
 export const DIALOGUE_PATH_BUDGET_MS = 6000
 /** 原话执行器的边界，配置均在每次请求时读取。 */
 export interface DialogueSearchDeps {
-  /** 查候选用的读法，和 evidence 是同一个库；state、session 给 memory_search 复核代号、取向量范围用。 */
-  store: DialogueCandidateStore & Pick<DialogueRecordStore, 'state' | 'session'>
+  /** 查出哪些消息、按什么名次，和 evidence 读的是同一份原话。 */
+  candidates: DialogueCandidateProvider
   /** 读正文、邻居、轮次和收录状态。 */
   evidence: DialogueEvidence
   catchup: Pick<DialogueCatchup, 'beforeSearch' | 'isOutOfScope'>
   host: Pick<SessionLogs, 'listSessions' | 'sessionTitleOf'>
   noReview: { sessionIds(): Promise<Set<string>> }
   workspaceOf(cwd: string | undefined): Promise<string | undefined>
+  /** 记忆记到出处轮、附原话时给记忆正文重新打分用；查候选用的由提供方自己取。 */
   tokenizer(): Promise<DialogueTokenizer>
   hasBackgroundTimer?(): boolean
   /** 其他原话的 token 上限（配置里的原值）；没写时不单独限。 */
@@ -138,62 +138,47 @@ function isSameAsRelated(s: DialogueSegment, related: ReadonlyMap<string, Pick<R
 /** 原话这一路这次用不了（功能关了、库或会话表读不到）。 */
 export type DialogueUnready = DialogueSearchResult & { kind: 'off' | 'unavailable' }
 
-/** 查库、排好分档的一次原话检索：融合和装填之前的那一半，都出自同一次读库。 */
-export interface DialogueRetrieval {
+/** 查库、排好分档的一次原话检索：融合和装填之前的那一半，候选、检索项和正文都出自同一次读取。 */
+export interface DialogueRetrieval extends DialogueCandidates {
   kind: 'ready'
-  /** 首轮原查询和分词器。 */
-  query: string
-  tokenizer: DialogueTokenizer
-  gen: number
-  /** 这次读取：之后补读、取邻居、核修订号都用它，和 gen 是同一代。 */
+  /** 这次读取：之后补读、取邻居、核修订号、问换没换代都用它。 */
   evidence: DialogueEvidenceRead
   notes: string[]
   isComplete: boolean
   contextFilter: DialogueContextFilter
   /** 这次检索现查会话表放行的会话。 */
   allowed: ReadonlySet<string>
-  messages: DialogueMessageCandidate[]
-  /** messages 最后这么多条是补位补进的缺词消息，前面的是首轮查询本身交回的（全中，或没有全中时放宽查到的）。 */
-  fillCount: number
-  /** 首轮查询本身（不含补位）找到过候选，补读之后一条都不剩（期间会话被移出或重收）。 */
-  isRereadEmpty: boolean
   /** 当前会话在统计范围内，含已在上下文中的消息。 */
   includesCurrent: boolean
-  relaxation: DialogueRelaxation
+  /** 这次读取里取一条消息的可见段，补读向量命中用。 */
   messageOf: MessageOf
 }
 
-/** 追水位、放行、查库、排序；上下文快照由调用方在检索开始时读取，不从日志取正文。 */
+/** 追水位、放行、定读哪一代，再交给候选提供方查；上下文快照由调用方在检索开始时读取，不从日志取正文。 */
 export async function retrieveDialogue(args: { query: string }, context: SearchContext, deps: DialogueSearchDeps, contextFilter: DialogueContextFilter): Promise<DialogueRetrieval | DialogueUnready> {
   const readiness = await catchUpFor(context, deps)
   if (readiness.kind === 'off') return { kind: 'off', notes: [], windows: [] }
   if (readiness.kind === 'unavailable') return { kind: 'unavailable', notes: [], windows: [] }
-  const tokenizer = await deps.tokenizer()
+  const findCandidates = await deps.candidates.prepare()
   let sessionIds = await allowedSessions(context, deps)
   if (!sessionIds) return { kind: 'unavailable', notes: [DIALOGUE_SESSIONS_UNAVAILABLE], windows: [] }
   if (deps.isEnabled?.() === false) return { kind: 'off', notes: [], windows: [] }
-  // 异步等待期间可能删库或切代；复核之后到全部取段结束都不让出。
+  // 异步等待期间可能删库或切代；从这里到提供方开始查都不让出，自建索引那一路同步查完、取完段。
   const evidence = deps.evidence.open()
   if (evidence.status === 'none') return { kind: 'unavailable', notes: [], windows: [] }
-  const { gen } = evidence
+  const isContextUnknown = sessionIds.includes(context.session.id) && contextFilter.excludeMessages === undefined
+  if (isContextUnknown) sessionIds = sessionIds.filter(id => id !== context.session.id)
+  const includeTools = deps.includeTools?.() ?? false
+  const found = await findCandidates({ query: args.query, sessionIds, contextFilter, includeTools, evidence })
   const notes: string[] = []
-  const isComplete = evidence.status === 'ready' && readiness.isCaughtUp && readiness.coverage.queued === 0 && gen === readiness.gen
+  const isComplete = evidence.status === 'ready' && readiness.isCaughtUp && readiness.coverage.queued === 0 && evidence.gen === readiness.gen
   if (evidence.status !== 'ready') notes.push(dialogueNote('dialogue-index-building', readiness.coverage.sessions))
   if (!isComplete) notes.push(readiness.coverage.coveredUntil === undefined ? DIALOGUE_COVERAGE_PENDING : coverageNote(readiness.coverage.coveredUntil))
-  if (tokenizer.degraded) notes.push(dialogueNote('dialogue-tokenizer-basic'))
-  if (sessionIds.includes(context.session.id) && contextFilter.excludeMessages === undefined) {
-    sessionIds = sessionIds.filter(id => id !== context.session.id)
-    notes.push(DIALOGUE_CONTEXT_UNAVAILABLE)
-  }
-  const includeTools = deps.includeTools?.() ?? false
-  const messageOf = messageReader(evidence, includeTools, contextFilter.isInContext)
-  const { messages, fillCount, relaxation, actualMatch, query, isRereadEmpty } = queryAndRank(args.query, tokenizer, deps.store, gen, sessionIds, includeTools, contextFilter.excludeMessages, messageOf, true)
-  if (query !== args.query) notes.push('检索词超过 2048 字符，原话只按前 2048 字符查。')
-  if (actualMatch !== undefined && contextFilter.excludeMessages !== undefined && sessionIds.includes(context.session.id)) {
-    const excluded = deps.store.countExcluded(gen, actualMatch, { speakers: includeTools ? ['user', 'assistant', 'tool'] : ['user', 'assistant'], excludeMessages: contextFilter.excludeMessages })
-    if (excluded > 0) notes.push(excludedMessagesNote(excluded))
-  }
-  return { kind: 'ready', query, tokenizer, gen, evidence, notes, isComplete, contextFilter, allowed: new Set(sessionIds), messages, fillCount, isRereadEmpty, relaxation, includesCurrent: sessionIds.includes(context.session.id), messageOf }
+  if (found.isTokenizerDegraded) notes.push(dialogueNote('dialogue-tokenizer-basic'))
+  if (isContextUnknown) notes.push(DIALOGUE_CONTEXT_UNAVAILABLE)
+  if (found.query !== args.query) notes.push('检索词超过 2048 字符，原话只按前 2048 字符查。')
+  if (found.excludedInContext > 0) notes.push(excludedMessagesNote(found.excludedInContext))
+  return { ...found, kind: 'ready', evidence, notes, isComplete, contextFilter, allowed: new Set(sessionIds), includesCurrent: sessionIds.includes(context.session.id), messageOf: messageReader(evidence, includeTools, contextFilter.isInContext) }
 }
 
 /** 融合和装填时别的路带来的东西；只查原话时都没有。 */
@@ -279,8 +264,6 @@ function fusedOrder(retrieval: DialogueRetrieval, input: DialogueFusionInput) {
   if (!semantic) return fuse([])
   try {
     const keywordKeys = new Set(retrieval.messages.map(messageKey))
-    const ranker = createSegmentRanker(retrieval.query, retrieval.tokenizer)
-    const terms = [...new Set(ranker.terms)]
     const reads = semantic.hits.flatMap(hit => {
       const session = retrieval.evidence.session(hit.sessionId)
       if (!session || session.isRemoved || session.revision !== hit.revision) return []
@@ -295,10 +278,9 @@ function fusedOrder(retrieval: DialogueRetrieval, input: DialogueFusionInput) {
       let matched: string[] = []
       let segmentMatched: string[] = []
       if (!keywordKeys.has(messageKey(hit))) {
-        const matches = ranker.termMatches(segments.map(s => s.text).join(''))
-        matched = terms.filter((_, i) => matches[i] !== 'none')
-        const selected = segments.length === 1 ? matches : ranker.termMatches(segment.text)
-        segmentMatched = terms.filter((_, i) => matches[i] !== 'none' && selected[i] !== 'none')
+        matched = retrieval.matchedTerms(segments.map(s => s.text).join(''))
+        const selected = segments.length === 1 ? matched : retrieval.matchedTerms(segment.text)
+        segmentMatched = matched.filter(term => selected.includes(term))
       }
       return { ...identityOf(segment), turnSeq, at, speaker, tier: 'partial' as const, matched, matchedTermCount: matched.length, score: 0,
         segments: [{ ...segment, matched: segmentMatched }], segmentCount }
@@ -348,15 +330,14 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     const first = shown.filter(m => !pure.has(messageKey(m))).sort((a, b) => a.rank - b.rank)[0]
     const notes = [...retrieval.notes]
     const canRetry = input.canRetry?.() !== false
-    const { relaxation, tokenizer, query } = retrieval
-    const terms = [...new Set(dialogueTerms(query, tokenizer))]
+    const { relaxation, terms } = retrieval
     if (first !== undefined) {
       // 向量或记忆可能把子串命中排到整词命中之前，说明按给出的消息里关键词名次最前的一条判。
       const keywordRank = new Map(retrieval.messages.map((message, i) => [messageKey(message), i]))
       const lead = shown.filter(m => keywordRank.has(messageKey(m))).sort((a, b) => keywordRank.get(messageKey(a))! - keywordRank.get(messageKey(b))!)[0]
       if (!relaxation.isRelaxed && lead?.tier === 'substring') notes.push(DIALOGUE_SUBSTRING_FALLBACK_NOTE)
       if (relaxation.isRelaxed && messages.length > 0) {
-        const weak = judgeTopHit(groupQueryTerms(query, terms, text => dialogueTerms(text, tokenizer)), terms, terms.map(term => first.originalMatched.includes(term))).weak
+        const weak = judgeTopHit(retrieval.termGroups(), terms, terms.map(term => first.originalMatched.includes(term))).weak
         notes.push(!weak ? DIALOGUE_OR_FALLBACK_NOTE : canRetry ? DIALOGUE_LOW_COVERAGE_NOTE : DIALOGUE_LOW_COVERAGE)
       }
     }

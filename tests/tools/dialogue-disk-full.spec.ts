@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as sqlite from 'node:sqlite'
 import type { RawEvent, SessionLog } from '../../src/session-log.ts'
+import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
 import { dialogueTokenizer, type DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { dialogueNote, MEMORY_QUOTES_UNAVAILABLE } from '../../src/search/dialogue-format.ts'
 import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
@@ -116,7 +117,7 @@ async function depsOf(r: ReturnType<typeof rig>, opts: { source: 'memory' | 'bot
   return {
     store: await memories(), registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host: r.host, now: () => 1_000,
     searchSource: () => opts.source, memoryQuotes: () => opts.quotes,
-    dialogue: { store: r.catchup.readStore, evidence: r.catchup.evidence, catchup: r.catchup, host: r.host, noReview: r.noReview, workspaceOf: r.workspaceOf, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
+    dialogue: { candidates: createIndexedCandidates({ store: r.catchup.readStore, tokenizer: async () => tokenizer }), evidence: r.catchup.evidence, catchup: r.catchup, host: r.host, noReview: r.noReview, workspaceOf: r.workspaceOf, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
   }
 }
 

@@ -19,6 +19,7 @@ import { createSemanticSettings } from './gui/semantic-settings.ts'
 import { DialogueRecordStore } from './storage/dialogue-records.ts'
 import { CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_BACKGROUND_INTERVAL_MS, DialogueCatchup } from './tools/dialogue-catchup.ts'
 import { NoReviewList } from './storage/no-review.ts'
+import { createIndexedCandidates } from './search/dialogue-candidates.ts'
 import { dialogueTokenizer } from './search/dialogue-tokenizer.ts'
 import { OpJournal } from './storage/op-journal.ts'
 import { DerivedIndex } from './storage/derived-index.ts'
@@ -585,6 +586,7 @@ export async function apply(ctx: Context, config: Config) {
   const fullTextLedger = new FullTextLedger()
   // 检索和设置页共用一个：没调成宿主阈值时，同一种原因只记一次日志
   const onRaiseFailed = thresholdRaiseWarner(ctx.logger)
+  const searchTokenizer = () => dialogueTokenizer({ userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger })
   // memory_search 的 types 说明同样从类型表生成，类型配置热更新时随 memory_save 一起重注册；执行时仍经转发对象现读类型表
   const registerSearch = () => ctx.tools.register(createSearchTool({
     store, registry, host, sessionRecall: snapshotCache, callCap, fullTextLedger, vectors,
@@ -592,9 +594,9 @@ export async function apply(ctx: Context, config: Config) {
     memoryQuotes: () => config.search.memoryQuotes.get(),
     outputBudget: () => config.search.outputCharBudget.get(), onRaiseFailed,
     dialogue: {
-      store: dialogueCatchup.readStore, evidence: dialogueCatchup.evidence, catchup: dialogueCatchup, host, noReview,
+      candidates: createIndexedCandidates({ store: dialogueCatchup.readStore, tokenizer: searchTokenizer }), evidence: dialogueCatchup.evidence, catchup: dialogueCatchup, host, noReview,
       workspaceOf: cwd => resolveWorkspacePath(ctx, cwd),
-      tokenizer: () => dialogueTokenizer({ userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger }),
+      tokenizer: searchTokenizer,
       hasBackgroundTimer: () => scheduler !== undefined,
       budget: () => config.search.dialogueTokenBudget.get(), includeTools: () => config.search.dialogueToolResults.get(),
     },
