@@ -258,3 +258,36 @@ it('比过跨项目重复，一个项目里有一条解析不了时又比过一�
   expect(await scan()).toEqual([])
   expect(m.crossCalls).toBe(3)
 })
+
+it('停手的日志里，项目路径、记忆 id、条目 id 遮过密钥、不带换行，每处各一条', async () => {
+  const e = await env()
+  const token = `ghp_${'x'.repeat(36)}`
+  const project = `/work/${token}\n[plastic-memory] 伪造的一行`
+  await e.store.put(inProject(project, { id: 'mem_kept', globalCandidate: true }))
+  await e.store.put(inProject(project, { id: 'mem_other' }))
+  await e.store.put(inProject(P2, { id: 'mem_p2' }))
+  const m = stubModel()
+  const scan = async () => {
+    e.clock.now += 1000
+    await e.scan({ llm: m, target: { kind: 'checkup' } })
+  }
+  await scan()
+  await e.decisions.settle((await e.decisions.list())[0]!.id, 'keep-local', e.clock.now)
+  const card = `pd_1\n${token}`
+  await e.pending.put(card, { id: card, kind: 'cross-duplicate', memoryIds: [token, 'mem_p2'], workspaces: [project, P2], summary: '重复', firstSeenAt: 1, fingerprint: 'f' })
+  // 内容读不出，认不出是哪一条
+  failRead((await e.store.locate('mem_kept', projectOf(project)))!.filePath, Infinity)
+  e.logs.length = 0
+  await scan()
+  const held = e.logs.filter(line => /先留着|这次不清/.test(line))
+  expect(held).toEqual([
+    expect.stringContaining('它的旧结论这次不清'),
+    expect.stringContaining('1 条「留在本项目」的结论先留着'),
+    expect.stringContaining('跨项目比较的旧结论这次不清'),
+    expect.stringMatching(/说不准 .+ 还在不在用，跨项目重复的卡 pd_1 .+ 先留着/),
+  ])
+  for (const line of held) {
+    expect(line).not.toContain(token)
+    expect(line).not.toContain('\n')
+  }
+})

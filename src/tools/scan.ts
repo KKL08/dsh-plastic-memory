@@ -1008,7 +1008,7 @@ async function syncPromoteCandidates(
         read: id => deps.store.get(id, { workspacePath: ws }),
         locate: id => locateCopyChecked(deps.store, id, { kind: 'workspace', workspacePath: ws }),
       })
-      if (unreadCount > 0) log.warn(`[plastic-memory] ${ws} 有记忆文件读不出，${unreadCount} 条「留在本项目」的结论先留着，下次体检再核对`)
+      if (unreadCount > 0) log.warn(`[plastic-memory] ${logLine(ws)} 有记忆文件读不出，${unreadCount} 条「留在本项目」的结论先留着，下次体检再核对`)
     } catch (err) {
       if (err instanceof ScanStopped) throw err
       log.warn(`[plastic-memory] 同步 ${ws} 的提升候选失败，下次体检再补`, err)
@@ -1439,7 +1439,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     // 指令文件取不到时应带为空，不带规则的行也算查过，不能当成全部重查做完（和清规则旧账同一条件）
     if (round.related ? !coverage.isReadComplete || round.files.kind === 'unavailable' || uncheckedCount(coverage) > 0 : !isFullyCovered(coverage)) continue
     if (hasUnreadFiles(round.scope)) {
-      log.warn(`[plastic-memory] ${round.round} 有读不出的记忆文件，体检结果库里它的旧结论这次不清`)
+      log.warn(`[plastic-memory] ${logLine(round.round)} 有读不出的记忆文件，体检结果库里它的旧结论这次不清`)
       continue
     }
     resultsDb?.prune(round.round, commit.keep, round.recheckBefore, now)
@@ -1624,7 +1624,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
           await deps.decisions.remove(current.id)
           return
         }
-        if (unread.length > 0) log.warn(`[plastic-memory] 有读不出的记忆文件或目录，说不准 ${unread.join('、')} 还在不在用，跨项目重复的卡 ${current.id} 先留着`)
+        if (unread.length > 0) log.warn(`[plastic-memory] 有读不出的记忆文件或目录，说不准 ${unread.map(logLine).join('、')} 还在不在用，跨项目重复的卡 ${logLine(current.id)} 先留着`)
       })
     }
 
