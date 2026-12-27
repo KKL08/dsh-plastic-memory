@@ -10,7 +10,7 @@ import { en } from '../locales.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
 import { scopeMenuCss } from './ScopeMenu.tsx'
 import { createNavStore, openMemoryPage, type NavStore } from '../nav.ts'
-import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { actionsOf, memory, NOW, renderInShell } from '../test-utils.tsx'
 import { checkupScope, checkupView, healthLayer, healthView, libraryView, pendingView } from '../test-views.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 
@@ -104,7 +104,7 @@ describe('治理策略：开了记忆梦境的范围', () => {
     expect(autoButton()).toHaveTextContent('每 3 天')
     fireEvent.click(autoButton()!)
     fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitemradio', { name: '每天' }))
-    expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'set-auto-checkup', scope: APP, frequency: 1 }])
+    expect(actionsOf(gateway)).toEqual([{ cmd: 'set-auto-checkup', scope: APP, frequency: 1 }])
   })
 
   it('「立即体检」「⋯」和悬停提示不变', () => {

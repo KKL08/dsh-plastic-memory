@@ -1,6 +1,7 @@
 /**
  * 左栏记忆页：左栏选范围（全部、全局、各项目），右栏看这个范围——标题行（范围名、记忆条数）、顶部概况、
  * 视图切换（待处理 / 记忆体检 / 记忆梦境 / 记忆查看 / 最近删除）、视图内容。
+ * 没有工作区在用的项目，标题行右侧多一个「关联到工作区」（见 LinkWorkspace.tsx）。
  * 视图按全库各一份，这里按范围筛选、算件数：待处理条目属于哪些范围、条目身份用 pending/items.ts 里同一份函数（todoItemScopes、todoItemKey）。
  * 一个会话都没有 → 空态；有会话 → 全功能。当前范围与视图在导航 store 里，入口直达时先写 store 再切面板。
  * 落点：不是入口打开的（点左栏图标、宿主恢复上次的面板）落在「全部」的处理视图；从对话进来没写范围的落在那个对话的项目，
@@ -27,6 +28,7 @@ import { scoreOf } from './checkup/score.ts'
 import { ScopeOverview, type OverviewPending } from './checkup/ScopeOverview.tsx'
 import { partialOf } from './checkup/coverage.ts'
 import { CheckupPage } from './checkup/CheckupPage.tsx'
+import { LinkWorkspace, useUnlinkedProject } from './LinkWorkspace.tsx'
 import { Button } from './ui/Button.tsx'
 import { Chip } from './ui/Chip.tsx'
 import { EmptyState } from './ui/EmptyState.tsx'
@@ -105,6 +107,7 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   const checkups = viewData(checkupsState)
   const pending = viewData(pendingState)
   const runs = useCheckupRuns(session, checkups)
+  const unlinked = useUnlinkedProject(session, resolved, library?.generatedAt)
   // 记忆梦境「立即运行」的状态，键是 checkupKey(范围)：放在页面上，切范围、切视图再回来，在途的仍显示运行中或排队中、不能再点，
   // 没运行的原因也还在
   const dreamsRunNow = useRunNowState(session)
@@ -186,6 +189,15 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   const checkupProjectCount = checkupScopes?.filter(s => s.kind === 'workspace').length ?? projectCount
   // 标题行右侧的条数：记忆查看的数据还没读到时取健康视图的条数；都没读到不写
   const memoryCount = libraryCount ?? (scope.kind === 'all' ? health?.layers : scopeHealth === undefined ? undefined : [scopeHealth])?.reduce((n, l) => n + l.totalMemories, 0)
+  const headCount = memoryCount === undefined
+    ? null
+    : (
+      <span className="pm-head-count">
+        {scope.kind === 'all'
+          ? t(memoryCount === 1 ? 'checkup.status.all.count.one' : 'checkup.status.all.count', { scopes: allScopesSub(projectCount, t), n: formatNumber(memoryCount) })
+          : t(memoryCount === 1 ? 'checkup.status.count.one' : 'checkup.status.count', { n: formatNumber(memoryCount) })}
+      </span>
+    )
   const overviewPending: OverviewPending = pending !== undefined ? { kind: 'ready', byLevel: counts.byLevel, isIncomplete: counts.isIncomplete }
     : isViewLoading(pendingState) ? { kind: 'loading' } : { kind: 'unread' }
 
@@ -241,15 +253,7 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
               {isChat(scope) ? <Chip variant="neutral">{t('scope.currentChat')}</Chip> : null}
               {scope.kind === 'global' ? <span className="pm-head-path">{t('scope.global.sub')}</span> : null}
             </div>
-            {memoryCount === undefined
-              ? null
-              : (
-                <span className="pm-head-count">
-                  {scope.kind === 'all'
-                    ? t(memoryCount === 1 ? 'checkup.status.all.count.one' : 'checkup.status.all.count', { scopes: allScopesSub(projectCount, t), n: formatNumber(memoryCount) })
-                    : t(memoryCount === 1 ? 'checkup.status.count.one' : 'checkup.status.count', { n: formatNumber(memoryCount) })}
-                </span>
-              )}
+            {unlinked === undefined ? headCount : <LinkWorkspace key={unlinked.projectKey} project={unlinked} session={session}>{headCount}</LinkWorkspace>}
           </header>
           {isGovernanceEnabled ? (
             <ScopeOverview

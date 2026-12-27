@@ -17,6 +17,9 @@ export function renderInShell(ui: ReactElement, gateway: FakeGateway = createFak
   return { gateway, ...render(<PanelShell gateway={gateway} t={createTranslator(zh)}>{ui}</PanelShell>) }
 }
 
+/** 界面替用户发出的命令：记忆页选着项目时自己取一次「没有工作区在用的项目」，那条只读查询不算。 */
+export const actionsOf = (gateway: FakeGateway): MemoryCommand[] => gateway.executed.map(e => e.command).filter(c => c.cmd !== 'list-unlinked-projects')
+
 /**
  * 在原型上装替身（jsdom 缺的方法如 `Element.prototype.scrollIntoView`，或只读属性如 `scrollWidth`），这条用例结束时还原：
  * 原来有自有描述符的放回原描述符，原来没有的删掉。在用例或 beforeEach 里调，不能在 beforeAll 里调。

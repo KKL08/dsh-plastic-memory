@@ -10,7 +10,7 @@ import { en, zh } from '../locales.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
 import { createNavStore, openMemoryPage } from '../nav.ts'
 import { slotCss } from '../styles.ts'
-import { deferred, gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
+import { actionsOf, deferred, gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
 import { checkupScope, checkupView, healthLayer, healthView, libraryView, pendingView } from '../test-views.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 
@@ -90,7 +90,7 @@ describe('立即体检：按范围发出的 scan 目标', () => {
     await act(async () => { fireEvent.click(runButton()) })
     pick('app')
     await act(async () => { fireEvent.click(runButton()) })
-    expect(gateway.executed.map(e => e.command)).toEqual([
+    expect(actionsOf(gateway)).toEqual([
       { cmd: 'scan' },
       { cmd: 'scan', layer: { kind: 'global' } },
       { cmd: 'scan', workspacePath: '/w/app' },
@@ -131,7 +131,7 @@ describe('立即体检：范围里还没有记忆', () => {
     expect(runButton()).not.toHaveAttribute('aria-disabled')
     expect(runButton()).toHaveAttribute('title', '检查 new 的记忆；记忆越多，用的 token 越多')
     await act(async () => { fireEvent.click(runButton()) })
-    expect(gateway.executed).toEqual([])
+    expect(actionsOf(gateway)).toEqual([])
     expect(note()).toHaveTextContent('这个项目暂时没有记忆，没有可体检的内容。')
     expect(controls()).toContainElement(note())
     expect(note()).toContainElement(document.activeElement as HTMLElement)
@@ -157,7 +157,7 @@ describe('立即体检：范围里还没有记忆', () => {
     expect(within(controls()).getByRole('button', { name: '更多体检操作' })).toBeInTheDocument()
     await act(async () => { fireEvent.click(runButton()) })
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'scan', workspacePath: '/w/app' }])
+    expect(actionsOf(gateway)).toEqual([{ cmd: 'scan', workspacePath: '/w/app' }])
   })
 
   it('全局、「总览」按体检的口径总算有记忆：记忆查看里一条也没有也照常发命令；只剩最近删除的项目算没有记忆', async () => {
@@ -179,7 +179,7 @@ describe('立即体检：范围里还没有记忆', () => {
     const { gateway } = open(APP)
     await act(async () => { fireEvent.click(runButton()) })
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'scan', workspacePath: '/w/app' }])
+    expect(actionsOf(gateway)).toEqual([{ cmd: 'scan', workspacePath: '/w/app' }])
   })
 })
 
@@ -205,7 +205,7 @@ describe('全部重查', () => {
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '全部重查' }))
     const dialog = screen.getByRole('dialog')
     expect(dialog).toHaveTextContent('全部重查会把没改过的也重新交给模型检查')
-    expect(gateway.executed).toEqual([])
+    expect(actionsOf(gateway)).toEqual([])
     await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: '全部重查' })) })
     expect(screen.queryByRole('dialog')).toBeNull()
     pick('全局记忆')
@@ -214,7 +214,7 @@ describe('全部重查', () => {
     pick('总览')
     openRecheck()
     await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '全部重查' })) })
-    expect(gateway.executed.map(e => e.command)).toEqual([
+    expect(actionsOf(gateway)).toEqual([
       { cmd: 'scan', workspacePath: '/w/app', isFullRecheck: true },
       { cmd: 'scan', layer: { kind: 'global' }, isFullRecheck: true },
       { cmd: 'scan', isFullRecheck: true },
@@ -231,7 +231,7 @@ describe('全部重查', () => {
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(document.activeElement).toBe(moreButton())
-    expect(gateway.executed).toEqual([])
+    expect(actionsOf(gateway)).toEqual([])
     fireEvent.click(runButton())
     expect(within(controls()).queryByRole('button', { name: '更多体检操作' })).toBeNull()
     cleanup()
@@ -269,7 +269,7 @@ describe('立即体检：体检中…', () => {
     expect(runButton()).toHaveTextContent('体检中…')
     expect(runButton()).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(runButton())
-    expect(gateway.executed).toHaveLength(1)
+    expect(actionsOf(gateway)).toHaveLength(1)
     pick('全局记忆')
     expect(runButton()).toHaveTextContent('立即体检')
     pick('总览')
@@ -323,7 +323,7 @@ describe('立即体检：体检中…', () => {
     expect(runButton()).toHaveAttribute('aria-disabled', 'true')
     expect(runButton()).toHaveAttribute('title', 'app 正在体检，查完再来')
     fireEvent.click(runButton())
-    expect(gateway.executed).toEqual([])
+    expect(actionsOf(gateway)).toEqual([])
     pick('全局记忆')
     expect(runButton()).toHaveTextContent('立即体检')
     expect(runButton()).not.toHaveAttribute('aria-disabled')
@@ -436,7 +436,7 @@ describe('视图写着是谁占着范围、本窗口没有记录：按钮和悬�
       expect(busyButton()).toHaveAttribute('aria-disabled', 'true')
       fireEvent.click(busyButton())
     }
-    expect(gateway.executed).toEqual([])
+    expect(actionsOf(gateway)).toEqual([])
     pick('blog')
     expect(runButton()).toHaveTextContent('立即体检')
   })
@@ -807,7 +807,7 @@ describe('自动体检按钮与菜单：情况表', () => {
     const { gateway } = open(APP, { views: { checkups: checkups({ all: 7 }) } })
     openMenu()
     await act(async () => { fireEvent.click(option('每天')) })
-    expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'set-auto-checkup', scope: APP, frequency: 1 }])
+    expect(actionsOf(gateway)).toEqual([{ cmd: 'set-auto-checkup', scope: APP, frequency: 1 }])
     act(() => { gateway.setView('checkups', checkups({ all: 7, own: { '/w/app': 1 } })) })
     expect(autoButton()).toHaveAccessibleName('app 的自动体检：每天，单独设置')
     openMenu()
@@ -855,7 +855,7 @@ describe('自动体检按钮与菜单：情况表', () => {
     const { gateway } = open(APP, { views: { checkups: checkups({ own: { '/w/app': 1 } }) } })
     openMenu()
     await act(async () => { fireEvent.click(option('跟随默认（仅手动）')) })
-    expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'set-auto-checkup', scope: APP, frequency: 'follow' }])
+    expect(actionsOf(gateway)).toEqual([{ cmd: 'set-auto-checkup', scope: APP, frequency: 'follow' }])
     act(() => { gateway.setView('checkups', checkups()) })
     expect(autoButton()).toHaveAccessibleName('app 的自动体检：仅手动，跟随默认')
     pick('总览')
@@ -955,7 +955,7 @@ describe('自动体检按钮与菜单：情况表', () => {
     openMenu()
     expect(daysInput()).toHaveValue('7')
     fireEvent.keyDown(menu(), { key: 'Escape' })
-    expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'set-auto-checkup', scope: APP, frequency: 1 }])
+    expect(actionsOf(gateway)).toEqual([{ cmd: 'set-auto-checkup', scope: APP, frequency: 1 }])
   })
 
   it('填了天数去点左栏另一个范围：发给原来的范围', async () => {
@@ -966,7 +966,7 @@ describe('自动体检按钮与菜单：情况表', () => {
       fireEvent.pointerDown(rail().getByRole('button', { name: /^blog/ }))
       pick('blog')
     })
-    expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'set-auto-checkup', scope: APP, frequency: 12 }])
+    expect(actionsOf(gateway)).toEqual([{ cmd: 'set-auto-checkup', scope: APP, frequency: 12 }])
     expect(autoButton()).toHaveAccessibleName('blog 的自动体检：仅手动，跟随默认')
   })
 
@@ -975,7 +975,7 @@ describe('自动体检按钮与菜单：情况表', () => {
     openMenu()
     expect(daysInput()).toHaveValue('7')
     await act(async () => { fireEvent.keyDown(daysInput(), { key: 'Enter' }) })
-    expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'set-auto-checkup', scope: APP, frequency: 7 }])
+    expect(actionsOf(gateway)).toEqual([{ cmd: 'set-auto-checkup', scope: APP, frequency: 7 }])
     act(() => { gateway.setView('checkups', checkups({ all: 7, own: { '/w/app': 7 } })) })
     expect(autoButton()).toHaveAccessibleName('app 的自动体检：每 7 天，单独设置')
     openMenu()
