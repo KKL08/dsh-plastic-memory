@@ -53,7 +53,7 @@ function env(answer?: (input: { system: string; user: string }) => string) {
     resolveCheckupLlm: async () => ({ llm: model.llm, isSelected: false, fellBack: false }),
     memoryRoot: root, store, decisions, snapshots, cache, checkups, autoCheckups, ignores, holds, registry, views,
     agentsMd: createAgentsMdWriter(join(root, 'AGENTS.md')), instructions: noInstructions, log: quietLog,
-    host: { contextOf: async () => ({ workspacePath: SESSION_WS, delegationDepth: 0, session: { id: 'sess-1' } }), llmOf: () => model.llm },
+    host: { commandContextOf: async () => ({ workspacePath: SESSION_WS, delegationDepth: 0, session: { id: 'sess-1' } }), llmOf: () => model.llm },
     now,
   })
   const run = async (c: MemoryCommand) => {

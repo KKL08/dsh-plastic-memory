@@ -179,6 +179,15 @@ describe('会话归哪个项目', () => {
     expect(asked).toEqual([facts, facts])
   })
 
+  it('记忆页命令有自己的上下文入口：除了项目怎么定，和模型工具的一样', async () => {
+    const { host } = boot({ sessionProjections: projections({ turnBoundary: { openTurnStartSeq: 3 }, subagent: {} }) })
+    for (const s of [undefined, session('sess-a', { cwd: '/a' }), session('sess-child', { cwd: '/a', delegationDepth: 1, parentSession: 'sess-a' })]) {
+      const [command, tool] = [await host.commandContextOf(execOf(s)), await host.contextOf(execOf(s))]
+      expect(JSON.stringify(command)).toBe(JSON.stringify(tool))
+      expect(command.session.handle).toBe(s)
+    }
+  })
+
   it('没有会话、会话没有工作目录：缺的事实留空，委派深度为 0', async () => {
     const asked: unknown[] = []
     const host = createCordisHostSession({

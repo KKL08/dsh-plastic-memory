@@ -54,7 +54,7 @@ const command = createMemoryCommand({
   memoryRoot: root, store, decisions, snapshots: new SnapshotStore(sidecar.snapshots), cache,
   checkups: new CheckupRecordStore(sidecar.checkups), autoCheckups: new AutoCheckupSettingStore(sidecar.autoCheckups), ignores, holds: new PendingHoldStore(sidecar.pendingHolds), registry, views,
   agentsMd: createAgentsMdWriter(join(root, 'AGENTS.md')),
-  instructions: noInstructions, host: { contextOf: async () => ({ workspacePath, delegationDepth: 0, session: { id: `s-${tag}` } }), llmOf: () => null },
+  instructions: noInstructions, host: { commandContextOf: async () => ({ workspacePath, delegationDepth: 0, session: { id: `s-${tag}` } }), llmOf: () => null },
   now,
 })
 

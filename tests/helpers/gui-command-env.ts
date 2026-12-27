@@ -176,7 +176,7 @@ function env(opts: EnvOpts = {}) {
     ...(opts.log !== undefined ? { log: opts.log } : {}),
     ...(opts.heartbeat !== undefined ? { heartbeat: opts.heartbeat } : {}),
     agentsMd: createAgentsMdWriter(join(root, 'AGENTS.md')),
-    host: { contextOf: async () => { if (opts.contextError !== undefined) throw opts.contextError; return { workspacePath: 'workspacePath' in opts ? opts.workspacePath : SESSION_WS, ...(opts.usesGlobal !== undefined ? { usesGlobal: opts.usesGlobal } : {}), delegationDepth: opts.delegationDepth ?? 0, session: { id: 'sess-1' } } }, llmOf: () => (opts.llm === undefined ? null : opts.llm), modelCatalog: () => opts.catalog, sessionTitleOf, ...(opts.searchOutput !== undefined ? { toolResultPrunerOf: opts.searchOutput.toolResultPrunerOf } : {}) },
+    host: { commandContextOf: async () => { if (opts.contextError !== undefined) throw opts.contextError; return { workspacePath: 'workspacePath' in opts ? opts.workspacePath : SESSION_WS, ...(opts.usesGlobal !== undefined ? { usesGlobal: opts.usesGlobal } : {}), delegationDepth: opts.delegationDepth ?? 0, session: { id: 'sess-1' } } }, llmOf: () => (opts.llm === undefined ? null : opts.llm), modelCatalog: () => opts.catalog, sessionTitleOf, ...(opts.searchOutput !== undefined ? { toolResultPrunerOf: opts.searchOutput.toolResultPrunerOf } : {}) },
     instructions,
     resolveCheckupLlm: opts.resolveCheckupLlm ?? (async () => opts.checkupLlm ?? { llm: opts.llm ?? null, isSelected: false, fellBack: false }),
     ...(opts.governanceEnabled !== undefined ? { isGovernanceEnabled: () => opts.governanceEnabled! } : {}),

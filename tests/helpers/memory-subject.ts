@@ -165,7 +165,7 @@ function guiCommand(w: MemoryWorld, store: MemoryStore, now: number) {
     memoryRoot: w.root, store, decisions: w.decisions, snapshots: w.snapshots, cache: sidecar.scanCache,
     checkups: new CheckupRecordStore(sidecar.checkups), autoCheckups: new AutoCheckupSettingStore(sidecar.autoCheckups), ignores: w.ignores, holds: new PendingHoldStore(sidecar.pendingHolds), registry, views: w.views,
     agentsMd: createAgentsMdWriter(join(w.root, 'AGENTS.md')),
-    instructions: noInstructions, host: { contextOf: async () => ({ workspacePath: W, delegationDepth: 0, session: { id: 's-gui' } }), llmOf: () => null },
+    instructions: noInstructions, host: { commandContextOf: async () => ({ workspacePath: W, delegationDepth: 0, session: { id: 's-gui' } }), llmOf: () => null },
     now: () => now, log: silent,
   })
 }

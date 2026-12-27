@@ -61,7 +61,7 @@ function env() {
     memoryRoot: root, store, decisions, snapshots, cache: sidecar.scanCache, registry, views, ignores, holds,
     checkups: new CheckupRecordStore(sidecar.checkups), autoCheckups: new AutoCheckupSettingStore(sidecar.autoCheckups),
     agentsMd: createAgentsMdWriter(join(root, 'AGENTS.md')),
-    instructions: noInstructions, host: { contextOf: async () => ({ workspacePath: WS, delegationDepth: 0, session: { id: 'sess-1' } }), llmOf: () => null },
+    instructions: noInstructions, host: { commandContextOf: async () => ({ workspacePath: WS, delegationDepth: 0, session: { id: 'sess-1' } }), llmOf: () => null },
     now, log: quietLog,
   })
   const run = async (c: MemoryCommand) =>

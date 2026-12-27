@@ -689,7 +689,7 @@ it('两段对话各给同一条记忆出了一份更新稿时，待处理里说�
 })
 
 async function runCommand(command: MemoryCommand, extra: object = {}, now = NOW) {
-  const deps = { ...w, host: { contextOf: async () => ({ session: { id: 's1' }, workspacePath: '/proj/a', delegationDepth: 0 }) }, now: () => now, views: { request: async () => {} }, ...extra }
+  const deps = { ...w, host: { commandContextOf: async () => ({ session: { id: 's1' }, workspacePath: '/proj/a', delegationDepth: 0 }) }, now: () => now, views: { request: async () => {} }, ...extra }
   const { handler } = createMemoryCommand(deps as unknown as Parameters<typeof createMemoryCommand>[0])
   const r = await handler({ rawInput: encodeMemoryCommand(command).slice(MEMORY_COMMAND_NAME.length + 1) } as Parameters<typeof handler>[0])
   const result = memoryCommandResultSchema.parse(JSON.parse((r as { text: string }).text))

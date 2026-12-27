@@ -50,8 +50,9 @@ function env(opts: { llm?: SemanticLlm } = {}) {
   const { store, decisions, snapshots, ignores, holds } = createPluginEnv(sidecar, { root, stats: sidecar.recallStats, now: () => NOW })
   const cache = sidecar.scanCache
   const views = new ViewWriter({ memoryRoot: root, collect: () => collectGlobalViews({ store, decisions, cache, ignores, registry, memoryRoot: root, now: () => NOW }), now: () => NOW, sleep: async () => {}, lock: sidecar.lock })
+  const contextOf = async () => ({ workspacePath: WS, delegationDepth: 0, session: { id: 'sess-1' } })
   const host = {
-    contextOf: async () => ({ workspacePath: WS, delegationDepth: 0, session: { id: 'sess-1' } }),
+    contextOf, commandContextOf: contextOf,
     llmOf: () => opts.llm ?? null,
   }
   const command = createMemoryCommand({

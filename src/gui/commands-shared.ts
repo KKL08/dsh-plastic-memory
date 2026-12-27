@@ -1,6 +1,6 @@
 import { isAbsolute } from 'node:path'
 import type { CallHandle } from '../capabilities/call.ts'
-import type { ContextHost } from '../capabilities/caller-identity.ts'
+import type { CommandContextHost } from '../capabilities/caller-identity.ts'
 import type { ModelSource } from '../capabilities/models.ts'
 import type { SessionLogs } from '../capabilities/session-logs.ts'
 import type { ToolResultLimit } from '../capabilities/tool-result-limit.ts'
@@ -83,7 +83,7 @@ export interface MemoryCommandDeps {
   views: Pick<ViewWriter, 'request' | 'rewriteAll' | 'collectViews' | 'requestCheckups'>
   /** 宿主会话（与工具共用同一个适配器，exec 只带 agent）：借来的会话 → workspace、子 agent 深度、会话 id；
    *  在它的 agent 上解析模型（null = 拿不到）；list-models 经它取宿主的模型目录（缺省当宿主没有，列出空表）。 */
-  host: ContextHost<{ workspacePath: string | undefined; delegationDepth: number; session: { id: string } }> & Pick<ModelSource, 'llmOf'> & Partial<Pick<ModelSource, 'modelCatalog'>>
+  host: CommandContextHost<{ workspacePath: string | undefined; delegationDepth: number; session: { id: string } }> & Pick<ModelSource, 'llmOf'> & Partial<Pick<ModelSource, 'modelCatalog'>>
     // timeline 经它取出处会话的标题；缺省当宿主不给标题
     & Partial<Pick<SessionLogs, 'sessionTitleOf'>>
     // search-output-state 经它取宿主裁剪服务；缺省回 failed

@@ -28,6 +28,7 @@ const boot = () => createCordisHostSession({ lookup: name => services[name], log
 /** 每个方法一组参数，和宿主服务都在时该得到的结果。 */
 const CASES: { [K in keyof CordisHostSession]: [args: Parameters<CordisHostSession[K]>, expected: unknown] } = {
   contextOf: [[exec], expect.objectContaining({ workspacePath: '/repo', delegationDepth: 1 })],
+  commandContextOf: [[exec], expect.objectContaining({ workspacePath: '/repo', delegationDepth: 1 })],
   saveContextOf: [[exec], expect.objectContaining({ delegation: expect.objectContaining({ rootSessionId: 'sess-main' }) })],
   sessionOf: [[exec], child],
   llmOf: [[exec], expect.objectContaining({ provider: 'p', model: 'm' })],

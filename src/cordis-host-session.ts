@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { CallContext, CallHandle, SaveDelegation } from './capabilities/call.ts'
-import type { CallerIdentity } from './capabilities/caller-identity.ts'
+import type { CallerIdentity, CommandContextHost } from './capabilities/caller-identity.ts'
 import type { HostModelCatalog, HostModelRoute, ModelSource, SemanticLlm } from './capabilities/models.ts'
 import type { ProjectAttributor, SessionFacts, SessionProjectSource } from './capabilities/project-attribution.ts'
 import type { HostSessionEntry, SessionLogs } from './capabilities/session-logs.ts'
@@ -34,7 +34,7 @@ type HeaderQuery = { filterSessions?(filters: ReadonlyArray<{ kind: 'id'; values
  * 适配器给出的对象：同时满足几组能力接口，外加只有接线层自己用的几样。
  * 服务缺席、键未注册、读取抛错时各方法自己退化（null、0、按一次性），同一会话同一类退化只警告一次。
  */
-export interface CordisHostSession extends CallerIdentity, SessionLogs, ModelSource, ToolResultLimit, SessionProjectSource {
+export interface CordisHostSession extends CallerIdentity, CommandContextHost<CallContext>, SessionLogs, ModelSource, ToolResultLimit, SessionProjectSource {
   /** 子会话是一次性还是持久型。 */
   modeOf(session: Session): SaveDelegation['mode']
   /** 记下见过的会话 header，根会话解析先查这里。 */
@@ -180,7 +180,7 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
   const projectKeyOf = async (session: { header?: SessionHeader } | undefined) => (await attribution.ofSession(factsOf(session?.header))).projectKey
 
   // 子 agent 会话（深度 ≥ 1）另带委派上下文：直接父会话取 header.parentSession（深度 0 的会话也可能带它，那是用户 fork，不算委派）
-  const contextOf = async (call: CallHandle): Promise<CallContext> => {
+  const contextWith = async (call: CallHandle, projectKeyOf: (session: Session | undefined) => Promise<string | undefined>): Promise<CallContext> => {
     const session = agentOf(call)?.session
     remember(session?.header)
     const delegationDepth = delegationDepthOf(session)
@@ -200,6 +200,9 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
       },
     }
   }
+
+  const contextOf = (call: CallHandle) => contextWith(call, projectKeyOf)
+  const commandContextOf = (call: CallHandle) => contextWith(call, projectKeyOf)
 
   const saveContextOf = async (call: CallHandle): Promise<CallContext> => {
     const context = await contextOf(call)
@@ -318,5 +321,5 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
     return scoped ?? deps.lookup('toolResultPruner')
   }
 
-  return { toolResultPrunerOf, archivedSessionIds, sessionLogSizes, listSessions, sessionTitleOf, contextOf, saveContextOf, sessionOf, llmOf, defaultLlm, llmForRoute, modelCatalog, modeOf, hasEarlierTurns, remember, ownSessionIdOf, workspaceOf, readSessionLog }
+  return { toolResultPrunerOf, archivedSessionIds, sessionLogSizes, listSessions, sessionTitleOf, contextOf, commandContextOf, saveContextOf, sessionOf, llmOf, defaultLlm, llmForRoute, modelCatalog, modeOf, hasEarlierTurns, remember, ownSessionIdOf, workspaceOf, readSessionLog }
 }
