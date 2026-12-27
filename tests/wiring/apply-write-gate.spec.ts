@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { SnapshotStore } from '../../src/governance/snapshots.ts'
 import { ViewWriter } from '../../src/gui/view-writer.ts'
 import { currentWriteSession } from '../../src/storage/recent-changes.ts'
 import { fakeExec } from '../helpers/exec.ts'
@@ -54,4 +55,23 @@ it('放行的一次 memory_save 只取两次会话上下文：门里一次，还
   const t = await boot(true)
   expect(await t.save({ name: '周会时间', type: 'project', content: '周会每周三十点开。' })).toMatchObject({ kind: 'saved' })
   expect(t.asked).toEqual([undefined, 'sess-hot'])
+})
+
+it('写入会话标的是调用方会话的 id；没有会话的调用不标', async () => {
+  const t = await boot(true)
+  const during: Array<string | undefined> = []
+  vi.spyOn(SnapshotStore.prototype, 'sweep').mockImplementation(async () => { during.push(currentWriteSession()) })
+  await t.tool('memory_snapshot').execute({ action: 'list' }, t.exec)
+  await t.tool('memory_snapshot').execute({ action: 'list' }, fakeExec())
+  expect(during).toEqual(['sess-hot', undefined])
+})
+
+it('memory_save 放不放行子 agent 每次调用现读治理开关：开关改之前拿到的工具对象也按新值', async () => {
+  const t = await boot(true)
+  const saveTool = t.tool('memory_save')
+  const args = { action: 'create', scope: 'workspace', sourceMode: 'environment-observed', name: '测试命令', type: 'knowledge', summary: '摘要', content: '测试用 vitest 跑。' }
+  await t.update({ governance: { enabled: false, toolLoading: 'eager' } })
+  expect(await saveTool.execute(args, t.inChild)).toMatchObject({ code: 'subagent-readonly' })
+  await t.update({ governance: { enabled: true, toolLoading: 'eager' } })
+  expect(await saveTool.execute(args, t.inChild)).toMatchObject({ kind: 'saved' })
 })
