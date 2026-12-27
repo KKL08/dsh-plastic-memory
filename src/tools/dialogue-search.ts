@@ -14,6 +14,7 @@ import { estimateTokens } from '../snapshot.ts'
 import type { SearchContext } from './search.ts'
 import type { ProjectAttributor } from '../capabilities/project-attribution.ts'
 import type { HostSessionEntry, SessionLogs } from '../capabilities/session-logs.ts'
+import type { DialogueRouting } from '../capabilities/session-search.ts'
 import { sessionTable, sessionReadPolicy, type SessionTable } from './session-access.ts'
 import { CATCHUP_FOCUS_BUDGET_MS, CATCHUP_QUEUE_BUDGET_MS } from './dialogue-catchup.ts'
 import type { DialogueCatchup, DialogueReadiness } from './dialogue-catchup.ts'
@@ -25,8 +26,10 @@ export { messageReader, queryAndRank, DIALOGUE_CANDIDATE_LIMIT, DIALOGUE_EVIDENC
 export const DIALOGUE_PATH_BUDGET_MS = 6000
 /** 原话执行器的边界，配置均在每次请求时读取。 */
 export interface DialogueSearchDeps {
-  /** 查出哪些消息、按什么名次，和 evidence 读的是同一份原话。 */
+  /** 自建索引的一路：查出哪些消息、按什么名次，和 evidence 读的是同一份原话。 */
   candidates: DialogueCandidateProvider
+  /** 用宿主全文搜索的一路，和这次走哪条路的判定；宿主没有这组能力就不给，一直用自建的。 */
+  hostSearch?: { candidates: DialogueCandidateProvider; routing: DialogueRouting }
   /** 读正文、邻居、轮次和收录状态。 */
   evidence: DialogueEvidence
   catchup: Pick<DialogueCatchup, 'beforeSearch' | 'isOutOfScope'>
@@ -154,12 +157,18 @@ export interface DialogueRetrieval extends DialogueCandidates {
   messageOf: MessageOf
 }
 
-/** 追水位、放行、定读哪一代，再交给候选提供方查；上下文快照由调用方在检索开始时读取，不从日志取正文。 */
-export async function retrieveDialogue(args: { query: string }, context: SearchContext, deps: DialogueSearchDeps, contextFilter: DialogueContextFilter): Promise<DialogueRetrieval | DialogueUnready> {
+/** 查什么。hostDeadline：用宿主搜索时，到这个时刻（毫秒时间戳）不再等宿主的查询；走宿主那条路要给，自建的不用。 */
+export interface DialogueQueryArgs { query: string; hostDeadline?: number }
+
+/** 追水位、选路、放行、定读哪一代，再交给候选提供方查；上下文快照由调用方在检索开始时读取，不从日志取正文。 */
+export async function retrieveDialogue(args: DialogueQueryArgs, context: SearchContext, deps: DialogueSearchDeps, contextFilter: DialogueContextFilter): Promise<DialogueRetrieval | DialogueUnready> {
   const readiness = await catchUpFor(context, deps)
   if (readiness.kind === 'off') return { kind: 'off', notes: [], windows: [] }
   if (readiness.kind === 'unavailable') return { kind: 'unavailable', notes: [], windows: [] }
-  const findCandidates = await deps.candidates.prepare()
+  // 追完库才问走哪条路：追库途中宿主的服务就绪了，之后收的消息没有全文索引，按追库之前的判定去查自建索引会漏掉
+  const route = deps.hostSearch?.routing.current() ?? 'self-built'
+  if (route === 'host-unavailable') return { kind: 'unavailable', notes: [], windows: [] }
+  const findCandidates = await (route === 'host' ? deps.hostSearch!.candidates : deps.candidates).prepare()
   let sessionIds = await allowedSessions(context, deps)
   if (!sessionIds) return { kind: 'unavailable', notes: [DIALOGUE_SESSIONS_UNAVAILABLE], windows: [] }
   if (deps.isEnabled?.() === false) return { kind: 'off', notes: [], windows: [] }
@@ -169,7 +178,7 @@ export async function retrieveDialogue(args: { query: string }, context: SearchC
   const isContextUnknown = sessionIds.includes(context.session.id) && contextFilter.excludeMessages === undefined
   if (isContextUnknown) sessionIds = sessionIds.filter(id => id !== context.session.id)
   const includeTools = deps.includeTools?.() ?? false
-  const found = await findCandidates({ query: args.query, sessionIds, contextFilter, includeTools, evidence, currentSessionId: context.session.id })
+  const found = await findCandidates({ query: args.query, sessionIds, contextFilter, includeTools, evidence, currentSessionId: context.session.id, deadline: args.hostDeadline })
   if ('kind' in found) return { kind: 'unavailable', notes: [], windows: [] }
   const notes: string[] = []
   // 对话记录库收全了，候选这一路自己也没说漏了什么，才算查全
@@ -389,7 +398,7 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
 }
 
 /** 只查原话也走消息融合和窗口装填。 */
-export async function searchDialogue(args: { query: string }, context: SearchContext, deps: DialogueSearchDeps): Promise<FinishedDialogue> {
+export async function searchDialogue(args: DialogueQueryArgs, context: SearchContext, deps: DialogueSearchDeps): Promise<FinishedDialogue> {
   const retrieval = await retrieveDialogue(args, context, deps, createContextFilter(context))
   if (retrieval.kind !== 'ready') return { ...retrieval, merged: [] }
   return finishDialogue(retrieval, deps)

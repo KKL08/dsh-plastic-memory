@@ -840,17 +840,21 @@ async function searchSources(args: SearchArgs, exec: CallHandle, deps: SearchToo
   let memoryTask: ReturnType<typeof executeMemorySearch> | undefined
   const memories = () => memoryTask ??= executeMemorySearch(args, exec, sharedDeps, run, listed => { listing = listed })
   const wantsQuotes = source === 'both' && isQuoting
+  const bridgeDeadline = deadline - (DIALOGUE_PATH_BUDGET_MS - MEMORY_BRIDGE_DEADLINE_MS)
+  // 向量一路的时限和宿主查询的截止时间都按 Date.now 算，检索的时限按 now 算，换算成剩下的时长再比
+  const pathDeadline = Date.now() + (source === 'dialogue' ? bridgeDeadline : deadline) - now()
+  const hostDeadline = Math.min(pathDeadline, run.semantic?.deadline ?? Infinity) - HOST_SEARCH_RESERVE_MS
   const dialogueTask = runPath('dialogue', async () => {
     if (!deps.dialogue) throw new Error('缺少原话依赖')
     const dialogue = { ...deps.dialogue, isEnabled: () => deps.searchSource?.() !== 'memory' }
     const ctx = await contextOf()
-    const retrieval = await retrieveDialogue({ query }, ctx, dialogue, contextFilter)
+    const retrieval = await retrieveDialogue({ query, hostDeadline }, ctx, dialogue, contextFilter)
     if (retrieval.kind !== 'ready') return { result: retrieval }
     const semantic = run.semantic && semanticDialogue(run.semantic, retrieval)
     // 记忆一侧自己取分词器，在下面复核换没换代之前取好：复核之后到读库不让出
     const tokenizer = await dialogue.tokenizer()
     if (source === 'dialogue') {
-      const remainingMs = deadline - (DIALOGUE_PATH_BUDGET_MS - MEMORY_BRIDGE_DEADLINE_MS) - now()
+      const remainingMs = bridgeDeadline - now()
       const bridge = retrieval.allowed.size > 0 && remainingMs > 0
         ? await runPath('bridge', async () => {
           const top = await memoryBridgeCandidates({ query, types: args.types, scope: args.scope }, ctx.workspacePath, deps, ctx.usesGlobal)
@@ -906,6 +910,12 @@ async function searchSources(args: SearchArgs, exec: CallHandle, deps: SearchToo
 
 // 按消息取前五十名，保证多段长消息只占一个位置。
 const SEMANTIC_MESSAGE_LIMIT = 50
+
+/**
+ * 宿主的查询比后面几步里最早的时限提前这么多毫秒停下。停下之后还要读回正文、挑段，取向量命中、取语义桥的记忆，再融合和开窗；
+ * 不提前的话，宿主慢的时候那几步没有时间，会没有提示地丢掉，或者整路超时。暂定值。
+ */
+const HOST_SEARCH_RESERVE_MS = 500
 
 async function semanticDialogue(query: NonNullable<SearchRun['semantic']>, retrieval: DialogueRetrieval) {
   const remaining = query.deadline - Date.now()

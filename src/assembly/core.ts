@@ -3,6 +3,7 @@ import type { CallerIdentity } from '../capabilities/caller-identity.ts'
 import type { ModelSource } from '../capabilities/models.ts'
 import type { ProjectAttributor, SessionProjectSource } from '../capabilities/project-attribution.ts'
 import type { SessionLogs } from '../capabilities/session-logs.ts'
+import type { DialogueRouting, SessionSearch } from '../capabilities/session-search.ts'
 import type { ToolResultLimit } from '../capabilities/tool-result-limit.ts'
 import { historySteps } from '../commit-change.ts'
 import { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
@@ -27,6 +28,7 @@ import { createSaveHints, type SaveHints } from '../save-signals.ts'
 import { createIndexedCandidates } from '../search/dialogue-candidates.ts'
 import { dialogueTokenizer } from '../search/dialogue-tokenizer.ts'
 import { FullTextLedger } from '../search/full-text-ledger.ts'
+import { createHostCandidates } from '../search/host-dialogue-candidates.ts'
 import { createAgentsMdWriter } from '../storage/agents-md.ts'
 import { CheckupCache, readExceptionRows } from '../storage/checkup-cache.ts'
 import { DerivedIndex } from '../storage/derived-index.ts'
@@ -90,6 +92,8 @@ export interface CoreCapabilities {
   openLegacyKv?: () => Promise<LegacyKvTables | undefined>
   /** 现取按会话读一条事件的函数；宿主此刻没有为 null。 */
   getReadEvent(): ReadEventFn | null
+  /** 宿主的全文搜索和原话走哪条路的判定；没有这组能力的宿主不给，原话一直用自建的索引。 */
+  hostSearch?: { search: SessionSearch; routing: DialogueRouting }
 }
 
 /** 核心在这几处回头问接线、告诉接线。 */
@@ -124,7 +128,7 @@ export interface CoreCleanup {
  */
 export function assembleCore({ environment, settings, usesGlobal, log, capabilities, callbacks }: CoreInputs) {
   const { memoryRoot, localStateDir } = environment
-  const { host, getReadEvent } = capabilities
+  const { host, getReadEvent, hostSearch } = capabilities
   const cleanups: CoreCleanup[] = []
 
   // 类型表随 template / customTypes / scenes / removedPresetTypes / builtinDecayDays / builtinTypeOverrides 热更新重建；各处拿到的是转发到当前表的同一个对象。
@@ -258,6 +262,8 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
     workspacesOf,
     knownWorkspaces: async () => [...new Set((await fileTable.listWorkspaceDirs()).entries.map(e => e.workspacePath))],
     isEnabled: isDialogueEnabled,
+    // 走宿主那条路时用不上自建的全文索引，不写；和检索问同一个判定
+    writeFullTextIndex: () => (hostSearch?.routing.current() ?? 'self-built') === 'self-built',
     sessionStore: environment.sessionStore,
     log,
   })
@@ -319,6 +325,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
     outputBudget, onRaiseFailed,
     dialogue: {
       candidates: createIndexedCandidates({ store: dialogueCatchup.readStore, tokenizer: loadTokenizer }), evidence: dialogueCatchup.evidence, catchup: dialogueCatchup, host, noReview,
+      ...hostSearch && { hostSearch: { candidates: createHostCandidates({ search: hostSearch.search, tokenizer: loadTokenizer }), routing: hostSearch.routing } },
       workspacesOf,
       tokenizer: loadTokenizer,
       hasBackgroundTimer: callbacks.hasBackgroundTimer,

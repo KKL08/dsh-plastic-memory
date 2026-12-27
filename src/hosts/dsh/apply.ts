@@ -34,6 +34,7 @@ import { RootSync } from './root-sync.ts'
 import { createListedAttribution } from './listed-attribution.ts'
 import { createSessionAttribution } from './session-attribution.ts'
 import { createWorkspaceBindings } from './workspace-bindings.ts'
+import { createDshDialogueRouting, createDshSessionSearch } from './session-search.ts'
 import { createDshWorkspaces } from './workspaces.ts'
 import type { Config } from './config.ts'
 import type { ProjectAttribution, ProjectAttributor, SessionFacts } from '../../capabilities/project-attribution.ts'
@@ -148,6 +149,7 @@ export async function apply(ctx: Context, config: Config) {
       loadInstructions: () => import('@deepseek-ai/dsh-agent-instructions'),
       openLegacyKv: () => openLegacyKv(ctx),
       getReadEvent,
+      hostSearch: { search: createDshSessionSearch(ctx), routing: createDshDialogueRouting(ctx) },
     },
     callbacks: {
       onFrozen: (session, { overflowChanged, ...info }) => {
