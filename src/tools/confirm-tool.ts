@@ -1,7 +1,7 @@
-import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { executeConfirm, type ConfirmResult, type ConfirmToolDeps } from './confirm.ts'
-import { toToolOutput } from './output.ts'
+import { executeConfirm, type ConfirmToolDeps } from './confirm.ts'
+import { toDshTool } from './dsh-tool.ts'
+import { defineMemoryTool } from './tool-definition.ts'
 import { ALLOW_CROSS_WORKSPACE_PARAM, type GovernanceContext } from './workspace-gate.ts'
 import type { ContextHost } from '../capabilities/caller-identity.ts'
 import { VERDICTS_BY_KIND } from '../governance/schema.ts'
@@ -14,11 +14,11 @@ export interface ConfirmToolBindingDeps extends ConfirmToolDeps {
 export const MEMORY_IDS_PARAM_DESCRIPTION = 'accept-subagent 时一次接受一批的 id，和 memoryId 只给一个。'
 
 /**
- * 把 memory_confirm 接到 dsh 框架上，执行逻辑在 confirm.ts。
+ * memory_confirm 的定义，执行逻辑在 confirm.ts。
  * 说明里的裁决对照表要和 VERDICTS_BY_KIND 一致，改任何一边都由说明文字的测试拦住。
  */
-export function createConfirmTool(deps: ConfirmToolBindingDeps): ToolDefinition {
-  return defineTool({
+export function confirmDefinition(deps: ConfirmToolBindingDeps) {
+  return defineMemoryTool({
     name: 'memory_confirm',
     description: [
       '处理记忆的确认和裁决：',
@@ -49,10 +49,13 @@ export function createConfirmTool(deps: ConfirmToolBindingDeps): ToolDefinition 
       current: { type: 'string', description: 'as-versions 时必填，留作当前状态页的那条 id。' },
       allowCrossWorkspace: ALLOW_CROSS_WORKSPACE_PARAM,
     },
-    output: {
-      schema: { type: 'json' },
-      render: (_args, value) => [{ type: 'text', text: (value as unknown as ConfirmResult).message }],
-    },
-    execute: async (args, exec) => toToolOutput(await executeConfirm(args, await deps.host.contextOf(exec), deps)),
+    // 哪几项必填随 action 变，由执行器判断
+    execute: async (args: unknown, call) => executeConfirm(args, await deps.host.contextOf(call), deps),
+    render: result => result.message,
   })
+}
+
+/** memory_confirm 的 DSH 工具。 */
+export function createConfirmTool(deps: ConfirmToolBindingDeps): ToolDefinition {
+  return toDshTool(confirmDefinition(deps))
 }

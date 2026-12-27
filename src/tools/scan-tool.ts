@@ -1,11 +1,11 @@
-import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { executeScan, renderScanResult, type ScanToolDeps, type ScanToolResult } from './scan.ts'
-import { toToolOutput } from './output.ts'
+import { executeScan, renderScanResult, type ScanArgs, type ScanToolDeps } from './scan.ts'
+import { toDshTool } from './dsh-tool.ts'
+import { defineMemoryTool } from './tool-definition.ts'
 
-/** 把 memory_scan 接到 dsh 框架上。测试只测 scan.ts 纯逻辑，本文件由 typecheck 保证。 */
-export function createScanTool(deps: ScanToolDeps): ToolDefinition {
-  return defineTool({
+/** memory_scan 的定义，执行逻辑在 scan.ts。 */
+export function scanDefinition(deps: ScanToolDeps) {
+  return defineMemoryTool({
     name: 'memory_scan',
     description: '对记忆库做体检。规则检查（密钥泄漏、过期、超长、孤儿引用、格式损坏）不调用模型、实时；内容检查用模型查矛盾、漏记的变化、例外、冗余、错位、模糊，'
       + '结果按作用域分别缓存、能沿用的直接复用，供 memory_health 使用。可裁决的发现登记为待处理发现，结果里给出 decisionId；其他发现作为检查结果列出。'
@@ -18,10 +18,12 @@ export function createScanTool(deps: ScanToolDeps): ToolDefinition {
       scopes: { type: 'array', items: { type: 'string' }, description: '体检范围：用户经 ask_user_question 勾选的 workspace 绝对路径列表（合法路径可先用 memory_health scope="all" 查看，不调用模型）；给出时忽略 scope' },
       layers: { type: 'string', enum: ['rule', 'semantic', 'full'], description: '默认 full。rule 只做规则检查，不调用模型；semantic 只做内容检查，能沿用的结果直接复用，需要新查或刷新时调用模型' },
     },
-    output: {
-      schema: { type: 'json' },
-      render: (_args, value) => [{ type: 'text', text: renderScanResult(value as unknown as ScanToolResult) }],
-    },
-    execute: async (args, exec) => toToolOutput(await executeScan(args, deps, exec)),
+    execute: (args: ScanArgs, call) => executeScan(args, deps, call),
+    render: result => renderScanResult(result),
   })
+}
+
+/** memory_scan 的 DSH 工具。 */
+export function createScanTool(deps: ScanToolDeps): ToolDefinition {
+  return toDshTool(scanDefinition(deps))
 }
