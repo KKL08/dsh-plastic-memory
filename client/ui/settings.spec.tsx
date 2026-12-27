@@ -30,6 +30,19 @@ describe('SettingsForm', () => {
     expect(screen.queryByText('控件')).toBeNull()
   })
 
+  it.each([48, 0])('保存行贴着滚动区底边：滚动区底部内边距是 %ipx 时正好抵掉', (padding) => {
+    const page = (isAvailable: boolean) => (
+      <div style={{ overflowY: 'auto', paddingBottom: padding }}>
+        <SettingsForm state={state({ available: isAvailable })} onSave={() => {}} onDiscard={() => {}}><span /></SettingsForm>
+      </div>
+    )
+    // 宿主稍后才给出配置时，保存行也是那时才画出来
+    const { rerender } = renderInShell(page(false))
+    rerender(page(true))
+    const footer = screen.getByRole('button', { name: '保存' }).closest<HTMLElement>('.pm-form-footer')!
+    expect(padding + Number.parseFloat(footer.style.bottom)).toBe(0)
+  })
+
   it('卸载时丢弃暂存改动', () => {
     const onDiscard = vi.fn()
     const { unmount } = renderInShell(<SettingsForm state={state()} onSave={() => {}} onDiscard={onDiscard}><span /></SettingsForm>)

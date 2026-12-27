@@ -15,8 +15,9 @@ import { useGateway, type BorrowedSession, type ExecutionResult } from '../gatew
 import { formatCalendarDay, formatDay, formatNumber, useT, type Translate } from '../i18n.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import { EmptyState } from '../ui/EmptyState.tsx'
+import { scrollParentOf } from '../ui/scroll-parent.ts'
 import { MemoryGroup, type FoldMemory, useFold } from './groups.tsx'
-import { matchesQuery, scrollParentOf } from './shared.tsx'
+import { matchesQuery } from './shared.tsx'
 import {
   axisPercent, axisTicks, changeSummary, isLaneShown, TIMELINE_DAYS, timelineAxis, topicMarks, trackMinPx, type TimelineAxis, type TimelineFilter,
 } from './timeline-model.ts'
