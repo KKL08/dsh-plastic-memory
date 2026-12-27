@@ -7,7 +7,6 @@ import { clearReadFaults, corruptFile, failRead } from '../helpers/read-faults.t
 
 // 换作用域时去掉越界的关联和前提：指向的那条在目标够得着的地方有一份、此刻读不出，别的项目还有同 id 的一份。
 // 读不出的那份不能当成没有、据此判越界去掉。走界面命令，真实目录。
-// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 afterEach(() => clearReadFaults())
 
@@ -61,11 +60,11 @@ describe.each(ENTRANCES.map(e => [e.what, e] as const))('%s', (_what, entrance) 
     expect((await run(entrance, broken)).copies).toEqual(['workspace'])
   })
 
-  it.fails('全局那份解析不了、id 行还在：照常搬，关联和前提都留着', async () => {
+  it('全局那份解析不了、id 行还在：照常搬，关联和前提都留着', async () => {
     expect((await run(entrance, 'corrupt')).outcome).toEqual(MOVED_WITH_LINKS)
   })
 
-  it.fails('全局那份连内容都读不出：照常搬，关联和前提都留着', async () => {
+  it('全局那份连内容都读不出：照常搬，关联和前提都留着', async () => {
     expect((await run(entrance, 'no-content')).outcome).toEqual(MOVED_WITH_LINKS)
   })
 })

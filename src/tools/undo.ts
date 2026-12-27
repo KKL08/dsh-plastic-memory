@@ -25,7 +25,7 @@ import { copyKey, firstRevertBlock, revertedAll, type ChangeReceipt, type UndoRe
 import { updateRuling } from './confirm.ts'
 import { leftoverSentences } from './leftovers.ts'
 import { premiseBlockOf, type PremiseBlock } from './undo-premise.ts'
-import { copyRefOf, crossWorkspaceNote, gateRecords, isCopyOf, isVisible, locateCopy, type CrossWorkspaceRejection, type GovernanceContext } from './workspace-gate.ts'
+import { copyRefOf, crossWorkspaceNote, gateRecords, isCopyOf, isVisible, locateCopy, targetStateOf, type CrossWorkspaceRejection, type GovernanceContext } from './workspace-gate.ts'
 
 export interface UndoDeps {
   store: MemoryStore
@@ -902,7 +902,8 @@ async function unlink(entry: UndoableEntry, allow: boolean | undefined, context:
 
 /**
  * 撤销移到项目：项目里那份此刻还是移过去时的内容，才把它搬回全局。一次搬家，全局那份回来的同时项目里那份就不在了，
- * 不会只做成一半；之后被改过、删掉、搬走的回 stale，全局又有了这个 id 的回 target-taken，都什么都不动。
+ * 不会只做成一半；之后被改过、删掉、搬走的回 stale，全局又有了这个 id 的回 target-taken，
+ * 全局的目录读不出、看不出有没有的回 unreadable，都什么都不动。
  */
 async function relocate(entry: UndoableEntry, rule: UndoRule, allow: boolean | undefined, context: GovernanceContext, deps: UndoDeps): Promise<UndoResult> {
   const memoryId = entry.memoryIds[0] ?? ''
@@ -914,9 +915,9 @@ async function relocate(entry: UndoableEntry, rule: UndoRule, allow: boolean | u
   const before = (await snapshotOf(entry, deps))?.data.find(r => r.id === memoryId)
   const blocked = relocatePrecheck(entry, { before, current })
   if (blocked !== undefined) return precheckError(blocked)
-  if ((await locateCopy(deps.store, memoryId, GLOBAL)) !== undefined) {
-    return error('target-taken', `全局已有记忆 ${memoryId}，搬回去会盖掉它，未做任何改动`)
-  }
+  const target = await targetStateOf(deps.store, memoryId, GLOBAL)
+  if (target === 'taken') return error('target-taken', `全局已有记忆 ${memoryId}，搬回去会盖掉它，未做任何改动`)
+  if (target === 'unlisted') return unreadableTarget(memoryId)
   let isMoved = false
   let dropped: DroppedLinks = { related: [], premises: [] }
   const droppedAtMove = entry.settled.droppedLinks

@@ -18,7 +18,7 @@ import { executeConfirm, updateRuling, type ConfirmOptions } from '../tools/conf
 import { executePromote, type PromoteResult } from '../tools/promote.ts'
 import { hasDropped, linksOutside, withoutLinks } from '../links.ts'
 import { receiptsOfEntry, rollBackEntry } from '../tools/changeset.ts'
-import { copyRefOf, crossWorkspaceNote, gateRecords, locateCopy, readCopyEvidenceForDeletion } from '../tools/workspace-gate.ts'
+import { copyRefOf, crossWorkspaceNote, gateRecords, locateCopy, readCopyEvidenceForDeletion, targetStateOf } from '../tools/workspace-gate.ts'
 import { conflictModelActions, mergeKeeperIndex, verdictOfAction, type MemoryCommandResult, type ProposalSource, type RequestedProposal, type ResolveVerdict } from './contract.ts'
 import { contradictionText, generateProposal, generateSuggestion, generateVerticalProposal, generateVerticalSuggestion } from './model-suggestion.ts'
 import { readSuggestionSources } from './suggestion-source.ts'
@@ -589,10 +589,10 @@ export function pendingCommands(context: CommandContext) {
       // 跨项目门按目标项目判：移过去之后它就是那个项目的记忆
       const { rejected } = gateRecords([{ id: rec.id, scope: 'workspace', workspacePath }], gov, command.allowCrossWorkspace)
       if (rejected.length > 0) return fail(cmd, 'cross-workspace', crossWorkspaceNote(rejected, []), rejected)
-      // 目标项目里已有这个 id（在用的或最近删除里的）：搬过去会盖掉或撞上它
-      if ((await locateCopy(deps.store, rec.id, { kind: 'workspace', workspacePath })) !== undefined) {
-        return fail(cmd, 'target-taken', `${workspacePath} 里已有记忆 ${rec.id}，未做任何改动`)
-      }
+      // 目标项目里已有这个 id（在用的或最近删除里的）：搬过去会盖掉或撞上它；目录列不出、看不出有没有的也不搬
+      const state = await targetStateOf(deps.store, rec.id, { kind: 'workspace', workspacePath })
+      if (state === 'taken') return fail(cmd, 'target-taken', `${workspacePath} 里已有记忆 ${rec.id}，未做任何改动`)
+      if (state === 'unlisted') return fail(cmd, 'failed', `${workspacePath} 的记忆目录读不出，看不出那里有没有记忆 ${rec.id}，未做任何改动`)
       const snapshot = await deps.snapshots.capture({ operation: 'pre-update', description: `把记忆 ${rec.id} 从全局移到 ${workspacePath} 前`, records: [rec] }, now)
       // 只搬全局这一份（只认层）：内容、id、出处、时间戳不动；撞名由文件表按规则换文件名。
       // 在写入段里按目标项目重验关联和前提：指向别的项目的（手改出来的）去掉。

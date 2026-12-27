@@ -7,7 +7,7 @@ import { isPendingDelegated, type MemoryRecord } from '../record-schema.ts'
 import type { MemorySnapshot } from '../governance/schema.ts'
 import { hasSecret } from '../secrets.ts'
 import {
-  crossWorkspaceNote, gateRecords, locateCopy,
+  crossWorkspaceNote, gateRecords, locateCopy, targetStateOf,
   type CrossWorkspaceRejection, type GovernanceContext, type OtherWorkspaceMark,
 } from './workspace-gate.ts'
 import { sessionScopeOf, writeTargetOf, type Scope } from '../scope.ts'
@@ -105,15 +105,22 @@ export async function executePromote(
     }
   }
 
-  // 全局已有这个 id（在用的或最近删除里的）：搬过去会盖掉或撞上它，原样留在项目内，什么都不动
+  // 全局已有这个 id（在用的或最近删除里的，解析不了但认得出是它的也算）：搬过去会盖掉或撞上它，原样留在项目内，什么都不动；
+  // 全局的目录列不出、看不出有没有的，同样留着
   const taken: string[] = []
+  const unlisted: string[] = []
   if (args.target === 'global') {
     for (const r of found) {
-      if (r.scope === 'workspace' && (await deps.store.copiesOf(r.id)).some(scope => scope.kind === 'global')) taken.push(r.id)
+      if (r.scope !== 'workspace') continue
+      const state = await targetStateOf(deps.store, r.id, { kind: 'global' })
+      if (state === 'taken') taken.push(r.id)
+      if (state === 'unlisted') unlisted.push(r.id)
     }
   }
-  const targets = taken.length === 0 ? found : found.filter(r => !taken.includes(r.id))
+  skipped.push(...unlisted)
+  const targets = found.filter(r => !taken.includes(r.id) && !unlisted.includes(r.id))
   const takenNote = taken.length > 0 ? `${taken.length} 条全局已有同一条记忆（也可能在最近删除里），提升会盖掉它，已原样保留在项目内，见 taken。` : ''
+  const unlistedNote = unlisted.length > 0 ? `全局记忆的目录读不出，看不出那里有没有同一条记忆，${unlisted.length} 条已原样保留在项目内，见 skipped。` : ''
 
   // 缺失/已删的已计 skipped、其他项目被拒的已计 rejected、全局已有的已计 taken，都不进快照；targets 才是本次实际提升的目标。
   // 快照先行（对齐 forget/confirm）：global 分支搬家、agents-md 分支软删，都在改动前对整批目标
@@ -183,14 +190,14 @@ export async function executePromote(
 
   const snapNote = snapshot ? ` 已自动快照（${snapshot.id}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复（工具列表里没有它时先调 memory_load_tools）。` : ''
   const message = promoted.length === 0
-    ? ((secretIds.length > 0 || taken.length > 0) && skipped.length === secretIds.length ? '没有记忆被提升。' : '没有记忆被提升（目标已删除、不存在，或写入失败，见 skipped）。')
+    ? (secretIds.length + taken.length + unlisted.length > 0 && skipped.length === secretIds.length + unlisted.length ? '没有记忆被提升。' : '没有记忆被提升（目标已删除、不存在，或写入失败，见 skipped）。')
     : args.target === 'global'
       ? `已提升 ${promoted.length} 条记忆到全局（插件 global 记忆）。${snapNote}`
       : `已写入 ${promoted.length} 条记忆到 ~/.dsh/AGENTS.md，原项目记忆已归档软删。${snapNote}`
   const linkNote = droppedLinksNote(droppedLinks)
   return {
     promoted, dismissed: [], skipped, taken, rejected, otherWorkspaces, snapshotId: snapshot?.id ?? null, droppedLinks,
-    message: `${message}${linkNote}${secretNote}${takenNote}${wsNote}`,
+    message: `${message}${linkNote}${secretNote}${takenNote}${unlistedNote}${wsNote}`,
   }
 }
 

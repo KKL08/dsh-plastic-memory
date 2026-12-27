@@ -5,13 +5,12 @@ import type { MemoryRecord } from '../../src/record-schema.ts'
 import type { MemoryCommandResult } from '../../src/gui/contract.ts'
 import type { Scope } from '../../src/scope.ts'
 import { ARCHIVE_DIR, GLOBAL_DIR, workspaceDirName } from '../../src/storage/paths.ts'
-import { env, ok, root, SESSION_WS } from '../helpers/gui-command-env.ts'
+import { env, err, ok, root, SESSION_WS } from '../helpers/gui-command-env.ts'
 import { record } from '../helpers/record.ts'
-import { clearReadFaults, corruptFile, failRead } from '../helpers/read-faults.ts'
+import { breakDirectory, clearReadFaults, corruptFile, failRead } from '../helpers/read-faults.ts'
 
 // 提升为全局、移到项目、撤销移动：目标处已有同 id 的一份、此刻读不出。认得出是它的（id 行还在）不能当成没有、再写出第二份；
 // 连内容都读不出的认不出是谁的，不挡这次操作，只是不碰那个文件。走界面命令，真实目录。
-// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 afterEach(() => clearReadFaults())
 
@@ -79,9 +78,10 @@ describe.each(ENTRANCES.map(e => [e.what, e] as const))('%s，目标处已有同
       expect(r.targetText).toContain('目标处原来那份的正文')
     })
 
-    it.fails('不搬过去：目标处还是只有原来那一份，要搬的留在原处', async () => {
-      const { copies, isOwnLeft } = await run(entrance, target)
+    it('不搬过去：目标处还是只有原来那一份，要搬的留在原处', async () => {
+      const { copies, isOwnLeft, result } = await run(entrance, target)
       expect({ copies, isOwnLeft }).toEqual({ copies: 1, isOwnLeft: true })
+      expect(err(result).code).toBe('target-taken')
     })
   })
 
@@ -100,5 +100,37 @@ describe.each(ENTRANCES.map(e => [e.what, e] as const))('%s，目标处已有同
     ok(r.result)
     expect(r).toMatchObject({ copies: 2, isOwnLeft: false })
     expect(r.targetText).toContain('目标处原来那份的正文')
+  })
+
+  it('同一层里别的记忆的文件解析不了：照常搬，那个文件原样留着', async () => {
+    const e = env()
+    const { from, to, prepare } = entrance
+    await e.store.create(record({ id: 'mem_x', name: '要搬的', content: '要搬的正文', ...inScope(from) }))
+    await e.store.create(record({ id: 'mem_other', name: '不相干的', ...inScope(to) }))
+    const act = await prepare(e)
+    const path = (await e.store.locate('mem_other', to))!.filePath
+    await corruptFile(path, s => s.replace(/^type: .*$/m, 'type: ['))
+    const broken = await readFile(path, 'utf8')
+    ok(await act())
+    expect(await copiesIn(to)).toHaveLength(1)
+    expect(await readFile(path, 'utf8')).toBe(broken)
+  })
+
+  it('目标处的最近删除列不出、看不出有没有同一条：不搬，要搬的留在原处；列得出之后照常搬', async () => {
+    const e = env()
+    const { from, to, prepare } = entrance
+    await e.store.create(record({ id: 'mem_x', name: '要搬的', content: '要搬的正文', ...inScope(from) }))
+    await e.store.create(record({ id: 'mem_gone', name: '删掉的', status: 'deleted', deletedAt: 1, ...inScope(to) }))
+    const act = await prepare(e)
+    const own = (await e.store.locate('mem_x', from.kind === to.kind ? WS : from))!.filePath
+    const fault = await breakDirectory(join(dirOf(to), ARCHIVE_DIR))
+    const result = err(await act())
+    expect(result.code).not.toBe('target-taken')
+    expect(result.detail).toContain('读不出')
+    expect(await copiesIn(to)).toEqual([])
+    expect(await readFile(own, 'utf8')).toContain('要搬的正文')
+    await fault.restore()
+    ok(await act())
+    expect(await copiesIn(to)).toHaveLength(1)
   })
 })

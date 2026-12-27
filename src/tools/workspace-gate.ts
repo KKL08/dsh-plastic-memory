@@ -79,6 +79,16 @@ export async function locateCopyChecked(store: Pick<MemoryStore, 'locateChecked'
 }
 
 /**
+ * 把一条记忆搬到 target 之前，那里能不能放它：free 没有同 id 的；taken 已有同 id 的一份（在用的、最近删除里的，解析不了但 id 行还在的也算）；
+ * unlisted 目录列不出，看不出有没有。连内容都读不出、认不出是谁的文件不挡搬家。
+ */
+export async function targetStateOf(store: Pick<MemoryStore, 'locateChecked'>, id: string, target: Scope): Promise<'free' | 'taken' | 'unlisted'> {
+  const { value, unread } = await locateCopyChecked(store, id, target)
+  if (value !== undefined || unread.some(u => u.reason === 'same-id')) return 'taken'
+  return unread.some(u => u.reason === 'unlisted') ? 'unlisted' : 'free'
+}
+
+/**
  * 按副本现读一份成员，给出在不在的证据（见 CopyEvidence），据此删除的地方用这一个：每次把这个作用域连同归档整读一遍，读全了才下结论（见 readScopeEvidence）。
  */
 export async function readCopyEvidenceForDeletion(store: Pick<MemoryStore, 'readRaw' | 'listWorkspaceDirs'>, scope: Scope, id: string): Promise<CopyEvidence> {
