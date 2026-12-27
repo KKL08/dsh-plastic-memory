@@ -43,7 +43,7 @@ const isHeld = (f: object): f is Held => (f as Partial<Held>).isHeld === true
  * 假宿主：通道上首个请求回 first（或按原文回），之后的 await-job 按 steps 依次回（或按原文回）；
  * 借会话执行命令按 viaCommand 回（缺省不该被调用）。视图文件按 files 回，资源版本固定在 v1：挂着的视图只会因读取触发而重读。
  */
-function setup(first: Step | ((input: string) => Step), steps: Step[] | ((input: string) => Step) = [], options: { hasChannel?: boolean; viaCommand?: () => Promise<RemoteResult<CommandExecution | undefined>> } = {}) {
+function setup(first: Step | ((input: string) => Step), steps: Step[] | ((input: string) => Step) = [], options: { colonHost?: boolean; hasChannel?: boolean; viaCommand?: () => Promise<RemoteResult<CommandExecution | undefined>> } = {}) {
   const claims: string[] = []
   const inputs: string[] = []
   const files: Record<string, string> = { [pendingPath]: JSON.stringify(amberView) }
@@ -70,17 +70,18 @@ function setup(first: Step | ((input: string) => Step), steps: Step[] | ((input:
   }
   // 网关登记的清理函数：执行它们相当于网关卸载
   const disposers: Array<() => void> = []
+  const hostRead = options.colonHost ? vi.fn((sid: string, location: { path: string }) => read(sid, location.path)) : read
   const ctx = fakeHostContext({
-    remote: { commands: { execute }, workspaceFiles: { read } },
+    remote: { commands: { execute }, workspaceFiles: { read: hostRead } },
     ...(options.hasChannel === false ? {} : { connection: { rpc: { call } } }),
     effect: (fn: () => (() => void) | void) => { const dispose = fn(); if (dispose !== undefined) disposers.push(dispose) },
   } as Parameters<typeof fakeHostContext>[0])
-  const gateway = createHostGateway(ctx)({
+  const gateway = createHostGateway(options.colonHost ? { ...ctx, get: name => ctx.get(name.replaceAll(':', '.')) } : ctx)({
     useSessions: <S,>(selector: (s: SessionListState) => S) => selector(SESSIONS),
     useResource: (address: string) => resources[address] ?? { status: 'none' as const, value: undefined, failure: undefined },
   })
   const viewReads = () => read.mock.calls.filter(([, path]) => path === pendingPath).length
-  return { gateway, claims, inputs, execute, files, viewReads, call, unload: () => { for (const dispose of disposers) dispose() } }
+  return { gateway, claims, inputs, execute, files, viewReads, hostRead, call, unload: () => { for (const dispose of disposers) dispose() } }
 }
 
 /** 一个由测试放行的回应。 */
@@ -118,6 +119,16 @@ const RAISE: MemoryCommand = { cmd: 'raise-conflict', memories: [{ memoryId: 'm1
 beforeEach(() => { records = 0 })
 
 describe('通道回 pending 之后接着等', () => {
+  it('取得到 remote:workspaceFiles 时，首次读取和任务完成后重读待处理视图都传 { path }', async () => {
+    localStorage.setItem(MEMORY_ROOT_KEY, '/h/memories')
+    const s = setup(pending('forget'), [envelope({ ok: true, cmd: 'forget' })], { colonHost: true })
+    await mountPending(s.gateway)
+    expect(await s.gateway.execute('s1', forget)).toEqual({ ok: true, cmd: 'forget' })
+    await waitFor(() => { expect(s.viewReads()).toBe(2) })
+    const args = ['s1', { path: pendingPath }, {}]
+    expect(s.hostRead.mock.calls).toEqual([args, args])
+  })
+
   it('pending → 两轮 await-job 还在做 → 结果：只交一次原结果，删除状态记在原命令上，挂着的视图只多读一次', async () => {
     localStorage.setItem(MEMORY_ROOT_KEY, '/h/memories')
     const s = setup(pending('forget'), [pending('await-job'), pending('await-job'), envelope({ ok: true, cmd: 'forget' })])

@@ -16,9 +16,12 @@ export interface HttpFixtureConfig {
   sentinel: string
 }
 
+type FixtureReply = string | { tool: 'memory_health' | 'memory_save'; input?: object }
+
 /** 成功流验证体检落盘；两种 550 正文分别验证状态码分类和认证类型的优先级；suggestion 核对出处后回固定的处理建议；compaction、overflow、pressure 用于压缩后补发快照，overflow 和 pressure 只影响一次对话请求，摘要和后续请求照常回文本。
  * 带数据的几种先核对请求里有预期的记忆或正文，缺了就抛错：abort 在请求到达后让调用方取消，full 回一条固定发现，organize 回固定的整理操作，instructions 回一句确认。 */
 export type HttpFixtureMode = 'success' | 'auth' | 'server' | 'auth-type' | 'suggestion' | 'compaction' | 'overflow' | 'pressure'
+  | { kind: 'fork'; reply: (text: string, health: boolean) => Promise<FixtureReply> }
   | { kind: 'abort'; ids: string[]; cancel: () => void }
   | { kind: 'full' | 'organize'; ids: string[] }
   | { kind: 'instructions'; text: string }
@@ -95,7 +98,13 @@ export function createHttpFixture(config: HttpFixtureConfig): HttpFixture {
       fixture.requests.push(record)
       if (status === null) throw new Error(`未匹配的 HTTP 请求：${method} ${url}`)
       if (isMessages && typeof mode === 'object') {
-        const text = userText(userBlocks(body))
+        const blocks = userBlocks(body)
+        const text = userText(blocks)
+        if (mode.kind === 'fork') {
+          const reply = await mode.reply(text, blocks.some(b => b.type === 'tool_result' && b.tool_use_id === 'call_health'))
+          record.status = 200
+          return replyStream(reply, config.model)
+        }
         if (mode.kind === 'instructions') {
           if (!text.includes(mode.text)) throw new Error('会话请求缺少完整指令正文')
           record.status = 200
@@ -129,7 +138,7 @@ export function createHttpFixture(config: HttpFixtureConfig): HttpFixture {
         if (mode === 'overflow') {
           return Response.json({ error: { type: 'invalid_request_error', message: 'context_length_exceeded' } }, { status })
         }
-        if (mode === 'pressure') return replyStream({ tool: 'memory_health' }, config.model)
+        if (mode === 'pressure') return replyStream({ tool: 'memory_health' }, config.model, 65_536)
         return replyStream('已整理项目约定。', config.model)
       }
       const type = isModels || mode !== 'server' ? 'authentication_error' : 'api_error'
@@ -185,13 +194,13 @@ function suggestionResponse(body: string, model: string, fixture: HttpFixture): 
   return replyStream(JSON.stringify(FIXED_SUGGESTION), model)
 }
 
-/** 工具调用报告的输入用量达到该会话的压缩阈值，下一步由宿主自动压缩。普通文本流仍计 30。 */
-function replyStream(reply: string | { tool: string }, model: string): Response {
+/** 只有自动压缩场景上报达到阈值的输入用量，普通请求合计 30。 */
+function replyStream(reply: FixtureReply, model: string, inputTokens = 10): Response {
   const isTool = typeof reply !== 'string'
-  const block = isTool ? { type: 'tool_use', id: 'call_health', name: reply.tool, input: {} } : { type: 'text', text: '' }
-  const delta = isTool ? { type: 'input_json_delta', partial_json: '{}' } : { type: 'text_delta', text: reply }
+  const block = isTool ? { type: 'tool_use', id: reply.tool === 'memory_health' ? 'call_health' : 'call_save', name: reply.tool, input: {} } : { type: 'text', text: '' }
+  const delta = isTool ? { type: 'input_json_delta', partial_json: JSON.stringify(reply.input ?? {}) } : { type: 'text_delta', text: reply }
   const events = [
-    { type: 'message_start', message: { id: 'msg_checkup', type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: isTool ? 65_536 : 10, output_tokens: 0 } } },
+    { type: 'message_start', message: { id: 'msg_checkup', type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: inputTokens, output_tokens: 0 } } },
     { type: 'content_block_start', index: 0, content_block: block },
     { type: 'content_block_delta', index: 0, delta },
     { type: 'content_block_stop', index: 0 },
@@ -255,6 +264,8 @@ if (import.meta.main) {
   chmodSync(credentialsPath, 0o600)
   writeFileSync(patchPath, stringify([
     { id: 'llm-deepseek', config: { apiKeyEnv: 'HOST_CONTRACT_HTTP_KEY', baseURL: config.baseUrl } },
+    // 窗口为 1,048,576，工具调用上报 65,536 个输入 token，刚好触发自动压缩。
+    { id: 'compaction-basic', config: { thresholdRatio: 0.0625, retainRatio: 0.02 } },
     { id: 'agent-default-model', config: { provider: config.provider, model: config.model } },
   ]))
 }

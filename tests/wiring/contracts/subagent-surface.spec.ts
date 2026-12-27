@@ -111,7 +111,7 @@ afterEach(async () => {
  * 起插件：最小宿主 ctx（工具注册、事件、commands 与 timer 可选注册）；llm、sessionQuery、sessionProjections、
  * agentDefaultModel 是进程边界上的替身，调用记进 effects。modes 给出各子会话的 subagent 投影（缺省按一次性）。
  */
-async function boot(trackSourceReads = false) {
+async function boot(trackSourceReads = false, timerName: 'timer' | 'std:timer' = 'timer') {
   const defs = new Map<string, ToolDef>()
   const listeners = new Map<string, (...args: unknown[]) => unknown>()
   let command: MemoryCommandDefinition | undefined
@@ -175,7 +175,7 @@ async function boot(trackSourceReads = false) {
     inject: (deps: string[], callback: (child: Record<string, unknown>) => unknown) => {
       const collect = (dispose: unknown) => { if (typeof dispose === 'function') disposers.push(dispose as () => unknown) }
       if (deps.includes('commands')) collect(callback({ commands: { register: (def: MemoryCommandDefinition) => { command = def; return () => {} } } }))
-      if (deps.includes('timer')) collect(callback(timer))
+      if (deps.includes(timerName)) collect(callback(timer))
       return () => {}
     },
     logger: { info() {}, warn() {}, error() {} },
@@ -437,8 +437,10 @@ describe('权限面：子 agent 调每个工具只触发权限内的副作用', 
     expect(main.deriveMessages()).toHaveLength(before + 1) // 只多了 inject 自己追加的那条系统提示词
   })
 
-  it('自动体检不经会话：子会话的保存、检索、注入都不触发它（不读默认模型、不排计时、不写体检记录、不调模型）', async () => {
-    const h = await boot()
+  it.each(['timer', 'std:timer'] as const)('自动体检不经会话（%s）：子会话的保存、检索、注入都不触发它（不读默认模型、不排计时、不写体检记录、不调模型）', async timerName => {
+    resetEffects()
+    const h = await boot(false, timerName)
+    expect(effects.timerArms).toBeGreaterThan(0)
     const child = h.session('sess-child', { delegationDepth: 1, parentSession: 'sess-main', mode: 'continuable' })
     const steps: Array<() => Promise<unknown>> = [
       () => h.call(child, 'memory_save', childSave('子观察')),

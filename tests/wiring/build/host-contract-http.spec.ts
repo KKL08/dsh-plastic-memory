@@ -92,6 +92,7 @@ describe('宿主契约的 HTTP 替身', () => {
       expect(JSON.parse(readFileSync(state, 'utf8'))).toEqual({ kind: 'official' })
       expect(parse(readFileSync(patch, 'utf8'))).toEqual([
         { id: 'llm-deepseek', config: { apiKeyEnv: 'HOST_CONTRACT_HTTP_KEY', baseURL: config.baseUrl } },
+        { id: 'compaction-basic', config: { thresholdRatio: 0.0625, retainRatio: 0.02 } },
         { id: 'agent-default-model', config: { provider: config.provider, model: config.model } },
       ])
       const loaded = spawnSync(process.execPath, ['--input-type=module', '-e', `

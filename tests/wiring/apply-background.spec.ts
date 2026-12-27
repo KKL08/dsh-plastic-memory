@@ -53,6 +53,28 @@ describe('自动体检接线', () => {
     }
   }
 
+  it.each([
+    ['timer', 1],
+    ['std:timer', 1],
+    [undefined, 0],
+  ] as const)('宿主的计时服务名是 %s：体检、梦境调度和五秒一拍的追库回填各启动 %i 次', async (timerName, starts) => {
+    const timer = fakeTimer()
+    const checkup = vi.spyOn(AutoCheckupScheduler.prototype, 'start')
+    const dreams = vi.spyOn(DreamsScheduler.prototype, 'start')
+    try {
+      const ctx = mockCtx(timerName && { timer, timerName })
+      await apply(ctx as never, new Config({ memoryRoot: await makeTmpRoot() } as never))
+      expect(checkup).toHaveBeenCalledTimes(starts)
+      expect(dreams).toHaveBeenCalledTimes(starts)
+      expect(timer.timers.filter(t => t.every && t.delayMs === 5000)).toHaveLength(starts)
+      await ctx.dispose()
+      expect(timer.timers.filter(t => t.isLive)).toEqual([])
+    } finally {
+      checkup.mockRestore()
+      dreams.mockRestore()
+    }
+  })
+
   it('后台嵌入遇到意外错误时只警告，这一拍正常结束，下一拍继续', async () => {
     const timer = fakeTimer()
     const ctx = mockCtx({ timer })

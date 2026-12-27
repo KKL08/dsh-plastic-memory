@@ -12,6 +12,7 @@ import type { Ok } from '../command/protocol.ts'
 import { useCommandRunner, type RunHandlers } from '../command/useCommandRunner.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { prefersReducedMotion } from '../ui/motion.tsx'
+import { scrollParentOf } from '../ui/scroll-parent.ts'
 import { typeLabel } from '../type-label.ts'
 
 type LabelledView = ViewState<{ typeLabels?: Readonly<Record<string, string>> }>
@@ -93,14 +94,6 @@ export function useFlashTarget(nav: NavStore, ids: readonly string[]): { flashId
 
 /** 高亮动画时长：播完收起高亮类，下次导航到同一条才能重播。 */
 export const FLASH_MS = 1800
-
-/** 往上找第一个能纵向滚动的祖先：记忆页的主区。都不能滚时是整个窗口在滚，返回 undefined。 */
-export function scrollParentOf(el: HTMLElement): HTMLElement | undefined {
-  for (let node = el.parentElement; node !== null; node = node.parentElement) {
-    if (/(auto|scroll)/.test(getComputedStyle(node).overflowY)) return node
-  }
-  return undefined
-}
 
 /** 把一行滚进视野：整行放得下就滚到中间；比滚动区的可见高度还高就顶端对齐，从这一行的开头看起。 */
 export function revealRow(el: HTMLElement): void {

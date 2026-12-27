@@ -29,13 +29,14 @@ const visibleSnapshots = (session: Session) =>
   session.deriveMessages().map(snapshotTextOf).filter((text): text is string => text !== undefined)
 
 /**
- * 注入链：快照是本插件自己的一条 user 消息，发送点只有 agent/pre-step 与
- * agent/request-error 两个监听，发不发只看会话可见历史里最后一份快照。测试台按宿主回合循环的顺序走一步：
+ * 注入链：快照是本插件自己的一条 user 消息，发送点只有 agent/pre-step 和请求重试（旧宿主发
+ * agent/request-error，新宿主发 agent/request-finish），发不发只看会话可见历史里最后一份快照。测试台按宿主回合循环的顺序走一步：
  * pre-step（next 里先做里层监听的事，如压缩）→ 第一步没有消息时宿主直接收尾 → 否则先写系统提示词、再按序写入 decision 的消息。
  */
 describe('注入链接线', () => {
   type ToolDef = { name: string; execute(args: unknown, exec: unknown): Promise<unknown> }
   type Decision = { kind: 'enter'; messages: UserMessage[]; startsRequestSeries?: true } | { kind: 'reject' }
+  type FinishAction = { kind: 'retry'; beforeResend?: () => Promise<void> } | undefined
 
   async function boot(opts: { memories?: Array<Parameters<typeof record>[0]>; memoryRoot?: string; get?: (name: string) => unknown } = {}) {
     const defs = new Map<string, ToolDef>()
@@ -55,6 +56,7 @@ describe('注入链接线', () => {
     await apply(ctx as never, new Config({ memoryRoot } as never))
     const preStep = ctx.listeners.get('agent/pre-step')!
     const requestError = ctx.listeners.get('agent/request-error')!
+    const requestFinish = ctx.listeners.get('agent/request-finish')!
     const onEvent = ctx.listeners.get('session/event')!
 
     /** 宿主走一步：pre-step 的 next 先做 inner（里层监听，如压缩）再交出 decision；返回 pre-step 的结果。 */
@@ -77,6 +79,12 @@ describe('注入链接线', () => {
         agent: { session }, turn: 1, step: 2, provider: 'deepseek', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'overflow' },
         retryPolicy: undefined, signal: o.signal ?? new AbortController().signal,
       }, async () => { o.inner?.(); return action })
+    /** 0.4.0 起的宿主上一个请求结束时：里层监听先做 inner（如压缩）再交出 action；重发前的 beforeResend 由用例自己调。 */
+    const finishRequest = (session: Session, action: FinishAction, o: { inner?: () => void; signal?: AbortSignal } = {}) =>
+      requestFinish({
+        agent: { session }, turn: 1, step: 2, reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'overflow' } },
+        retryPolicy: undefined, signal: o.signal ?? new AbortController().signal,
+      }, async () => { o.inner?.(); return action }) as Promise<FinishAction>
     /**
      * 宿主压缩，顺序同压缩插件：summary、带 replace 的 checkpoint 遮蔽系统提示词之后的全部节点、compaction/end。
      * 失败的压缩什么都不遮蔽，只有带 error 的 compaction/end。
@@ -113,7 +121,7 @@ describe('注入链接线', () => {
       sessionViewSchema.parse(JSON.parse(await readFile(join(memoryRoot, GUI_VIEW_DIR, sessionViewFile(sessionId)), 'utf8'))))
     const listens = (name: string) => ctx.listeners.has(name)
     const tool = (name: string) => defs.get(name)!
-    return { memoryRoot, errors, preStep, step, failRequest, compact, addMemory, search, recallStats, sessionView, listens, tool }
+    return { memoryRoot, errors, preStep, step, failRequest, finishRequest, compact, addMemory, search, recallStats, sessionView, listens, tool }
   }
 
   it('新会话第一步：快照放在 decision 最前返回，pre-step 里不直接写会话；宿主先写系统提示词再写 decision，快照落在系统提示词之后', async () => {
@@ -228,6 +236,70 @@ describe('注入链接线', () => {
     controller.abort()
     const retry = { kind: 'retry' } as const
     expect(await t.failRequest(session, retry, { signal: controller.signal })).toBe(retry)
+    expect(visibleSnapshots(session)).toEqual([])
+  })
+
+  it('request-finish 的 next 压缩后返回不带回调的 retry：重发前追加一份最新的，排在 checkpoint 之后', async () => {
+    const t = await boot()
+    const session = hostSession('sess-1')
+    await t.step(session, 1, { messages: [userSaid('你好')] })
+    await t.addMemory()
+    const action = await t.finishRequest(session, { kind: 'retry' }, { inner: () => t.compact(session) })
+    expect(action).toEqual({ kind: 'retry', beforeResend: expect.any(Function) })
+    // 补发统一放在重发前的回调里，请求结束时不写会话
+    expect(visibleSnapshots(session)).toEqual([])
+    await action!.beforeResend!()
+    expect(session.deriveMessages().map(m => m.source.kind)).toEqual(['system-prompt', 'compaction', SNAPSHOT_SOURCE_KIND])
+    expect(visibleSnapshots(session)).toEqual([expect.stringContaining('压缩后新增的偏好 zebra')])
+  })
+
+  it('request-finish 的 retry 自带 beforeResend（在里面压缩）：等它做完才追加，只追加一次，排在 checkpoint 之后', async () => {
+    const t = await boot()
+    const session = hostSession('sess-1')
+    await t.step(session, 1, { messages: [userSaid('你好')] })
+    const [before] = visibleSnapshots(session)
+    await t.addMemory()
+    let finishCompaction!: () => void
+    const compacting = new Promise<void>(resolve => { finishCompaction = resolve })
+    const beforeResend = vi.fn(async () => { await compacting; t.compact(session) })
+    const action = await t.finishRequest(session, { kind: 'retry', beforeResend })
+    expect(beforeResend).not.toHaveBeenCalled()
+
+    let isResent = false
+    const resending = action!.beforeResend!().then(() => { isResent = true })
+    // 给没等回调就补发的写法留足跑完组装（读盘）的机会
+    for (let i = 0; i < 20; i++) await new Promise<void>(resolve => { setImmediate(resolve) })
+    expect(isResent).toBe(false)
+    expect(visibleSnapshots(session)).toEqual([before])
+
+    finishCompaction()
+    await resending
+    expect(beforeResend).toHaveBeenCalledTimes(1)
+    expect(session.deriveMessages().map(m => m.source.kind)).toEqual(['system-prompt', 'compaction', SNAPSHOT_SOURCE_KIND])
+    expect(visibleSnapshots(session)).toEqual([expect.stringContaining('压缩后新增的偏好 zebra')])
+  })
+
+  it('request-finish 重发前已取消：不管取消发生在请求结束时还是 beforeResend 里，都不追加', async () => {
+    const t = await boot()
+    const session = hostSession('sess-1')
+    await t.step(session, 1, { messages: [userSaid('你好')] })
+    const early = new AbortController()
+    early.abort()
+    const first = await t.finishRequest(session, { kind: 'retry' }, { inner: () => t.compact(session), signal: early.signal })
+    await first!.beforeResend?.()
+    expect(visibleSnapshots(session)).toEqual([])
+
+    const late = new AbortController()
+    const second = await t.finishRequest(session, { kind: 'retry', beforeResend: async () => { late.abort() } }, { signal: late.signal })
+    await second!.beforeResend!()
+    expect(visibleSnapshots(session)).toEqual([])
+  })
+
+  it('request-finish 不重试：返回值原样透传，不发', async () => {
+    const t = await boot()
+    const session = hostSession('sess-1')
+    await t.step(session, 1, { messages: [userSaid('你好')] })
+    expect(await t.finishRequest(session, undefined, { inner: () => t.compact(session) })).toBeUndefined()
     expect(visibleSnapshots(session)).toEqual([])
   })
 

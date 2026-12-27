@@ -3,7 +3,7 @@
  * - SettingsForm：对齐宿主 ui-primitives/settings-form/SettingsForm 的框架——只读提示、控件、保存行（保存靠左，
  *   主按钮没有改动时 .4 置灰）。离开页面丢弃暂存改动由调用方 onDiscard 处理。
  *   和宿主不同：页面长，保存行吸在可视区底部（滚到页尾时回到原位），有改动时按钮后面写还有几项没保存。
- *   bottom 取 -48px：宿主插件页的滚动容器（.page）底部内边距 48px，吸附按内边距内沿算，不抵掉会悬在窗口底上方、下面露出内容。
+ *   bottom 按滚动区实际的底部内边距抵掉（见 SettingsForm）：吸附按内边距内沿算，不抵掉会悬在窗口底上方、下面露出内容。
  * - SettingsSection：设置页每个分页里的一个小节（带入、检索、体检…）：标题和一句「什么时候发生」在卡外上方，卡下不放东西。
  *   分页本身（「记什么 · 怎么用 · 怎么管 · 其他设置」）是页内顶部标签，不在这里。
  * - SettingsCard：小节里的那张卡；「记什么」「其他设置」两页不分小节，直接一张卡。
@@ -19,10 +19,11 @@
  *   小卡套在设置卡里，圆角小一档（12px）、描边浅一级（border-l2），和外框分出层次。
  * - SettingsMore：一节末尾默认收起的几项，收着不常调的项（见组件注释）。
  */
-import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useT } from '../i18n.tsx'
 import { Button } from './Button.tsx'
 import { Icon } from './Icon.tsx'
+import { scrollParentOf } from './scroll-parent.ts'
 
 export interface SettingsFormState {
   /** 宿主是否在服务这份配置。 */
@@ -47,13 +48,20 @@ export function SettingsForm({ state, pending, onSave, onDiscard, children }: {
   const discard = useRef(onDiscard)
   discard.current = onDiscard
   useEffect(() => () => { discard.current() }, [])
+  // 保存行吸在滚动区底边。sticky 的底边从滚动区的底部内边距以内算起，宿主各版本留的内边距不一样，按实际的值抵掉
+  const footer = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = footer.current
+    const page = el === null ? undefined : scrollParentOf(el)
+    if (el !== null && page !== undefined) el.style.bottom = `-${getComputedStyle(page).paddingBottom}`
+  }, [state.available])
   if (!state.available) return <p className="pm-form-note" role="status">{t('settings.unavailable')}</p>
   return (
     <div className="pm-form">
       {!state.writable ? <p className="pm-form-note" role="status">{t('settings.readOnly')}</p> : null}
       {children}
       {/* tabIndex -1：保存按钮置灰时焦点的落点（确认框点了保存之后），Tab 一下就是保存按钮 */}
-      <div className="pm-form-footer" tabIndex={-1}>
+      <div ref={footer} className="pm-form-footer" tabIndex={-1}>
         {state.failed ? <p className="pm-form-failed" role="status">{t('settings.saveFailed')}</p> : null}
         <Button variant="primary" disabled={!state.dirty || state.invalid || state.saving || !state.writable}
           aria-describedby={pending !== undefined ? pendingId : undefined} onClick={onSave}>
@@ -250,7 +258,7 @@ export const settingsCss = `
 .pm-form { display: flex; flex-direction: column; }
 .pm-form-note { margin: 0 0 12px; font-size: 12px; line-height: 1.5; color: var(--pm-text-3); }
 .pm-form-footer {
-  position: sticky; bottom: -48px; z-index: 1; display: flex; align-items: center; gap: 12px;
+  position: sticky; bottom: 0; z-index: 1; display: flex; align-items: center; gap: 12px;
   margin-top: 16px; padding: 12px 0; border-top: .5px solid var(--pm-line); background: var(--pm-bg-page);
 }
 /* 只是焦点落点，不画焦点框（主题的 [tabindex] 焦点环同权重、先加载，这里加 .pm-root 压过它） */

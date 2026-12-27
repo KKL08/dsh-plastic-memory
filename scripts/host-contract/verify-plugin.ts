@@ -33,7 +33,7 @@
  * 整理索引后整批撤销回到原样、实际请求带着完整的指令正文。
  * 在真会话里执行 /compact，下一轮请求在用户原话前带上完整快照（H39，无 key）。
  * 第二轮请求超出上下文窗口，宿主压缩后重试同一步，请求重新带上完整快照（H40，无 key）。
- * 工具执行后宿主自动压缩，下一步没有新消息时，插件在会话末尾补发完整快照（H41，无 key）。
+ * 工具执行后宿主自动压缩，下一步请求在检查点之后带上完整快照（H41，无 key）。
  *
  * 只用可擦除的 TypeScript 语法（engines 要求的 Node 22.19+/24 原生 strip-types 直接加载，不需要构建）。
  */
@@ -114,21 +114,32 @@ type SessionLike = {
 /** H15 读 pre-step 返回的 decision：只看消息来源与正文文本。 */
 type DecisionLike = { kind: string; messages?: Array<{ source: { kind: string }; content: Array<{ type: string; text?: string }> }> }
 /** 宿主真 Agent 的最小契约：H14 读状态、入队用户消息（followup）、读可见历史；H22–H30 另用 id 和等空闲。 */
-type LiveAgent = { id: string; status: string; session: SessionLike; followup(message: unknown): void; whenIdle(): Promise<void> }
+type LiveAgent = { id: string; status: string; session: SessionLike; inbox: { nextTurn: readonly unknown[] }; followup(message: unknown): void; whenIdle(): Promise<void> }
 type AgentHandle = { agent: LiveAgent; dispose(): Promise<void> }
 /**
  * 宿主 agent 工厂（agents 服务）的最小契约：建真 Agent 与它的会话，用完由持有者销毁。H14、H15、H19 只用 create；
- * H22–H30 另用带种子的 create（fork 型子会话）、续接已落盘会话的 resume、按 id 取和列出活 agent。
+ * H22–H30 另建带种子的会话、续接已落盘会话的 resume、按 id 取和列出活 agent。
  */
 type Agents = {
   create(options: {
     sessionId: string; meta?: { cwd?: string; parentSession?: string; isSeeded?: boolean; origin?: 'subagent'; delegationDepth?: number }
-    seed?: readonly unknown[]; inheritedEventCount?: number; agentOptions?: ModelOpts & { maxTokens?: number }
+    seed?: readonly unknown[]; inheritedEventCount?: number; agentOptions?: ModelOpts
     setup?: (agentCtx: unknown) => Promise<void>
   }): Promise<AgentHandle>
+  createFromData?(data: unknown, options: { mode: 'create' }): Promise<AgentHandle>
   resume(options: { resumeSessionId: string; agentOptions?: ModelOpts }): Promise<AgentHandle>
   get(id: string): LiveAgent | undefined
   list(): LiveAgent[]
+}
+
+// 带种子的会话先取可写数据。新建数据统一传 create，兼容要求显式指定模式的宿主。
+async function openProbeAgent(ctx: Context, agents: Agents, options: Parameters<Agents['create']>[0]) {
+  const { sessionId, meta, seed, inheritedEventCount } = options
+  if (!seed || !agents.createFromData) return agents.create(options)
+  const data = ctx.get('sessionData') as {
+    create(id: string, header: typeof meta, options: { seed: readonly unknown[]; inheritedEventCount?: number }): Promise<unknown>
+  }
+  return agents.createFromData(await data.create(sessionId, meta, { seed, inheritedEventCount }), { mode: 'create' })
 }
 
 const MEMORY_BASE = { type: 'knowledge', scope: 'workspace', sourceMode: 'user-explicit', tags: [] as string[] }
@@ -199,7 +210,7 @@ type SessionQueryShape = {
   listEvents(sessionId: string): Promise<EventRecordShape[]>
   filterEvents(sessionId: string, filters: readonly unknown[]): Promise<Array<EventRecordShape & { text: string }>>
   readEvent(request: { sessionId: string; seq: number; before?: number; after?: number }): Promise<{ target: RawEventShape; events: RawEventShape[] }>
-  readSession(sessionId: string): Promise<{ events: RawEventShape[] }>
+  readSession(sessionId: string): Promise<{ events: RawEventShape[]; inheritedEventCount: number }>
   traceSession(sessionId: string): Promise<{ ancestors: SessionRecordShape[] }>
   readTitle(sessionId: string): Promise<{ title: string } | undefined>
   searchEvents(request: { sessionId: string; query: string }): Promise<unknown>
@@ -543,7 +554,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
        * 会话只是命令借来写生命周期事件、解析项目的，体检本身不经过它。返回 undefined 表示命令成功，否则是原因。
        */
       const enableAutoCheckup = async (workspacePath: string): Promise<string | undefined> => {
-        if (!ctx.get('timer')) return '宿主缺 timer 服务（插件的自动体检调度挂在它上面）'
+        if (!ctx.get('timer') && !ctx.get('std:timer')) return '宿主缺 timer 服务（插件的自动体检调度挂在它上面）'
         const r = await runMemoryCommand(workspacePath, `/memory set-auto-checkup ${JSON.stringify({ scope: { kind: 'workspace', workspacePath }, frequency: 1 })}`)
         if (typeof r === 'string') return r
         return r.kind === 'success' ? undefined : `set-auto-checkup → ${r.kind}: ${r.text}`
@@ -879,6 +890,10 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const raw = await probe()
         return { ok: raw.code === 'AUTH' && requestsSince(start, 550), detail: `raw: code=${raw.code} requestsMatch=${requestsSince(start, 550)}` }
       })
+      const isSnapshot = (message: unknown) => {
+        const { source } = message as { source: { kind: string; form?: string } }
+        return source.kind === 'plastic-memory' && source.form === 'snapshot'
+      }
       const checkCompaction = async (scenario: 'manual' | 'overflow' | 'pressure') => {
         fixture.mode = 'compaction'
         fixture.compactionInputs = []
@@ -888,23 +903,17 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const agents = ctx.get('agents') as Agents | undefined
         const commands = ctx.get('commands') as Commands | undefined
         if (!agents || !commands) return { ok: false, detail: `前提缺失 agents=${!!agents} commands=${!!commands}` }
-        // 仅自动压缩用例调高输出预算。窗口 1,048,576，扣掉预留量和宿主的 65,536 余量，压缩阈值为 65,536。
-        const agentOptions = scenario === 'pressure' ? { ...sel, maxTokens: 917_504 } : sel
-        const handle = await agents.create({ sessionId: randomUUID(), meta: { cwd: ws }, agentOptions })
+        const handle = await agents.create({ sessionId: randomUUID(), meta: { cwd: ws }, agentOptions: sel })
         try {
           const { agent } = handle
           const turn = async (text: string) => {
             agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
             await agent.whenIdle()
           }
-          const isSnapshot = (message: unknown) => {
-            const { source } = message as { source: { kind: string; form?: string } }
-            return source.kind === 'plastic-memory' && source.form === 'snapshot'
-          }
           const snapshot = () => agent.session.deriveMessages().find(isSnapshot)
           const snapshotBody = () => snapshot()?.content?.map(b => b.text).join('')
           const hasCheckpoint = () => agent.session.deriveMessages().some(m => m.source.kind === 'compact-checkpoint')
-          // 自动压缩会保留消息预算的 16%（约 21k tokens）。首轮原话每四字计一个 token，保住它和后面的运行时上下文，只压掉前面的快照。
+          // 宿主压缩时按消息预算的 2% 保留尾部，约 20k tokens。首轮原话撑满这段预算，让旧快照落在压缩区。
           const notes = scenario === 'pressure' ? '项目资料'.repeat(22_000) : ''
           await turn('请整理项目约定' + notes)
           const original = snapshotBody()
@@ -926,35 +935,49 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
           fixture.mode = scenario
           const start = fixture.requests.length
           await turn(next)
-          const attempts = fixture.compactionInputs.filter(input => input.text.includes(next))
-          const resumed = attempts[1]?.text
-          const isResent = hasCheckpoint() && snapshotBody() === original
-            && resumed !== undefined && resumed.indexOf(original) > resumed.indexOf(next)
           if (scenario === 'pressure') {
-            // 按同一项目的只读结果独立渲染，工具注册时漏接渲染器也能检出。
+            const query = ctx.get('sessionQuery') as SessionQueryShape
+            const { events } = await query.readSession(agent.id)
+            const end = events.findIndex(e => e.type === 'compaction/end')
+            const checkpoint = agent.session.deriveMessages().find(m => m.source.kind === 'compact-checkpoint')
+            const compressed = checkpoint !== undefined && end >= 0
+            const evidence = `检查点=${hasCheckpoint()} compaction/end=${end}`
+            // 摘要请求也可能带着本轮原话。确认压缩完成后，只看最后一次请求。
             await attempt('H47-HEALTH-TOOL-RESULT', async () => {
+              if (!compressed) return { ok: false, detail: evidence }
+              // 按同一项目的只读结果独立渲染，工具注册时漏接渲染器也能检出。
               const health = await call('memory_health', {}, mkExec(ws)) as SingleHealthResult
               const text = renderHealthResult(health)
-              const results = attempts[1]?.results ?? []
+              const results = fixture.compactionInputs.at(-1)!.results
               const result = results[0]
               const exact = isDeepStrictEqual(result?.content, [{ type: 'text', text }])
               return {
                 ok: results.length === 1 && result.tool_use_id === 'call_health' && result.is_error === false && exact,
-                detail: `results=${results.length} call=${result?.tool_use_id} error=${result?.is_error} exact=${exact}`,
+                detail: `${evidence} results=${results.length} call=${result?.tool_use_id} error=${result?.is_error} exact=${exact}`,
               }
             })
-            const query = ctx.get('sessionQuery') as SessionQueryShape
-            const { events } = await query.readSession(agent.id)
-            // 空 decision 直接追加，发生在 step/start 前；随 decision 前插的消息要到 step/start 后才落入会话。
-            const end = events.findIndex(e => e.type === 'compaction/end')
-            const appended = events.findIndex((e, i) => i > end && e.type === 'user/message' && isSnapshot(e.data))
+            if (!compressed) return { ok: false, detail: evidence }
+            const resumed = fixture.compactionInputs.at(-1)!.text
+            // 夹具按换行拼接请求中的文本块，检查点的开场白、摘要和尾注各占一块。
+            const summary = checkpoint.content!.map(b => b.text).join('\n')
+            const isResent = snapshotBody() === original && resumed.includes(next) && resumed.indexOf(original) > resumed.indexOf(next)
+              && summary.length > 0 && resumed.includes(summary) && resumed.indexOf(original) >= resumed.indexOf(summary) + summary.length
+            // 空 decision 直接追加；带运行时上下文时，宿主先写系统提示词，再写插件前插的快照和上下文。
             const step = events.findIndex((e, i) => i > end && e.type === 'step/start')
-            const isAppended = end >= 0 && appended > end && appended < step
+            const stepEnd = events.findIndex((e, i) => i > step && e.type === 'step/end')
+            const system = events.findIndex((e, i) => i > step && e.type === 'system/message')
+            const context = events.findIndex((e, i) => i > step && i < stepEnd && e.type === 'user/message' && sourceKindOf(e.data) === 'runtime-context')
+            const appended = events.findIndex((e, i) => i > end && e.type === 'user/message' && isSnapshot(e.data))
+            const ordered = step > end && appended > end && (context < 0 ? appended < step : system > step && system < appended && appended < context)
             return {
-              ok: isResent && isAppended,
-              detail: `检查点=${hasCheckpoint()} 步前追加=${isAppended} 请求补发=${isResent}`,
+              ok: isResent && ordered,
+              detail: `${evidence} 快照=${appended} 步开始=${step} 系统提示词=${system} 运行时上下文=${context} 请求补发=${isResent}`,
             }
           }
+          const attempts = fixture.compactionInputs.filter(input => input.text.includes(next))
+          const resumed = attempts[1]?.text
+          const isResent = hasCheckpoint() && snapshotBody() === original
+            && resumed !== undefined && resumed.indexOf(original) > resumed.indexOf(next)
           const hasOverflow = fixture.requests.slice(start).some(r => r.status === 400)
           return {
             ok: hasOverflow && isResent,
@@ -967,6 +990,81 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       await attempt('H39-SNAPSHOT-AFTER-COMPACTION', () => checkCompaction('manual'))
       await attempt('H40-SNAPSHOT-AFTER-OVERFLOW', () => checkCompaction('overflow'))
       await attempt('H41-SNAPSHOT-AFTER-TOOL', () => checkCompaction('pressure'))
+      await attempt('FORK-QUEUED-INPUT', async () => {
+        const agents = ctx.get('agents') as Agents | undefined
+        if (!agents) return { ok: false, detail: '宿主缺 agents 服务' }
+        const query = ctx.get('sessionQuery') as SessionQueryShape
+        const subagents = ctx.get('subagents') as {
+          getProvider(name: string): { prepareContinuable?: unknown }
+          startActivation(spec: unknown): Promise<{ childId: string; result: Promise<{ stopReason: string }>; dispose(): Promise<void> }>
+        }
+        const ws = mkWs('fork-queued')
+        const memory = '发布包的文件清单放在仓库根目录'
+        await call('memory_save', { action: 'create', ...MEMORY_BASE, name: '清单位置', summary: memory, content: memory }, mkExec(ws))
+        const handle = await agents.create({ sessionId: randomUUID(), meta: { cwd: ws }, agentOptions: sel })
+        const parent = handle.agent
+        const say = (text: string) => parent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+        const queued = '下一轮再检查发布说明'
+        let queuedAtFork = false
+        let child: Awaited<ReturnType<typeof subagents.startActivation>> | undefined
+        let childInput = ''
+        // 第一步调工具，让快照落在已完成的步骤里。第二步请求尚未结束时派发，父会话仍在第一轮。
+        const prompt = '记录构建目录的观察结果'
+        let sent = false
+        fixture.mode = { kind: 'fork', reply: async (text, health) => {
+          if (text.includes(prompt) && !childInput) {
+            childInput = text
+            return { tool: 'memory_save', input: {
+              action: 'create', ...MEMORY_BASE, sourceMode: 'environment-observed', name: '构建目录', summary: '产物在 dist', content: '构建产物写入 dist 目录',
+            } }
+          }
+          if (text.includes(memory) && !sent) {
+            sent = true
+            say(queued)
+            return { tool: 'memory_health' }
+          }
+          if (health && !text.includes(prompt) && !child) {
+            const { events } = await query.readSession(parent.id)
+            queuedAtFork = parent.inbox.nextTurn.length === 1 && events.filter(e => e.type === 'turn/start').length === 1
+              && !events.some(e => e.type === 'turn/end')
+            const task = { parent, prompt: [{ type: 'text', text: prompt }] }
+            // 由提供方准备种子的宿主把任务收在 request 里，由宿主管理分叉时直接传任务参数。
+            child = await subagents.startActivation({
+              provider: 'fork', label: '核对构建目录', delivery: 'caller', signal: new AbortController().signal,
+              ...(subagents.getProvider('fork').prepareContinuable ? { request: task } : task),
+            })
+            await child.result
+          }
+          return '已核对。'
+        } }
+        try {
+          say('检查项目约定')
+          await parent.whenIdle()
+          if (!child) return { ok: false, detail: '父会话没有派出 fork 子会话' }
+          const { childId } = child
+          const { stopReason } = await child.result
+          const { events, inheritedEventCount: inherited } = await query.readSession(childId)
+          const own = events.slice(inherited)
+          const start = own.find(e => e.type === 'turn/start')?.seq
+          const snapshots = events.filter(e => e.type === 'user/message' && isSnapshot(e.data))
+          const table = new FileTable({ root: memoriesRoot, stats: sidecar.recallStats })
+          const store = new MemoryStore(table, undefined, sidecar.recallStats)
+          const { records } = await store.readRaw({ kind: 'workspace', workspacePath: ws })
+          const saved = records.find(r => r.record.delegation?.sessionId === childId)?.record
+          const source = saved?.source
+          const anchored = start !== undefined && start > 0 && source?.sessionId === childId && source.eventRange[0] === start
+          // 只继承完整轮次的宿主在首轮没有前缀，子会话自己发一份。继承了当前轮就只用前缀里的那份。
+          const once = snapshots.length === 1 && (inherited === 0 || snapshots[0].seq < inherited)
+            && childInput.split(memory).length === 2 && !childInput.includes(queued)
+          return {
+            ok: queuedAtFork && stopReason === 'completed' && anchored && once,
+            detail: `排队=${queuedAtFork} 结束=${stopReason} 继承=${inherited} 子轮起点=${start} 出处=${source?.eventRange[0]} 快照序号=${snapshots.map(e => e.seq)} 只发一次=${once}`,
+          }
+        } finally {
+          await child?.dispose()
+          await handle.dispose()
+        }
+      })
       await attempt('H18-HTTP-REQUESTS', async () => {
         const records = fixture.requests
         const models = records.filter(r => r.url === expected.modelsUrl && r.method === 'GET')
@@ -1414,6 +1512,21 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const found = wsDirs.filter(d => readdirSync(join(memoriesRoot, d)).some(f => f.endsWith('.md') && f !== 'MEMORY.md' && readFileSync(join(memoriesRoot, d, f), 'utf8').includes(`id: ${savedId}`)))
       const inGlobal = existsSync(join(memoriesRoot, 'global')) && readdirSync(join(memoriesRoot, 'global')).some(f => f.endsWith('.md') && readFileSync(join(memoriesRoot, 'global', f), 'utf8').includes(`id: ${savedId}`))
       return { ok: r.record.scope === 'workspace' && found.length === 1 && !inGlobal, detail: `scope=${r.record.scope} wsDirs=${wsDirs.join(',')} foundIn=${found.join(',')} inGlobal=${inGlobal}` }
+    })
+
+    await attempt('REGISTERED-WORKSPACE', async () => {
+      const registry = ctx.get('workspaceRegistry') as { create(path: string): Promise<unknown> }
+      const root = mkWs('registered')
+      const subdir = mkWs('registered/src')
+      await registry.create(root)
+      const save = (cwd: string, name: string, content: string) => call('memory_save', {
+        action: 'create', name, summary: content, content, ...MEMORY_BASE,
+      }, mkExec(cwd)) as Promise<{ kind: string; record?: { scope: string; workspacePath?: string } }>
+      const saves = [await save(root, 'build', '构建产物放在 dist 目录'), await save(subdir, 'test', '单元测试用例放在源码旁边')]
+      return {
+        ok: saves.every(r => r.kind === 'saved' && r.record?.scope === 'workspace' && r.record.workspacePath === root),
+        detail: `登记目录=${root} 保存结果=${saves.map(r => r.kind + ' ' + r.record?.workspacePath).join(',')}`,
+      }
     })
 
     // H3b 存下第一条记忆、还没扫过：提示做第一次语义扫描（在任何 scan 之前）
@@ -1873,21 +1986,20 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     // 宿主计时服务把定时器登记成调用方 fiber 上的 effect，标签 ctx.timeout() / ctx.interval()，经诊断接口读出来
     await attempt('SCHEDULER-TIMER', async () => {
       const registry = (ctx as unknown as { registry: Registry }).registry
-      const labels: string[] = []
-      const collect = (meta: EffectMeta): void => { labels.push(meta.label); meta.children.forEach(collect) }
-      let timerFibers = 0
+      const timers: Record<string, number[]> = { timer: [], 'std:timer': [] }
+      const count = (effects: EffectMeta[]): number => effects.reduce((n, effect) =>
+        n + Number(effect.label === 'ctx.timeout()' || effect.label === 'ctx.interval()') + count(effect.children), 0)
       for (const runtime of registry.values()) {
         for (const fiber of runtime.fibers) {
-          if (fiber.name !== 'dsh-plastic-memory' || !('timer' in fiber.inject)) continue
-          timerFibers++
-          fiber.getEffects().forEach(collect)
+          if (fiber.name !== 'dsh-plastic-memory') continue
+          for (const name of ['timer', 'std:timer'] as const) {
+            if (name in fiber.inject) timers[name].push(count(fiber.getEffects()))
+          }
         }
       }
-      const isRegistered = labels.some(l => l === 'ctx.timeout()' || l === 'ctx.interval()')
-      return {
-        ok: isRegistered,
-        detail: timerFibers === 0 ? '插件名下没有依赖 timer 的 fiber（宿主计时服务改了名，或插件没拿到它）' : `effects=${labels.join(',') || '（无）'}`,
-      }
+      const counts = Object.values(timers)
+      const ok = counts.every(list => list.length === 1) && counts.filter(([n]) => n > 0).length === 1
+      return { ok, detail: JSON.stringify(timers) }
     })
 
     // —— 宿主接口探针（H22–H30）：直接读宿主接口，不经插件工具；结论写在本地报告里，这里只锁住探针依赖的形状和行为 ——
@@ -2202,7 +2314,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const parentSnapshot = pluginTextOf(first)
         const seed = (await sq.readSession(ps.header.id)).events
         const fork = async () => {
-          const handle = await agentFactory.create({
+          const handle = await openProbeAgent(ctx, agentFactory, {
             sessionId: `probe-fork-child-${rand()}`, seed, inheritedEventCount: seed.length,
             meta: { cwd: ws, parentSession: ps.header.id, isSeeded: true, origin: 'subagent', delegationDepth: 1 },
           })
@@ -2237,7 +2349,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const readLog = (id: string) => sq.readSession(id) as unknown as Promise<LogShape>
       const ws = mkWs('probe-inherited')
       const handles: AgentHandle[] = []
-      const open = async (options: Parameters<Agents['create']>[0]) => { const h = await agentFactory.create(options); handles.push(h); return h }
+      const open = async (options: Parameters<Agents['create']>[0]) => { const h = await openProbeAgent(ctx, agentFactory, options); handles.push(h); return h }
       const oneTurn = (s: SessionLike, turn: number, text: string) => {
         s.append('turn/start', { turn })
         s.append('user/message', userMessage(text), { surfaceOp: 'append' })
