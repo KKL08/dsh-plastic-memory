@@ -2,7 +2,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { FileTable } from '../../src/storage/file-table.ts'
+import { DerivedIndex } from '../../src/storage/derived-index.ts'
+import { FileTable, type FileTableOptions } from '../../src/storage/file-table.ts'
 import { OpJournal } from '../../src/storage/op-journal.ts'
 import { GLOBAL_DIR } from '../../src/storage/paths.ts'
 import type { RecallStats } from '../../src/storage/schema.ts'
@@ -10,7 +11,7 @@ import { UNSORTED_TITLE } from '../../src/topic-index.ts'
 import { InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { record } from '../helpers/record.ts'
 import { applied, expectedRow, placement, rowOf } from '../helpers/topic-placement.ts'
-import { breakMidway, clearReadFaults, corruptFile, failRead, type FailingRead } from '../helpers/read-faults.ts'
+import { breakMidway, clearReadFaults, corruptFile, failRead, type FailingRead, type ReadFault } from '../helpers/read-faults.ts'
 
 // 改一条记忆之后要改它在主题索引里的那一行，这时刚写下的文件一时读不出：不能当它不在而把行去掉，去掉就丢了它归的主题。真实目录。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
@@ -86,11 +87,13 @@ describe('软删一条记忆，同一个目录里另有读不出的文件', () =
   let dir: string
   let table: FileTable
   let journal: OpJournal
+  let index: DerivedIndex
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'pm-topic-archived-'))
     dir = join(root, 'memories', GLOBAL_DIR)
     journal = new OpJournal({ path: join(root, 'journal', 'op-journal.sqlite'), log: quiet })
-    table = new FileTable({ root: join(root, 'memories'), stats: new InMemoryKvTable<RecallStats>(), log: quiet, journal })
+    index = new DerivedIndex({ path: join(root, 'index', 'derived.sqlite'), log: quiet })
+    table = open()
     await table.create(record({ id: 'mem_a', name: '发版步骤' }))
     await table.create(record({ id: 'mem_b', name: '打标签' }))
     await table.maintain([dir])
@@ -98,9 +101,13 @@ describe('软删一条记忆，同一个目录里另有读不出的文件', () =
   })
   afterEach(async () => {
     journal.close()
+    index.close()
     await clearReadFaults()
     await rm(root, { recursive: true, force: true })
   })
+  const open = (extra: Partial<FileTableOptions> = {}) => new FileTable({ root: join(root, 'memories'), stats: new InMemoryKvTable<RecallStats>(), log: quiet, journal, ...extra })
+  /** 另一个进程的文件表，带派生库。hintRacyMs 取负数：刚改过的目录也直接用派生库的提示（正式环境要等过时间戳粒度）。 */
+  const reopenIndexed = () => (table = open({ index, hintRacyMs: -60_000 }))
   const forget = () => table.update('mem_a', GLOBAL, r => ({ ...r, status: 'deleted' }))
   const touch = () => table.update('mem_b', GLOBAL, r => ({ ...r, summary: '改一下' }))
 
@@ -113,6 +120,30 @@ describe('软删一条记忆，同一个目录里另有读不出的文件', () =
     expect((await placement(dir)).mem_a).toEqual(['发版'])
     expect(journal.pending()).toHaveLength(1)
     await fault.restore()
+    await touch()
+    expect((await placement(dir)).mem_a).toEqual(['发版'])
+    expect(await rowOf(dir, 'mem_a')).toBe(await expectedRow(table, 'mem_a', GLOBAL))
+    expect(journal.pending()).toEqual([])
+  })
+
+  it.each<[string, (path: string) => ReadFault | Promise<ReadFault>]>([
+    ['读取失败', path => failRead(path, Infinity)],
+    ['解析不了', path => corruptFile(path, s => s.replace(/^type: .*$/m, 'type: ['))],
+  ])('还在用的另一份%s，其间维护过一次、派生库整层重记过：定位仍说有一处读不出，补做仍不去掉它的行', async (_what, breaking) => {
+    await table.create(record({ id: 'mem_a', name: '另一份' }))
+    const twin = join(dir, '另一份.md')
+    const fault = await breaking(twin)
+    await forget()
+    reopenIndexed()
+    // 第一次维护可能改到目录里的文件，第二次什么都不改：之后目录没变过，查找直接用这次重记的提示
+    await table.maintain([dir])
+    await table.maintain([dir])
+    reopenIndexed()
+    expect(await table.locateChecked('mem_a', GLOBAL)).toMatchObject({ value: { record: { status: 'deleted' } }, unread: [{ path: twin }] })
+    expect((await placement(dir)).mem_a).toEqual(['发版'])
+    expect(journal.pending()).toHaveLength(1)
+    await fault.restore()
+    reopenIndexed()
     await touch()
     expect((await placement(dir)).mem_a).toEqual(['发版'])
     expect(await rowOf(dir, 'mem_a')).toBe(await expectedRow(table, 'mem_a', GLOBAL))

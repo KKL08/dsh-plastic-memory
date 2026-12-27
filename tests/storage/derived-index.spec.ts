@@ -37,7 +37,7 @@ describe('派生索引库', () => {
     const { index } = open()
     expect(existsSync(indexPath())).toBe(false)
     expect(index.levelScan(G)).toBeUndefined()
-    expect(index.namesOf(G, 'mem_a')).toEqual([])
+    expect(index.filesOf(G, 'mem_a')?.names).toEqual([])
     expect(index.hints(G).size).toBe(0)
     expect(index.hasName(G, 'a.md')).toBe(false)
   })
@@ -46,11 +46,20 @@ describe('派生索引库', () => {
     const { index } = open()
     expect(replace(index, G, [['a.md', 'mem_a'], ['b.md', 'mem_b'], ['a-copy.md', 'mem_a'], ['broken.md', null]])).toBe(true)
     expect(index.levelScan(G)).toMatchObject(stamp())
-    expect(index.namesOf(G, 'mem_a')).toEqual(['a-copy.md', 'a.md'])
-    expect(index.namesOf(G, 'mem_missing')).toEqual([])
+    expect(index.filesOf(G, 'mem_a')?.names).toEqual(['a-copy.md', 'a.md'])
+    expect(index.filesOf(G, 'mem_missing')?.names).toEqual([])
+    expect(index.filesOf(G, 'mem_a')?.hasNameless).toBe(true)
     expect(index.hasName(G, 'broken.md')).toBe(true)
     expect(index.hints(G).get('b.md')).toEqual({ id: 'mem_b', sig: 'sig-b.md' })
     expect(index.hints(G).get('broken.md')).toEqual({ id: null, sig: 'sig-broken.md' })
+  })
+
+  it('给了路径写法：一个 id 的文件名和读不出的文件，按存下的那种写法找得到', () => {
+    const paths = { store: (path: string) => path.replace(/^\/new\//, '/old/'), load: (path: string) => path.replace(/^\/old\//, '/new/'), storeText: (text: string) => text }
+    const { index } = open({ paths })
+    replace(index, '/new/global', [['a.md', 'mem_a'], ['broken.md', null]])
+    expect(index.filesOf('/new/global', 'mem_a')).toEqual({ names: ['a.md'], hasNameless: true })
+    expect(open().index.filesOf('/old/global', 'mem_a')).toEqual({ names: ['a.md'], hasNameless: true })
   })
 
   it('各层互不相干：同名文件在两层各记各的，重记一层不动另一层', () => {
@@ -58,9 +67,9 @@ describe('派生索引库', () => {
     replace(index, G, [['a.md', 'mem_a']])
     replace(index, `${G}/.archive`, [['a.md', 'mem_old']], { mtimeMs: 7 })
     replace(index, G, [['c.md', 'mem_c']], { mtimeMs: 8 })
-    expect(index.namesOf(G, 'mem_a')).toEqual([])
-    expect(index.namesOf(G, 'mem_c')).toEqual(['c.md'])
-    expect(index.namesOf(`${G}/.archive`, 'mem_old')).toEqual(['a.md'])
+    expect(index.filesOf(G, 'mem_a')?.names).toEqual([])
+    expect(index.filesOf(G, 'mem_c')?.names).toEqual(['c.md'])
+    expect(index.filesOf(`${G}/.archive`, 'mem_old')?.names).toEqual(['a.md'])
     expect(index.levelScan(`${G}/.archive`)?.mtimeMs).toBe(7)
   })
 
@@ -89,7 +98,7 @@ describe('派生索引库', () => {
       const seenByA = a.levelScan(G)!.rev
       replace(b, G, [['a.md', 'mem_a'], ['b.md', 'mem_b'], ['x.md', 'mem_a']], { listing: 'abx' })   // 别的进程后来整层重记过
       expect(a.patchLevel(G, stamp({ listing: 'abxy' }), [], [['y.md', 'mem_y', 's']], seenByA)).toBe(false)
-      expect(a.namesOf(G, 'mem_a')).toEqual(['a.md', 'x.md'])
+      expect(a.filesOf(G, 'mem_a')?.names).toEqual(['a.md', 'x.md'])
       expect(a.hasName(G, 'y.md')).toBe(false)
       expect(a.levelScan(G)!.listing).toBe('abx')
     })
@@ -121,8 +130,8 @@ describe('派生索引库', () => {
     replace(index, '/root/ws', [['b.md', 'mem_b']])
     index.dropLevel(G)
     expect(index.levelScan(G)).toBeUndefined()
-    expect(index.namesOf(G, 'mem_a')).toEqual([])
-    expect(index.namesOf('/root/ws', 'mem_b')).toEqual(['b.md'])
+    expect(index.filesOf(G, 'mem_a')?.names).toEqual([])
+    expect(index.filesOf('/root/ws', 'mem_b')?.names).toEqual(['b.md'])
   })
 
   it('彻底删掉的文件名当场从库里去掉：库文件和它旁边的日志文件里都找不到这个名字', async () => {
@@ -193,14 +202,14 @@ describe('派生索引库', () => {
 
   it('另一个进程记下的，这个进程查得到', () => {
     replace(open().index, G, [['a.md', 'mem_a']])
-    expect(open().index.namesOf(G, 'mem_a')).toEqual(['a.md'])
+    expect(open().index.filesOf(G, 'mem_a')?.names).toEqual(['a.md'])
   })
 
   it('关掉再用会重新打开，记过的还在', () => {
     const { index } = open()
     replace(index, G, [['a.md', 'mem_a']])
     index.close()
-    expect(index.namesOf(G, 'mem_a')).toEqual(['a.md'])
+    expect(index.filesOf(G, 'mem_a')?.names).toEqual(['a.md'])
   })
 
   describe('库的结构版本和本插件的不一样就删库重建', () => {
@@ -213,7 +222,7 @@ describe('派生索引库', () => {
         other.close()
         const { index, warnings } = open()
         expect(replace(index, G, [['a.md', 'mem_a']])).toBe(true)
-        expect(index.namesOf(G, 'mem_a')).toEqual(['a.md'])
+        expect(index.filesOf(G, 'mem_a')?.names).toEqual(['a.md'])
         expect(warnings).toEqual([])
         const check = new DatabaseSync(indexPath())
         expect(check.prepare("SELECT name FROM sqlite_master WHERE name = 'something_else'").get()).toBeUndefined()
@@ -240,7 +249,7 @@ describe('派生索引库', () => {
     await writeFile(indexPath(), 'not a database, just some text that is long enough to not look like an empty file')
     const { index } = open()
     expect(replace(index, G, [['a.md', 'mem_a']])).toBe(true)
-    expect(index.namesOf(G, 'mem_a')).toEqual(['a.md'])
+    expect(index.filesOf(G, 'mem_a')?.names).toEqual(['a.md'])
   })
 
   it('用着的时候库文件被写坏：删掉重建，之后照常能记，只提醒一次', async () => {
@@ -248,10 +257,10 @@ describe('派生索引库', () => {
     replace(index, G, [['a.md', 'mem_a']])
     index.close()
     await writeFile(indexPath(), Buffer.concat([(await readFile(indexPath())).subarray(0, 100), Buffer.alloc(4096, 0x5a)]))
-    index.namesOf(G, 'mem_a')
+    index.filesOf(G, 'mem_a')
     index.levelScan(G)
     expect(replace(index, G, [['b.md', 'mem_b']])).toBe(true)
-    expect(index.namesOf(G, 'mem_b')).toEqual(['b.md'])
+    expect(index.filesOf(G, 'mem_b')?.names).toEqual(['b.md'])
     expect(warnings.length).toBeLessThanOrEqual(1)
   })
 
@@ -269,7 +278,7 @@ describe('派生索引库', () => {
       expect(holder.prepare("SELECT name FROM sqlite_master WHERE name = 'held'").get()).toBeDefined()   // 库没被删掉重建
       holder.close()
       expect(replace(index, G, [['a.md', 'mem_a']])).toBe(true)
-      expect(index.namesOf(G, 'mem_a')).toEqual(['a.md'])
+      expect(index.filesOf(G, 'mem_a')?.names).toEqual(['a.md'])
     })
 
     it('用着的时候被占着：这一次读不到、写不进，库里的东西不丢', () => {
@@ -278,18 +287,19 @@ describe('派生索引库', () => {
       const holder = new DatabaseSync(indexPath())
       holder.exec('BEGIN EXCLUSIVE')
       expect(replace(index, G, [['b.md', 'mem_b']])).toBe(false)
+      expect(index.filesOf(G, 'mem_a')).toBeUndefined()   // 答不出，不是没有
       holder.exec('COMMIT')
       holder.close()
-      expect(index.namesOf(G, 'mem_a')).toEqual(['a.md'])
+      expect(index.filesOf(G, 'mem_a')?.names).toEqual(['a.md'])
     })
   })
 
-  it('node:sqlite 加载不到：什么都不记，查什么都是空，只提醒一次', () => {
+  it('node:sqlite 加载不到：什么都不记，查什么都是空或答不出，只提醒一次', () => {
     const { index, warnings } = open({ loadSqlite: () => undefined })
     expect(index.replaceLevel(G, stamp(), [['a.md', 'mem_a', 's']], undefined)).toBe(false)
     expect(index.patchLevel(G, stamp(), [], [], 1)).toBe(false)
     expect(index.levelScan(G)).toBeUndefined()
-    expect(index.namesOf(G, 'mem_a')).toEqual([])
+    expect(index.filesOf(G, 'mem_a')).toBeUndefined()
     expect(warnings).toHaveLength(1)
     expect(existsSync(indexPath())).toBe(false)
   })
@@ -301,6 +311,6 @@ describe('派生索引库', () => {
     for (const suffix of ['', '-journal']) await rm(indexPath() + suffix, { force: true })
     expect(index.levelScan(G)).toBeUndefined()
     expect(replace(index, G, [['b.md', 'mem_b']])).toBe(true)
-    expect(index.namesOf(G, 'mem_b')).toEqual(['b.md'])
+    expect(index.filesOf(G, 'mem_b')?.names).toEqual(['b.md'])
   })
 })

@@ -179,6 +179,24 @@ describe.each([['带派生库', true], ['不带派生库', false]])('%s', (_name
     for (let i = 0; i < 2; i++) expect(await outcome('mem_a', GLOBAL)).toEqual({ value: '归档里的', isReadable: true, unread: [['unidentified', GLOBAL_DIR]] })
   })
 
+  it.runIf(hasIndex)('派生库的提示缺了一个文件、或查不出来：不当成没有读不出的', async () => {
+    const quick = new FileTable({ root, stats: new InMemoryKvTable<RecallStats>(), log: quiet, index: index!, hintRacyMs: -60_000 })
+    const live = await save({ id: 'mem_a', name: '在用的' })
+    await table.create(record({ id: 'mem_a', name: '删掉的', status: 'deleted', deletedAt: Date.now() }))
+    failRead(live, Infinity)
+    const isTold = async () => (await quick.locateChecked('mem_a', GLOBAL)).unread.map(u => u.path)
+    // 库里原有的整层记录可能漏了读不出的文件：没记下文件名列表的摘要，说不清覆盖了哪些文件
+    await quick.locateChecked('mem_ghost', GLOBAL)
+    const scan = index!.levelScan(dirOf())!
+    expect(index!.replaceLevel(dirOf(), { ...scan, listing: '' }, [], scan.rev)).toBe(true)
+    expect(await isTold()).toEqual([live])
+    // 这一层查不出来、归档那一层照常查到
+    const filesOf = index!.filesOf.bind(index!)
+    const failing = vi.spyOn(index!, 'filesOf').mockImplementation((level, id) => (level === dirOf() ? undefined : filesOf(level, id)))
+    expect(await isTold()).toEqual([live])
+    failing.mockRestore()
+  })
+
   it('按副本定位的三值写法：归档里还写着在用的按已删给，读不出的原样带出', async () => {
     const store = new MemoryStore(table, quiet, new InMemoryBatchKvTable<RecallStats>())
     const path = await save({ id: 'mem_a', content: '项目里的', ...inWs(WS) }, IN_WS)

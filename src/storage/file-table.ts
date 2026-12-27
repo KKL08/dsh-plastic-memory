@@ -505,12 +505,14 @@ export class FileTable implements MemoryTable {
 
   /**
    * 读一组已解析位置的目录（顶层，可选含 .archive/），带 extras 的内部形态。
+   * names：列得出的每一层里全部记忆文件名，读没读成的都在。
    * topLevel：给了就记下各目录顶层记忆文件的签名（读文件时顺手取的 stat，见 topLevelSignature）。
    */
   private async readDirs(
     dirs: readonly ScopeDir[], opts: ScopeReadOptions, topLevel?: Map<string, string>,
-  ): Promise<{ slots: Slot[]; listedCount: number; listedUnread: string[]; quarantined: QuarantineEntry[]; directoryNotes: DirectoryNote[] }> {
+  ): Promise<{ slots: Slot[]; names: Map<string, readonly string[]>; listedCount: number; listedUnread: string[]; quarantined: QuarantineEntry[]; directoryNotes: DirectoryNote[] }> {
     const slots: Slot[] = []
+    const levelNames = new Map<string, readonly string[]>()
     let listedCount = 0
     const listedUnread: string[] = []
     const quarantined: QuarantineEntry[] = []
@@ -527,6 +529,7 @@ export class FileTable implements MemoryTable {
         if ('note' in listed) { directoryNotes.push(listed.note); continue }
         // 伴生文件形态的名字不走预筛、一律解析：它算不算记忆文件要看解析结果，列出文件数才与预筛开关无关
         const names = listed.names.sort()
+        levelNames.set(level, names)
         this.parseCache.retain(level, new Set(names))
         const results = await Promise.all(names.map(name =>
           this.readMemoryFile(join(level, name), dir, loc, isCompanionLikeFileName(name) ? NO_PREFILTER : prefilter, statsRows,
@@ -542,7 +545,7 @@ export class FileTable implements MemoryTable {
         }
       }
     }
-    return { slots, listedCount, listedUnread, quarantined, directoryNotes }
+    return { slots, names: levelNames, listedCount, listedUnread, quarantined, directoryNotes }
   }
 
   /** 把调用方给的目录解析成带 FileLocation 的列表；缺标记 / 不可读的目录产 note、不读文件。 */
@@ -755,9 +758,11 @@ export class FileTable implements MemoryTable {
    *  - 目录的修改时间和上次核对时一样，而且那次核对离这个修改时间够久：直接用。
    *  - 修改时间一样、但离得太近（同一个时间刻度里的后续改动看不出来）：列一次目录，文件名都没变就用。
    *  - 其余（目录变过）：列目录，每个文件取一次 stat。新出现的、签名变了的（同名文件被换掉、被改过）重读 id，不在了的去掉。
+   * isCovering：提示覆盖了这一层列得出的每个文件、都说得出 id，没指到的才能断定不是它。整层记录没有文件名列表的摘要（说不清记全了没有）、
+   * 有文件的 id 记为空、这一层不在时为假。
    * 提示只是线索：原地改了 id 而签名恰好没变、或同一个时间刻度里被换掉的同名文件，这里看不出来（见 scanForId 怎么兜）。
    */
-  private async hintedNames(level: string, id: string): Promise<string[] | undefined> {
+  private async hintedNames(level: string, id: string): Promise<{ names: string[]; isCovering: boolean } | undefined> {
     const index = this.index
     if (index === undefined) return undefined
     const scan = index.levelScan(level)
@@ -769,11 +774,15 @@ export class FileTable implements MemoryTable {
     } catch (err) {
       if (errnoCode(err) !== 'ENOENT') return undefined
       index.dropLevel(level)
-      return []
+      return { names: [], isCovering: false }
     }
     if (at.ino !== scan.ino) return undefined
+    const look = (listing: string) => {
+      const files = index.filesOf(level, id)
+      return files && { names: files.names, isCovering: listing !== '' && !files.hasNameless }
+    }
     const isSameTime = scan.mtimeMs === at.mtimeMs
-    if (isSameTime && scan.scannedAt - at.mtimeMs >= this.racyWindowMs(at.mtimeMs)) return index.namesOf(level, id)
+    if (isSameTime && scan.scannedAt - at.mtimeMs >= this.racyWindowMs(at.mtimeMs)) return look(scan.listing)
     const listed = await this.listMemoryFiles(level)
     if ('note' in listed) return undefined
     const names = listed.names.sort()
@@ -781,7 +790,7 @@ export class FileTable implements MemoryTable {
     if (isSameTime && stamp.listing === scan.listing) {
       // 把核对的时刻往后记，过了时间刻度之后就能直接用；记不上（别人刚写过）不要紧
       index.patchLevel(level, stamp, [], [], scan.rev)
-      return index.namesOf(level, id)
+      return look(stamp.listing)
     }
     const known = index.hints(level)
     const sigs = await this.fileSigs(level, names)
@@ -790,7 +799,7 @@ export class FileTable implements MemoryTable {
     const changed = names.filter((name, i) => sigs[i] === '' || known.get(name)?.sig !== sigs[i])
     const added = await this.readHints(level, changed)
     if (!index.patchLevel(level, stamp, removed, added, scan.rev)) return undefined
-    return index.namesOf(level, id)
+    return look(stamp.listing)
   }
 
   /** 这几层里，派生库的提示此刻和目录对得上（目录的修改时间和 inode 没变）的那些，连同当时的扫描记录。写入动手前问一次（见 settleHints）。 */
@@ -843,7 +852,7 @@ export class FileTable implements MemoryTable {
    *  - 提示指的文件对不上（不在了、id 变了）：那一层逐个读一遍。
    *  - 按提示哪一层都没找到：不算没有，这几层都逐个读一遍。找不到的情形（给错 id、彻底删除后的确认）开销和没有库时一样。
    * isExhaustive：不看提示，每一层都逐个读。要「这个 id 的全部副本」、漏一份就会做错决定的调用方用它（列副本所在的作用域、彻底删除时清副本）。
-   * unread：给了就记下这几层里读不出的地方（见 UnreadPlace），找到了也记全：提示说得出 id 的文件不必再读，有说不出 id 的那一层逐个读一遍。
+   * unread：给了就记下这几层里读不出的地方（见 UnreadPlace），找到了也记全：提示覆盖了全部文件的那一层不必再读，别的逐个读一遍（见 hintedNames 的 isCovering）。
    * 按提示找到了就不再逐个读：同 id 的另一份副本若是原地改出来的（文件签名恰好没变），要等快照冻结时的维护点重记提示才看得到。
    */
   private async scanForId(id: string, dirs: readonly ScopeDir[], isExhaustive = false, unread?: UnreadPlace[]): Promise<Slot[]> {
@@ -874,9 +883,9 @@ export class FileTable implements MemoryTable {
     for (const { dir, loc } of dirs) {
       for (const level of [dir, join(dir, ARCHIVE_DIR)]) {
         const hinted = isExhaustive ? undefined : await this.hintedNames(level, id)
-        if (hinted === undefined || (unread !== undefined && this.index?.hasNameless(level) === true)) { found.push(...await rescan(level, dir, loc)); continue }
-        const slots = await read(level, dir, loc, hinted)
-        if (slots.length !== hinted.length) { found.push(...await rescan(level, dir, loc)); continue }
+        if (hinted === undefined || (unread !== undefined && !hinted.isCovering)) { found.push(...await rescan(level, dir, loc)); continue }
+        const slots = await read(level, dir, loc, hinted.names)
+        if (slots.length !== hinted.names.length) { found.push(...await rescan(level, dir, loc)); continue }
         found.push(...slots)
         hintedOnly.push({ level, dir, loc })
       }
@@ -1153,9 +1162,13 @@ export class FileTable implements MemoryTable {
         const at = levelStats[i]
         // 列不出目录的那一层没读到文件，不能记成「这一层没有文件」：原有的提示不动
         if (at === undefined || directoryNotes.some(n => isIncompleteNote(n) && n.path === level)) continue
-        const rows = slots.filter(s => dirname(s.filePath) === level).map(s => [basename(s.filePath), s.record.id, s.statSig] as const)
-        // 文件名列表的摘要不知道（读目录时不留名单）：记空串，下次目录有变时逐个核对一遍再补上
-        this.index?.replaceLevel(level, { ...at, scannedAt, listing: '' }, rows, priorRevs[i])
+        const names = layerRead.names.get(level)
+        if (this.index === undefined || names === undefined) continue
+        const read = slots.filter(s => dirname(s.filePath) === level).map(s => [basename(s.filePath), s.record.id, s.statSig] as const)
+        // 没读成记录的也要留下一行：整行没有的话，之后按提示查就看不出这一层还有读不出的
+        const readNames = new Set(read.map(([name]) => name))
+        const rest = await this.readHints(level, names.filter(name => !readNames.has(name)))
+        this.index.replaceLevel(level, { ...at, scannedAt, listing: listingOf(names) }, [...read, ...rest], priorRevs[i])
       }
       // 链接反向索引整层重记：手改文件加的关联、旧版本写下的都按这次读到的补进来。
       // 没读全（有文件读不出、目录读不了）时不整层重记，原来记着的核对作废，按目标查时再按文件核对

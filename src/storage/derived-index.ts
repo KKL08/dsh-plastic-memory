@@ -119,16 +119,11 @@ export class DerivedIndex {
     return new Map(rows.map(r => [r.name, { id: r.id, sig: r.sig }]))
   }
 
-  /** 这一层里记着这个 id 的文件名。 */
-  namesOf(level: string, id: string): string[] {
+  /** 这一层里记着这个 id 的文件名，和有没有 id 记为空的文件（记提示时读不出）；一次查出，两样对得上。查询失败返回 undefined，不能当成都没有。 */
+  filesOf(level: string, id: string): { names: string[]; hasNameless: boolean } | undefined {
     level = this.paths.store(level)
-    const rows = this.exec(db => db.prepare('SELECT name FROM id_hints WHERE level = ? AND id = ?').all(level, id) as Array<{ name: string }>) ?? []
-    return rows.map(r => r.name).sort()
-  }
-
-  /** 这一层的提示里有没有 id 记为空的文件（记提示时读不出）。 */
-  hasNameless(level: string): boolean {
-    return this.exec(db => db.prepare('SELECT 1 FROM id_hints WHERE level = ? AND id IS NULL LIMIT 1').get(level) !== undefined) ?? false
+    const rows = this.exec(db => db.prepare('SELECT name, id FROM id_hints WHERE level = ? AND (id = ? OR id IS NULL)').all(level, id) as Array<{ name: string; id: string | null }>)
+    return rows && { names: rows.filter(r => r.id !== null).map(r => r.name).sort(), hasNameless: rows.some(r => r.id === null) }
   }
 
   /** 这一层的提示里有没有这个文件名。 */
