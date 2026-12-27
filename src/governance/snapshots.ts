@@ -359,7 +359,7 @@ export class SnapshotStore {
    * 也撤回，计入 skipped。撤回只删仍是刚写回那一版的：写回之后被改过的不是这次写的，留着、照样算恢复。
    * 中途某条写入抛错时，已写入的照样复核完再抛。盘上快照只读这两次，条数多也不逐条重读。
    * 收尾时整份快照都不在了：已过保留窗口的是被清扫掉的，刚写回的留着；还在窗口内的只可能是彻底删除抹空后整份删掉，照样撤回。
-   * 收尾那次读不出不等于不在了：说不准有没有被彻底删除，刚写回的都留着，记日志。
+   * 收尾那次读不出不等于不在了：说不准有没有被彻底删除，刚写回的都留着，记日志，返回 isSettled 为假；调用方这时也不撤和这份快照关联的历史版本。
    * 盘上已有同 id 的一份却解析不了、或要写进去的目录列不出的不写（写了会多出一份）：计入 skipped，单列在 unreadable，一条都没有时不给。
    * 内容都读不出、认不出是谁的文件不挡，原样留着。
    * now 在收尾读完快照之后取，别处清扫用的时刻不会比它晚。
@@ -369,7 +369,7 @@ export class SnapshotStore {
     ids: string[] | undefined,
     store: Pick<MemoryStore, 'get' | 'put' | 'newOp' | 'finishOp' | 'hardDelete' | 'writeSection' | 'locateChecked'>,
     { target, session, overwrite, asWritten, now = Date.now }: RestoreOptions,
-  ): Promise<{ restored: string[]; skipped: string[]; redacted: string[]; unreadable?: string[] }> {
+  ): Promise<{ restored: string[]; skipped: string[]; redacted: string[]; unreadable?: string[]; isSettled?: false }> {
     const targets = ids ? snapshot.data.filter(r => ids.includes(r.id)) : snapshot.data
     const blocks = (cur: MemoryRecord | undefined, rec: MemoryRecord) => (typeof overwrite === 'function'
       ? !overwrite(cur)
@@ -393,6 +393,7 @@ export class SnapshotStore {
       seen = { revision, records: await onDisk() }
       return seen.records
     }
+    let isSettled = true
     try {
       for (const [i, rec] of targets.entries()) {
         // 一条一段：快照里这一条的现状在写入段里再确认一次，确认到写回之间别的写入插不进来。开头那次读到的可能已过时：
@@ -430,7 +431,10 @@ export class SnapshotStore {
     } finally {
       // 后面某条写入抛错也要跑：前面已写回的可能正赶上别处的密钥硬删
       const last = written.size > 0 ? await this.table.getChecked(snapshot.id) : undefined
-      if (last?.isReadable === false) this.log.warn(`[plastic-memory] 快照 ${snapshot.id} 读不出，分不清恢复途中有没有记忆被彻底删除，刚写回的都留着`)
+      if (last?.isReadable === false) {
+        isSettled = false
+        this.log.warn(`[plastic-memory] 快照 ${snapshot.id} 读不出，分不清恢复途中有没有记忆被彻底删除，刚写回的都留着`)
+      }
       const after = last?.value && recordsById(last.value)
       // 整份快照过期被清扫：不是彻底删除，刚写回的都留着
       if (last?.isReadable === true && !(after === undefined && snapshot.createdAt < now() - this.retentionMs())) {
@@ -453,7 +457,7 @@ export class SnapshotStore {
     const unreadable = idsWhere(o => o === 'unreadable')
     return {
       restored: idsWhere(o => o === 'restored'), skipped: idsWhere(o => o !== 'restored'), redacted: idsWhere(o => o === 'redacted'),
-      ...(unreadable.length > 0 ? { unreadable } : {}),
+      ...(unreadable.length > 0 ? { unreadable } : {}), ...(isSettled ? {} : { isSettled }),
     }
   }
 }

@@ -127,14 +127,14 @@ export async function executeSnapshotTool(
   }
 
   // restore
-  const { restored, skipped, redacted, unreadable = [] } = await deps.snapshots.restore(snap, [...allowedIds], deps.store, {
+  const { restored, skipped, redacted, unreadable = [], isSettled = true } = await deps.snapshots.restore(snap, [...allowedIds], deps.store, {
     target: 'hint',
     session,
     overwrite: args.overwriteChanged ?? false,
     now: () => deps.now?.() ?? Date.now(),
   })
-  // 恢复到一次状态变化之前：那次留下的历史版本和恢复回来的内容是同一份，撤掉
-  for (const id of restored) {
+  // 恢复到一次状态变化之前：那次留下的历史版本和恢复回来的内容是同一份，撤掉。收尾读不出快照时说不准恢复算不算数，历史留着
+  for (const id of isSettled ? restored : []) {
     const before = snap.data.find(r => r.id === id)
     if (before !== undefined) await deps.store.writeSection(() => withdrawVersion(deps.store, before, snap.id))
   }

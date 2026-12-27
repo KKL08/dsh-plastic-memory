@@ -179,7 +179,7 @@ export const SIDE_TABLE_ENTRIES: UnreadableEntry[] = [
       return {
         isHit, expectKept,
         expectReported: () => expectLogged(logged(), '分不清恢复途中有没有记忆被彻底删除'),
-        after: { rest: async () => { expect(outcome).toEqual({ restored: ['mem_s'], skipped: [], redacted: [] }) } },
+        after: { rest: async () => { expect(outcome).toEqual({ restored: ['mem_s'], skipped: [], redacted: [], isSettled: false }) } },
       }
     },
   },

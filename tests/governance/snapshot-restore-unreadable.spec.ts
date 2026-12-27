@@ -9,6 +9,7 @@ import { FileTable } from '../../src/storage/file-table.ts'
 import { GLOBAL_DIR, SNAPSHOTS_DIR } from '../../src/storage/paths.ts'
 import { SidecarStore, STATE_DIR } from '../../src/storage/sidecar.ts'
 import { MemoryStore } from '../../src/store.ts'
+import { executeSnapshotTool } from '../../src/tools/snapshot.ts'
 import { goneCopies } from '../../src/tools/workspace-gate.ts'
 import { record } from '../helpers/record.ts'
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
@@ -77,5 +78,39 @@ describe.each<[string, (snapshotPath: string) => ReadFault | Promise<ReadFault>]
 
   it('它的历史版本还在', () => {
     expect(versionsAfter).toEqual(['第一版'])
+  })
+})
+
+describe('用快照工具恢复一次状态变化之前的快照', () => {
+  /** 改过一版之后恢复改前的快照；收尾时快照读取失败（isBroken）。看正文和改前那一版历史还在不在。 */
+  async function restoredBy(isBroken: boolean) {
+    const root = await mkdtemp(join(tmpdir(), 'pm-restore-version-'))
+    try {
+      const sidecar = new SidecarStore({ root, schemas: sidecarSchemas, log: quiet, now: () => T0 })
+      const store = new MemoryStore(new FileTable({ root, stats: sidecar.recallStats, log: quiet, now: () => T0 }), quiet, sidecar.recallStats)
+      const snapshots = new SnapshotStore(sidecar.snapshots, { findGone: goneCopies(store), log: quiet })
+      const versions = async () => (await store.history.list({ dir: join(root, GLOBAL_DIR), loc: { scope: 'global' } }, 'mem_a')).versions.map(v => v.record.content)
+      await store.create(record({ id: 'mem_a', content: '第一版', createdAt: T0, updatedAt: T0, lastConfirmedAt: T0 }))
+      await commitChange({ target: (await store.get('mem_a'))!, kind: 'state-change', fields: { content: '第二版' }, by: 'main', reason: '换了', at: T0 + 1000 }, { store, snapshots })
+      expect(await versions()).toEqual(['第一版'])
+      const [snapshot] = await snapshots.list()
+      const { filePath } = (await store.locate('mem_a'))!
+      const midway = isBroken ? breakMidway({ written: path => path === filePath }, () => failRead(join(root, STATE_DIR, SNAPSHOTS_DIR, `${snapshot!.id}.json`), Infinity)) : undefined
+      const result = await executeSnapshotTool({ action: 'restore', snapshotId: snapshot!.id, overwriteChanged: true }, { workspacePath: undefined }, { store, snapshots, now: () => T0 + 2000 })
+      expect(midway?.isBroken()).toBe(isBroken ? true : undefined)
+      await clearReadFaults()
+      expect(result).toMatchObject({ kind: 'restored', restored: ['mem_a'] })
+      return { content: (await store.get('mem_a'))?.content, versions: await versions() }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+
+  it('收尾读得出：正文回到改前，改前那一版历史撤掉', async () => {
+    expect(await restoredBy(false)).toEqual({ content: '第一版', versions: [] })
+  })
+
+  it('收尾读不出快照：正文回到改前，历史版本留着', async () => {
+    expect(await restoredBy(true)).toEqual({ content: '第一版', versions: ['第一版'] })
   })
 })
