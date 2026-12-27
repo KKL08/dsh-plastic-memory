@@ -39,7 +39,7 @@ export interface HostMessagesFound extends Omit<HostHits, 'hits'> {
 
 /**
  * 按对话记录库里的事实判断一处命中。读得到正文就是按收录规则收了的；读不到又在水位之内的，是按规则不收的：
- * 记忆工具的结果、超长的工具输出、分叉继承来的、子代理会话里委派来的第一条任务。
+ * 记忆工具和官方会话工具的结果、超长的工具输出、分叉继承来的、子代理会话里委派来的第一条任务。
  */
 function judgeHit(evidence: DialogueEvidenceRead, hit: MessageIdentity): HostHitVerdict {
   if (evidence.indexedSegments(hit).segmentCount > 0) return 'returnable'

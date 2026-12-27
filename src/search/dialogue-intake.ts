@@ -1,11 +1,14 @@
-import { MEMORY_TOOL_NAMES, type DialogueSpeaker } from '../contract-codes.ts'
+import { HOST_SESSION_TOOL_NAMES, MEMORY_TOOL_NAMES, type DialogueSpeaker } from '../contract-codes.ts'
 import type { SessionLog } from '../session-log.ts'
 import { isOwnEvent, isRealUserMessage, messageText, toolCallPairing } from '../session-log.ts'
 import { estimateTokens } from '../snapshot.ts'
 import { SEGMENT_MAX_TOKENS, splitIntoSegments } from './segments.ts'
 
-/** 本插件记忆工具的名字：它们的结果来自记忆本身，收录时按调用名认出来跳过。 */
-const MEMORY_TOOLS: ReadonlySet<string> = new Set(MEMORY_TOOL_NAMES)
+/**
+ * 结果不是新原话的工具，收录时按调用名认出来跳过：本插件记忆工具的结果来自记忆本身；
+ * 宿主会话工具的结果是已有消息的原文，收了同一段原话就有第二个身份，给没给过也认不出来。
+ */
+const SKIPPED_TOOLS: ReadonlySet<string> = new Set([...MEMORY_TOOL_NAMES, ...HOST_SESSION_TOOL_NAMES])
 
 /** 收录规则的版本：口径变了就加一，写库的一方据此整份重建；只改以后的收录、不需要重建旧行时不加。 */
 export const DIALOGUE_INTAKE_VERSION = 1
@@ -68,7 +71,7 @@ export function pendingTailStart(log: SessionLog): number | undefined {
 
 /**
  * 水位之后该收的行；日志按事件顺序传入、序号递增，watermark 首次传 -1，之后传上次处理到的序号。
- * 本插件记忆工具的结果来自记忆本身，不算原话，不收；工具名按调用配，配不到调用的结果照别的工具收。
+ * 本插件记忆工具和宿主会话工具的结果不收（见 SKIPPED_TOOLS）；工具名按调用配，配不到调用的结果照别的工具收。
  */
 export function intakeOf(log: SessionLog, watermark: number): DialogueIntake {
   const sessionId = log.header.id
@@ -107,7 +110,7 @@ export function intakeOf(log: SessionLog, watermark: number): DialogueIntake {
       speaker = 'assistant'
     } else if (event.type === 'tool/result') {
       // 收录只按工具名认；保存时核对证据另用 excludesPluginEvidence，还会排除读记忆目录的调用
-      if (paired?.call !== undefined && MEMORY_TOOLS.has(paired.call.name)) continue
+      if (paired?.call !== undefined && SKIPPED_TOOLS.has(paired.call.name)) continue
       const data = event.data as { message?: { isError?: unknown } }
       if (data.message?.isError !== true && estimateTokens(message.text) > SEGMENT_MAX_TOKENS) continue
       speaker = 'tool'

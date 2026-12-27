@@ -268,7 +268,7 @@ describe('待确认尾部', () => {
   })
 })
 
-describe('记忆工具自己的结果', () => {
+describe('按工具名跳过的结果', () => {
   /** 一次工具调用和它的结果：结果按 toolCallId 配调用，宿主的结果事件本身不带工具名。 */
   const call = (seq: number, callId: string, name: string) => at(seq, 'tool/call', { callId, name, arguments: '{}' })
   const result = (seq: number, callId: string, value: string, isError = false) =>
@@ -284,7 +284,11 @@ describe('记忆工具自己的结果', () => {
     expect(seqsOf(toolLog(name))).toEqual([5])
   })
 
-  it.each(['read', 'memory_custom'])('别的工具 %s 的短结果和报错照旧收：只按本插件的工具名清单认，不按前缀', name => {
+  it.each(['session_search', 'session_event_search', 'session_trace', 'session_event_trace', 'session_event_read'])('宿主的会话工具 %s 的短结果和报错都不收：里面是别的消息的原文，收了同一段原话就有两份', name => {
+    expect(seqsOf(toolLog(name))).toEqual([5])
+  })
+
+  it.each(['read', 'memory_custom', 'session_custom'])('别的工具 %s 的短结果和报错照旧收：只按工具名清单认，不按前缀', name => {
     expect(seqsOf(toolLog(name))).toEqual([2, 4, 5])
     expect(rowsOf(toolLog(name)).rows.filter(row => row.seq !== 5).every(row => row.speaker === 'tool')).toBe(true)
   })
