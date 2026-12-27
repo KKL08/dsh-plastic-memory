@@ -17,7 +17,7 @@ import { isHoldCurrent } from '../governance/dreams-proposal.ts'
 import { executeConfirm, updateRuling, type ConfirmOptions } from '../tools/confirm.ts'
 import { executePromote, type PromoteResult } from '../tools/promote.ts'
 import { hasDropped, linksOutside, withoutLinks } from '../links.ts'
-import { receiptsOfEntry, rollBackEntry } from '../tools/changeset.ts'
+import { recordedReceiptsOf, rollBackEntry } from '../tools/changeset.ts'
 import { copyRefOf, crossWorkspaceNote, gateRecords, locateCopy, readCopyEvidenceForDeletion, targetStateOf } from '../tools/workspace-gate.ts'
 import { conflictModelActions, mergeKeeperIndex, verdictOfAction, type MemoryCommandResult, type ProposalSource, type RequestedProposal, type ResolveVerdict } from './contract.ts'
 import { contradictionText, generateProposal, generateSuggestion, generateVerticalProposal, generateVerticalSuggestion } from './model-suggestion.ts'
@@ -25,7 +25,7 @@ import { readSuggestionSources } from './suggestion-source.ts'
 import { ledgerLabel, scopeAt, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { adoptReviewDraft, dismissReviewDraft } from '../tools/dreams-review.ts'
 import { adoptDrillProposal, dismissDrillProposal } from '../tools/dreams-drill.ts'
-import { type CommandContext, type CommandOf, type Err, type Ok, type BatchWrite, clearDeleted, commandTools, droppedField, fail, fileNameOf, isRunRestoredOf, isStale, runBatch, settleBatch } from './commands-shared.ts'
+import { type CommandContext, type CommandOf, type Err, type Ok, type BatchWrite, clearDeleted, commandTools, dropEmptyRun, droppedField, fail, fileNameOf, isRunRestoredOf, isStale, runBatch, settleBatch } from './commands-shared.ts'
 
 /** 提升候选所在项目的那一份（同 id 在会话项目里另有一份时不动错）；旧条目没记项目时按会话定位。 */
 function candidateCopy(entry: PendingDecision): { target?: Scope } {
@@ -390,7 +390,7 @@ export function pendingCommands(context: CommandContext) {
     } else {
       left = ran
       if (left.kept.length === 0 && left.unrecorded.length === 0) {
-        await deps.decisions.finishChangeRun(ran.runId, { writes: [] }).catch(() => {})
+        await dropEmptyRun(ran.runId, deps)
         const { failure } = ran
         if (failure.kind === 'thrown') throw failure.error
         if (failure.kind === 'has-secret') return fail(cmd, 'has-secret', `记忆 ${failure.memoryId} 刚被写进密钥，没有删除；${draftName}已退回`)
@@ -423,7 +423,7 @@ export function pendingCommands(context: CommandContext) {
   ): Promise<{ kept: BatchWrite[]; unrecorded: string[] } | undefined> => {
     let snapshotId = ''
     try {
-      const changes = await receiptsOfEntry(deps.decisions, runId)
+      const changes = await recordedReceiptsOf(deps, runId)
       snapshotId = changes.find(c => c.snapshotId !== undefined)?.snapshotId ?? ''
       const written = new Map(writes.map(w => [w.memoryId, w.written]))
       const isSettled = await deps.decisions.settlePlan(entry.id, {
@@ -462,10 +462,10 @@ export function pendingCommands(context: CommandContext) {
         await deps.decisions.remove(runId).catch(() => {})
         return undefined
       }
-      // 整理记录读不出：不知道有哪些回执，一条都没退，写下的都还在
+      // 整理记录读不出、或还有回执等着补记：不知道有哪些回执，一条都没退，写下的都还在
       const left = await rollBackEntry(runId, { by: 'gui' }, deps).catch(() => ({ kept: writes.map(w => w.memoryId), unrecorded: undefined }))
       if (left.kept === undefined && left.unrecorded === undefined) {
-        await deps.decisions.finishChangeRun(runId, { writes: [] }).catch(() => {})
+        await dropEmptyRun(runId, deps)
         throw error
       }
       return { kept: writes.filter(w => left.kept?.includes(w.memoryId) === true), unrecorded: left.unrecorded ?? [] }

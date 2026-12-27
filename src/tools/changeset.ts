@@ -8,7 +8,7 @@ import { hasSecret } from '../secrets.ts'
 import { mergeLinks, resolveLinks } from '../links.ts'
 import { newWriteOp, type OpStep } from '../storage/table.ts'
 import { layerOf } from '../storage/history.ts'
-import type { PendingDecisionsStore } from '../governance/decisions.ts'
+import { RunReceiptsPending, type PendingDecisionsStore } from '../governance/decisions.ts'
 import { kindOf, type SnapshotRecord } from '../governance/schema.ts'
 import type { SnapshotStore } from '../governance/snapshots.ts'
 import { CHANGE_RECEIPT_STEP, changeReceiptStep, changeUndoneStep, ledgerSteps } from '../governance/op-steps.ts'
@@ -394,16 +394,38 @@ export function hasPendingReceipts(store: Pick<MemoryStore, 'hasPendingStep'>, e
   return store.hasPendingStep(isReceiptStepOf(entryId, group))
 }
 
+/** 操作日志此刻读不出，看不出条目还有没有回执等着补记。 */
+class ReceiptsUnverified extends Error {
+  constructor(id: string) {
+    super(`操作日志这一刻读不出，看不出条目 ${id} 还有没有回执等着补记，先不收尾`)
+    this.name = 'ReceiptsUnverified'
+  }
+}
+
+/** 没有收尾是因为回执还没补记齐、或看不出齐没齐：条目和上面的回执都没动。 */
+export const isReceiptsUnsettled = (error: unknown): boolean => error instanceof RunReceiptsPending || error instanceof ReceiptsUnverified
+
 /** 同 hasPendingReceipts，给收尾（关组、删条目、清回执）用：操作日志此刻读不出时抛错，这次不收。 */
 export function hasPendingReceiptsForFinish(store: Pick<MemoryStore, 'hasPendingStepChecked'>, entryId: string, group?: string): boolean {
   const state = store.hasPendingStepChecked(isReceiptStepOf(entryId, group))
-  if (state === 'unreadable') throw new Error(`操作日志这一刻读不出，看不出条目 ${entryId} 还有没有回执等着补记，先不收尾`)
+  if (state === 'unreadable') throw new ReceiptsUnverified(entryId)
   return state === 'pending'
 }
 
-/** 把一条条目上的回执全部按逆序撤掉（调用方结账没成时用）。分类同整批退。条目读不出时抛错，一条都没撤。 */
+/**
+ * 条目上齐全的回执，要据它结清、撤完或移走条目时用：进写入段（等着补记的先补上）再读。还补不上的、操作日志或条目读不出的抛错：
+ * 按不全的回执收了尾，没补上的那处改动就再也没有撤销入口。
+ */
+export async function recordedReceiptsOf(deps: Pick<ChangesetDeps, 'store' | 'decisions'>, entryId: string): Promise<ChangeReceipt[]> {
+  return deps.store.writeSection(async () => {
+    if (hasPendingReceiptsForFinish(deps.store, entryId)) throw new RunReceiptsPending(entryId)
+    return receiptsOfEntry(deps.decisions, entryId)
+  })
+}
+
+/** 把一条条目上的回执全部按逆序撤掉（调用方结账没成时用）。分类同整批退。条目读不出、回执还没补记齐时抛错，一条都没撤。 */
 export async function rollBackEntry(entryId: string, opts: { by: string }, deps: ChangesetDeps): Promise<{ kept?: string[]; unrecorded?: string[] }> {
-  return (await rollBack(await receiptsOfEntry(deps.decisions, entryId), { entryId, by: opts.by }, deps)).left
+  return (await rollBack(await recordedReceiptsOf(deps, entryId), { entryId, by: opts.by }, deps)).left
 }
 
 /** 这批写成的各项的回执，按做的先后。按手里写下的那份现算，不等账本：账本一时写不进去时照样退得回去。 */

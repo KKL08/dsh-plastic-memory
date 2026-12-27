@@ -21,7 +21,7 @@ import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
 import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import type { ModelSelectionStore, ResolvedLlm } from '../governance/background-llm.ts'
-import { applyChangeset } from '../tools/changeset.ts'
+import { applyChangeset, hasPendingReceiptsForFinish, isReceiptsUnsettled } from '../tools/changeset.ts'
 import type { RelatedRecheckHook } from '../commit-change.ts'
 import { basisOf, scopeKeyOf, type ChangeOp } from '../governance/changeset.ts'
 import { copyRefOf, legacyIdsOf, locateCopy, workspaceLabel, type CrossWorkspaceRejection, type GovernanceContext } from '../tools/workspace-gate.ts'
@@ -265,9 +265,21 @@ export async function clearDeleted(
   await deps.decisions.removeByCopies(deleted, { legacyIdsAmong: ids => legacyIdsOf(deps.store, deleted.filter(d => ids.includes(d.memoryId))), ...(keep !== undefined ? { keep } : {}), isSoftDelete })
 }
 
+/** 整理记录收尾：先把等着补记的回执补上；还补不上、或操作日志读不出时抛错，整理记录不动（见 isReceiptsUnsettled）。 */
+const finishRun = (runId: string, input: Parameters<PendingDecisionsStore['finishChangeRun']>[1], deps: Pick<MemoryCommandDeps, 'decisions' | 'store'>) =>
+  deps.store.writeSection(() => deps.decisions.finishChangeRun(runId, input, undefined, () => hasPendingReceiptsForFinish(deps.store, runId)))
+
+/** 一批全退回之后把整理记录移出账本。移不掉的（还有回执等着补记、读不出、写不进）记一条日志、留着，命令照原来的结果答。 */
+export async function dropEmptyRun(runId: string, deps: Pick<MemoryCommandDeps, 'decisions' | 'store' | 'log'>): Promise<void> {
+  await finishRun(runId, { writes: [] }, deps).catch((error: unknown) => {
+    (deps.log ?? console).warn(`[plastic-memory] 整理记录 ${runId} 没有移出账本：${errorLogLine(error)}`)
+  })
+}
+
 /**
  * 一批的结账：删除项按实际删掉的副本清掉指向它们的账本条目（同 forget，keepId 那条留着），再把那条整理记录收尾（补上给旧版本读的整条回执）。
- * 一项都没留下的，整理记录移出账本，返回 undefined。整理记录此刻读不出的也返回 undefined：改动已经写下，它和上面的回执没动，只是这次给不出撤销入口。
+ * 一项都没留下的，整理记录移出账本，返回 undefined。整理记录此刻读不出、或回执一条都还没补记上的也返回 undefined：
+ * 改动已经写下，整理记录和上面的回执没动，只是这次给不出撤销入口。
  */
 export async function settleBatch(
   runId: string, writes: readonly BatchWrite[], deps: Pick<MemoryCommandDeps, 'decisions' | 'store' | 'log'>, keepId?: string,
@@ -275,13 +287,13 @@ export async function settleBatch(
   try {
     const forgotten = writes.filter(w => w.op === 'forget').map(w => copyRefOf(w.written))
     if (forgotten.length > 0) await clearDeleted(deps, forgotten, keepId === undefined ? runId : [runId, keepId], true)
-    return await deps.decisions.finishChangeRun(runId, { writes, summary: `整理所选 ${writes.length} 条`, workspaces: writes.map(w => workspaceLabel(w.written)) })
+    return await finishRun(runId, { writes, summary: `整理所选 ${writes.length} 条`, workspaces: writes.map(w => workspaceLabel(w.written)) }, deps)
   } catch (error) {
     // 收尾抛错时重读账本：整理记录在、回执也在，就算记上了（撤销按回执做，不靠收尾补的那几项）
     const recorded = (await deps.decisions.listSettled().catch(() => [])).find(d => d.id === runId)
     if (recorded?.changes !== undefined && recorded.changes.length > 0) return recorded
-    if ((await deps.decisions.getChecked(runId).catch(() => undefined))?.kind === 'unreadable') {
-      ;(deps.log ?? console).warn(`[plastic-memory] 整理记录 ${runId} 读不出，没有收尾，这次给不出撤销入口：${errorLogLine(error)}`)
+    if (isReceiptsUnsettled(error) || (await deps.decisions.getChecked(runId).catch(() => undefined))?.kind === 'unreadable') {
+      ;(deps.log ?? console).warn(`[plastic-memory] 整理记录 ${runId} 没有收尾，这次给不出撤销入口：${errorLogLine(error)}`)
       return undefined
     }
     throw error

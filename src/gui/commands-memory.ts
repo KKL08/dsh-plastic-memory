@@ -17,7 +17,7 @@ import { generatePlanDrafts } from './model-draft-plan.ts'
 import { sameScope, scopeAt, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { draftOf, type ReviewDraftDeps } from '../tools/dreams-review.ts'
 import { proposalOf } from '../tools/dreams-drill.ts'
-import { type AfterSectionJob, type CommandContext, type CommandOf, type Err, type MemoryCommandDeps, type Ok, clearDeleted, commandTools, droppedField, fail, isOneScope, isRunRestoredOf, isStale, runBatch, settleBatch } from './commands-shared.ts'
+import { type AfterSectionJob, type CommandContext, type CommandOf, type Err, type MemoryCommandDeps, type Ok, clearDeleted, commandTools, dropEmptyRun, droppedField, fail, isOneScope, isRunRestoredOf, isStale, runBatch, settleBatch } from './commands-shared.ts'
 
 /** 稿此刻在条目上的样子（draftOf、proposalOf 的非 ok 结果）对应的 draft-edit 错误码。 */
 const DREAM_DRAFT_CODES: Record<'failed' | 'gone' | 'stale', GuiErrorCode> = { failed: 'failed', gone: 'not-found', stale: 'stale' }
@@ -350,7 +350,7 @@ export function memoryCommands(context: CommandContext, afterSection: AfterSecti
       // 中途没做成：已写的按回执撤回了
       const { failure, kept, unrecorded } = ran
       if (kept.length === 0 && unrecorded.length === 0) {
-        await deps.decisions.finishChangeRun(ran.runId, { writes: [] }).catch(() => {})
+        await dropEmptyRun(ran.runId, deps)
         if (failure.kind === 'thrown') throw failure.error
         // 锁内写进密钥必然先判成被改过，这一支只留作密钥的防线
         if (failure.kind === 'has-secret') return fail(cmd, 'has-secret', `记忆 ${failure.memoryId} 刚被写进密钥，没有删除；已写的都已退回`)

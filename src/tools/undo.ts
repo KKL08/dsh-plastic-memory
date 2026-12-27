@@ -20,7 +20,7 @@ import { newWriteOp, type LocatedRecord, type UnprocessedPlace } from '../storag
 import { layerOf } from '../storage/history.ts'
 import type { RecoveredVersionReceipt } from '../governance/schema.ts'
 import { hasDropped, linksOutside, restoreLinks, withoutLinks, type DroppedLinks } from '../links.ts'
-import { hasPendingReceipts, receiptsOfEntry, revertChange, settleOpenGroups, withdrawVersion } from './changeset.ts'
+import { hasPendingReceiptsForFinish, receiptsOfEntry, recordedReceiptsOf, revertChange, settleOpenGroups, withdrawVersion } from './changeset.ts'
 import { copyKey, firstRevertBlock, revertedAll, type ChangeReceipt, type UndoRevertCheck } from '../governance/changeset.ts'
 import { updateRuling } from './confirm.ts'
 import { leftoverSentences } from './leftovers.ts'
@@ -143,6 +143,7 @@ async function premiseGuard(store: MemoryStore, pairs: ReadonlyArray<readonly [M
 const crossWorkspace = (rejected: CrossWorkspaceRejection[]): UndoError => ({ kind: 'error', code: 'cross-workspace', rejected, message: crossWorkspaceNote(rejected, []) })
 
 const GLOBAL: Scope = { kind: 'global' }
+const UNDONE_MERGE_UNNOTED = '[plastic-memory] 撤销过的梦境合并没记上，以后可能再提一次'
 
 /**
  * 撤销一条已结清的条目：认领 → 过跨项目门 → 预检 → 按种类的机制动手、锁内复核 → 条目去向（见 undoRuleOf）。
@@ -308,10 +309,10 @@ async function undoDreamsRun(entry: UndoableEntry, op: string | undefined, allow
   }
   const restored: string[] = []
   if (changes.length > 0) {
-    // 合并组的结论：这一组还有回执等着补记的，手里的回执不全、组没撤完，不记
+    // 合并组的结论：这一组还有回执等着补记的，手里的回执不全、组没撤完，不记；操作日志读不出、看不出有没有的同样不记
     const r = await revertReceipts(entry, changes, allow, context, deps, async (unit) => {
       const { group } = unit[0]!
-      if (group !== undefined && !hasPendingReceipts(deps.store, entry.id, group)) await noteUndoneMerges(unit, deps)
+      if (group !== undefined && conclusionOfGroup(group) !== undefined && !hasUnsettledReceipts(entry.id, group, deps)) await noteUndoneMerges(unit, deps)
     })
     if (!Array.isArray(r)) return r
     restored.push(...r)
@@ -321,6 +322,16 @@ async function undoDreamsRun(entry: UndoableEntry, op: string | undefined, allow
   const skipped = rec !== undefined && !(await undoRecoveredVersion(entry.id, rec, allow, context, deps)) ? 1 : 0
   // 采纳的回执都带着回看补记或下钻报告（稿在上面），条目随报告留着，回执撤空了也不移出账本
   return { kind: 'undone', decisionId: entry.id, restored, ...(skipped > 0 ? { skipped } : {}) }
+}
+
+/** 这一组还有没有回执等着补记，给记不记「撤销过的合并」用：看不出的按有算，记一条日志。 */
+function hasUnsettledReceipts(entryId: string, group: string, deps: UndoDeps): boolean {
+  try {
+    return hasPendingReceiptsForFinish(deps.store, entryId, group)
+  } catch (err) {
+    ;(deps.log ?? console).warn(UNDONE_MERGE_UNNOTED, err)
+    return true
+  }
 }
 
 /** 有成员已彻底删除的组撤不了：挡在哪一条回执（undoBlock）照带，界面据此说明。 */
@@ -429,7 +440,7 @@ async function noteUndoneMerges(receipts: readonly ChangeReceipt[], deps: UndoDe
     try {
       await deps.dreams.noteUndoneMerges(scopeOfLedger(key), [...conclusions], deps.now?.() ?? Date.now())
     } catch (err) {
-      log.warn('[plastic-memory] 撤销过的梦境合并没记上，以后可能再提一次', err)
+      log.warn(UNDONE_MERGE_UNNOTED, err)
     }
   }
 }
@@ -440,11 +451,9 @@ async function noteUndoneMerges(receipts: readonly ChangeReceipt[], deps: UndoDe
  */
 async function revertChanges(entry: UndoableEntry, rule: UndoRule, allow: boolean | undefined, context: GovernanceContext, deps: UndoDeps): Promise<UndoResult> {
   // 中断留下的半个组先撤掉：它的几步本来就不该留着，撤完再按剩下的回执算
-  let receipts = entry.changes ?? []
-  if ((entry.openGroups?.length ?? 0) > 0) {
-    await settleOpenGroups(deps, { by: 'undo', own: entry.id })
-    receipts = await receiptsOfEntry(deps.decisions, entry.id)
-  }
+  if ((entry.openGroups?.length ?? 0) > 0) await settleOpenGroups(deps, { by: 'undo', own: entry.id })
+  // 还有回执没补记上时抛错、什么都不动：按手里不全的回执撤完，条目一移走，剩下那几处改动就没有撤销入口了
+  const receipts = await recordedReceiptsOf(deps, entry.id)
   // 上一次已经全部撤完、只差条目的去向：这次补上
   if (receipts.length === 0) return settleUndo(entry, rule, deps, [])
   const r = await revertReceipts(entry, receipts, allow, context, deps, undefined, () => reopenedMemberDeleted(entry, rule, deps))
