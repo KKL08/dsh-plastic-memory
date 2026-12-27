@@ -476,14 +476,15 @@ export function memoryCommands(context: CommandContext, afterSection: AfterSecti
           for (const r of matched) {
             // 锁内复核：读到之后被别处改了类型的不动；只改类型，更新、确认时间照旧（不改衰退计时）
             let isChanged = false
+            const missed: UnreadPlace[] = []
             try {
               await deps.store.update(r, current => {
                 if (current.type !== command.from) return current
                 isChanged = true
                 return { ...current, type: command.to! }
-              }, scopeAt(workspacePath))
+              }, scopeAt(workspacePath), undefined, missed)
             } catch (error) {
-              failures.push(`${r.id}：${error instanceof Error ? error.message : String(error)}`)
+              failures.push(missed.length > 0 ? `${r.id} 读不出` : `${r.id}：${error instanceof Error ? error.message : String(error)}`)
               continue
             }
             if (isChanged) migrated++
@@ -500,8 +501,11 @@ export function memoryCommands(context: CommandContext, afterSection: AfterSecti
         migrated += r.forgotten.length
         skippedSecrets += r.skippedSecrets?.length ?? 0
         if (!r.ok && r.forgotten.length === 0 && (r.skippedSecrets?.length ?? 0) === 0) failures.push(r.message)
-        // 列出来之后才读不出（或没了）的
-        else if (r.unlocated.length > 0) failures.push(`没有找到 ${r.unlocated.join('、')}`)
+        else {
+          // 列出来之后、直到真正删的那一刻才读不出的，和没了的；锁内看到已改成别的类型的照规则跳过，不算
+          failures.push(...r.unreadable.map(u => u.text.replace(/。$/, '')))
+          if (r.unlocated.length > 0) failures.push(`没有找到 ${r.unlocated.join('、')}`)
+        }
       }
       const places = [...new Map(unread.map(p => [p.path, p])).values()]
       for (const dir of new Set(places.map(p => p.dir))) {

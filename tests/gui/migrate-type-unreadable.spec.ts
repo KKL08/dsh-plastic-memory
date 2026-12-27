@@ -93,10 +93,56 @@ it('删除类型：列出来之后有一条才读不出，不报成功', async (
     isListed = true
     return read
   }
-  expect(err(await e.run(FORGET)).detail).toBe('1 处没处理成功，可以重试：没有找到 mem_b')
+  expect(err(await e.run(FORGET)).detail).toBe('1 处没处理成功，可以重试：有记忆文件读不出，无法确认 mem_b 是否还在。这次没有删除')
   await clearReadFaults()
   expect((await e.store.get('mem_a', { kind: 'global' }))?.status).toBe('deleted')
   expect((await e.store.get('mem_b', { kind: 'global' }))?.status).toBe('active')
+})
+
+describe('选中之后，真正删改的那一刻', () => {
+  /** 甲、乙都是这一类；处理到乙、store 的 method 动手时先做 before，之后照常。 */
+  const at = async (method: 'softDeleteUnlessSecret' | 'update', before: (e: ReturnType<typeof env>, path: string) => Promise<FailingRead | undefined>) => {
+    const e = env()
+    await e.store.create(record({ id: 'mem_a', name: '甲', type: 'client' }))
+    await e.store.create(record({ id: 'mem_b', name: '乙', type: 'client' }))
+    const path = (await e.store.locate('mem_b', { kind: 'global' }))!.filePath
+    const original = e.store[method].bind(e.store) as (...args: unknown[]) => Promise<unknown>
+    let reads: FailingRead | undefined
+    Object.assign(e.store, { [method]: async (target: { id: string }, ...rest: unknown[]) => {
+      if (target.id !== 'mem_b') return original(target, ...rest)
+      Object.assign(e.store, { [method]: original })
+      reads = await before(e, path)
+      return original(target, ...rest)
+    } })
+    const lookAt = async (id: string) => { const r = (await e.store.get(id, { kind: 'global' }))!; return [r.type, r.status] }
+    return { e, lookAt, failed: () => reads?.failed }
+  }
+  const breakOnce = async (_e: unknown, path: string) => failRead(path)
+
+  it('删除类型：乙读不出一次，不报成功；再来一次就做完', async () => {
+    const w = await at('softDeleteUnlessSecret', breakOnce)
+    expect(err(await w.e.run(FORGET)).detail).toBe('1 处没处理成功，可以重试：删除前重新读取记忆 mem_b 失败，这次没有删除，原文可能仍在')
+    expect(w.failed()).toBe(1)
+    expect([await w.lookAt('mem_a'), await w.lookAt('mem_b')]).toEqual([['client', 'deleted'], ['client', 'active']])
+    expect(ok(await w.e.run(FORGET)).migrated).toBe(1)
+  })
+
+  it('改名：乙读不出一次，说读不出，不说没有这条；再来一次就做完', async () => {
+    const w = await at('update', breakOnce)
+    expect(err(await w.e.run(RETYPE)).detail).toBe('1 处没处理成功，可以重试：mem_b 读不出')
+    expect(w.failed()).toBe(1)
+    expect([await w.lookAt('mem_a'), await w.lookAt('mem_b')]).toEqual([['customer', 'active'], ['client', 'active']])
+    expect(ok(await w.e.run(RETYPE)).migrated).toBe(1)
+  })
+
+  it('删除类型：乙刚被别处改成别的类型，不删它，照常报成功', async () => {
+    const w = await at('softDeleteUnlessSecret', async (e) => {
+      await e.store.update({ id: 'mem_b', workspacePath: undefined }, r => ({ ...r, type: 'project' }), { kind: 'global' })
+      return undefined
+    })
+    expect(ok(await w.e.run(FORGET)).migrated).toBe(1)
+    expect(await w.lookAt('mem_b')).toEqual(['project', 'active'])
+  })
 })
 
 it('一个链接项目的标记读不出一次：清单里没有它，不报成功', async () => {
