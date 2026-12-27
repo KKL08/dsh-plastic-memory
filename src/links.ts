@@ -27,11 +27,11 @@ export function reachableScopes(owner: Scope): Scope[] {
 
 /**
  * 一条记忆的关联、前提、取代指向的是哪一份：owner 够得着的几个作用域（项目在前、全局在后）里先认在用的那份，都不在用取第一份。
- * 哪里都没有为 undefined。保存时核对、详情里画关联都按它认。
+ * 哪里都没有为 undefined。保存时核对、详情里画关联都按它认；scopes 给了就只在这几个作用域里找（保存时核对用）。
  */
-export async function locateLinkTarget(store: Pick<MemoryStore, 'locate'>, owner: Scope, id: string): Promise<LocatedFile | undefined> {
+export async function locateLinkTarget(store: Pick<MemoryStore, 'locate'>, owner: Scope, id: string, scopes: readonly Scope[] = reachableScopes(owner)): Promise<LocatedFile | undefined> {
   const copies: LocatedFile[] = []
-  for (const scope of reachableScopes(owner)) {
+  for (const scope of scopes) {
     const copy = await store.locate(id, scope)
     if (copy !== undefined) copies.push(copy)
   }
@@ -63,15 +63,18 @@ export interface ResolvedLinks { related: string[]; premises: Premise[] }
 /**
  * 核对要挂的 id：去重；不能指向自己；要存在、在用，并在 owner 够得着的作用域里。不满足的一并列进原因（给模型看，只有 id；
  * 查不到的只说第几项，填进来的可能根本不是 id；后面附上 owner 能挂上的记忆里最接近的那条，见 nearestIdHint）。
- * 调用方在写入段里调：核对和落盘之间别的写入插不进来。usesGlobal：挂关联的那场会话用不用全局记忆，不给按用。
+ * 调用方在写入段里调：核对和落盘之间别的写入插不进来。usesGlobal：挂关联的那场会话用不用全局记忆，不给按用；
+ * 不用时项目记忆只能新挂本项目的。只管这次新挂的，已经挂着的不动（reachableScopes 不看会话）。
  */
 export async function resolveLinks(store: MemoryStore, owner: { id?: string; scope: Scope }, request: LinkRequest, usesGlobal?: boolean): Promise<ResolvedLinks | { problem: string }> {
   const problems: string[] = []
   const resolved: ResolvedLinks = { related: [], premises: [] }
-  // 候选只取能挂上的：不是它自己，在 owner 够得着的作用域里（同 reachableScopes：项目记忆看本项目和全局，全局记忆只看全局）
+  // 能挂的作用域：项目记忆看本项目和全局（会话不用全局记忆时只看本项目），全局记忆只看全局。候选也只取能挂上的：在这几个作用域里，不是它自己
+  const session = owner.scope.kind === 'global' ? undefined : sessionScopeOf({ workspacePath: owner.scope.workspacePath, usesGlobal })
+  const scopes = session?.usesGlobal === false ? [owner.scope] : reachableScopes(owner.scope)
   const hint = nearestIdHint(
     store,
-    owner.scope.kind === 'global' ? owner.scope : visibleScope(sessionScopeOf({ workspacePath: owner.scope.workspacePath, usesGlobal })),
+    session === undefined ? owner.scope : visibleScope(session),
     new Set(owner.id === undefined ? [] : [owner.id]),
   )
   for (const key of ['related', 'premises'] as const) {
@@ -80,7 +83,7 @@ export async function resolveLinks(store: MemoryStore, owner: { id?: string; sco
       if (seen.has(id)) continue
       seen.add(id)
       if (id === owner.id) { problems.push(`${key} 里的 ${id} 是这条记忆自己，去掉它`); continue }
-      const located = await locateLinkTarget(store, owner.scope, id)
+      const located = await locateLinkTarget(store, owner.scope, id, scopes)
       const found = located === undefined ? undefined : byPosition(located)
       if (found === undefined) {
         const elsewhere = await store.get(id, {})

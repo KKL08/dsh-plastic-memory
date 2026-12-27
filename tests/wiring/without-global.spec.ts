@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { commitChange } from '../../src/commit-change.ts'
+import { premiseDigest } from '../../src/links.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
 import type { Scope } from '../../src/scope.ts'
 import { GLOBAL_DIR, workspaceDirName } from '../../src/storage/paths.ts'
@@ -337,5 +338,38 @@ describe('同一个 id 全局和项目各有一份：写项目那份，全局那
     expect(result).toMatchObject({ kind: 'rejected', code: 'cross-workspace' })
     expect(await w.own()).toMatchObject({ content: '项目第二版' })
     expect(await globalFiles()).toEqual(before)
+  })
+})
+
+describe('项目记忆新挂的关联和前提够不着全局', () => {
+  async function withTargets() {
+    const w = world()
+    await w.store.create(inGlobal({ id: 'mem_global', name: '全局那条' }))
+    await w.store.create(inProject({ id: 'mem_own', name: '项目那条', content: '端口 3000' }))
+    return w
+  }
+
+  it.each(['related', 'premises'])('更新时挂 %s 指向全局记忆：被拒，按属于别的项目说', async (key) => {
+    const w = await withTargets()
+    const args = { action: 'update', id: 'mem_own', sourceMode: 'agent-inferred', [key]: ['mem_global'] }
+    expect(await w.save(args)).toMatchObject({ kind: 'rejected', code: 'link-invalid', reason: expect.stringContaining('mem_global 属于别的项目') })
+    expect(await w.store.get('mem_own', PROJECT)).not.toHaveProperty(key)
+    expect(await world({ usesGlobal: true }).save(args)).toMatchObject({ kind: 'updated' })
+  })
+
+  it('新建时一起挂也被拒，什么都不写', async () => {
+    const w = await withTargets()
+    const result = await w.save({ ...candidate({ sourceMode: 'agent-inferred' }), related: ['mem_global'] })
+    expect(result).toMatchObject({ kind: 'rejected', reason: expect.stringContaining('mem_global 属于别的项目') })
+    expect((await w.store.query({ scope: PROJECT })).map(r => r.id)).toEqual(['mem_own'])
+  })
+
+  it('同一个 id 项目里也有一份：挂得上，前提记的是项目那份的内容', async () => {
+    const w = await withTargets()
+    await w.store.create(inGlobal({ id: 'mem_both', content: '全局的说法', ...times(NOW - MINUTE) }))
+    await w.store.create(inProject({ id: 'mem_both', content: '项目的说法' }))
+    expect(await w.save({ action: 'update', id: 'mem_own', sourceMode: 'agent-inferred', premises: ['mem_both'] })).toMatchObject({ kind: 'updated' })
+    const own = (await w.store.get('mem_both', PROJECT))!
+    expect((await w.store.get('mem_own', PROJECT))?.premises).toEqual([{ id: 'mem_both', digest: premiseDigest(own) }])
   })
 })
