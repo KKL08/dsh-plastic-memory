@@ -20,13 +20,17 @@ export function resolveMemoryRoot(configured: string): string {
   return join(dshHome ?? join(homedir(), '.dsh'), 'memories')
 }
 
+/** 绝对路径的摘要，当目录名、文件名用。算法是难撤销契约：本机状态目录和实例标识（root-contract.ts）都按它算，改了就对不上原来的。 */
+export function pathDigest(path: string): string {
+  return createHash('sha256').update(resolve(path)).digest('hex').slice(0, 16)
+}
+
 /**
  * 本机状态目录：只和这台机器有关、不随记忆根同步的库（操作日志、派生索引）住这里，在记忆根之外。
  * 按记忆根的绝对路径分目录，目录名是路径的摘要：换一个记忆根就是另一份。
  */
 export function localStateDir(memoryRoot: string): string {
-  const key = createHash('sha256').update(resolve(memoryRoot)).digest('hex').slice(0, 16)
-  return join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'plastic-memory', key)
+  return join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'plastic-memory', pathDigest(memoryRoot))
 }
 
 /** 操作日志库的文件名（在 localStateDir 下）。 */

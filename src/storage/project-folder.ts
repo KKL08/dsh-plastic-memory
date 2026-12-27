@@ -10,23 +10,29 @@ export async function isWorkspaceGone(listed: ReadonlySet<string>, workspacePath
   return !listed.has(workspacePath) && !(await isProjectFolderPresent(workspacePath))
 }
 
-/**
- * 项目文件夹还在（拿不准的都按还在算）：是目录就在；路径还在但不是目录、或上级路径是普通文件（ENOTDIR），算不在了；
- * 不存在（ENOENT）时再看上级文件夹：上级在，算不在了；上级也不在，可能是外接盘、网络卷没挂载，分不清，按还在算；
- * 其余读不了的（没权限之类）也按还在算。
- */
+/** 项目文件夹还在：拿不准的都按还在算。 */
 async function isProjectFolderPresent(path: string): Promise<boolean> {
+  return await folderPresence(path) !== 'gone'
+}
+
+/**
+ * 一个文件夹在不在：
+ * - present：是目录；没权限之类读不了的，拿不准，也按在算；
+ * - gone：路径还在但不是目录、或上级路径是普通文件（ENOTDIR）；或者不存在（ENOENT）、上级文件夹在；
+ * - unmounted：不存在，上级也不在，可能是外接盘、网络卷没挂载，和真的删掉了分不清。
+ */
+export async function folderPresence(path: string): Promise<'present' | 'gone' | 'unmounted'> {
   try {
-    return (await stat(path)).isDirectory()
+    return (await stat(path)).isDirectory() ? 'present' : 'gone'
   } catch (err) {
     const code = errnoCode(err)
-    if (code === 'ENOTDIR') return false
-    if (code !== 'ENOENT') return true
+    if (code === 'ENOTDIR') return 'gone'
+    if (code !== 'ENOENT') return 'present'
   }
   try {
     await stat(dirname(path))
-    return false
+    return 'gone'
   } catch {
-    return true
+    return 'unmounted'
   }
 }
