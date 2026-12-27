@@ -70,6 +70,22 @@ export function assertFormatSupported(memoryRoot: string): void {
   }
 }
 
+/**
+ * 每个顶层写入段开头认一次格式版本，这一版写不了就抛错、这一段不写：插件常驻时，记忆根可能在运行中被更新的版本升级。
+ * 只看 write；读写都认的是启动时那次（assertFormatSupported）。文件不在就是第 1 版。
+ */
+export function assertFormatWritable(memoryRoot: string): void {
+  const format = readFormatVersion(memoryRoot)
+  if (format.kind === 'missing') return
+  const path = formatVersionPath(memoryRoot)
+  if (format.kind === 'unreadable') {
+    throw new Error(`记忆库的格式版本文件读不出来，这次没有保存。请升级本插件；升级后仍然这样，请检查这个文件的读取权限：${path}`, { cause: format.error })
+  }
+  if (format.value.write > SUPPORTED_FORMAT_VERSION) {
+    throw new Error('这个记忆库已经被更新版本的插件升级，这次没有保存。请重启 DeepSeek Harness 并升级本插件。', { cause: newerFormat(path, format.value) })
+  }
+}
+
 export async function writeFormatVersion(memoryRoot: string, value: FormatVersion): Promise<void> {
   await writeContractFile(formatVersionPath(memoryRoot), value)
 }

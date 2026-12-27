@@ -4,6 +4,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { RootLock } from '../root-lock.ts'
 import { RootLockTimeoutError } from '../errors.ts'
 import { STATE_DIR } from './paths.ts'
+import { assertFormatWritable } from './root-contract.ts'
 import { describeError } from './state-files.ts'
 import type { MemoryLogger } from './table.ts'
 import { WriteSection } from './write-section.ts'
@@ -70,9 +71,12 @@ export function inTransaction<T>(db: DatabaseSync, fn: () => T): T {
   }
 }
 
-/** 写入点注入的锁：跨进程锁外面套一层写入段（进程内也互斥、可重入，见 write-section.ts）。 */
+/**
+ * 写入点注入的锁：跨进程锁外面套一层写入段（进程内也互斥、可重入，见 write-section.ts）。
+ * 每个顶层段进入前检查记忆根的格式这一版写不写得了，写不了就抛错、这一段不写。
+ */
 export function createRootLock(opts: RootLockOptions): WriteSection {
-  return new WriteSection(createCrossProcessLock(opts))
+  return new WriteSection(createCrossProcessLock(opts), async () => { assertFormatWritable(opts.root) })
 }
 
 /** 只有跨进程互斥的那一层：同一实例内可嵌套、可并发进入（按持有计数），不提供进程内互斥。写入点不直接用它。 */
