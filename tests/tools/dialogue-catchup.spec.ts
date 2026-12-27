@@ -122,6 +122,65 @@ const find = (store: DialogueRecordStore, gen: number, query: string) =>
 const dump = (store: DialogueRecordStore, gen: number, sessionId: string) =>
   store.segmentsOf(gen, sessionId, 0, Number.MAX_SAFE_INTEGER).map(s => `${s.turnSeq}/${s.seq}/${s.segment}/${s.speaker}/${s.text}`)
 
+describe('按批选择是否写全文索引', () => {
+  it('批间开启全文写入，只搜得到后一批，前一批仍能按消息读段、邻居和轮次', async () => {
+    const w = world()
+    w.host.add('cur', [...turn(0, 'alpha one', 'alpha two'), ...turn(4, 'alpha three', 'alpha four')], { isLive: true })
+    let write = false
+    const { catchup, store } = rig(w, { batchMessages: 2, writeFullTextIndex: () => write, pause: async () => { write = true } })
+    const { gen } = ready(await catchup.beforeSearch(CURRENT, 1_000, 1_000))
+    expect(find(store, gen, 'alpha').sort()).toEqual(['cur#5:alpha three', 'cur#6:alpha four'])
+    expect(store.segmentsOf(gen, 'cur', 1, 1).map(s => s.text)).toEqual(['alpha one'])
+    expect(store.neighborsOf(gen, [{ sessionId: 'cur', seq: 1 }], {}).get(JSON.stringify(['cur', 1]))?.after).toMatchObject({ seq: 2, text: 'alpha two' })
+    expect(store.turnsOf(gen, 'cur')).toEqual([{ turnSeq: 0, at: 1_000 }, { turnSeq: 4, at: 1_040 }])
+  })
+
+  it('两个进程先后不写和写全文索引，共用同一代和三个规则版本', async () => {
+    const w = world()
+    w.host.add('cur', turn(0, 'alpha one', 'alpha two'), { isLive: true })
+    const first = rig(w, { writeFullTextIndex: () => false })
+    const { gen } = ready(await first.catchup.beforeSearch(CURRENT, 1_000, 1_000))
+    const state = first.store.state()
+    if (state.status === 'none') throw new Error('库应当在')
+    expect(first.store.session(gen, 'cur')?.watermark).toBe(3)
+    expect(find(first.store, gen, 'alpha')).toEqual([])
+    w.host.sessions.get('cur')!.events.push(...turn(4, 'alpha three', 'alpha four'))
+    const second = rig(w)
+    expect(ready(await second.catchup.beforeSearch(CURRENT, 1_000, 1_000)).gen).toBe(gen)
+    expect(second.store.state()).toMatchObject({ write: { gen, versions: state.write.versions } })
+    expect(second.store.session(gen, 'cur')?.watermark).toBe(7)
+    expect(find(second.store, gen, 'alpha').sort()).toEqual(['cur#5:alpha three', 'cur#6:alpha four'])
+  })
+
+  it('停写全文期间换词典仍能提交，恢复后只补算已有全文行', async () => {
+    const w = world()
+    w.host.add('cur', turn(0, 'alpha one', 'alpha two'), { isLive: true })
+    const { catchup, store } = rig(w)
+    const { gen } = ready(await catchup.beforeSearch(CURRENT, 1_000, 1_000))
+    let calls = 0
+    w.tokenizer = async () => ({ ...tokenizer, dictionaryVersion: 'dict-next', columns: t => {
+      calls += 1
+      return { ...tokenizer.columns(t), w: 'zzmarker' }
+    } })
+    w.host.sessions.get('cur')!.events.push(...turn(4, 'alpha three', 'alpha four'))
+    const other = rig(w, { writeFullTextIndex: () => false })
+    ready(await other.catchup.beforeSearch(CURRENT, 1_000, 1_000))
+    expect(store.session(gen, 'cur')?.watermark).toBe(7)
+    expect(store.state()).toMatchObject({ write: { gen, dictionary: 'dict-next', wRewriteAfter: 0 } })
+    expect(calls).toBe(0)
+    expect(find(store, gen, 'alpha').sort()).toEqual(['cur#1:alpha one', 'cur#2:alpha two'])
+    // 补算让出后切回停写，进度要留给下次接着跑。
+    let write = true
+    const partial = rig(w, { writeFullTextIndex: () => write, pause: async () => { write = false } })
+    ready(await partial.catchup.advance(10_000))
+    expect(store.state()).toMatchObject({ write: { gen, wRewriteAfter: expect.any(Number) } })
+    expect(store.state()).toMatchObject({ write: { wRewriteAfter: expect.toSatisfy((n: number) => n > 0) } })
+    ready(await catchup.advance(10_000))
+    expect(store.state()).toMatchObject({ write: { gen, wRewriteAfter: undefined } })
+    expect(store.search(gen, 'w : zzmarker', { limit: 10, weights: WEIGHTS }).map(h => h.seq).sort()).toEqual([1, 2])
+  })
+})
+
 describe('建库和检索前追赶', () => {
   it('第一次检索把当前会话和范围里的旧会话都收进来，库里的文本和日志逐字一致', async () => {
     const w = world()

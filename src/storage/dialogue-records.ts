@@ -13,7 +13,7 @@ import type { MemoryLogger } from './table.ts'
  *   建好之前查询继续读旧的一代，建好再切过去、删掉旧的。读的一代和写的一代是同一个时，就是普通的边建边用。
  * - 会话修订号：每个会话在每一代里有一个修订号。会话被移出库（会话没了、用户不让回看）时行删掉、换修订号、留下记号；
  *   手里拿着旧修订号的批次提交不进来，删掉的不会被写回。
- * - 正文按段存，全文索引一条消息一行，行号就是这条消息第 0 段的行号：会话、序号、说话人、时刻、代都从那一段取，不另建消息表。
+ * - 正文按段存，写全文索引时一条消息一行，行号就是这条消息第 0 段的行号：会话、序号、说话人、时刻、代都从那一段取，不另建消息表。
  * - 批次：一批里的段、全文索引行、轮次边界和水位在同一个事务里；提交时核对这一代还在、修订号没变、水位就是这一批起算的那个，
  *   对不上整批不要。水位因此只往前走，两个进程同时追同一个会话也不会写出重复的段。
  * - 库里是对话原文：删掉的行当场抹掉（secure_delete），不用 WAL，免得删掉的对话留在日志文件里。
@@ -87,7 +87,9 @@ export interface DialogueBatch {
   fromWatermark: number
   watermark: number
   segments: readonly DialogueSegmentInput[]
-  /** 每条消息一份，和 segments 里的消息一一对应（各消息的第 0 段都在这一批里）。 */
+  /** 默认写全文行。关闭时仍核对词典、提交段和轮次并推进水位。 */
+  writeFullTextIndex?: boolean
+  /** 写全文行时每条消息一份，和 segments 里的消息一一对应；跳过时可传空数组。 */
   index: readonly DialogueMessageIndexInput[]
   turns: ReadonlyArray<{ turnSeq: number; at?: number }>
 }
@@ -409,14 +411,16 @@ export class DialogueRecordStore {
       if (session === undefined || session.isRemoved || session.revision !== batch.revision) return false
       if (session.watermark !== batch.fromWatermark || batch.watermark < batch.fromWatermark) return false
       const segment = db.prepare('INSERT INTO segments(gen, session_id, turn_seq, seq, segment, at, speaker, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      const fts = db.prepare('INSERT INTO messages_fts(rowid, w, b, c) VALUES (?, ?, ?, ?)')
       // 每条消息第 0 段的行号：它就是这条消息在全文索引里的行号
       const rowIds = new Map<number, number>()
       for (const s of batch.segments) {
         const { lastInsertRowid } = segment.run(batch.gen, batch.sessionId, s.turnSeq, s.seq, s.segment, s.at ?? null, s.speaker, s.text)
         if (s.segment === 0) rowIds.set(s.seq, Number(lastInsertRowid))
       }
-      for (const m of batch.index) fts.run(rowIds.get(m.seq)!, m.w, m.b, m.c)
+      if (batch.writeFullTextIndex !== false) {
+        const fts = db.prepare('INSERT INTO messages_fts(rowid, w, b, c) VALUES (?, ?, ?, ?)')
+        for (const m of batch.index) fts.run(rowIds.get(m.seq)!, m.w, m.b, m.c)
+      }
       const firstId = rowIds.values().next().value
       // 分词器降级时收的消息没有整词列：记下从哪条消息开始要补算，词典加载得起来的进程会接着补
       if (isWithoutWords && firstId !== undefined) {
@@ -664,14 +668,14 @@ export class DialogueRecordStore {
   /**
    * 换掉这些消息的整词列（id 是 messagesAfter 交回的行号），并记下算到了哪（upTo 是这一批最后一个行号）。不给 upTo 表示后面没有了：
    * 在同一个事务里再看一眼后面还有没有消息（只看第 0 段），确实没有才记成算完（别的进程可能刚好又收了没有整词列的消息）。
-   * 这一代不在了、或提交时它记的词典已经不是 dictionary（别人又换了），什么都不做，返回 false。期间被删掉的消息跳过。
+   * 这一代不在了、或提交时它记的词典已经不是 dictionary（别人又换了），什么都不做，返回 false。期间被删掉的、收的时候没写全文行的消息跳过。
    * 库里的整词列和新算的逐字相同就不写：全文索引改一行要在提交时到旧段里抹掉旧词条，同值改写也一样付这个代价。
    */
   rewriteW(gen: number, dictionary: string, rows: ReadonlyArray<{ id: number; w: string }>, upTo?: number): boolean {
     return this.run(db => inTransaction(db, () => {
       const row = db.prepare('SELECT dictionary FROM generations WHERE gen = ?').get(gen) as { dictionary: string } | undefined
       if (row === undefined || row.dictionary !== dictionary) return false
-      // 读和写用同一个行号加代的条件：读不到（期间被删、不属于这一代）就不写
+      // 读和写用同一个行号加代的条件：读不到（期间被删、不属于这一代、收的时候没写全文行）就不写
       const current = db.prepare('SELECT w FROM messages_fts WHERE rowid = (SELECT id FROM segments WHERE id = ? AND gen = ?)')
       const update = db.prepare('UPDATE messages_fts SET w = ? WHERE rowid = (SELECT id FROM segments WHERE id = ? AND gen = ?)')
       for (const r of rows) {
