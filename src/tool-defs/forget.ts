@@ -24,10 +24,11 @@ export function forgetDefinition(deps: ForgetToolBindingDeps) {
     },
     execute: async (args: ForgetArgs, call) => {
       const context = await deps.host.contextOf(call)
-      const { hardDeletedCopies, ...result } = await executeForget(args, context, deps)
       // 硬删各自在写入段里做完了，清快照包在段外：实际删掉副本的范围照清，别的范围找不到这个 id 才清
-      const dreamSnapshots = deps.dreamSnapshots
-      if (dreamSnapshots !== undefined) await purgeDreamPacks({ store: deps.store, dreamSnapshots, log: deps.log ?? console }, new Set(result.hardDeleted), hardDeletedCopies)
+      const { dreamSnapshots } = deps
+      const { hardDeletedCopies: _copies, leftovers: _leftovers, ...result } = await executeForget(args, context, deps, dreamSnapshots === undefined ? {} : {
+        purgePacks: (ids, deleted) => purgeDreamPacks({ store: deps.store, dreamSnapshots, log: deps.log ?? console }, ids, deleted),
+      })
       // 定位不到的逐个附上最接近的 id：只给模型。执行器的 message 界面也直接显示，「用这个 id 重发」不该出现在那里
       const hint = nearestIdHint(deps.store, visibleScope(sessionScopeOf(context)))
       let note = ''

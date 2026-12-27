@@ -17,7 +17,6 @@ import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 import { breakDirectory, clearReadFaults, corruptFile, type ReadFault } from '../helpers/read-faults.ts'
 
 // 遗忘含密钥的记忆是物理删除，同 id 的其余副本和以前住过的目录里的历史版本一并删。有一处读不到时，里面的明文还在，结果要说出来。真实目录。
-// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
 
 const quiet = { info() {}, warn() {}, error() {} }
 const WS = '/projects/demo'
@@ -98,11 +97,11 @@ describe.each<[string, object, Leftover]>([
   })
 
   // 不管整句怎么措辞：同一句里要有数量和否定，只说「全部处理成功」不算
-  it.fails('结果说有 1 处没处理', () => {
+  it('结果说有 1 处没处理', () => {
     expect(broken.result.message.split(/[。；\n]/)).toContainEqual(expect.stringMatching(/^(?=.*(?<!\d)1(?!\d))(?=.*(没|未|失败))/))
   })
 
-  it.fails('结果说没处理的在哪个目录', () => {
+  it('结果说没处理的在哪个目录', () => {
     expect(broken.result.message).toContain(broken.place)
   })
 })

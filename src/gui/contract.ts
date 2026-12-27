@@ -1456,6 +1456,8 @@ const commandResultShapes = z.discriminatedUnion('ok', [
     /**
      * apply-edits：只应用了一部分（中途失败、已写的没能全部退回）。memoryIds 只列仍是这次写下、记进账本可撤销的；
      * 回退之前已被别处接着改过的停在别处的版本，不进账本、不可撤销，列在 unrecordedIds。两者之外的都已退回或没写。
+     * hard-delete：记忆已经彻底删除（memoryIds），但有快照、同 id 的副本、历史版本或记忆梦境的快照没处理到（读不出、写不进去、分不清是谁的），
+     * 里面可能还有原文。
      */
     isPartial: z.literal(true).optional(),
     unrecordedIds: z.array(z.string()).optional(),

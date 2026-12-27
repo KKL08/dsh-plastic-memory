@@ -217,9 +217,10 @@ async function isMovedElsewhere(store: Pick<MemoryStore, 'get' | 'copiesOf'>, r:
  * 别的作用域还定位得到这个 id 的，是那一份自己的历史，不算；说不准的（项目不在目录清单里、整读不全、整读出错，以及读全了有这个 id
  * 却没有一份记在这个作用域——一次整读当中目录标记被改到别的项目名下）也不算，原样留着。
  * 每个别的作用域先按 id 定位，定位不到才整读，每个作用域只整读一次。
+ * unsure：给了就记下说不准、原样留着的那些（每个「作用域 + id」一条）：彻底删除据此说还有哪里没处理。
  */
 export async function copyHistory(
-  store: Pick<MemoryStore, 'get' | 'readRaw' | 'listWorkspaceDirs'>, records: Iterable<Located>, ids: ReadonlySet<string>, target: Scope | undefined,
+  store: Pick<MemoryStore, 'get' | 'readRaw' | 'listWorkspaceDirs'>, records: Iterable<Located>, ids: ReadonlySet<string>, target: Scope | undefined, unsure?: Located[],
 ): Promise<(record: Located) => boolean> {
   const key = (r: Located) => `${r.id}\0${workspaceLabel(r)}`
   const kept = new Set<string>()
@@ -242,7 +243,9 @@ export async function copyHistory(
       evidenceOf = await readEvidence(store, scope, isCompleteRead)
       evidence.set(label, evidenceOf)
     }
-    if (evidenceOf(r.id).kind !== 'absent') kept.add(key(r))
+    const { kind } = evidenceOf(r.id)
+    if (kind !== 'absent') kept.add(key(r))
+    if (kind === 'unknown') unsure?.push(r)
   }
   return r => ids.has(r.id) && !kept.has(key(r))
 }

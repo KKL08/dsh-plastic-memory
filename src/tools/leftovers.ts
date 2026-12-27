@@ -1,0 +1,61 @@
+import { dirname, join } from 'node:path'
+import type { SnapshotLeftovers } from '../governance/snapshots.ts'
+import type { SnapshotRecord } from '../governance/schema.ts'
+import type { MemoryRecord } from '../record-schema.ts'
+import { DREAM_SNAPSHOTS_DIR, SNAPSHOTS_DIR, STATE_DIR } from '../storage/paths.ts'
+import type { MemoryStore } from '../store.ts'
+
+/**
+ * 彻底删除没处理到的一处，里面可能还有原文。snapshot、copy、history、dream-pack 各是一个文件或目录；
+ * snapshot-dir、dream-dir 是整个快照目录没查成，说不出里面有几份。copy、history 就是存储层给的 UnprocessedPlace。
+ */
+export interface Leftover {
+  readonly what: 'snapshot' | 'snapshot-dir' | 'copy' | 'history' | 'dream-pack' | 'dream-dir'
+  /** 记忆文件名由记忆名生成、可能带密钥，给人看的文字只用 dir。 */
+  readonly path: string
+  readonly dir: string
+}
+
+const TEXT: Record<Leftover['what'], (count: number, dirs: string) => string> = {
+  snapshot: (count, dirs) => `有 ${count} 份快照没有脱敏，里面可能还有原文，在 ${dirs}`,
+  'snapshot-dir': (_count, dirs) => `快照目录列不出，里面的快照没能确认脱敏，在 ${dirs}`,
+  copy: (count, dirs) => `有 ${count} 处读不出，可能还有同 id 的副本，没有删除，在 ${dirs}`,
+  history: (count, dirs) => `有 ${count} 处没能确认有没有历史版本，没有删除，在 ${dirs}`,
+  'dream-pack': (count, dirs) => `有 ${count} 份记忆梦境的快照没有清掉，里面可能还有原文，在 ${dirs}`,
+  'dream-dir': (_count, dirs) => `记忆梦境的快照没有查全，里面可能还有原文，在 ${dirs}`,
+}
+
+/** 每类一句，句末不带标点；同一处只算一次。都处理到了为空。 */
+export function leftoverSentences(leftovers: readonly Leftover[]): string[] {
+  return (Object.keys(TEXT) as Array<Leftover['what']>).flatMap((what) => {
+    const places = new Map(leftovers.filter(l => l.what === what).map(l => [l.path, l.dir]))
+    return places.size === 0 ? [] : [TEXT[what](places.size, [...new Set(places.values())].join('、'))]
+  })
+}
+
+const stateDirOf = (store: Pick<MemoryStore, 'globalDir'>) => join(dirname(store.globalDir), STATE_DIR)
+
+/** 快照脱敏、清除没处理到的。kept 是分不清同 id 的记录是不是这条记忆的、原样留着的快照 id（见 undecidedSnapshots）。 */
+export function snapshotLeftovers(store: Pick<MemoryStore, 'globalDir'>, left: SnapshotLeftovers, kept: readonly string[]): Leftover[] {
+  const dir = join(stateDirOf(store), SNAPSHOTS_DIR)
+  return [
+    ...[...left.ids, ...kept].map(id => ({ what: 'snapshot', path: join(dir, `${id}.json`), dir }) as const),
+    ...(left.isUnlisted ? [{ what: 'snapshot-dir', path: dir, dir } as const] : []),
+  ]
+}
+
+/** 这几份快照里还有原文、又分不清是谁的（unsure 见 copyHistory）的快照 id。 */
+export function undecidedSnapshots(
+  snapshots: ReadonlyArray<{ id: string; data: readonly SnapshotRecord[] }>, unsure: ReadonlyArray<Pick<MemoryRecord, 'id' | 'scope' | 'workspacePath'>>,
+): string[] {
+  const isUnsure = (r: SnapshotRecord) => r.redacted !== true && unsure.some(u => u.id === r.id && u.scope === r.scope && u.workspacePath === r.workspacePath)
+  return snapshots.filter(s => s.data.some(isUnsure)).map(s => s.id)
+}
+
+/** 记忆梦境的快照里没清成的那几个文件。 */
+export const packLeftovers = (paths: readonly string[]): Leftover[] => paths.map(path => ({ what: 'dream-pack', path, dir: dirname(path) }))
+
+/** 记忆梦境的快照目录没查成；不给 dir 时是放各个范围的那一级。 */
+export function packDirLeftover(store: Pick<MemoryStore, 'globalDir'>, dir = join(stateDirOf(store), DREAM_SNAPSHOTS_DIR)): Leftover {
+  return { what: 'dream-dir', path: dir, dir }
+}

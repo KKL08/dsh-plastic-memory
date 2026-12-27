@@ -151,6 +151,16 @@ export interface CheckedSnapshots extends CheckedReadMark<typeof checkedSnapshot
   readonly snapshots: MemorySnapshot[]
   readonly isComplete: boolean
   readonly unread: string[]
+  /** 有快照文件的名字不是它的 id 该用的（同步冲突留下的副本、改过名的）：按 id 改不到这样的文件。 */
+  readonly hasMisnamed?: true
+}
+
+/** 一次逐份脱敏、清除之后没处理到的快照，里面可能还有原文。 */
+export interface SnapshotLeftovers {
+  /** 列举时就读不出的、改之前重读时读不出的、文件改过名而按 id 改不到的快照 id，不重复。 */
+  ids: string[]
+  /** 快照目录列不出：一份都没处理，说不出有几份。 */
+  isUnlisted: boolean
 }
 
 export class SnapshotStore {
@@ -222,8 +232,8 @@ export class SnapshotStore {
    * 给「读不全就不下结论」的调用方用（疏化历史版本按快照记录里的前提保留）。
    */
   async listChecked(): Promise<CheckedSnapshots> {
-    const { entries, isComplete, unread } = await this.table.listChecked()
-    return { snapshots: entries.map(([, s]) => s), isComplete, unread } as CheckedSnapshots
+    const { entries, isComplete, unread, hasMisnamed } = await this.table.listChecked()
+    return { snapshots: entries.map(([, s]) => s), isComplete, unread, ...(hasMisnamed ? { hasMisnamed } : {}) } as CheckedSnapshots
   }
 
   get(id: string): Promise<MemorySnapshot | undefined> {
@@ -240,45 +250,66 @@ export class SnapshotStore {
    * isCopy：只删了一层的那份时只认那一层的副本，别层同 id 副本的快照不动；缺省不分层。
    * 每个快照在表的写锁内重读再改（update）：按此刻的内容判、脱敏，别处刚脱敏的不会被盖回明文、刚清除的不会被写回来；
    * 内容没变的（不含这些 id、或已脱敏过）不写。
-   * 改之前重读时读不出的跳过、其余照做，返回跳过的快照 id：里面可能还有原文。列举时就读不出的不在返回里（见 listChecked 的 unread）。
+   * 读不出的跳过、其余照做，返回没处理到的。listing：调用方已经列过一遍、据它判过 isCopy 的给同一份，处理和返回都按它算；不给就现列。
    */
-  redact(ids: ReadonlySet<string>, isCopy: (r: SnapshotRecord) => boolean = () => true): Promise<string[]> {
-    return this.redactNow(r => ids.has(r.id) && isCopy(r))
+  redact(ids: ReadonlySet<string>, isCopy: (r: SnapshotRecord) => boolean = () => true, listing?: CheckedSnapshots): Promise<SnapshotLeftovers> {
+    const isHit = (r: SnapshotRecord) => ids.has(r.id) && isCopy(r)
+    return this.updateEach(listing, isHit, (cur) => {
+      const data = cur.data.map(r => (isHit(r) ? redactRecord(r) : r))
+      // 说明一并遮：早先的快照落盘时还没遮过
+      const description = maskDescription(cur.description)
+      return description !== cur.description || !isDeepStrictEqual(data, cur.data) ? { ...cur, description, data } : undefined
+    })
   }
 
   /**
    * 彻底删除最近删除里的记忆（GUI 的 hard-delete）：所有快照里去掉命中的记录，快照因此空了就整份删掉。
    * 之后按快照恢复、撤销都找不到它。每个快照同 redact 在写锁内重读再改；抹空了再删，删前在锁内确认此刻仍是空的。
-   * 读不出的跳过、其余照做，返回跳过的快照 id，同 redact。
+   * 读不出的跳过、其余照做，返回没处理到的，listing 同 redact。
    */
-  async purge(isPurged: (r: SnapshotRecord) => boolean): Promise<string[]> {
-    return this.updateEach(isPurged, async (key) => {
-      let isEmptied = false
-      await this.table.update(key, cur => {
-        if (cur === undefined) return undefined
-        const data = cur.data.filter(r => !isPurged(r))
-        if (data.length === cur.data.length) return undefined
-        isEmptied = data.length === 0
-        return { ...cur, memoryIds: data.map(r => r.id), data }
-      })
-      if (isEmptied) await this.table.deleteIf(key, cur => cur.data.length === 0)
-    })
+  async purge(isPurged: (r: SnapshotRecord) => boolean, listing?: CheckedSnapshots): Promise<SnapshotLeftovers> {
+    return this.updateEach(listing, isPurged, (cur) => {
+      const data = cur.data.filter(r => !isPurged(r))
+      return data.length === cur.data.length ? undefined : { ...cur, memoryIds: data.map(r => r.id), data }
+    }, id => this.table.deleteIf(id, cur => cur.data.length === 0))
   }
 
-  /** 逐份改含有命中记录的快照。改之前重读时读不出的跳过、接着改下一份，返回跳过的 id；别的错误（写不进去、拿不到锁）照旧抛出。 */
-  private async updateEach(isHit: (r: SnapshotRecord) => boolean, update: (key: string) => Promise<unknown>): Promise<string[]> {
-    const skipped: string[] = []
-    for (const [key, snap] of await this.table.list()) {
-      if (!snap.data.some(isHit)) continue
+  /**
+   * 逐份改含有命中记录的快照，返回没处理到的（见 SnapshotLeftovers）。改之前重读时读不出、解析不了的跳过、接着改下一份；
+   * 别的错误（写不进去、拿不到锁）照旧抛出。
+   */
+  private async updateEach(
+    given: CheckedSnapshots | undefined, isHit: (r: SnapshotRecord) => boolean, change: (cur: MemorySnapshot) => MemorySnapshot | undefined,
+    afterChange?: (id: string) => Promise<unknown>,
+  ): Promise<SnapshotLeftovers> {
+    const listing = given ?? await this.listChecked()
+    const left = new Set(listing.unread.map(name => name.replace(/\.json$/, '')))
+    const seen = new Set<string>()
+    for (const { id, data } of listing.snapshots) {
+      if (!data.some(isHit)) continue
+      let isFound = false
+      let failure: unknown
       try {
-        await update(key)
+        const isChanged = await this.table.update(id, (cur) => {
+          isFound = cur !== undefined
+          return cur && change(cur)
+        })
+        if (isChanged) await afterChange?.(id)
       } catch (err) {
         if (!(err instanceof UnreadableEntryError)) throw err
-        skipped.push(key)
-        this.log.warn(`[plastic-memory] 快照 ${key} 读不出，这次没清掉里面的记录，跳过`, err)
+        failure = err
       }
+      // 列举之后被删掉的不算；解析不了的重读时也按没有给
+      if (!isFound && (failure !== undefined || !(await this.table.getChecked(id)).isReadable)) {
+        left.add(id)
+        this.log.warn(`[plastic-memory] 快照 ${id} 读不出，这次没清掉里面的记录，跳过`, failure)
+      } else if (listing.hasMisnamed && (!isFound || seen.has(id))) {
+        left.add(id)
+        this.log.warn(`[plastic-memory] 快照 ${id} 有一份文件改过名，这次没清掉里面的记录`)
+      }
+      seen.add(id)
     }
-    return skipped
+    return { ids: [...left], isUnlisted: !listing.isComplete && listing.unread.length === 0 }
   }
 
   /**
@@ -301,16 +332,6 @@ export class SnapshotStore {
         if (!(err instanceof UnreadableEntryError)) throw err
       }
     }
-  }
-
-  private redactNow(isHit: (r: SnapshotRecord) => boolean): Promise<string[]> {
-    return this.updateEach(isHit, key => this.table.update(key, cur => {
-      if (cur === undefined) return undefined
-      const data = cur.data.map(r => (isHit(r) ? redactRecord(r) : r))
-      // 说明一并遮：早先的快照落盘时还没遮过
-      const description = maskDescription(cur.description)
-      return description !== cur.description || !isDeepStrictEqual(data, cur.data) ? { ...cur, description, data } : undefined
-    }))
   }
 
   /** current：调用方预读的现状（至少含快照内各 id，含非 active），缺键视为当前不存在。 */

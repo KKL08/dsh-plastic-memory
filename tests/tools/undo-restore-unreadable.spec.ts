@@ -13,7 +13,7 @@ import { MemoryStore } from '../../src/store.ts'
 import { executeConfirm } from '../../src/tools/confirm.ts'
 import { executeUndo, restoreDeleted } from '../../src/tools/undo.ts'
 import { noInstructions } from '../helpers/instructions.ts'
-import { breakMidway, clearReadFaults, corruptFile } from '../helpers/read-faults.ts'
+import { breakMidway, clearReadFaults, corruptFile, failRead } from '../helpers/read-faults.ts'
 import { record } from '../helpers/record.ts'
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 
@@ -54,6 +54,61 @@ async function merged() {
   const { id } = await decisions.addEdit(committed, { memoryIds: ['mem_k', 'mem_r'], summary: '合并后', workspaces: ['global', 'global'] }, 'merged', snap.id, NOW)
   return { store, undo: () => undo(id) }
 }
+type World = Awaited<ReturnType<typeof merged>>
+
+/** 删掉的那条写回之后，另一条 mem_x 的文件连内容都读不出，保留的那条再出 trouble。 */
+async function breakAfterRestored(w: World, trouble: () => Promise<unknown>) {
+  const filePath = (await w.store.locate('mem_x'))!.filePath
+  const put = w.store.put.bind(w.store)
+  w.store.put = async (...args) => {
+    const written = await put(...args)
+    if (args[0].id === 'mem_r') {
+      await trouble()
+      failRead(filePath, Infinity)
+    }
+    return written
+  }
+}
+const changeKept = (w: World) => () => w.store.update({ id: 'mem_k' }, r => ({ ...r, content: '别处改的' }), GLOBAL)
+
+it('退回时都读得到：错误里不多说', async () => {
+  const w = await merged()
+  const put = w.store.put.bind(w.store)
+  w.store.put = async (...args) => {
+    const written = await put(...args)
+    if (args[0].id === 'mem_r') await changeKept(w)()
+    return written
+  }
+  const r = await w.undo()
+  expect(r).toMatchObject({ kind: 'error', code: 'stale' })
+  expect(await w.store.copiesOf('mem_r')).toEqual([])
+  expect('message' in r && r.message).toMatch(/未做任何改动$/)
+})
+
+it('退回时有一个文件读不出：错误里说有 1 处没处理、在哪个目录', async () => {
+  const w = await merged()
+  await breakAfterRestored(w, changeKept(w))
+  const r = await w.undo()
+  if (r.kind !== 'error') throw new Error('该撤不成')
+  expect(await w.store.copiesOf('mem_r')).toEqual([])
+  expect(r.message.split('。')).toContainEqual(`有 1 处读不出，可能还有同 id 的副本，没有删除，在 ${join(root, GLOBAL_DIR)}`)
+})
+
+it('写保留的那条时出错、退回时又有一个文件读不出：错误照抛，日志里说哪里没处理', async () => {
+  const w = await merged()
+  // 前提核对要全读一遍：那个文件到写保留的那条时才坏
+  const { filePath } = (await w.store.locate('mem_x'))!
+  const put = w.store.put.bind(w.store)
+  w.store.put = async (...args) => {
+    if (args[0].id !== 'mem_k') return put(...args)
+    failRead(filePath, Infinity)
+    throw new Error('磁盘满了')
+  }
+  await expect(w.undo()).rejects.toThrow('磁盘满了')
+  expect(await w.store.copiesOf('mem_r')).toEqual([])
+  expect(warnings).toContainEqual(expect.stringContaining(`有 1 处读不出，可能还有同 id 的副本，没有删除，在 ${join(root, GLOBAL_DIR)}`))
+})
+
 it('保留的那条现在的文件解析不了：说读不出、不说后来改过，刚写回的退回', async () => {
   const w = await merged()
   const { filePath } = (await w.store.locate('mem_k'))!

@@ -5,6 +5,8 @@ import { editFingerprint } from '../governance/snapshots.ts'
 import { kindOf, type SnapshotRecord } from '../governance/schema.ts'
 import { executeConfirm } from '../tools/confirm.ts'
 import { executeForget, purgeDreamPacks, type DeletedCopy } from '../tools/forget.ts'
+import { snapshotLeftovers, undecidedSnapshots, type Leftover } from '../tools/leftovers.ts'
+import type { UnprocessedPlace } from '../storage/table.ts'
 import { executeUndo, restoreDeleted, type UndoOutcome } from '../tools/undo.ts'
 import { scopeKeyOf } from '../governance/changeset.ts'
 import { copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, locateCopy, workspaceLabel } from '../tools/workspace-gate.ts'
@@ -15,7 +17,7 @@ import { generatePlanDrafts } from './model-draft-plan.ts'
 import { sameScope, scopeAt, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { draftOf, type ReviewDraftDeps } from '../tools/dreams-review.ts'
 import { proposalOf } from '../tools/dreams-drill.ts'
-import { type CommandContext, type CommandOf, type Err, type MemoryCommandDeps, type Ok, clearDeleted, commandTools, droppedField, fail, isOneScope, isRunRestoredOf, isStale, runBatch, settleBatch } from './commands-shared.ts'
+import { type AfterSectionJob, type CommandContext, type CommandOf, type Err, type MemoryCommandDeps, type Ok, clearDeleted, commandTools, droppedField, fail, isOneScope, isRunRestoredOf, isStale, runBatch, settleBatch } from './commands-shared.ts'
 
 /** 稿此刻在条目上的样子（draftOf、proposalOf 的非 ok 结果）对应的 draft-edit 错误码。 */
 const DREAM_DRAFT_CODES: Record<'failed' | 'gone' | 'stale', GuiErrorCode> = { failed: 'failed', gone: 'not-found', stale: 'stale' }
@@ -108,14 +110,17 @@ function withUserEdits(cur: MemoryRecord, fields: { content: string; name: strin
   return { ...cur, content, name, summary, tags, updatedAt: now, lastConfirmedAt: now, lastChange: { kind: 'refine', at: now, op, by: 'gui' }, ...delegation }
 }
 
+/** 彻底删除有没处理到的地方时，成功结果带的标记（见契约的 isPartial）。 */
+const partialIf = (leftovers: readonly Leftover[]): { isPartial?: true } => (leftovers.length > 0 ? { isPartial: true } : {})
+
 /** 改记忆本身这一类命令的处理函数：撤销、恢复、删除、确认、直接改与合并、整理所选、迁移类型。afterSection 收写入段结束后才做的后续。 */
-export function memoryCommands(context: CommandContext, afterSection: Array<() => Promise<void>>) {
+export function memoryCommands(context: CommandContext, afterSection: AfterSectionJob[]) {
   const { deps, cmd, gov, exec, now } = context
   const { executorDeps, notFound, behind, editSecretsProblem, isErr, locate, locateBatch } = commandTools(context)
-  /** 彻底删除之后清记忆梦境快照包里这几条的原文（见 purgeDreamPacks，deleted 是实际删掉的各份）：登记到写入段之后做；没接梦境快照时不清。 */
+  /** 彻底删除之后清记忆梦境快照包里这几条的原文（见 purgeDreamPacks，deleted 是实际删掉的各份）：登记到写入段之后做；没接梦境快照时不清。有没清成的，结果改成只做成一部分。 */
   const purgePacksAfterSection = (ids: readonly string[], deleted: readonly DeletedCopy[]) => {
     const dreamSnapshots = deps.dreamSnapshots
-    if (dreamSnapshots !== undefined) afterSection.push(() => purgeDreamPacks({ store: deps.store, dreamSnapshots, log: deps.log ?? console }, new Set(ids), deleted))
+    if (dreamSnapshots !== undefined) afterSection.push(async () => partialIf(await purgeDreamPacks({ store: deps.store, dreamSnapshots, log: deps.log ?? console }, new Set(ids), deleted)))
   }
   // 撤销与最近删除的恢复：时钟现读，恢复收尾要判快照是不是途中刚过期被清扫，用命令开头的时刻判不出来
   const undoDeps = {
@@ -172,23 +177,27 @@ export function memoryCommands(context: CommandContext, afterSection: Array<() =
           const { rejected } = gateRecords([rec], gov, command.allowCrossWorkspace)
           if (rejected.length > 0) return fail(cmd, 'cross-workspace', crossWorkspaceNote(rejected, []), rejected)
           // 别层还有这个 id 的副本、或说不准是谁的历史的，快照里那一层的副本留着
-          const snapshots = await deps.snapshots.list()
+          // 判是谁的历史、清、数没处理到的，都按这一次列举
+          const listing = await deps.snapshots.listChecked()
+          const { snapshots } = listing
+          const unsure: SnapshotRecord[] = []
           const target = scopeOfMemory(rec)
           const isPurged: (r: SnapshotRecord) => boolean = target === undefined
             ? r => r.id === rec.id
-            : await copyHistory(deps.store, snapshots.flatMap(s => s.data), new Set([rec.id]), target)
+            : await copyHistory(deps.store, snapshots.flatMap(s => s.data), new Set([rec.id]), target, unsure)
           // 撤销要靠的那份快照副本马上就没了：依赖它的条目先清掉
           await deps.decisions.dropDependingOn(new Set(snapshots.filter(s => s.data.some(isPurged)).map(s => s.id)), rec.id)
-          await deps.snapshots.purge(isPurged)
+          const leftovers: Leftover[] = snapshotLeftovers(deps.store, await deps.snapshots.purge(isPurged, listing), undecidedSnapshots(snapshots, unsure))
           // 锁内复核：定位之后被别处恢复成在用的，不删
           let isRestored = false
-          if (!(await deps.store.hardDelete(rec, { at: scopeAt(rec.workspacePath), isHistoryCarried: true }, current => (isRestored = current.status !== 'deleted')))) {
+          const unprocessed: UnprocessedPlace[] = []
+          if (!(await deps.store.hardDelete(rec, { at: scopeAt(rec.workspacePath), isHistoryCarried: true, unprocessed }, current => (isRestored = current.status !== 'deleted')))) {
             return isRestored ? fail(cmd, 'failed', `记忆 ${command.memoryId} 刚被恢复或改过，没有彻底删除`) : notFound(command.memoryId)
           }
           // 清掉这一份副本的条目，指向它的裁决撤销随之找不到；别的作用域里同 id 那一份的条目留着
           await clearDeleted(deps, [copyRefOf(rec)])
           purgePacksAfterSection([rec.id], target !== undefined ? [{ id: rec.id, scope: target }] : [])
-          return { ok: true, cmd, memoryIds: [rec.id] }
+          return { ok: true, cmd, memoryIds: [rec.id], ...partialIf([...leftovers, ...unprocessed]) }
         }
         // 在用的只给密钥条目用：不含密钥的记忆 forget 会软删，与「彻底删除」的承诺不符
         if (!hasSecret(rec)) return fail(cmd, 'failed', `记忆 ${command.memoryId} 不含密钥，彻底删除只用于密钥条目，未做任何改动`)
@@ -205,7 +214,7 @@ export function memoryCommands(context: CommandContext, afterSection: Array<() =
       // 读到之后被别处改过或搬走：没删，不能报成功
       if (r.skipped.length > 0) return { ...fail(cmd, 'stale', `记忆 ${command.memoryId} 刚在别处被改过或移动，没有删除`), memoryIds: [command.memoryId] }
       purgePacksAfterSection(r.hardDeleted, r.hardDeletedCopies)
-      return { ok: true, cmd, memoryIds: r.forgotten, ...(r.snapshotId !== null ? { snapshotId: r.snapshotId } : {}) }
+      return { ok: true, cmd, memoryIds: r.forgotten, ...(r.snapshotId !== null ? { snapshotId: r.snapshotId } : {}), ...partialIf(r.leftovers) }
     },
 
     async confirmMemories(command: CommandOf<'confirm-memories'>): Promise<MemoryCommandResult> {

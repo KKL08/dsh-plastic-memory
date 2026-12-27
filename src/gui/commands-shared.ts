@@ -103,7 +103,7 @@ export interface MemoryCommandDeps {
   /** 记忆梦境的运行前快照：运行报告按它标出每次运行属于哪一串、能不能还原、还原了没有；还原的两条命令用它；彻底删除之后按它清包；体检、整理主题前按它查有没有做到一半的还原。缺省不标，两条命令回 failed，不清包，体检、整理不查。 */
   dreamSnapshots?: Pick<DreamSnapshots,
     'runChains' | 'isRunRestored' | 'restorableChains' | 'interruptedRestore' | 'interruptedUndo' | 'undoableRestore' | 'isRestoring' | 'planRestore' | 'restore' | 'continueRestore' | 'rollbackRestore'
-    | 'undoCounts' | 'undoRestore' | 'packScopes' | 'purge'>
+    | 'undoCounts' | 'undoRestore' | 'packScopes' | 'packsWith' | 'purge'>
   dreamsConfig?: () => DreamsConfig
   /** 记忆梦境的开关（set-dreams、set-session-review 写它）；缺省时这两条命令回 failed。 */
   dreamsSwitches?: Pick<DreamsStore, 'setEnabled' | 'setSessionReview'>
@@ -293,6 +293,9 @@ export const isOneScope = (records: readonly MemoryRecord[]) => new Set(records.
 
 /** 某几条命令解析后的参数。 */
 export type CommandOf<K extends MemoryCommand['cmd']> = Extract<MemoryCommand, { cmd: K }>
+
+/** 写入段结束后才做的后续：返回的字段并进成功的结果。 */
+export type AfterSectionJob = () => Promise<Pick<Ok, 'isPartial'>>
 
 /** 过了各道门之后，一次命令执行的上下文：各组的处理函数都从它取。now 是命令开头的时刻。 */
 export interface CommandContext {

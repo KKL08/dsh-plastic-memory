@@ -7,7 +7,7 @@ import type { GovernanceContext } from '../tools/workspace-gate.ts'
 import { MEMORY_COMMAND_NAME, RULE_EDIT_COMMANDS, isViewRewrittenAfterFailure, parseMemoryCommand, type MemoryCommand, type MemoryCommandResult } from './contract.ts'
 import { createCommandJobs, type CommandJobs } from './command-jobs.ts'
 import { scopeKey } from '../scope.ts'
-import { type CommandContext, type Err, type MemoryCommandDeps, fail, relativeScopeFailure } from './commands-shared.ts'
+import { type AfterSectionJob, type CommandContext, type Err, type MemoryCommandDeps, fail, relativeScopeFailure } from './commands-shared.ts'
 import { checkupCommands, type RuleEditGrants } from './commands-checkup.ts'
 import { dreamsCommands, dreamsReport, listSessionsToReview, noFullOnGlobal, restoreRefusal, restoreResult } from './commands-dreams.ts'
 import { memoryCommands } from './commands-memory.ts'
@@ -226,8 +226,8 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   if (context.delegationDepth > 0) return await refusedEarly(fail(command.cmd, 'subagent-readonly', '借用的会话是子 agent，记忆只读'))
   const now = deps.now?.() ?? Date.now()
   const gov = context
-  // 写入段之外才做的后续（彻底删除之后清快照包）：命令在段里登记，段结束后按登记的先后做
-  const afterSection: Array<() => Promise<void>> = []
+  // 写入段之外才做的后续（彻底删除之后清快照包）：命令在段里登记，段结束后按登记的先后做，返回的并进成功结果
+  const afterSection: AfterSectionJob[] = []
   let result: MemoryCommandResult
   if ('decisionId' in command && rule.run === 'claim') {
     // 两个标签页或两个宿主进程同时处理同一条（提升与留在本项目）：只让一条执行，另一条什么都不动
@@ -254,7 +254,10 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   } else {
     result = await dispatch(deps, command, gov, exec, now, grants, afterSection)
   }
-  for (const job of afterSection) await job()
+  for (const job of afterSection) {
+    const patch = await job()
+    if (result.ok) result = { ...result, ...patch }
+  }
   // 改指令文件那一句、手动指出的矛盾的结果已经定了：视图重写出错不把它变成失败
   if (RULE_EDIT_COMMANDS.has(command.cmd) || command.cmd === 'raise-conflict' || (command.cmd === 'undo' && command.operationId !== undefined)) {
     if (result.ok ? command.cmd !== 'prepare-rule-edit' : isViewRewrittenAfterFailure(command.cmd, result.code)) await requestViewsSafely(deps)
@@ -289,7 +292,7 @@ async function dispatch(
   exec: CallHandle,
   now: number,
   grants: RuleEditGrants,
-  afterSection: Array<() => Promise<void>>,
+  afterSection: AfterSectionJob[],
 ): Promise<MemoryCommandResult> {
   const context: CommandContext = { deps, cmd: command.cmd, gov, exec, now }
   const pending = pendingCommands(context)

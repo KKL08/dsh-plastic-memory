@@ -5,14 +5,16 @@ import { isScopeTarget } from '../storage/table.ts'
 import type { CopyRef, PendingDecisionsStore } from '../governance/decisions.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { MemorySnapshot } from '../governance/schema.ts'
+import type { UnprocessedPlace } from '../storage/table.ts'
 import { editFingerprint, redactRecord } from '../governance/snapshots.ts'
 import { hasSecret, maskSecrets } from '../secrets.ts'
 import {
-  copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy,
+  copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, isCopyOf, legacyIdsOf, locateCopy,
   type CrossWorkspaceRejection, type GovernanceContext, type OtherWorkspaceMark,
 } from './workspace-gate.ts'
 import { ledgerLabel, scopeKey, scopeOfMemory, sessionScopeOf, writeTargetOf, type Scope } from '../scope.ts'
 import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
+import { leftoverSentences, packDirLeftover, packLeftovers, snapshotLeftovers, undecidedSnapshots, type Leftover } from './leftovers.ts'
 
 /** memory_forget 工具的依赖，纯逻辑层与框架绑定层共用。 */
 export interface ForgetToolDeps {
@@ -46,6 +48,8 @@ export interface ForgetOptions {
   operation?: MemorySnapshot['operation']
   /** 哪些记录算含密钥、要物理删除，缺省两级都算；裁决冲突只认高危，只含疑似的败方照常软删、可以撤销。 */
   isSecret?: (record: MemoryRecord) => boolean
+  /** 都删完之后清记忆梦境的快照包（见 purgeDreamPacks），返回没清成的，写进 message。在写入段里调用本函数的不给，自己出了段再清。 */
+  purgePacks?: (ids: ReadonlySet<string>, deleted: readonly DeletedCopy[]) => Promise<Leftover[]>
 }
 
 export interface ForgetResult {
@@ -53,10 +57,12 @@ export interface ForgetResult {
   message: string
   /** 全部遗忘的 id（软删 + 硬删）。 */
   forgotten: string[]
-  /** 其中含密钥、已物理删除的 id：不进 .archive/、不可恢复，所有快照里的副本已脱敏。 */
+  /** 其中含密钥、已物理删除的 id：不进 .archive/、不可恢复，快照里的副本已脱敏，没处理到的在 leftovers。 */
   hardDeleted: string[]
   /** 物理删掉的每一份和它所在的范围：删的那一份，加上存储报告连带删掉的同 id 副本（清记忆梦境快照包用，见 purgeDreamPacks）。 */
   hardDeletedCopies: DeletedCopy[]
+  /** 物理删除时没处理到、可能还有原文的地方；都处理到了为空。 */
+  leftovers: Leftover[]
   missing: string[]
   /** missing 里定位不到（不是已删除）的 id：多半是抄错了，memory_forget 工具据此给模型附上最接近的 id。message 里不写。 */
   unlocated: string[]
@@ -119,7 +125,7 @@ export async function executeForget(
   if (found.length === 0) {
     const missingText = missing.length > 0 ? `没有找到可遗忘的记忆（${missing.join('、')}），可能 id 有误或已删除。` : '没有遗忘任何记忆。'
     return {
-      ok: false, forgotten: [], hardDeleted: [], hardDeletedCopies: [], skipped: [], missing, unlocated, rejected, otherWorkspaces, snapshotId: null, clearedDecisions: 0, ...softOnlyFields(),
+      ok: false, forgotten: [], hardDeleted: [], hardDeletedCopies: [], leftovers: [], skipped: [], missing, unlocated, rejected, otherWorkspaces, snapshotId: null, clearedDecisions: 0, ...softOnlyFields(),
       message: `${missingText}${secretNote()}${wsNote}`,
     }
   }
@@ -134,8 +140,8 @@ export async function executeForget(
   // 指明了副本：删的时候也只认那个作用域，与定位同口径；没指明的按定位到的那条算
   const targetOf = (record: MemoryRecord) => options.target ?? writeTargetOf(record, sessionScopeOf(context))
   // 只删一份的（指明了副本，或会话不用全局记忆）：快照里只脱敏确定是它的历史（含搬层之前的）。别层还在的同 id 副本的历史不动；
-  // 那个作用域没读全时，说不准是谁的历史，也不动
-  const redactHistory = async (records: readonly MemoryRecord[]) => {
+  // 那个作用域没读全时，说不准是谁的历史，也不动。返回没处理到的快照
+  const redactHistory = async (records: readonly MemoryRecord[]): Promise<Leftover[]> => {
     const groups = new Map<string, { scope: Scope | undefined; ids: Set<string> }>()
     for (const record of records) {
       const target = targetOf(record)
@@ -144,9 +150,15 @@ export async function executeForget(
       const group = groups.get(key) ?? { scope, ids: new Set() }
       groups.set(key, { scope, ids: group.ids.add(record.id) })
     }
+    // 判是谁的历史、逐份脱敏、数没处理到的，都按这一次列举：各列各的，中间才读不出的会漏数
+    const listing = await deps.snapshots.listChecked()
+    const left: Leftover[] = []
     for (const { scope, ids } of groups.values()) {
-      await deps.snapshots.redact(ids, scope === undefined ? () => true : await copyHistory(deps.store, (await deps.snapshots.list()).flatMap(s => s.data), ids, scope))
+      const unsure: MemoryRecord[] = []
+      const isCopy = scope === undefined ? () => true : await copyHistory(deps.store, listing.snapshots.flatMap(s => s.data), ids, scope, unsure)
+      left.push(...snapshotLeftovers(deps.store, await deps.snapshots.redact(ids, isCopy, listing), undecidedSnapshots(listing.snapshots, unsure)))
     }
+    return left
   }
   if (secretIds.size > 0) await redactHistory(found.filter(r => secretIds.has(r.id)))
 
@@ -157,9 +169,10 @@ export async function executeForget(
   const hardDeleted: string[] = []
   const hardDeletedCopies: DeletedCopy[] = []
   const skipped: string[] = []
+  const unprocessed: UnprocessedPlace[] = []
   const purge = async (record: MemoryRecord) => {
     const removedCopies: Scope[] = []
-    if (await deps.store.hardDelete(record, { at: targetOf(record), removedCopies }, options.isChanged)) {
+    if (await deps.store.hardDelete(record, { at: targetOf(record), removedCopies, unprocessed }, options.isChanged)) {
       forgotten.push(record.id)
       hardDeleted.push(record.id)
       alsoRemoved.push(...removedOf(record, removedCopies))
@@ -194,8 +207,10 @@ export async function executeForget(
     await redactHistory(lateSecrets)
     for (const record of lateSecrets) await purge(record)
   }
-  // 删完再扫一遍：别的会话读完记录、在上面脱敏之后才落盘的快照，它落盘后复核时文件还在，两边都没脱敏到（见 SnapshotStore.capture）
-  if (hardDeleted.length > 0) await redactHistory(found.filter(r => hardDeleted.includes(r.id)))
+  // 删完再扫一遍：别的会话读完记录、在上面脱敏之后才落盘的快照，它落盘后复核时文件还在，两边都没脱敏到（见 SnapshotStore.capture）。
+  // 前两遍一时读不出的这一遍可能读得出了，没处理到的以这一遍为准
+  const leftovers: Leftover[] = hardDeleted.length > 0 ? await redactHistory(found.filter(r => hardDeleted.includes(r.id))) : []
+  leftovers.push(...unprocessed)
   // 清账按实际删掉的副本：删掉的那一份，加上存储报告连带删掉的；别的作用域里同 id 那一份的条目留着。
   // 软删的（进了最近删除）留下已结清的撤销记录；硬删的和连带物理删掉的整条清
   const clear = (deleted: CopyRef[], isSoftDelete: boolean) => deps.decisions.removeByCopies(deleted, {
@@ -207,16 +222,23 @@ export async function executeForget(
     + await clear(removed.filter(r => !hardDeleted.includes(r.id)).map(copyRefOf), true)
 
   ;(deps.log ?? console).info(`[plastic-memory] 遗忘 ${forgotten.length} 条记忆（${forgotten.join('、')}），其中硬删 ${hardDeleted.length} 条，原因：${reason}`)
+  if (hardDeleted.length > 0 && options.purgePacks !== undefined) leftovers.push(...await options.purgePacks(new Set(hardDeleted), hardDeletedCopies))
   const missingNote = missing.length > 0 ? `；未找到：${missing.join('、')}` : ''
   const skippedNote = skipped.length > 0 ? `${skipped.length} 条读到之后被别处改过、搬走或删掉（${skipped.join('、')}），未删除，重新读取后再决定。` : ''
   const hardNote = hardDeleted.length > 0
-    ? `其中 ${hardDeleted.length} 条含密钥（${hardDeleted.join('、')}），已物理删除，不进最近删除、不可恢复，快照里的副本已脱敏；请轮换泄漏的凭证。`
+    ? `其中 ${hardDeleted.length} 条含密钥（${hardDeleted.join('、')}），已物理删除，${hardDeletionOutcome(leftovers)}。`
     : ''
   const restoreNote = hardDeleted.length < forgotten.length ? `已自动快照（${snapshot.id}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复（工具列表里没有它时先调 memory_load_tools）。` : ''
   return {
-    ok: true, forgotten, hardDeleted, hardDeletedCopies, skipped, missing, unlocated, rejected, otherWorkspaces, snapshotId: snapshot.id, clearedDecisions, ...softOnlyFields(),
+    ok: true, forgotten, hardDeleted, hardDeletedCopies, leftovers, skipped, missing, unlocated, rejected, otherWorkspaces, snapshotId: snapshot.id, clearedDecisions, ...softOnlyFields(),
     message: `已遗忘 ${forgotten.length} 条记忆${missingNote}。${hardNote}${restoreNote}${skippedNote}${secretNote()}${wsNote}`,
   }
+}
+
+/** 物理删除含密钥的记忆之后怎么说（接在「已物理删除，」后面，句末不带标点）：有没处理到的就不说副本已脱敏，逐类说在哪里。遗忘和裁决冲突共用。 */
+export function hardDeletionOutcome(leftovers: readonly Leftover[]): string {
+  const left = leftoverSentences(leftovers)
+  return [`不进最近删除、不可恢复${left.length === 0 ? '，快照里的副本已脱敏' : ''}；请轮换泄漏的凭证`, ...left].join('。')
 }
 
 /** 锁内看到的当前内容与预读的那份内容不同，或换了位置（同 id 的另一层副本、被提升）。 */
@@ -232,8 +254,8 @@ export interface DeletedCopy {
 
 /** 彻底删除后清包要用的：存储（按 copyHistory 判别的范围里这条还在不在）、记忆梦境的运行前快照、清不成时写告警的日志。 */
 export interface DreamPackPurgeDeps {
-  store: Pick<MemoryStore, 'get' | 'readRaw' | 'listWorkspaceDirs'>
-  dreamSnapshots: Pick<DreamSnapshots, 'packScopes' | 'purge'>
+  store: Pick<MemoryStore, 'get' | 'readRaw' | 'listWorkspaceDirs' | 'globalDir'>
+  dreamSnapshots: Pick<DreamSnapshots, 'packScopes' | 'packsWith' | 'purge'>
   log: Pick<MemoryLogger, 'warn'>
 }
 
@@ -244,28 +266,38 @@ export interface DreamPackPurgeDeps {
  * 清哪些范围的包：这次实际删掉了副本的范围（deleted）照清，不论快照目录里认不认得出它；别的范围（有快照目录的）按 copyHistory 的身份口径，此刻已经找不到这个 id 的清
  * （换范围之前留下的）；还找得到这个 id（另一份同 id、还在用的记忆）、或说不准的范围不动。
  * ids 是这次彻底删除的 id，deleted 里只列定位得到范围的那几份。
+ * 返回没清成、可能还有原文的地方：清不成的包、认不出范围的目录、说不准的范围里确实有这几条的包。调用方在结果里说出来。
  */
-export async function purgeDreamPacks(deps: DreamPackPurgeDeps, ids: ReadonlySet<string>, deleted: readonly DeletedCopy[]): Promise<void> {
-  if (ids.size === 0) return
+export async function purgeDreamPacks(deps: DreamPackPurgeDeps, ids: ReadonlySet<string>, deleted: readonly DeletedCopy[]): Promise<Leftover[]> {
+  const left: Leftover[] = []
+  if (ids.size === 0) return left
   try {
     // 实际删掉副本的范围直接清，不靠从目录里认（那个范围唯一的说明读不出时认不出来）；目录只用来补别的范围
-    const scopes = [...new Map([...deleted.map(c => c.scope), ...await deps.dreamSnapshots.packScopes()].map(scope => [scopeKey(scope), scope])).values()]
+    const deletedScopes = deleted.map(c => c.scope)
+    const packed = await deps.dreamSnapshots.packScopes(deletedScopes)
+    left.push(...packed.unknown.map(dir => packDirLeftover(deps.store, dir)))
+    const scopes = [...new Map([...deletedScopes, ...packed.scopes].map(scope => [scopeKey(scope), scope])).values()]
     const copiesIn = (scope: Scope) => [...ids].map(id => ({ id, ...(scope.kind === 'global' ? { scope: 'global' as const } : { scope: 'workspace' as const, workspacePath: scope.workspacePath }) }))
     const keyOf = (scope: Scope, id: string) => `${scopeKey(scope)}\0${id}`
     const deletedKeys = new Set(deleted.map(c => keyOf(c.scope, c.id)))
     // 实际删掉副本的范围照清，不送去判：判它要把整个范围连归档读一遍
     const toJudge = scopes.flatMap(scope => copiesIn(scope).filter(c => !deletedKeys.has(keyOf(scope, c.id))))
-    const isGone = await copyHistory(deps.store, toJudge, ids, undefined)
+    const unsure: typeof toJudge = []
+    const isGone = await copyHistory(deps.store, toJudge, ids, undefined, unsure)
     for (const scope of scopes) {
       const purged = new Set(copiesIn(scope).filter(c => deletedKeys.has(keyOf(scope, c.id)) || isGone(c)).map(c => c.id))
-      if (purged.size === 0) continue
+      const undecided = new Set(copiesIn(scope).filter(c => unsure.some(u => u.id === c.id && isCopyOf(u, scope))).map(c => c.id))
       try {
-        await deps.dreamSnapshots.purge(scope, purged)
+        if (purged.size > 0) left.push(...packLeftovers(await deps.dreamSnapshots.purge(scope, purged)))
+        if (undecided.size > 0) left.push(...packLeftovers(await deps.dreamSnapshots.packsWith(scope, undecided)))
       } catch (err) {
+        left.push(packDirLeftover(deps.store))
         deps.log.warn(`[plastic-memory] 彻底删除已经做完，这个范围的记忆梦境快照包这次没清（${[...purged].join('、')}）`, err)
       }
     }
   } catch (err) {
+    left.push(packDirLeftover(deps.store))
     deps.log.warn(`[plastic-memory] 彻底删除已经做完，记忆梦境快照包里的原文没清成（${[...ids].join('、')}）`, err)
   }
+  return left
 }

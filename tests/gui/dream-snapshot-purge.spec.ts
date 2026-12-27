@@ -391,9 +391,10 @@ describe('清包失败', () => {
     await packs(e, G)
     await packs(e, W, 'run_2')
     const snaps = e.dreamSnapshots!
-    // 清全局那个范围的包之前，它的目录正好变得列不出（列范围时还好好的）：两个方法都交给真的运行前快照，只在文件系统这一层制造故障
+    // 清全局那个范围的包之前，它的目录正好变得列不出（列范围时还好好的）：各个方法都交给真的运行前快照，只在文件系统这一层制造故障
     const dreamSnapshots = {
-      packScopes: () => snaps.packScopes(),
+      packScopes: (known?: readonly Scope[]) => snaps.packScopes(known),
+      packsWith: (scope: Scope, ids: ReadonlySet<string>) => snaps.packsWith(scope, ids),
       purge: (scope: Scope, ids: ReadonlySet<string>) => scope.kind === 'global' ? withMode(dirOf(G), 0o000, 0o755, () => snaps.purge(scope, ids)) : snaps.purge(scope, ids),
     }
     const tool = createForgetTool({

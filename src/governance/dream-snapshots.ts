@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -90,9 +90,13 @@ const RUN_ID_PATTERN = '[a-z]+_[a-z0-9]+'
 const PACK_NAME_RE = new RegExp(`^(${RUN_ID_PATTERN})\\.tgz$`)
 const NOTE_NAME_RE = new RegExp(`^(${RUN_ID_PATTERN})\\.json$`)
 
+/** 一个范围的快照目录名的样子（见 dirNameOf）；别的名字（系统自己放的文件）里没有快照包。 */
+const SCOPE_DIR_RE = /^[0-9a-f]{40}$/
+
 /** 还原记录和还原前包的文件名（在范围目录里，和各串的说明、包并列）。 */
 export const RESTORE_FILE = 'restore.json'
 export const RESTORE_PACK_FILE = 'restore.tgz'
+const isPackName = (name: string) => name === RESTORE_PACK_FILE || PACK_NAME_RE.test(name)
 /** 下次运行的注意事项的文件名（在范围目录里，和各串的说明、包并列；不是运行 id 的样子，清扫、清包都不当它是包或说明）。 */
 export const NEXT_RUN_NOTE_FILE = 'next-run-note.json'
 
@@ -273,6 +277,16 @@ function dirNameOf(key: string): string {
 function noDir(err: unknown): string[] {
   if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
   return []
+}
+
+/** 清包时列目录：目录不存在是空的；目录项还在、却是断掉的链接的，照列不出抛错。 */
+async function namesIn(dir: string): Promise<string[]> {
+  try {
+    return await readdir(dir)
+  } catch (err) {
+    if (await lstat(dir).then(() => true, noFile)) throw err
+    return noDir(err)
+  }
 }
 
 /** 文件不在：当成没有，别的错误照旧抛出。 */
@@ -460,20 +474,26 @@ export class DreamSnapshots {
   /**
    * 有快照目录的各个范围（彻底删除之后按它们找要清的包）。范围取自目录里的说明，没有说得出的说明时取还原记录：
    * 运行前包总和它那一串的说明在一起（说明在包删掉之后才清），还原前包总和还原记录在一起。读不出的说明跳过并告警，同 runChains；
-   * 认不出范围的目录（列不出、还原记录读不出又没有说明）这次不清，告警，别的范围照常。
+   * 认不出范围的目录（列不出、还原记录读不出又没有说明）这次不清，告警，别的范围照常；里面有快照包、或看不到有没有的列在 unknown。
+   * known 是调用方本来就要清的范围，它们的目录不列进 unknown。
    */
-  async packScopes(): Promise<Scope[]> {
-    const out: Scope[] = []
-    for (const name of await readdir(this.opts.dir).catch(noDir)) {
+  async packScopes(known: readonly Scope[] = []): Promise<{ scopes: Scope[]; unknown: string[] }> {
+    const scopes: Scope[] = []
+    const unknown: string[] = []
+    const knownNames = new Set(known.map(scope => dirNameOf(scopeKey(scope))))
+    for (const name of await namesIn(this.opts.dir)) {
       const dir = join(this.opts.dir, name)
+      const isUnknown = SCOPE_DIR_RE.test(name) && !knownNames.has(name)
       try {
         const key = (await this.notesOfDir(dir))[0]?.note.scopeKey ?? (await this.readRecordIn(dir))?.scopeKey
-        if (key !== undefined) out.push(scopeOfLedger(key))
+        if (key !== undefined) scopes.push(scopeOfLedger(key))
+        else if (isUnknown && (await namesIn(dir)).some(isPackName)) unknown.push(dir)
       } catch (error) {
+        if (isUnknown) unknown.push(dir)
         this.opts.log.warn(`[plastic-memory] 认不出这个快照目录属于哪个范围，里面的快照包这次不清：${dir}`, error)
       }
     }
-    return out
+    return { scopes, unknown }
   }
 
   /**
@@ -482,18 +502,39 @@ export class DreamSnapshots {
    * 换上新包、删包在写入段里，先核对包没变。正在读包的还原（继续还原、回到还原前、撤回）读的仍是改名之前的那份文件。
    * 每份包各自接住：一份清不成（没有权限、磁盘出错、写不进临时文件）告警，接着清下一份。
    * 各份包清完再清同一范围的还原记录（见 purgeRecord）：它存着还原做完那一刻的主题页（成员行里有名称和摘要）和要挂回的卡（发现描述可能引用它）。
+   * 返回没清成的文件。目录列不出时抛错。
    */
-  async purge(scope: Scope, ids: ReadonlySet<string>): Promise<void> {
+  async purge(scope: Scope, ids: ReadonlySet<string>): Promise<string[]> {
     const dir = this.dirOf(scope)
-    for (const name of (await readdir(dir).catch(noDir)).sort()) {
-      if (name !== RESTORE_PACK_FILE && !PACK_NAME_RE.test(name)) continue
+    const left: string[] = []
+    for (const name of (await namesIn(dir)).filter(isPackName).sort()) {
+      const path = join(dir, name)
       try {
-        await this.opts.store.purgePack(scope, join(dir, name), ids)
+        await this.opts.store.purgePack(scope, path, ids)
       } catch (error) {
-        this.opts.log.warn(`[plastic-memory] 彻底删除已经做完，这份快照包里的原文这次没清成：${join(dir, name)}`, error)
+        left.push(path)
+        this.opts.log.warn(`[plastic-memory] 彻底删除已经做完，这份快照包里的原文这次没清成：${path}`, error)
       }
     }
-    await this.inSection(() => this.purgeRecord(dir, ids))
+    try {
+      await this.inSection(() => this.purgeRecord(dir, ids))
+    } catch (error) {
+      left.push(join(dir, RESTORE_FILE))
+      this.opts.log.warn(`[plastic-memory] 彻底删除已经做完，还原记录里的原文这次没清成：${join(dir, RESTORE_FILE)}`, error)
+    }
+    return left
+  }
+
+  /** 这个范围里还有这几条记忆的包（文件或历史版本），读不出的也算；只看不清。给分不清那里的同 id 是谁的、所以不清的范围用。 */
+  async packsWith(scope: Scope, ids: ReadonlySet<string>): Promise<string[]> {
+    const dir = this.dirOf(scope)
+    const found: string[] = []
+    for (const name of (await namesIn(dir)).filter(isPackName).sort()) {
+      const path = join(dir, name)
+      const read = await this.opts.store.readScopePack(scope, path, ids).catch(() => undefined)
+      if (read === undefined || read.records.size + read.history.size > 0) found.push(path)
+    }
+    return found
   }
 
   /**

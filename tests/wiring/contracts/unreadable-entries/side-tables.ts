@@ -3,19 +3,20 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { AdviceIgnoreStore } from '../../../../src/governance/advice-ignores.ts'
+import { SnapshotStore } from '../../../../src/governance/snapshots.ts'
 import type { SemanticLlm } from '../../../../src/governance/semantic-scan.ts'
 import { checkupKey } from '../../../../src/gui/contract.ts'
 import type { CheckupRecord } from '../../../../src/storage/schema.ts'
-import { SNAPSHOTS_DIR, STATE_DIR } from '../../../../src/storage/paths.ts'
+import { DREAM_SNAPSHOTS_DIR, GLOBAL_DIR, SNAPSHOTS_DIR, STATE_DIR } from '../../../../src/storage/paths.ts'
 import { RECALL_STATS_FILE } from '../../../../src/storage/sidecar.ts'
 import { UNSORTED_TITLE, readIndex } from '../../../../src/topic-index.ts'
 import { NOW, OTHER_WS, SESSION_WS, env, ok, root } from '../../../helpers/gui-command-env.ts'
 import { record } from '../../../helpers/record.ts'
 import { FAKE_SECRET } from '../../../helpers/secrets.ts'
-import { breakMidway, failRead } from '../../../helpers/read-faults.ts'
+import { breakDirectory, breakMidway, failRead } from '../../../helpers/read-faults.ts'
 import type { UnreadableEntry } from './entry.ts'
 
-// 侧表（.state/ 下的召回统计、体检记录、忽略表、快照）的文件读取失败时，会改写它们的入口。
+// 侧表（.state/ 下的召回统计、体检记录、忽略表、快照）和记忆梦境快照包的文件读取失败时，会改写它们的入口。
 
 const GLOBAL = { kind: 'global' } as const
 const hashed = (key: string) => createHash('sha1').update(key).digest('hex')
@@ -101,7 +102,10 @@ export const SIDE_TABLE_ENTRIES: UnreadableEntry[] = [
       return {
         isHit,
         expectKept: async () => { expect(await contents([failing])).toEqual([FAKE_SECRET.sk]) },
-        expectReported: () => expectLogged(logged(), `快照 ${failing} 读不出`),
+        expectReported: () => {
+          expect(body.isPartial).toBe(true)
+          expectLogged(logged(), `快照 ${failing} 读不出`)
+        },
         after: { rest: async () => {
           expect(body.memoryIds).toEqual(['mem_s'])
           expect(await e.store.copiesOf('mem_s')).toEqual([])
@@ -113,8 +117,8 @@ export const SIDE_TABLE_ENTRIES: UnreadableEntry[] = [
   {
     entry: '彻底删除最近删除里的一条，从快照里清掉它', fault: '一份快照改之前读取失败',
     async run(logged) {
-      // 命令先列一遍快照找依赖它的条目，清的时候再列一遍，之后才逐份重读
-      const { e, failing, breakLater, contents } = await snapshotted('原文', 3)
+      // 命令列一遍快照，之后逐份重读
+      const { e, failing, breakLater, contents } = await snapshotted('原文', 2)
       await e.store.softDelete({ id: 'mem_s' }, { at: GLOBAL })
       const fault = breakLater()
       const body = ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_s', layer: GLOBAL }))
@@ -123,12 +127,59 @@ export const SIDE_TABLE_ENTRIES: UnreadableEntry[] = [
       return {
         isHit,
         expectKept: async () => { expect(await contents([failing])).toEqual(['原文']) },
-        expectReported: () => expectLogged(logged(), `快照 ${failing} 读不出`),
+        expectReported: () => {
+          expect(body.isPartial).toBe(true)
+          expectLogged(logged(), `快照 ${failing} 读不出`)
+        },
         after: { rest: async () => {
           expect(body.memoryIds).toEqual(['mem_s'])
           expect(await e.store.copiesOf('mem_s')).toEqual([])
           expect((await e.snapshots.list()).map(s => s.id)).toEqual([failing])
         } },
+      }
+    },
+  },
+  {
+    entry: '彻底删除之后，从记忆梦境的快照包里清掉它', fault: '放这个范围快照包的目录是断掉的链接',
+    async run() {
+      const e = env({ withDreams: true, dreamSnapshots: {} })
+      await e.store.create(record({ id: 'mem_s', content: '原文' }))
+      await e.store.writeSection(() => e.dreamSnapshots!.begin(GLOBAL, 'run_1', 'run_1'))
+      await e.dreamSnapshots!.take(GLOBAL, 'run_1')
+      await e.store.softDelete({ id: 'mem_s' }, { at: GLOBAL })
+      const dir = join(root, STATE_DIR, DREAM_SNAPSHOTS_DIR, hashed('global'))
+      const before = await readFile(join(dir, 'run_1.tgz'))
+      const fault = await breakDirectory(dir)
+      const body = ok(await e.run({ cmd: 'hard-delete', memoryId: 'mem_s', layer: GLOBAL }))
+      return {
+        isHit: await readFile(join(dir, 'run_1.tgz')).then(() => false, () => true),
+        expectKept: async () => {
+          await fault.restore()
+          expect(await readFile(join(dir, 'run_1.tgz'))).toEqual(before)
+        },
+        expectReported: () => { expect(body.isPartial).toBe(true) },
+        after: { rest: async () => { expect(await e.store.copiesOf('mem_s')).toEqual([]) } },
+      }
+    },
+  },
+  {
+    entry: '按快照恢复收尾，撤回途中被彻底删除的', fault: '记忆写回之后快照读取失败',
+    async run(logged) {
+      const e = env()
+      const memory = record({ id: 'mem_s', content: '拍快照时的正文' })
+      await e.store.create(memory)
+      const snapshot = await e.snapshots.capture({ operation: 'manual', description: '甲', records: [memory] }, NOW - 1)
+      await e.store.softDelete({ id: 'mem_s' }, { at: GLOBAL })
+      const path = join(root, STATE_DIR, SNAPSHOTS_DIR, `${snapshot.id}.json`)
+      const fault = breakMidway({ written: p => p.startsWith(join(root, GLOBAL_DIR)) && p.endsWith('.md') }, () => failRead(path, Infinity))
+      const outcome = await new SnapshotStore(e.sidecar.snapshots).restore(snapshot, undefined, e.store, { target: 'exact', overwrite: false, now: () => NOW })
+      const isHit = fault.isBroken()
+      await fault.restore()
+      const expectKept = async () => { expect(await e.store.get('mem_s')).toMatchObject({ status: 'active', content: '拍快照时的正文' }) }
+      return {
+        isHit, expectKept,
+        expectReported: () => expectLogged(logged(), '分不清恢复途中有没有记忆被彻底删除'),
+        after: { rest: async () => { expect(outcome).toEqual({ restored: ['mem_s'], skipped: [], redacted: [] }) } },
       }
     },
   },

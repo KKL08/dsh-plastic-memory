@@ -14,7 +14,7 @@ import { InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { record } from '../helpers/record.ts'
 import { FAKE_SECRET } from '../helpers/secrets.ts'
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
-import { breakMidway, clearReadFaults, failRead, type FailingRead } from '../helpers/read-faults.ts'
+import { breakDirectory, breakMidway, clearReadFaults, corruptFile, failRead, type FailingRead, type ReadFault } from '../helpers/read-faults.ts'
 
 // 改快照要先在写锁内重读那一份。重读时有一份读取失败：只跳过它，其余照改，调用方的事接着做。真实目录。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
@@ -42,11 +42,11 @@ function open(options: SnapshotStoreOptions = {}) {
 }
 
 /** 三份都含 mem_s 的快照，按列举顺序排；第一份列举时读得出，之后读取一直失败。 */
-async function withFailing(snapshots: SnapshotStore) {
+async function withFailing(snapshots: SnapshotStore, make: (path: string) => ReadFault | Promise<ReadFault> = path => failRead(path, Infinity)) {
   const ids: string[] = []
   for (const description of ['甲', '乙', '丙']) ids.push((await snapshots.capture({ operation: 'manual', description, records: [SECRET] }, 100)).id)
   const [failing, ...others] = ids.sort()
-  const fault = breakMidway({ read: pathOf(failing!), nth: 2 }, () => failRead(pathOf(failing!), Infinity))
+  const fault = breakMidway({ read: pathOf(failing!), nth: 2 }, () => make(pathOf(failing!)))
   return { failing: failing!, others, fault }
 }
 const contentsIn = async (snapshots: SnapshotStore, ids: readonly string[]) => Promise.all(ids.map(async id => (await snapshots.get(id))?.data.map(r => r.content)))
@@ -55,20 +55,20 @@ describe('有一份快照在改它之前读取失败', () => {
   it('脱敏：跳过这一份、返回它的 id、记日志，其余照常脱敏；恢复后再脱敏一次，这一份也脱敏', async () => {
     const { snapshots } = open()
     const { failing, others, fault } = await withFailing(snapshots)
-    expect(await snapshots.redact(new Set(['mem_s']))).toEqual([failing])
+    expect(await snapshots.redact(new Set(['mem_s']))).toEqual({ ids: [failing], isUnlisted: false })
     expect(fault.isBroken()).toBe(true)
     expect(warnings.filter(m => m.includes(failing))).toHaveLength(1)
     await fault.restore()
     expect((await contentsIn(snapshots, others)).flat()).not.toContain(FAKE_SECRET.sk)
     expect(await contentsIn(snapshots, [failing])).toEqual([[FAKE_SECRET.sk]])
-    expect(await snapshots.redact(new Set(['mem_s']))).toEqual([])
+    expect(await snapshots.redact(new Set(['mem_s']))).toEqual({ ids: [], isUnlisted: false })
     expect((await contentsIn(snapshots, [failing])).flat()).not.toContain(FAKE_SECRET.sk)
   })
 
   it('清除：跳过这一份、返回它的 id，其余的抹空后整份删掉', async () => {
     const { snapshots } = open()
     const { failing, fault } = await withFailing(snapshots)
-    expect(await snapshots.purge(r => r.id === 'mem_s')).toEqual([failing])
+    expect(await snapshots.purge(r => r.id === 'mem_s')).toEqual({ ids: [failing], isUnlisted: false })
     expect(fault.isBroken()).toBe(true)
     await fault.restore()
     expect((await snapshots.list()).map(s => s.id)).toEqual([failing])
@@ -88,6 +88,52 @@ describe('有一份快照在改它之前读取失败', () => {
     expect((await contentsIn(snapshots, others)).flat()).not.toContain(FAKE_SECRET.sk)
     expect(await contentsIn(snapshots, [failing])).toEqual([[FAKE_SECRET.sk]])
   })
+})
+
+describe('列快照时就有读不到的', () => {
+  const actions: Array<[string, (s: SnapshotStore) => ReturnType<SnapshotStore['purge']>]> = [
+    ['脱敏', s => s.redact(new Set(['mem_s']))],
+    ['清除', s => s.purge(r => r.id === 'mem_s')],
+  ]
+  it.each(actions)('%s：一份解析不了，返回它的 id，其余照做', async (_name, act) => {
+    const { snapshots } = open()
+    const [bad, good] = [await snapshots.capture({ operation: 'manual', description: '甲', records: [SECRET] }, 100), await snapshots.capture({ operation: 'manual', description: '乙', records: [SECRET] }, 100)]
+    const fault = await corruptFile(pathOf(bad.id))
+    expect(await act(snapshots)).toEqual({ ids: [bad.id], isUnlisted: false })
+    await fault.restore()
+    expect((await contentsIn(snapshots, [good.id])).flat()).not.toContain(FAKE_SECRET.sk)
+    expect(await contentsIn(snapshots, [bad.id])).toEqual([[FAKE_SECRET.sk]])
+  })
+
+  it.each(actions)('%s：整个目录是断掉的链接，说没列出来', async (_name, act) => {
+    const { snapshots } = open()
+    const { id } = await snapshots.capture({ operation: 'manual', description: '甲', records: [SECRET] }, 100)
+    const fault = await breakDirectory(join(root, STATE_DIR, SNAPSHOTS_DIR))
+    expect(await act(snapshots)).toEqual({ ids: [], isUnlisted: true })
+    await fault.restore()
+    expect(await contentsIn(snapshots, [id])).toEqual([[FAKE_SECRET.sk]])
+  })
+
+  it.each(actions)('%s：列举之后那份才变得解析不了，也算没处理到', async (_name, act) => {
+    const { snapshots } = open()
+    const { failing, fault } = await withFailing(snapshots, path => corruptFile(path))
+    expect(await act(snapshots)).toEqual({ ids: [failing], isUnlisted: false })
+    expect(fault.isBroken()).toBe(true)
+  })
+})
+
+it('遗忘含密钥的记忆：删之前那一遍一时读不出，删完再扫时读得出、脱敏了：照说副本已脱敏', async () => {
+  const { sidecar, store, snapshots } = open()
+  await store.create(SECRET)
+  const { id } = await snapshots.capture({ operation: 'manual', description: '甲', records: [SECRET] }, 100)
+  const fault = failRead(pathOf(id))
+  const result = await executeForget({ ids: ['mem_s'], reason: '用户要求' }, { workspacePath: undefined }, {
+    store, snapshots, decisions: new PendingDecisionsStore(sidecar.pending), now: () => 200, log: quiet,
+  })
+  expect(fault.failed).toBe(1)
+  expect((await contentsIn(snapshots, [id])).flat()).not.toContain(FAKE_SECRET.sk)
+  expect(result.leftovers).toEqual([])
+  expect(result.message).toContain('快照里的副本已脱敏')
 })
 
 it('快照写不进去和读不出不同：照旧抛错，不当成跳过', async () => {

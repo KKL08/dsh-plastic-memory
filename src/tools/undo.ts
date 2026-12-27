@@ -16,13 +16,14 @@ import type { MemoryRecord } from '../record-schema.ts'
 import { RecordNotFoundError } from '../errors.ts'
 import { sameScope, scopeAt, scopeOfLedger, scopeOfMemory, sessionScopeOf, writeTargetOf, type Scope } from '../scope.ts'
 import { LINK_UNDONE_STEP, indexReceiptUndoneStep, ledgerSteps, linkUndoneStep } from '../governance/op-steps.ts'
-import { newWriteOp, type LocatedRecord } from '../storage/table.ts'
+import { newWriteOp, type LocatedRecord, type UnprocessedPlace } from '../storage/table.ts'
 import { layerOf } from '../storage/history.ts'
 import type { RecoveredVersionReceipt } from '../governance/schema.ts'
 import { hasDropped, linksOutside, restoreLinks, withoutLinks, type DroppedLinks } from '../links.ts'
 import { hasPendingReceipts, receiptsOfEntry, revertChange, settleOpenGroups, withdrawVersion } from './changeset.ts'
 import { copyKey, firstRevertBlock, revertedAll, type ChangeReceipt, type UndoRevertCheck } from '../governance/changeset.ts'
 import { updateRuling } from './confirm.ts'
+import { leftoverSentences } from './leftovers.ts'
 import { premiseBlockOf, type PremiseBlock } from './undo-premise.ts'
 import { copyRefOf, crossWorkspaceNote, gateRecords, isCopyOf, isVisible, locateCopy, type CrossWorkspaceRejection, type GovernanceContext } from './workspace-gate.ts'
 
@@ -679,12 +680,13 @@ async function restoreOwnWrites(entry: UndoableEntry, rule: UndoRule, allow: boo
         return restored
       })
       if ('kind' in r) {
-        const isAnyKept = await withdraw(written, seen, deps.store)
-        return isAnyKept ? changed(rec.id, 'kept-third-party') : r
+        const { isAnyKept, unprocessed } = await withdraw(written, seen, deps.store)
+        return withUnprocessed(isAnyKept ? changed(rec.id, 'kept-third-party') : r, unprocessed)
       }
       if (r.restored.length === 0) {
-        const isAnyKept = await withdraw(written, seen, deps.store)
-        return r.unreadable !== undefined && !isAnyKept ? unreadableTarget(rec.id) : changed(rec.id, r.redacted.length > 0 ? 'redacted' : isAnyKept ? 'kept-third-party' : 'changed')
+        const { isAnyKept, unprocessed } = await withdraw(written, seen, deps.store)
+        const blocked = r.unreadable !== undefined && !isAnyKept ? unreadableTarget(rec.id) : changed(rec.id, r.redacted.length > 0 ? 'redacted' : isAnyKept ? 'kept-third-party' : 'changed')
+        return withUnprocessed(blocked, unprocessed)
       }
       // 退回时按实际写下的那一份认「刚写回的那一版」
       written.push(asWritten(rec, seen.get(rec.id)))
@@ -695,7 +697,8 @@ async function restoreOwnWrites(entry: UndoableEntry, rule: UndoRule, allow: boo
     // 一并交给 withdraw：它只退仍是刚写回那一版的，没写成的原样不动
     // 放回版本自己出错不盖掉原来的错
     await putVersionBack().catch(() => {})
-    await withdraw(inFlight === undefined ? written : [...written, asWritten(inFlight, seen.get(inFlight.id))], seen, deps.store)
+    const { unprocessed } = await withdraw(inFlight === undefined ? written : [...written, asWritten(inFlight, seen.get(inFlight.id))], seen, deps.store)
+    if (unprocessed.length > 0) (deps.log ?? console).warn(`[plastic-memory] 撤销没做成，退回写回的记忆时${leftoverSentences(unprocessed).join('；')}`)
     throw err
   }
   // 撤的是模型按对话写的：撤回来的内容算用户这一刻定的，梦境之后读到那段对话不会再改回去
@@ -709,10 +712,14 @@ async function restoreOwnWrites(entry: UndoableEntry, rule: UndoRule, allow: boo
 
 /**
  * 把已写回的记录退回写入那一刻的样子（那时不在的删掉）。written 是实际写下的那一份（保留了现状档位的按换过档位的算），
- * 只退仍是刚写回那一版的：状态与内容指纹都对得上才算（召回统计不算内容）；对不上是第三方的版本，留着。返回有没有留下的。
+ * 只退仍是刚写回那一版的：状态与内容指纹都对得上才算（召回统计不算内容）；对不上是第三方的版本，留着。
+ * isAnyKept：有没有留下的；unprocessed：删掉的那几条没处理到的地方。
  */
-async function withdraw(written: readonly SnapshotRecord[], seen: ReadonlyMap<string, MemoryRecord | undefined>, store: MemoryStore): Promise<boolean> {
+async function withdraw(
+  written: readonly SnapshotRecord[], seen: ReadonlyMap<string, MemoryRecord | undefined>, store: MemoryStore,
+): Promise<{ isAnyKept: boolean; unprocessed: UnprocessedPlace[] }> {
   let isAnyKept = false
+  const unprocessed: UnprocessedPlace[] = []
   let failure: unknown
   for (const rec of written) {
     const fingerprint = editFingerprint(rec)
@@ -722,7 +729,7 @@ async function withdraw(written: readonly SnapshotRecord[], seen: ReadonlyMap<st
     // 一项退回出错不中断其余：都退完再把第一个错误抛出去
     try {
       const isBack = before === undefined
-        ? await store.hardDelete(rec, { at }, cur => !isJustWritten(cur))
+        ? await store.hardDelete(rec, { at, unprocessed }, cur => !isJustWritten(cur))
         : (await store.put(before, at, cur => !isJustWritten(cur))) !== undefined
       if (!isBack) isAnyKept = true
     } catch (err) {
@@ -730,8 +737,12 @@ async function withdraw(written: readonly SnapshotRecord[], seen: ReadonlyMap<st
     }
   }
   if (failure !== undefined) throw failure
-  return isAnyKept
+  return { isAnyKept, unprocessed }
 }
+
+/** 退回写回的记忆时有没处理到的地方：在错误里接着说清是哪里。 */
+const withUnprocessed = (r: UndoError, unprocessed: readonly UnprocessedPlace[]): UndoError =>
+  (unprocessed.length === 0 ? r : { ...r, message: [r.message, ...leftoverSentences(unprocessed)].join('。') })
 
 /**
  * 撤销提升时全局那份还是不是提升写下的（撤销动手前、记忆详情打开时共用）：按「动过」口径比（之后只改了档位不算动过），

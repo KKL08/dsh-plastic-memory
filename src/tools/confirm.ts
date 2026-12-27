@@ -21,7 +21,8 @@ import type { QueryTokenizerOptions } from '../search/jieba-segmenter.ts'
 import { RecordNotFoundError } from '../errors.ts'
 import { copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, type CrossWorkspaceRejection, type GovernanceContext, type OtherWorkspaceMark } from './workspace-gate.ts'
 import { scopeOfLedger, scopeOfMemory, sessionScopeOf, visibleScope, writeTargetOf, type Scope } from '../scope.ts'
-import { executeForget, purgeDreamPacks, type DeletedCopy, type DreamPackPurgeDeps } from './forget.ts'
+import { executeForget, hardDeletionOutcome, purgeDreamPacks, type DeletedCopy, type DreamPackPurgeDeps } from './forget.ts'
+import type { Leftover } from './leftovers.ts'
 import { memberScanFingerprints } from '../governance/checkup-plan.ts'
 import { errorLogLine, hasCriticalSecret, hasSecret, logLine, maskSecretSurface } from '../secrets.ts'
 import { copyKey } from '../governance/changeset.ts'
@@ -170,6 +171,7 @@ export interface ConfirmOptions {
  * otherWorkspaces：带参数放行、属于其他项目的记录；error 带 code 时 rejected 列出被拒记录。
  * isUnrecorded：两边都留，但条目没有指纹、也现算不出（垂直冲突取不到或没有这条记忆对应的指令文件），结论没记下，条目已移出账本。
  * isHardDeleted：败方含高危密钥，已物理删除、不可恢复，条目已移出账本，没有撤销。
+ * isPartial：只和 isHardDeleted 一起出现，有快照、副本、历史版本或记忆梦境的快照没处理到，里面可能还有原文，在哪里写在 message 里。
  */
 export type ConfirmResult =
   | SettleResult
@@ -182,7 +184,7 @@ export type SettleResult =
   | { kind: 'refreshed'; memoryId: string; lastConfirmedAt: number; otherWorkspaces: OtherWorkspaceMark[]; message: string }
   | {
     kind: 'resolved'; decisionId: string; verdict: string; actions: string[]; alsoCleared: number; otherWorkspaces: OtherWorkspaceMark[]
-    isUnrecorded?: true; isHardDeleted?: true; message: string
+    isUnrecorded?: true; isHardDeleted?: true; isPartial?: true; message: string
   }
   | ConfirmError<GovernanceRejectCode | DecisionRejectCode>
 
@@ -239,16 +241,28 @@ export async function executeConfirm(
   }
 
   // 先认领条目再裁决：两条相反的裁决同时到（两个标签页、两个宿主进程），只让一条删败方，另一条什么都不动
-  const hardDeleted: DeletedCopy[] = []
-  const claimed = await deps.decisions.withClaim(args.decisionId, () => resolveClaimed(args, context, deps, now, options, hardDeleted))
+  const purged: HardDeletedLoser = { copies: [], leftovers: [] }
+  const claimed = await deps.decisions.withClaim(args.decisionId, () => resolveClaimed(args, context, deps, now, options, purged))
   if (!claimed.isClaimed) {
     return { kind: 'error', code: 'claimed', message: `待处理发现 ${args.decisionId} 正在被另一次裁决处理，未做任何改动。` }
   }
   // 认领在写锁里：清快照包放到释放之后
-  const dreamSnapshots = deps.dreamSnapshots
-  if (dreamSnapshots !== undefined) await purgeDreamPacks({ store: deps.store, dreamSnapshots, log: deps.log ?? console }, new Set(hardDeleted.map(c => c.id)), hardDeleted)
-  return claimed.value
+  const { value } = claimed
+  const { dreamSnapshots } = deps
+  if (dreamSnapshots === undefined) return value
+  const packs = await purgeDreamPacks({ store: deps.store, dreamSnapshots, log: deps.log ?? console }, new Set(purged.copies.map(c => c.id)), purged.copies)
+  if (packs.length === 0 || value.kind !== 'resolved') return value
+  // 裁决时还不知道包清没清成：那一句重写
+  const [before, after] = [purged.leftovers, [...purged.leftovers, ...packs]].map(hardDeletionOutcome) as [string, string]
+  const actions = value.actions.map(a => a.replace(before, () => after))
+  return { ...value, isPartial: true, actions, message: resolvedMessage({ ...value, actions }) }
 }
+
+/** 裁决物理删掉的败方：删掉的各份（认领释放之后按它清快照包），和没处理到的地方。 */
+interface HardDeletedLoser { copies: DeletedCopy[]; leftovers: Leftover[] }
+
+const resolvedMessage = (r: { verdict: string; actions: readonly string[]; otherWorkspaces: readonly OtherWorkspaceMark[] }) =>
+  `发现已处理（${r.verdict}）：${r.actions.join('；')}${crossWorkspaceNote([], r.otherWorkspaces)}`
 
 /** 锁内发现目标不是在用的待确认记录：不写盘，带着原因退出 store.update。 */
 class NotPendingError extends Error {}
@@ -462,7 +476,7 @@ async function resolveClaimed(
   deps: ConfirmToolDeps,
   now: number,
   options: ConfirmOptions,
-  hardDeleted: DeletedCopy[],
+  purged: HardDeletedLoser,
 ): Promise<ConfirmResult> {
   let entry = await deps.decisions.get(args.decisionId)
   if (!entry) {
@@ -499,10 +513,10 @@ async function resolveClaimed(
     return paired.value
   }
 
-  if (verdictLoser(entry, args.verdict) === undefined) return resolveEntry(entry, args, context, deps, now, locate, scopeOf, options, hardDeleted)
+  if (verdictLoser(entry, args.verdict) === undefined) return resolveEntry(entry, args, context, deps, now, locate, scopeOf, options, purged)
   // 要删一方的裁决再认领冲突身份：账本里同一对有两条条目时（旧版本并发挂账留下的，下次体检才收拢），两条相反的裁决
   // 各认领各的条目、都读到双方在用，会各删一方。认领之后才定位双方，后到的一条什么都不动
-  const paired = await deps.decisions.withPairClaim(entry, () => resolveEntry(entry, args, context, deps, now, locate, scopeOf, options, hardDeleted))
+  const paired = await deps.decisions.withPairClaim(entry, () => resolveEntry(entry, args, context, deps, now, locate, scopeOf, options, purged))
   if (!paired.isClaimed) {
     return { kind: 'error', code: 'claimed', message: `待处理发现 ${entry.id} 的这一对记忆正在被另一次操作处理，未做任何改动。` }
   }
@@ -638,7 +652,7 @@ async function resolveEntry(
   locate: (id: string) => Promise<MemoryRecord | undefined>,
   scopeOf: (id: string) => Scope,
   { adopt }: ConfirmOptions,
-  hardDeleted: DeletedCopy[],
+  purged: HardDeletedLoser,
 ): Promise<ConfirmResult> {
   const vertical = entry.baselineRef !== undefined
   // 账本里的条目也要过基数校验：跨项目重复至少两个不同 id，其余横向恰好两个，垂直恰好一个。旧版本写入的或
@@ -731,9 +745,10 @@ async function resolveEntry(
       // 物理删除撤不回来：条目不留，界面上也不给撤销
       isHardDeleted = true
       // 物理删掉的各份（败方那一份和存储连带删掉的）：认领释放之后按它清快照包
-      hardDeleted.push(...forgot.hardDeletedCopies)
+      purged.copies.push(...forgot.hardDeletedCopies)
+      purged.leftovers.push(...forgot.leftovers)
       await deps.decisions.remove(entry.id)
-      actions.push(`败方记忆 ${toDelete.id} 含高危密钥，已物理删除，不进最近删除、不可恢复，快照里的副本已脱敏；请轮换泄漏的凭证`)
+      actions.push(`败方记忆 ${toDelete.id} 含高危密钥，已物理删除，${hardDeletionOutcome(forgot.leftovers)}`)
     } else {
       actions.push(`已删除败方记忆 ${toDelete.id}（快照 ${forgot.snapshotId}）`)
       // 条目标 settled 留在账本里并记下快照 id，供撤销（撤销 = 去掉 settled、按快照恢复败方）
@@ -766,7 +781,8 @@ async function resolveEntry(
   return {
     kind: 'resolved', decisionId: entry.id, verdict: args.verdict, actions, alsoCleared, otherWorkspaces,
     ...(isUnrecorded ? { isUnrecorded: true as const } : {}), ...(isHardDeleted ? { isHardDeleted: true as const } : {}),
-    message: `发现已处理（${args.verdict}）：${actions.join('；')}${crossWorkspaceNote([], otherWorkspaces)}`,
+    ...(purged.leftovers.length > 0 ? { isPartial: true as const } : {}),
+    message: resolvedMessage({ verdict: args.verdict, actions, otherWorkspaces }),
   }
 }
 
