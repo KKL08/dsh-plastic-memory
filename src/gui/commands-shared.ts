@@ -66,6 +66,8 @@ export interface MemoryCommandDeps {
   outputBudget?: () => number
   /** 该调高宿主阈值却没调成时调用，带原因；和检索传同一个，同一种原因合起来只记一次。 */
   onRaiseFailed?: (reason: string) => void
+  /** 宿主的官方会话工具现在开没开（search-output-state 用），用时现查，连这次命令所在 agent 的作用域一起查；缺省时结果里不带这一项。 */
+  hasHostSessionTools?: (call: CallHandle) => boolean
   /** set-auto-checkup 写完设置表、重写体检视图后调用：本进程的自动体检调度立刻重算。缺省不通知（没有调度器）。 */
   onAutoCheckupChanged?: () => void
   /** scan 持有范围认领期间的心跳计时；缺省用进程自己的 setInterval。 */

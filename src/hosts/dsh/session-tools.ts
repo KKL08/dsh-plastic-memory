@@ -1,4 +1,5 @@
 import type { ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
+import { HOST_SESSION_TOOL_NAMES } from '../../contract-codes.ts'
 import type { ToolResultLimit } from '../../capabilities/tool-result-limit.ts'
 import type { DialogueEvidence } from '../../search/dialogue-evidence.ts'
 import type { DialogueSegment } from '../../search/dialogue-rank.ts'
@@ -82,4 +83,61 @@ export function recordSessionToolDialogue(
     return isWhole(text, segments) ? segments : []
   })
   ledger.recordSegments(session, whole.map(segment => ({ key: segmentKey(segment), text: segment.text })), outputChars)
+}
+
+/** 宿主工具注册表里用到的查法，0.4.0 起才有；带作用域时连那个作用域继承到的一起查。 */
+interface ToolRegistrations { getRegistration(name: string, scope?: object): unknown }
+
+const SESSION_TOOLS: ReadonlySet<string> = new Set(HOST_SESSION_TOOL_NAMES)
+
+/**
+ * 宿主的官方会话工具现在开没开：五个里任一个查得到注册，或旁听到过它们的成功调用。
+ * 注册在 agent 或它的预设作用域里的，不带作用域查不到，要给出那个 agent，或等旁听到一次调用才知道。
+ */
+class SessionToolsDetector {
+  private isHeard = false
+  /** 旁听到的调用是哪些 agent 发的，重查时用它们的作用域查。 */
+  private readonly callers = new Set<object>()
+
+  private readonly tools: ToolRegistrations
+  constructor(tools: ToolRegistrations) {
+    this.tools = tools
+  }
+
+  /**
+   * 注册每次现查：被包含的注册表后来增减工具，宿主不发变化通知。
+   * @param agent - 现在的会话用的 agent，带上它的作用域再查一次；没有就只查不带作用域的。
+   */
+  isOn(agent: object | undefined): boolean {
+    return this.isHeard || this.isRegistered() || (agent !== undefined && this.isRegistered(agent))
+  }
+
+  /** 旁听一次工具结果。没有解析到定义的是模型叫了没装的工具名，和失败的调用一样不算。 */
+  observe(exec: Readonly<ToolExecution> & { definition?: unknown }, result: Readonly<ToolExecutionResult>): void {
+    if (!SESSION_TOOLS.has(exec.name) || exec.definition === undefined || result.isError) return
+    this.isHeard = true
+    if (exec.agent !== undefined) this.callers.add(exec.agent)
+  }
+
+  /** 宿主的工具注册变了时调。无关的变化也会来，所以旁听到的结论只在带不带作用域都查不到时才清。 */
+  recheck(): void {
+    if (!this.isHeard || this.isRegistered() || [...this.callers].some(agent => this.isRegistered(agent))) return
+    this.isHeard = false
+    this.callers.clear()
+  }
+
+  /** agent 销毁后不再留着它。 */
+  forget(agent: object): void {
+    this.callers.delete(agent)
+  }
+
+  /** 不用 get：它只看当前选中的工具根，程序调用模式的根只答程序入口，根不在时还会抛错。 */
+  private isRegistered(scope?: object): boolean {
+    return HOST_SESSION_TOOL_NAMES.some(name => this.tools.getRegistration(name, scope) !== undefined)
+  }
+}
+
+/** 0.4.0 之前的宿主没有不经工具根的查法，开没开判断不了，返回 undefined。 */
+export function createSessionToolsDetector(tools: object): SessionToolsDetector | undefined {
+  return 'getRegistration' in tools ? new SessionToolsDetector(tools as ToolRegistrations) : undefined
 }

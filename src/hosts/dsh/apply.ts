@@ -10,7 +10,7 @@ import { defaultDshDataDir } from './data-dir.ts'
 import { VectorBackfill } from '../../vector/backfill.ts'
 import { createSemanticSettings } from '../../gui/semantic-settings.ts'
 import { CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_BACKGROUND_INTERVAL_MS } from '../../tools/dialogue-catchup.ts'
-import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { saveDefinition } from '../../tool-defs/save.ts'
 import { searchDefinition } from '../../tool-defs/search.ts'
@@ -35,7 +35,7 @@ import { createListedAttribution } from './listed-attribution.ts'
 import { createSessionAttribution } from './session-attribution.ts'
 import { createWorkspaceBindings } from './workspace-bindings.ts'
 import { createDshDialogueRouting, createDshSessionSearch } from './session-search.ts'
-import { recordSessionToolDialogue } from './session-tools.ts'
+import { createSessionToolsDetector, recordSessionToolDialogue } from './session-tools.ts'
 import { createDshWorkspaces } from './workspaces.ts'
 import type { Config } from './config.ts'
 import type { ProjectAttribution, ProjectAttributor, SessionFacts } from '../../capabilities/project-attribution.ts'
@@ -233,7 +233,13 @@ export async function apply(ctx: Context, config: Config) {
   ]
   // 按 agent 记下经入口加载的注册：agent 销毁时宿主撤掉它作用域里的注册，这里只移出表；插件卸载时逐个撤掉还在的
   const agentLoads = new AgentToolLoads(loadableTools)
-  ctx.on('agent/disposed', ({ agent }) => { agentLoads.forget(agent) })
+  // 官方会话工具开没开：给设置页的提示用
+  const sessionTools = createSessionToolsDetector(ctx.tools)
+  ctx.on('tools/change', () => { sessionTools?.recheck() })
+  ctx.on('agent/disposed', ({ agent }) => {
+    agentLoads.forget(agent)
+    sessionTools?.forget(agent)
+  })
   ctx.effect(() => () => agentLoads.unloadAll(), 'plastic-memory: agent-scoped governance tools')
   // 治理工具随体检开关和加载方式注册 / 注销（两者热更新时再同步一次）：先撤掉各会话里加载的，再按新状态注册。
   // 关：只有快照工具——forget 照样删记忆、拍快照，又没有入口可调，不直接注册就没法恢复；
@@ -316,6 +322,7 @@ export async function apply(ctx: Context, config: Config) {
         savedBaseUrl: () => config.search.semantic.baseUrl.get(), resolveKey: resolveEmbeddingKey,
       }),
       outputBudget: () => config.search.outputCharBudget.get(), onRaiseFailed,
+      ...(sessionTools !== undefined ? { hasHostSessionTools: call => sessionTools.isOn((call as ToolRunContext).agent) } : {}),
       suggestions: checkupSuggestions, signal: unload.signal,
       host, log: ctx.logger,
       isGovernanceEnabled: () => config.governance.enabled.get(),
@@ -562,7 +569,10 @@ export async function apply(ctx: Context, config: Config) {
   const deletions = ctx as unknown as { on(name: 'workspace/session-deleted', fn: (request: { sessionIds: readonly string[] }) => void): () => void }
   deletions.on('workspace/session-deleted', ({ sessionIds }) => { for (const id of sessionIds) dialogueCatchup.dropSession(id) })
   // 用户自己装了宿主的官方会话工具时，它给过模型的整条原话也算本会话给过。只旁听定稿后的结果，不改它
-  ctx.on('tools/result', (exec, result) => { recordSessionToolDialogue(exec, result, { ledger: fullTextLedger, evidence: dialogueCatchup.evidence, host }) })
+  ctx.on('tools/result', (exec, result) => {
+    sessionTools?.observe(exec, result)
+    recordSessionToolDialogue(exec, result, { ledger: fullTextLedger, evidence: dialogueCatchup.evidence, host })
+  })
   // 快照走本插件自己的 user 消息（source 为 plastic-memory 的 snapshot 形态），不经宿主的运行时上下文：
   // 那里各插件的段落拼成一条消息，任何一段变了就整条再发一次，本插件没变的快照也跟着多一份；极简模式还会把它整段压掉。
   // 发送点只有下面两处，组装（冻结、计召回、会话视图）也只在这里发生，所以冻结即模型可见。

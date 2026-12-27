@@ -33,12 +33,15 @@ export async function semanticCommand(
   return { ok: true, cmd, semanticState }
 }
 
-/** 检索输出上限的生效情况：和检索开头走同一步，该调宿主阈值就当场调。 */
-export function searchOutputState(deps: Pick<MemoryCommandDeps, 'host' | 'outputBudget' | 'onRaiseFailed'>, exec: CallHandle): MemoryCommandResult {
+/** 检索输出上限的生效情况：和检索开头走同一步，该调宿主阈值就当场调。官方会话工具开没开一并交回。 */
+export function searchOutputState(deps: Pick<MemoryCommandDeps, 'host' | 'outputBudget' | 'onRaiseFailed' | 'hasHostSessionTools'>, exec: CallHandle): MemoryCommandResult {
   const cmd = 'search-output-state'
   const prepared = prepareSearchBudget(deps.host, exec, deps.outputBudget?.(), deps.onRaiseFailed)
   if (prepared === undefined) return fail(cmd, 'failed', '检索输出上限没有接上')
-  return { ok: true, cmd, searchOutput: { result: prepared.raise.result, effectiveChars: prepared.budget.chars } }
+  return {
+    ok: true, cmd, searchOutput: { result: prepared.raise.result, effectiveChars: prepared.budget.chars },
+    ...(deps.hasHostSessionTools !== undefined ? { hasHostSessionTools: deps.hasHostSessionTools(exec) } : {}),
+  }
 }
 
 /** 对话记录库的状态：只读，库文件还不存在时不建它；库读不出时回 failed，界面显示读不到，不当成没建。 */

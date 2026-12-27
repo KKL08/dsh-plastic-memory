@@ -1318,7 +1318,7 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   }),
   /**
    * 设置页查检索输出上限实际生效成多少，结果在 searchOutput。和检索开头做同一件事：配置的上限超过宿主裁剪阈值允许的量时，
-   * 当场把借来的会话所用的宿主阈值调高（只改宿主内存里的值，不写盘）。
+   * 当场把借来的会话所用的宿主阈值调高（只改宿主内存里的值，不写盘）。官方会话工具开没开一并交回，在 hasHostSessionTools。
    */
   z.object({ cmd: z.literal('search-output-state') }),
   /**
@@ -1606,6 +1606,8 @@ const commandResultShapes = z.discriminatedUnion('ok', [
     semanticState: semanticStateSchema.optional(),
     /** search-output-state：检索输出上限的生效情况。 */
     searchOutput: searchOutputStateSchema.optional(),
+    /** search-output-state：宿主的官方会话工具（HOST_SESSION_TOOL_NAMES）是不是开着，每次现查；判断不了时（0.4.0 之前的宿主）不带。 */
+    hasHostSessionTools: z.boolean().optional(),
     /** migrate-type：这次改了类型或移到最近删除的条数。 */
     migrated: z.number().int().nonnegative().optional(),
     /** migrate-type forget：含密钥、没有移动的条数。 */
