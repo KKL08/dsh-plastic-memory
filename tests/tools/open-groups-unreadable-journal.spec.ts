@@ -1,5 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { chmod, mkdtemp, rm } from 'node:fs/promises'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CREATE_RECEIPT_FIELDS } from '../../src/governance/changeset.ts'
@@ -8,17 +8,29 @@ import { changeReceiptStep, ledgerSteps } from '../../src/governance/op-steps.ts
 import { SnapshotStore } from '../../src/governance/snapshots.ts'
 import { FileTable } from '../../src/storage/file-table.ts'
 import { OpJournal, type OpJournalOptions } from '../../src/storage/op-journal.ts'
-import { createRootLock, loadSqliteQuietly } from '../../src/storage/root-lock.ts'
+import { createRootLock } from '../../src/storage/root-lock.ts'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
 import { newWriteOp } from '../../src/storage/table.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { hasPendingReceipts, settleOpenGroups } from '../../src/tools/changeset.ts'
+import { busySqlite } from '../helpers/busy-sqlite.ts'
 import { record } from '../helpers/record.ts'
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 
 // 一组改动做到一半进程退出：记忆已经写成，回执还等着按操作日志补记。下一个进程收掉半个组时操作日志读不出，
 // 不能当成没有要补的而把整条条目清掉：那次写入从此没有撤销入口。真 node:sqlite、真文件表、临时目录。
-// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
+// 库文件「本进程读写不了」在打开前的权限检查上造，不改文件权限：Windows 上、用 root 跑时改权限不生效。
+const denied = vi.hoisted(() => new Set<string>())
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...actual,
+    accessSync: (path: Parameters<typeof actual.accessSync>[0], mode?: number) => {
+      if (denied.has(String(path))) throw Object.assign(new Error(`EACCES: permission denied, access '${String(path)}'`), { code: 'EACCES' })
+      actual.accessSync(path, mode)
+    },
+  }
+})
 
 const T0 = 1_700_000_000_000
 const ENTRY = 'pd_half_done'
@@ -60,22 +72,6 @@ async function interrupted() {
   return { base, wasPending }
 }
 
-/** 库正被别的连接占着：打开就报忙。计次数，证明走到过。 */
-function busySqlite() {
-  const sqlite = loadSqliteQuietly()!
-  const state = { isBusy: true, refused: 0 }
-  class DatabaseSync extends sqlite.DatabaseSync {
-    constructor(...args: ConstructorParameters<typeof sqlite.DatabaseSync>) {
-      if (state.isBusy) {
-        state.refused++
-        throw Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 })
-      }
-      super(...args)
-    }
-  }
-  return { state, load: () => ({ DatabaseSync }) }
-}
-
 it('操作日志读得出时：先补记回执，再把那半个组撤掉', async () => {
   const { base, wasPending } = await interrupted()
   expect(wasPending).toBe(true)
@@ -87,11 +83,11 @@ it('操作日志读得出时：先补记回执，再把那半个组撤掉', asyn
 describe('收掉半个组时操作日志正忙', () => {
   async function settledWhileBusy() {
     const { base, wasPending } = await interrupted()
-    const busy = busySqlite()
+    const busy = busySqlite(true)
     const next = open(base, busy.load)
     await settleOpenGroups(next, { by: 'test' }).catch(() => undefined)
     busy.state.isBusy = false
-    return { wasPending, refused: busy.state.refused, isStillPending: hasPendingReceipts(next.store, ENTRY, GROUP), entry: await next.decisions.get(ENTRY), made: await next.store.get('mem_made') }
+    return { wasPending, refused: busy.state.refused, isStillPending: hasPendingReceipts(next.store, ENTRY, GROUP), entry: await next.decisions.getIncludingSettled(ENTRY), made: await next.store.get('mem_made') }
   }
 
   let outcome: Awaited<ReturnType<typeof settledWhileBusy>>
@@ -102,34 +98,34 @@ describe('收掉半个组时操作日志正忙', () => {
     expect(outcome.refused).toBeGreaterThan(0)
   })
 
-  it.fails('条目还在，组还没收', () => {
+  it('条目还在，组还没收', () => {
     expect(outcome.entry?.openGroups).toEqual([GROUP])
   })
 })
 
-describe.skipIf(process.getuid?.() === 0)('收掉半个组时操作日志只读', () => {
-  async function settledWhileReadOnly() {
+describe('收掉半个组时操作日志本进程读写不了', () => {
+  async function settledWhileDenied() {
     const { base, wasPending } = await interrupted()
     const next = open(base)
-    await chmod(journalPath(base), 0o400)
+    denied.add(journalPath(base))
     let isAvailable: boolean
     try {
       isAvailable = next.journal.isAvailable()
       await settleOpenGroups(next, { by: 'test' }).catch(() => undefined)
     } finally {
-      await chmod(journalPath(base), 0o600)
+      denied.delete(journalPath(base))
     }
-    return { wasPending, isAvailable, entry: await next.decisions.get(ENTRY), made: await next.store.get('mem_made') }
+    return { wasPending, isAvailable, entry: await next.decisions.getIncludingSettled(ENTRY), made: await next.store.get('mem_made') }
   }
 
-  let outcome: Awaited<ReturnType<typeof settledWhileReadOnly>>
-  beforeAll(async () => { outcome = await settledWhileReadOnly() })
+  let outcome: Awaited<ReturnType<typeof settledWhileDenied>>
+  beforeAll(async () => { outcome = await settledWhileDenied() })
 
   it('前提：回执等着补记，日志不可用，写成的记忆还在用', () => {
     expect(outcome).toMatchObject({ wasPending: true, isAvailable: false, made: { status: 'active' } })
   })
 
-  it.fails('条目还在，组还没收', () => {
+  it('条目还在，组还没收', () => {
     expect(outcome.entry?.openGroups).toEqual([GROUP])
   })
 })

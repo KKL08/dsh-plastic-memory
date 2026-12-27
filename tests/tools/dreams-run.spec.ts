@@ -760,13 +760,13 @@ describe('上次没做完的收尾', () => {
         const a = (await w.store.get('mem_a', {}))!
         // 组里只做了第一步，进程就没了：组的标记和这一步的回执留在条目上
         await ctx.apply([editOp(a, 'o1', '半个组', { group: 'g1' })])
+        await w.decisions.openGroup('run_1', 'g1')
         throw new Error('进程没了')
       },
     }])
     await enable(w)
     await seed(w)
-    // 模拟进程退出：组没合上，收尾和结果记录都没发生
-    vi.spyOn(w.decisions, 'closeGroup').mockResolvedValue(undefined as never)
+    // 模拟进程退出：收尾和结果记录都没发生
     vi.spyOn(w.decisions, 'finishChangeRun').mockRejectedValue(new Error('进程没了'))
     vi.spyOn(w.dreams, 'stop').mockResolvedValue(false)
     await runDreams(GLOBAL, auto, w.deps)

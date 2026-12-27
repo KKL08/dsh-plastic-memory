@@ -267,10 +267,8 @@ describe('中断与收尾', () => {
     const s = await seed(w, 'mem_s')
     const l = await seed(w, 'mem_l')
     const [edit] = mergePlan({ group: 'g1', keeper: s, merged: [l], fused })
-    const closeGroup = w.decisions.closeGroup.bind(w.decisions)
-    w.decisions.closeGroup = async () => {}
     await run(w, [edit!])
-    w.decisions.closeGroup = closeGroup
+    await w.decisions.openGroup(ENTRY, 'g1')
     expect(await openGroups(w)).toEqual(['g1'])
     expect((await now(w, s)).content).toBe('合起来的正文')
     return { s, l }

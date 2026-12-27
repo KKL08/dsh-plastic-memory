@@ -448,10 +448,9 @@ describe('撤过的项留在运行记录里', () => {
     await applyChangeset(ops, { entryId: 'pd_run', by: 'dreams', at: NOW, isSecretChecked: false }, deps)
     if (opts.openGroup === true) {
       const [first] = mergePlan({ group: 'g2', keeper: await get('mem_e'), merged: [await get('mem_f')], fused: { content: '戊己合并稿。' } })
-      const closeGroup = e.decisions.closeGroup.bind(e.decisions)
-      e.decisions.closeGroup = async () => {}
       await applyChangeset([first!], { entryId: 'pd_run', by: 'dreams', at: NOW, isSecretChecked: false }, deps)
-      e.decisions.closeGroup = closeGroup
+      // 组里只做了第一步就断了：组的标记还在
+      await e.decisions.openGroup('pd_run', 'g2')
       expect((await e.decisions.withOpenGroups()).find(d => d.id === 'pd_run')?.openGroups).toEqual(['g2'])
     } else {
       await e.store.writeSection(() => e.decisions.finishChangeRun('pd_run', { writes: [] }))

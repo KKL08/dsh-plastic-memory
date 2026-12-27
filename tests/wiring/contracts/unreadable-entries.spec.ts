@@ -4,13 +4,16 @@ import type { UnreadableEntry } from './unreadable-entries/entry.ts'
 import { HISTORY_VERSION_ENTRIES } from './unreadable-entries/history-versions.ts'
 import { LEDGER_ENTRIES } from './unreadable-entries/ledger.ts'
 import { MEMORY_FILE_ENTRIES } from './unreadable-entries/memory-files.ts'
+import { OPEN_GROUP_ENTRIES } from './unreadable-entries/open-groups.ts'
 import { SIDE_TABLE_ENTRIES } from './unreadable-entries/side-tables.ts'
 
 // 破坏性入口的登记表：会删、清、盖、迁、写完成标记的入口，读不出时一律不动读不出的那份、说清没做全。
 // 新增或改动这样的入口时，在 unreadable-entries/ 下对应的文件里加一行；断言由每一行自己写，这里只管每一行都断言齐。
 vi.mock('node:fs/promises', async importOriginal => (await import('../../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
-const ENTRIES: UnreadableEntry[] = [...SIDE_TABLE_ENTRIES, ...LEDGER_ENTRIES, ...MEMORY_FILE_ENTRIES, ...HISTORY_VERSION_ENTRIES]
+const ENTRIES: UnreadableEntry[] = [
+  ...SIDE_TABLE_ENTRIES, ...LEDGER_ENTRIES, ...OPEN_GROUP_ENTRIES, ...MEMORY_FILE_ENTRIES, ...HISTORY_VERSION_ENTRIES,
+]
 
 let logged: string[]
 beforeEach(() => {

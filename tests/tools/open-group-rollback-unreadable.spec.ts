@@ -16,7 +16,6 @@ import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 import { clearReadFaults, failRead } from '../helpers/read-faults.ts'
 
 // 收掉上次中断留下的半个组时，组里那条记忆或它的改前快照读不出：没撤回去的改动还在，它的回执不能丢，不然再也撤不了。真实目录。
-// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} }
@@ -80,7 +79,7 @@ describe.each([
     expect(outcome.isSnapshotLeft).toBe(true)
   })
 
-  it.fails('这处改动的回执还在条目上', () => {
+  it('这处改动的回执还在条目上', () => {
     expect(outcome.after?.changes).toEqual(outcome.before?.changes)
   })
 })

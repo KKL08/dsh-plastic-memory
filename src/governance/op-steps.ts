@@ -97,10 +97,12 @@ interface ChangeReceiptStep extends OpStep {
   snapshotId?: string
   links?: { added: LinkIds; removed: LinkIds }
   group?: string
+  /** 只有组里的最后一步带：前几步写成的那几次写入的操作 id。它们的回执都在，记这条回执的同一次写入里去掉组的「没做完」标记。 */
+  groupOps?: string[]
 }
 interface ChangeUndoneStep extends OpStep { kind: typeof CHANGE_UNDONE_STEP; entryId: string; receiptOp: string }
 
-export function changeReceiptStep(input: { entryId: string; opId: string; opKind: ChangeOpKind; fields: ReceiptField[]; snapshotId?: string; links?: { added: LinkIds; removed: LinkIds }; group?: string }): ChangeReceiptStep {
+export function changeReceiptStep(input: { entryId: string; opId: string; opKind: ChangeOpKind; fields: ReceiptField[]; snapshotId?: string; links?: { added: LinkIds; removed: LinkIds }; group?: string; groupOps?: string[] }): ChangeReceiptStep {
   return { kind: CHANGE_RECEIPT_STEP, ...input }
 }
 
@@ -232,7 +234,8 @@ export function ledgerSteps(decisions: PendingDecisionsStore, log: MemoryLogger 
         ...(step.snapshotId !== undefined ? { snapshotId: step.snapshotId } : {}), ...(step.links !== undefined ? { links: step.links } : {}),
         ...(step.group !== undefined ? { group: step.group } : {}),
       }, record)
-      if (!(await decisions.appendChange(step.entryId, receipt))) {
+      const mark = step.group !== undefined && Array.isArray(step.groupOps) ? { closeGroup: { group: step.group, ops: step.groupOps } } : {}
+      if (!(await decisions.appendChange(step.entryId, receipt, mark))) {
         log.warn(`[plastic-memory] 操作 ${op} 做成了，但它那次处理的记录已经不在，没有撤销入口`)
       }
     },

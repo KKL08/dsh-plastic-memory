@@ -557,6 +557,16 @@ export type RuleEntrySnapshot = { entry: PendingDecision & { baselineTarget: Bas
 /** 不跨进程的表（内存表）用：认领段不另拿锁。 */
 const NO_ROOT_LOCK: RootLock = { run: fn => fn() }
 
+/** 条目记上、去掉一个没做完的组；已经是那样的原样返回同一个对象。 */
+const withGroup = (entry: PendingDecision, group: string): PendingDecision =>
+  (entry.openGroups?.includes(group) === true ? entry : { ...entry, openGroups: [...(entry.openGroups ?? []), group] })
+function withoutGroup(entry: PendingDecision, group: string): PendingDecision {
+  if (entry.openGroups?.includes(group) !== true) return entry
+  const { openGroups, ...rest } = entry
+  const left = openGroups.filter(g => g !== group)
+  return left.length > 0 ? { ...rest, openGroups: left } : rest
+}
+
 /** 批次条目还有记忆的回执等着补记：这次收不了尾（见 finishChangeRun）。 */
 export class RunReceiptsPending extends Error {
   constructor(id: string) {
@@ -1564,13 +1574,23 @@ export class PendingDecisionsStore {
     return this.addSettled({ kind: 'brewing-dreams-run', memoryIds: [], summary: input.summary, workspaces: [input.workspace], changes: [], indexRun: { receipts: [] } }, 'batch-edited', now, { id })
   }
 
-  /** 一个操作提交了：把它的回执记到条目上（同一次写入只记一次）。条目已不在返回 false，读不出时报错。在写入段里调用。 */
-  async appendChange(id: string, receipt: ChangeReceipt): Promise<boolean> {
+  /**
+   * 一个操作提交了：把它的回执记到条目上（同一次写入只记一次）。条目已不在返回 false，读不出时报错。在写入段里调用。
+   * 组的标记在同一次写入里改：
+   *  - closeGroup：这是组里最后一步，ops 是前几步的写入。记上回执这一组就做成了，去掉标记。补记时组可能已经撤回过，两种情形不动标记：
+   *    前几步的回执缺了（已经撤掉）；这条回执早就记过（没撤干净、标记是加回去的）。
+   *  - openGroup：撤回没撤干净，标记不在就加回去，下次再撤。
+   */
+  async appendChange(id: string, receipt: ChangeReceipt, mark: { closeGroup?: { group: string; ops: readonly string[] }; openGroup?: string } = {}): Promise<boolean> {
     const entry = await this.readForWrite(id)
     if (entry === undefined) return false
     const changes = entry.changes ?? []
-    if (changes.some(r => r.op === receipt.op)) return true
-    await this.table.put(id, { ...entry, changes: [...changes, receipt] })
+    const has = (op: string) => changes.some(r => r.op === op)
+    const isRecorded = has(receipt.op)
+    const marked = mark.openGroup !== undefined ? withGroup(entry, mark.openGroup)
+      : mark.closeGroup !== undefined && !isRecorded && mark.closeGroup.ops.every(has) ? withoutGroup(entry, mark.closeGroup.group) : entry
+    if (isRecorded && marked === entry) return true
+    await this.table.put(id, { ...marked, changes: isRecorded ? changes : [...changes, receipt] })
     return true
   }
 
@@ -1633,33 +1653,39 @@ export class PendingDecisionsStore {
     return 'dismissed'
   }
 
-  /** 一条回执对应的操作撤掉了：拿掉这条回执。在写入段里调用。 */
+  /** 一条回执对应的操作撤掉了：拿掉这条回执。读不出时报错。在写入段里调用。 */
   async dropChange(id: string, op: string): Promise<void> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     if (entry?.changes === undefined || !entry.changes.some(r => r.op === op)) return
     await this.table.put(id, { ...entry, changes: entry.changes.filter(r => r.op !== op) })
   }
 
-  /** 一个组开始做之前记上（重复记不多一条）。条目已不在返回 false。在写入段里调用。 */
+  /** 一个组开始做之前记上（重复记不多一条）。条目已不在返回 false，读不出时报错。在写入段里调用。 */
   async openGroup(id: string, group: string): Promise<boolean> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     if (entry === undefined) return false
-    if (entry.openGroups?.includes(group) !== true) await this.table.put(id, { ...entry, openGroups: [...(entry.openGroups ?? []), group] })
+    const marked = withGroup(entry, group)
+    if (marked !== entry) await this.table.put(id, marked)
     return true
   }
 
-  /** 一个组做成了、或撤干净了：拿掉标记。在写入段里调用。 */
+  /** 一个组做成了、或撤干净了：拿掉标记（已经拿掉的什么都不做）。读不出时报错。在写入段里调用。 */
   async closeGroup(id: string, group: string): Promise<void> {
-    const entry = await this.table.get(id)
-    if (entry?.openGroups?.includes(group) !== true) return
-    const { openGroups, ...rest } = entry
-    const left = openGroups.filter(g => g !== group)
-    await this.table.put(id, left.length > 0 ? { ...rest, openGroups: left } : rest)
+    const entry = await this.readForWrite(id)
+    if (entry === undefined) return
+    const marked = withoutGroup(entry, group)
+    if (marked !== entry) await this.table.put(id, marked)
   }
 
   /** 带着没做完的组的条目（未决、已结清的都算）。 */
   async withOpenGroups(): Promise<PendingDecision[]> {
-    return (await this.table.list()).map(([, e]) => e).filter(e => (e.openGroups?.length ?? 0) > 0)
+    return (await this.withOpenGroupsChecked()).entries
+  }
+
+  /** 同 withOpenGroups，带账本读没读全：有条目读不出时，不在里面的不能当成没有没做完的组。 */
+  async withOpenGroupsChecked(): Promise<{ entries: PendingDecision[]; isComplete: boolean }> {
+    const { entries, isComplete } = await this.listAllChecked()
+    return { entries: entries.filter(e => (e.openGroups?.length ?? 0) > 0), isComplete }
   }
 
   /**

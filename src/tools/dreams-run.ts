@@ -3,7 +3,7 @@ import { memoryRecordSchema, type MemoryRecord } from '../record-schema.ts'
 import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { ScopeReadResult } from '../storage/table.ts'
 import { ledgerLabel, scopeKey, type Scope } from '../scope.ts'
-import { applyChangeset, hasPendingReceipts, isOnDisk, settleOpenGroups, type ApplyOptions, type ApplyResult, type ChangesetDeps, type OpOutcome } from './changeset.ts'
+import { applyChangeset, hasPendingReceiptsForFinish, isOnDisk, settleOpenGroups, type ApplyOptions, type ApplyResult, type ChangesetDeps, type OpOutcome } from './changeset.ts'
 import { CREATE_RECEIPT_FIELDS, copyKey, occupiesQuota, scanFingerprint, scopeKeyOf, type ChangeOp, type OpBasis } from '../governance/changeset.ts'
 import type { PlanWrite } from '../governance/decisions.ts'
 import type { DreamsEnd, DreamsResult, SessionReviewReport } from '../governance/schema.ts'
@@ -692,7 +692,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
         for (const id of leftover) {
           if (!unfinished.has(id)) continue
           const dreamsEnd: DreamsEnd = id === previous?.runId ? { state: 'partial', at: previous.stoppedAt, reason: previous.reason } : { state: 'partial', at: settledAt }
-          await deps.store.writeSection(() => deps.decisions.finishChangeRun(id, { writes: [], dreamsEnd }, op => deps.store.isOpPending(op), () => hasPendingReceipts(deps.store, id)))
+          await deps.store.writeSection(() => deps.decisions.finishChangeRun(id, { writes: [], dreamsEnd }, op => deps.store.isOpPending(op), () => hasPendingReceiptsForFinish(deps.store, id)))
         }
         isLeftoverSettled = true
       }
@@ -784,13 +784,17 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
         const dreamsEnd = runEnd(result.kind, endedAt, causeNow())
         await deps.store.writeSection(() => deps.decisions.finishChangeRun(
           id, { writes, ...(writes.length > 0 || isDrillLogEmpty(drillLog) ? { summary: `记忆梦境整理 ${writes.length} 条` } : {}), dreamsEnd },
-          op => deps.store.isOpPending(op), () => hasPendingReceipts(deps.store, id),
+          op => deps.store.isOpPending(op), () => hasPendingReceiptsForFinish(deps.store, id),
         ))
       }
     } catch (err) {
       // 条目没收成：这次不能记成做完（做完会把它从记录里拿掉，就没人再收了），按出错收，下次运行先收它
       log.warn('[plastic-memory] 记忆梦境的批次条目没收尾，这次按出错收，下次运行再收', err)
-      if (result.kind === 'completed') result.kind = 'failed'
+      if (result.kind === 'completed') {
+        result.kind = 'failed'
+        // 前面都做成了，没做完的原因就是这次收尾；更早的原因在时留着
+        failCause ??= thrownCause(err, false)
+      }
     }
     const endCause = causeNow()
     const lastResult: DreamsLastResult = {
@@ -867,10 +871,13 @@ function clipped(message: string): string {
   return message.slice(0, DREAMS_CAUSE_MESSAGE_MAX)
 }
 
-/** 账本里还有这个范围的条目带着没做完的组（条目没写范围的也算，宁可这次不跑）。 */
+/** 账本里还有这个范围的条目带着没做完的组（条目没写范围的也算，宁可这次不跑）。账本读不全、又没看到这样的条目时抛错：读不出的那条可能就是。 */
 async function hasOpenGroupsIn(decisions: DreamsRunDeps['decisions'], scope: Scope): Promise<boolean> {
   const label = ledgerLabel(scope)
-  return (await decisions.withOpenGroups()).some(entry => entry.workspaces === undefined || entry.workspaces.length === 0 || entry.workspaces.includes(label))
+  const { entries, isComplete } = await decisions.withOpenGroupsChecked()
+  if (entries.some(entry => entry.workspaces === undefined || entry.workspaces.length === 0 || entry.workspaces.includes(label))) return true
+  if (!isComplete) throw new Error('待处理账本读不全，看不出上次中断有没有留下没撤干净的改动，这次不运行')
+  return false
 }
 
 /** 这个索引操作不做（要挪的成员变了）：在写第一个文件之前叫停。 */

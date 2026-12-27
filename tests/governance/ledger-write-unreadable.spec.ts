@@ -156,6 +156,18 @@ describe('条目此刻读不出，按它结清、取它的回执', () => {
     await expect(w.decisions.settlePlan(RUN, { writes: [], proposal: { source: 'suggestion', action: 'merge' }, snapshotId: 'snap', fingerprint: 'fp' }, 2)).rejects.toThrow(RUN)
   })
 
+  it('开一个组、关一个组、拿掉一条回执都报错，条目不变', async () => {
+    await w.decisions.openGroup(RUN, 'g1')
+    const before = await entryOf(w)
+    for (const write of [() => w.decisions.openGroup(RUN, 'g2'), () => w.decisions.closeGroup(RUN, 'g1'), () => w.decisions.dropChange(RUN, 'op_1')]) {
+      failRead(w.entryPath)
+      await expect(write()).rejects.toThrow(RUN)
+    }
+    expect(await entryOf(w)).toEqual(before)
+    await w.decisions.closeGroup(RUN, 'g1')
+    expect((await entryOf(w))?.openGroups).toBeUndefined()
+  })
+
   it('取回执报错；读得出时没有回执、条目不在都是空', async () => {
     failRead(w.entryPath)
     await expect(receiptsOfEntry(w.decisions, RUN)).rejects.toThrow(RUN)
