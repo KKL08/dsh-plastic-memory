@@ -1,5 +1,5 @@
 import { dirname, join } from 'node:path'
-import type { SnapshotLeftovers } from '../governance/snapshots.ts'
+import { snapshotFileStem, type CheckedSnapshots, type SnapshotLeftovers } from '../governance/snapshots.ts'
 import type { SnapshotRecord } from '../governance/schema.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { DREAM_SNAPSHOTS_DIR, SNAPSHOTS_DIR, STATE_DIR } from '../storage/paths.ts'
@@ -35,21 +35,21 @@ export function leftoverSentences(leftovers: readonly Leftover[]): string[] {
 
 const stateDirOf = (store: Pick<MemoryStore, 'globalDir'>) => join(dirname(store.globalDir), STATE_DIR)
 
-/** 快照脱敏、清除没处理到的。kept 是分不清同 id 的记录是不是这条记忆的、原样留着的快照 id（见 undecidedSnapshots）。 */
+/** 快照脱敏、清除没处理到的。kept 是分不清同 id 的记录是不是这条记忆的、原样留着的快照文件（见 undecidedSnapshots）。 */
 export function snapshotLeftovers(store: Pick<MemoryStore, 'globalDir'>, left: SnapshotLeftovers, kept: readonly string[]): Leftover[] {
   const dir = join(stateDirOf(store), SNAPSHOTS_DIR)
   return [
-    ...[...left.ids, ...kept].map(id => ({ what: 'snapshot', path: join(dir, `${id}.json`), dir }) as const),
+    ...[...left.ids, ...kept].map(stem => ({ what: 'snapshot', path: join(dir, `${stem}.json`), dir }) as const),
     ...(left.isUnlisted ? [{ what: 'snapshot-dir', path: dir, dir } as const] : []),
   ]
 }
 
-/** 这几份快照里还有原文、又分不清是谁的（unsure 见 copyHistory）的快照 id。 */
+/** 这几份快照里还有原文、又分不清是谁的（unsure 见 copyHistory）的快照文件名（见 snapshotFileStem）。 */
 export function undecidedSnapshots(
-  snapshots: ReadonlyArray<{ id: string; data: readonly SnapshotRecord[] }>, unsure: ReadonlyArray<Pick<MemoryRecord, 'id' | 'scope' | 'workspacePath'>>,
+  listing: Pick<CheckedSnapshots, 'snapshots' | 'misnamed'>, unsure: ReadonlyArray<Pick<MemoryRecord, 'id' | 'scope' | 'workspacePath'>>,
 ): string[] {
   const isUnsure = (r: SnapshotRecord) => r.redacted !== true && unsure.some(u => u.id === r.id && u.scope === r.scope && u.workspacePath === r.workspacePath)
-  return snapshots.filter(s => s.data.some(isUnsure)).map(s => s.id)
+  return listing.snapshots.filter(s => s.data.some(isUnsure)).map(s => snapshotFileStem(listing, s))
 }
 
 /** 记忆梦境的快照里没清成的那几个文件。 */

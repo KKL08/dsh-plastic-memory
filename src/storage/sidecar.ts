@@ -193,19 +193,19 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
       this.env.log.warn(`[plastic-memory] 侧表目录不可读，按空读：${this.dir}（${describeError(err)}）`)
       return { entries, isComplete: false, unread } as CheckedList<T>
     }
-    let hasMisnamed = false
+    const misnamed = new Map<T, string>()
     // 只认 .json 结尾：在途 tmp（<名>.json.tmp-<pid>-<rand>）不是条目
     for (const name of names.filter(n => n.endsWith('.json')).sort()) {
       const path = join(this.dir, name)
       const { value } = await this.read(path)
       if (value !== undefined) {
         entries.push([value.id, value])
-        if (name !== `${this.fileNameOf(value.id)}.json`) hasMisnamed = true
+        if (name !== `${this.fileNameOf(value.id)}.json`) misnamed.set(value, name)
       }
       // 读不出的：文件刚好被删掉的不算（列目录之后才删）；目录项还在的（含悬空链接）、连有没有都查不出的，都是读不出的条目
       else if (await hasEntryIn(this.dir, path)) unread.push(name)
     }
-    return { entries, isComplete: unread.length === 0, unread, ...(hasMisnamed ? { hasMisnamed: true as const } : {}) } as CheckedList<T>
+    return { entries, isComplete: unread.length === 0, unread, ...(misnamed.size > 0 ? { misnamed } : {}) } as CheckedList<T>
   }
 
   async put(key: string, value: T): Promise<void> {

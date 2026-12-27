@@ -152,13 +152,18 @@ export interface CheckedSnapshots extends CheckedReadMark<typeof checkedSnapshot
   readonly snapshots: MemorySnapshot[]
   readonly isComplete: boolean
   readonly unread: string[]
-  /** 有快照文件的名字不是它的 id 该用的（同步冲突留下的副本、改过名的）：按 id 改不到这样的文件。 */
-  readonly hasMisnamed?: true
+  /** 文件名不是它的 id 该用的快照（同步冲突留下的副本、改过名的），值是文件名：按 id 改不到这样的文件。一份都没有时不给。 */
+  readonly misnamed?: ReadonlyMap<MemorySnapshot, string>
+}
+
+/** 一份快照所在的文件名，去掉 .json：平常就是它的 id，改过名的是实际的文件名。 */
+export function snapshotFileStem(listing: Pick<CheckedSnapshots, 'misnamed'>, snapshot: MemorySnapshot): string {
+  return listing.misnamed?.get(snapshot)?.replace(/\.json$/, '') ?? snapshot.id
 }
 
 /** 一次逐份脱敏、清除之后没处理到的快照，里面可能还有原文。 */
 export interface SnapshotLeftovers {
-  /** 列举时就读不出的、改之前重读时读不出的、文件改过名而按 id 改不到的快照 id，不重复。 */
+  /** 列举时就读不出的、改之前重读时读不出的、文件改过名而按 id 改不到、里面还有原文的，各是一个文件（名字见 snapshotFileStem），不重复。 */
   ids: string[]
   /** 快照目录列不出：一份都没处理，说不出有几份。 */
   isUnlisted: boolean
@@ -233,8 +238,8 @@ export class SnapshotStore {
    * 给「读不全就不下结论」的调用方用（疏化历史版本按快照记录里的前提保留）。
    */
   async listChecked(): Promise<CheckedSnapshots> {
-    const { entries, isComplete, unread, hasMisnamed } = await this.table.listChecked()
-    return { snapshots: entries.map(([, s]) => s), isComplete, unread, ...(hasMisnamed ? { hasMisnamed } : {}) } as CheckedSnapshots
+    const { entries, isComplete, unread, misnamed } = await this.table.listChecked()
+    return { snapshots: entries.map(([, s]) => s), isComplete, unread, ...(misnamed ? { misnamed } : {}) } as CheckedSnapshots
   }
 
   get(id: string): Promise<MemorySnapshot | undefined> {
@@ -277,7 +282,7 @@ export class SnapshotStore {
 
   /**
    * 逐份改含有命中记录的快照，返回没处理到的（见 SnapshotLeftovers）。改之前重读时读不出、解析不了的跳过、接着改下一份；
-   * 别的错误（写不进去、拿不到锁）照旧抛出。
+   * 别的错误（写不进去、拿不到锁）照旧抛出。改过名的文件按 id 改不到：列举到的内容里命中的记录还有没脱敏的，算没处理到。
    */
   private async updateEach(
     given: CheckedSnapshots | undefined, isHit: (r: SnapshotRecord) => boolean, change: (cur: MemorySnapshot) => MemorySnapshot | undefined,
@@ -285,9 +290,15 @@ export class SnapshotStore {
   ): Promise<SnapshotLeftovers> {
     const listing = given ?? await this.listChecked()
     const left = new Set(listing.unread.map(name => name.replace(/\.json$/, '')))
-    const seen = new Set<string>()
-    for (const { id, data } of listing.snapshots) {
+    for (const snapshot of listing.snapshots) {
+      const { id, data } = snapshot
       if (!data.some(isHit)) continue
+      if (listing.misnamed?.has(snapshot)) {
+        if (!data.some(r => isHit(r) && r.redacted !== true)) continue
+        left.add(snapshotFileStem(listing, snapshot))
+        this.log.warn(`[plastic-memory] 快照 ${id} 有一份文件改过名，这次没清掉里面的记录`)
+        continue
+      }
       let isFound = false
       let failure: unknown
       try {
@@ -304,11 +315,7 @@ export class SnapshotStore {
       if (!isFound && (failure !== undefined || !(await this.table.getChecked(id)).isReadable)) {
         left.add(id)
         this.log.warn(`[plastic-memory] 快照 ${id} 读不出，这次没清掉里面的记录，跳过`, failure)
-      } else if (listing.hasMisnamed && (!isFound || seen.has(id))) {
-        left.add(id)
-        this.log.warn(`[plastic-memory] 快照 ${id} 有一份文件改过名，这次没清掉里面的记录`)
       }
-      seen.add(id)
     }
     return { ids: [...left], isUnlisted: !listing.isComplete && listing.unread.length === 0 }
   }

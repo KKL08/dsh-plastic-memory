@@ -156,7 +156,7 @@ export async function executeForget(
     for (const { scope, ids } of groups.values()) {
       const unsure: MemoryRecord[] = []
       const isCopy = scope === undefined ? () => true : await copyHistory(deps.store, listing.snapshots.flatMap(s => s.data), ids, scope, unsure)
-      left.push(...snapshotLeftovers(deps.store, await deps.snapshots.redact(ids, isCopy, listing), undecidedSnapshots(listing.snapshots, unsure)))
+      left.push(...snapshotLeftovers(deps.store, await deps.snapshots.redact(ids, isCopy, listing), undecidedSnapshots(listing, unsure)))
     }
     return left
   }

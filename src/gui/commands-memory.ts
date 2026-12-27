@@ -187,7 +187,7 @@ export function memoryCommands(context: CommandContext, afterSection: AfterSecti
             : await copyHistory(deps.store, snapshots.flatMap(s => s.data), new Set([rec.id]), target, unsure)
           // 撤销要靠的那份快照副本马上就没了：依赖它的条目先清掉
           await deps.decisions.dropDependingOn(new Set(snapshots.filter(s => s.data.some(isPurged)).map(s => s.id)), rec.id)
-          const leftovers: Leftover[] = snapshotLeftovers(deps.store, await deps.snapshots.purge(isPurged, listing), undecidedSnapshots(snapshots, unsure))
+          const leftovers: Leftover[] = snapshotLeftovers(deps.store, await deps.snapshots.purge(isPurged, listing), undecidedSnapshots(listing, unsure))
           // 锁内复核：定位之后被别处恢复成在用的，不删
           let isRestored = false
           const unprocessed: UnprocessedPlace[] = []

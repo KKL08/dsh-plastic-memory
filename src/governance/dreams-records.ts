@@ -93,7 +93,7 @@ export class DreamsStore {
   }
 
   async read(): Promise<DreamsState> {
-    const { entries, isComplete, hasMisnamed } = await this.records.listChecked()
+    const { entries, isComplete, misnamed } = await this.records.listChecked()
     const settings = new Map<string, boolean>()
     const records = new Map<string, DreamsRecord>()
     const reviewSettings = new Map<string, boolean>()
@@ -110,7 +110,7 @@ export class DreamsStore {
     }
     return {
       isComplete, settings, records, usageRuns, reviewSettings, reviewEpochs,
-      ...(reviewSwitchRev !== undefined ? { reviewSwitchRev } : {}), ...(hasMisnamed === true ? { hasMisnamedRecords: true as const } : {}),
+      ...(reviewSwitchRev !== undefined ? { reviewSwitchRev } : {}), ...(misnamed !== undefined ? { hasMisnamedRecords: true as const } : {}),
     }
   }
 

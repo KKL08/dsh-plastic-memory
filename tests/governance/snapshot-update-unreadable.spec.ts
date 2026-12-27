@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { copyFile, mkdtemp, readFile, rm, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileTable } from '../../src/storage/file-table.ts'
@@ -173,4 +173,57 @@ it('刚拍的快照在复核改写前只有一次读取失败：接着复核，�
   expect(await readFile(pathOf(taken.id), 'utf8')).not.toContain(FAKE_SECRET.sk)
   expect((await snapshots.get(taken.id))?.data).toMatchObject([{ id: 'mem_s', redacted: true }])
   expect(warnings).toEqual([])
+})
+
+describe('快照目录里有改过名的副本：按 id 改不到它，按实际文件数报', () => {
+  const acts: Array<[string, (s: SnapshotStore) => ReturnType<SnapshotStore['purge']>]> = [
+    ['脱敏', s => s.redact(new Set(['mem_s']))],
+    ['清除', s => s.purge(r => r.id === 'mem_s')],
+  ]
+  const captured = async (snapshots: SnapshotStore) => (await snapshots.capture({ operation: 'manual', description: '一份', records: [SECRET] }, 100)).id
+
+  it.each(acts)('%s：标准文件已不在，只剩改名副本还是明文，报这 1 份', async (_name, act) => {
+    const { snapshots } = open()
+    const id = await captured(snapshots)
+    await copyFile(pathOf(id), pathOf(`${id} 2`))
+    await unlink(pathOf(id))
+    expect(await act(snapshots)).toEqual({ ids: [`${id} 2`], isUnlisted: false })
+  })
+
+  it.each(acts)('%s：标准文件里的已脱敏，改名副本还是明文，报这 1 份', async (_name, act) => {
+    const { snapshots } = open()
+    const id = await captured(snapshots)
+    await copyFile(pathOf(id), pathOf(`${id} 2`))
+    await snapshots.redact(new Set(['mem_s']))
+    expect(await readFile(pathOf(id), 'utf8')).not.toContain(FAKE_SECRET.sk)
+    expect(await act(snapshots)).toEqual({ ids: [`${id} 2`], isUnlisted: false })
+  })
+
+  it.each(acts)('%s：标准文件之外还有两份明文副本，标准的处理掉、报 2 份', async (_name, act) => {
+    const { snapshots } = open()
+    const id = await captured(snapshots)
+    for (const n of [2, 3]) await copyFile(pathOf(id), pathOf(`${id} ${n}`))
+    const { ids, isUnlisted } = await act(snapshots)
+    expect({ ids: ids.sort(), isUnlisted }).toEqual({ ids: [`${id} 2`, `${id} 3`], isUnlisted: false })
+    expect((await contentsIn(snapshots, [id])).flat()).not.toContain(FAKE_SECRET.sk)
+  })
+
+  it.each(acts)('%s：标准文件和改名副本都已脱敏，不报', async (_name, act) => {
+    const { snapshots } = open()
+    const id = await captured(snapshots)
+    await snapshots.redact(new Set(['mem_s']))
+    await copyFile(pathOf(id), pathOf(`${id} 2`))
+    expect(await act(snapshots)).toEqual({ ids: [], isUnlisted: false })
+  })
+
+  it('遗忘含密钥的记忆：结果里的份数是实际留着明文的文件数', async () => {
+    const { sidecar, store, snapshots } = open()
+    await store.create(SECRET)
+    const id = await captured(snapshots)
+    for (const n of [2, 3]) await copyFile(pathOf(id), pathOf(`${id} ${n}`))
+    const result = await executeForget({ ids: ['mem_s'], reason: '用户要求' }, { workspacePath: undefined }, {
+      store, snapshots, decisions: new PendingDecisionsStore(sidecar.pending), now: () => 200, log: quiet,
+    })
+    expect(result.message).toContain('有 2 份快照')
+  })
 })
