@@ -4,7 +4,7 @@ import type { MemoryStore, MemoryLogger } from '../store.ts'
 import type { KvTable } from '../kv-table.ts'
 import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import type { RootLock } from '../root-lock.ts'
-import { isWorkspaceGone } from '../storage/project-folder.ts'
+import { isWorkspaceGone, type ProjectGoneCheck } from '../storage/project-folder.ts'
 import { renameFile } from '../rename-file.ts'
 import { byPosition, type LocatedRecord } from '../storage/table.ts'
 import type { TypeRegistry } from '../type-registry.ts'
@@ -48,6 +48,8 @@ export interface ViewSourceDeps {
   holds?: Pick<PendingHoldStore, 'list'>
   /** 自动体检设置表：项目真正删掉了，它的设置在这里清掉；缺省不做清理。 */
   autoCheckups?: AutoCheckupSettingStore
+  /** 项目是不是真的删掉了：按它清体检记录和自动体检设置。缺省不看工作区对照。 */
+  isProjectGone?: ProjectGoneCheck
   registry: TypeRegistry
   memoryRoot: string
   now?: () => number
@@ -69,7 +71,7 @@ export interface ViewSourceDeps {
  * 预读 → 四个全局视图。读 global + 全部 workspace 目录（含 .archive/；只剩归档的项目也读，最近删除要用），
  * 健康只列 global + 体检清单，与 memory_health 体检同一批作用域、同一个预读函数。
  * 顺带是建议忽略表的清理点：读的是全部作用域，引用的记忆已不在用（删除、归档、彻底删除）或内容变了的记录在这里删掉；
- * 也是体检记录表、自动体检设置表的清理点：项目真正删掉了（记忆根下没有它的目录，项目文件夹本身也不在了），它的记录和设置在这里删掉。
+ * 也是体检记录表、自动体检设置表的清理点：项目真正删掉了（记忆根下没有它的目录，项目文件夹本身也不在了，也没有工作区对照占着它），它的记录和设置在这里删掉。
  * 还没有自己记忆的项目（记忆根下没有目录、项目文件夹还在）不算，单独设的自动体检留着，有了记忆就照它体检。
  */
 export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalViews> {
@@ -139,7 +141,7 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
   const isListingComplete = !notes.some(n => n.code === 'marker-missing' || n.code === 'dir-unreadable')
   if (isListingComplete) {
     const present = new Set(listing.entries.map(e => e.workspacePath))
-    const isGone = (workspacePath: string) => isWorkspaceGone(present, workspacePath)
+    const isGone = (workspacePath: string) => (deps.isProjectGone ?? isWorkspaceGone)(present, workspacePath)
     try {
       await deps.checkups?.removeMissingWorkspaces(isGone)
     } catch (err) {

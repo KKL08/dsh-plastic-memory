@@ -35,6 +35,7 @@ import { FileTable } from '../storage/file-table.ts'
 import type { LegacyKvTables } from '../storage/legacy-kv-import.ts'
 import { NoReviewList } from '../storage/no-review.ts'
 import { OpJournal } from '../storage/op-journal.ts'
+import { createProjectGoneCheck } from '../storage/project-folder.ts'
 import { CHECKUP_CACHE_FILE, DERIVED_INDEX_FILE, DIALOGUE_RECORDS_FILE, DREAM_SNAPSHOTS_DIR, OP_JOURNAL_FILE, STATE_DIR, localStateDir } from '../storage/paths.ts'
 import { createRootLock } from '../storage/root-lock.ts'
 import { SidecarStore } from '../storage/sidecar.ts'
@@ -286,10 +287,12 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   // 检索和设置页共用一个：没调成宿主阈值时，同一种原因只记一次日志
   const onRaiseFailed = thresholdRaiseWarner(log)
   const outputBudget = () => settings.search.outputCharBudget.get()
-  // 体检、手动和自动共用：结果库、近邻、token 上限和回查出处
+  // 「项目还在不在」只有这一个判断：体检收尾和视图的清理都用它
+  const isProjectGone = createProjectGoneCheck(sidecar.workspaceBindings)
+  // 体检、手动和自动共用：结果库、近邻、token 上限、回查出处和收尾的清理口径
   const incremental = {
     checkupCache, vectors, tokenCap: () => settings.governance.scan.tokenCap.get(), sources: { readEvent: getReadEvent, noReview },
-    isRelatedRecheckEnabled: () => settings.governance.relatedRecheck.get(),
+    isRelatedRecheckEnabled: () => settings.governance.relatedRecheck.get(), isProjectGone,
   }
 
   // 各工具执行器的依赖。带 getter 的几份用到时才读设置：接线原样传给工具定义，不展开、不复制
@@ -379,7 +382,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   return {
     rootLock, sidecar, store, registry, decisions, snapshots, dreamSnapshots, relatedRecheck, scanCache, ignores, holds, checkups, autoCheckups,
     dreams, dreamsConfig, selections, instructions, agentsMd, vectors, resolveEmbeddingKey, retentionMs, historyRetention,
-    workspaceOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental,
+    workspaceOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental, isProjectGone,
     toolDeps: { save, search, forget, source, snapshot, scan, health, promote, confirm },
     /** 按创建顺序排，卸载时倒着跑。 */
     cleanups,

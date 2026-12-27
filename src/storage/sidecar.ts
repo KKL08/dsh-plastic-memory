@@ -396,6 +396,7 @@ function workspaceBindings(table: EntryFileTable<WorkspaceBinding>) {
   return {
     get: (id: string) => table.get(id),
     getChecked: (id: string) => table.getChecked(id),
+    listChecked: () => table.listChecked(),
     list, update, ownersOf,
     ownerOf: async (id: string) => (await ownersOf([id])).get(id),
   }

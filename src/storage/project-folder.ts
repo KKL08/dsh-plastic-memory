@@ -1,9 +1,25 @@
 import { stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import type { WorkspaceBindingTable } from './sidecar.ts'
 import { errnoCode } from './state-files.ts'
 
+/** 一个项目是不是真的删掉了；listed 是这次目录清单里的项目。装配建一个，各处清理都用它。 */
+export type ProjectGoneCheck = (listed: ReadonlySet<string>, projectKey: string) => Promise<boolean>
+
 /**
- * 项目真正删掉了：这次的目录清单里没有它（记忆根下没有它的目录），项目文件夹本身也判为不在。
+ * 有工作区对照占着的项目不算删掉，那个工作区在这个宿主里查不查得到都一样；其余按 isWorkspaceGone。
+ * 有对照读不出时，不知道它占着哪个项目，这一次都按还在算：清掉的设置和记录找不回来。
+ */
+export function createProjectGoneCheck(bindings: Pick<WorkspaceBindingTable, 'listChecked'>): ProjectGoneCheck {
+  return async (listed, projectKey) => {
+    if (!(await isWorkspaceGone(listed, projectKey))) return false
+    const { entries, isComplete } = await bindings.listChecked()
+    return isComplete && !entries.some(([, row]) => row.projectKey === projectKey)
+  }
+}
+
+/**
+ * 项目真正删掉了：这次的目录清单里没有它（记忆根下没有它的目录），项目文件夹本身也判为不在。不看工作区对照。
  * 体检记录、自动体检设置、语义缓存的清理共用这一个口径；还没有自己记忆的项目（项目文件夹还在）不算。
  */
 export async function isWorkspaceGone(listed: ReadonlySet<string>, workspacePath: string): Promise<boolean> {
