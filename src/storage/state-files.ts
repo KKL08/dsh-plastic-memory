@@ -32,10 +32,16 @@ export function tmpPathFor(path: string): string {
   return `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
 }
 
+/** 整份替换：先写 tmp 再改名，读的一方不会读到半截文件。写不成时删掉 tmp 再抛错：`.state/` 下多数目录没有别处来清残留。 */
 export async function atomicWrite(path: string, text: string): Promise<void> {
   const tmp = tmpPathFor(path)
-  await writeFile(tmp, text, 'utf8')
-  await renameFile(tmp, path)
+  try {
+    await writeFile(tmp, text, 'utf8')
+    await renameFile(tmp, path)
+  } catch (err) {
+    await rm(tmp, { force: true })
+    throw err
+  }
 }
 
 /** 原子排他创建：先写 tmp，再 link 到目标（目标已存在则 EEXIST，不覆盖），最后删 tmp。
@@ -43,8 +49,8 @@ export async function atomicWrite(path: string, text: string): Promise<void> {
  *  卷不支持硬链接时 linkExclusive 退回排他复制，仍不覆盖，但崩溃可能留下半截文件。返回 false = 目标已存在。 */
 export async function createExclusive(path: string, text: string): Promise<boolean> {
   const tmp = tmpPathFor(path)
-  await writeFile(tmp, text, 'utf8')
   try {
+    await writeFile(tmp, text, 'utf8')
     await linkExclusive(tmp, path)
     return true
   } catch (err) {
