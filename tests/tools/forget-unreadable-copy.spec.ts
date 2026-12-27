@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
@@ -10,6 +10,8 @@ import { ARCHIVE_DIR, GLOBAL_DIR, HISTORY_DIR, workspaceDirName } from '../../sr
 import { SidecarStore } from '../../src/storage/sidecar.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { executeForget } from '../../src/tools/forget.ts'
+import { leftoverSentences } from '../../src/tools/leftovers.ts'
+import { SECRET_MASK } from '../../src/secrets.ts'
 import { goneCopies } from '../../src/tools/workspace-gate.ts'
 import { record } from '../helpers/record.ts'
 import { FAKE_SECRET } from '../helpers/secrets.ts'
@@ -103,5 +105,33 @@ describe.each<[string, object, Leftover]>([
 
   it('结果说没处理的在哪个目录', () => {
     expect(broken.result.message).toContain(broken.place)
+  })
+})
+
+describe('没处理到的目录名里带着密钥', () => {
+  const history = (path: string) => ({ what: 'history', path, dir: path }) as const
+
+  it('记忆根下有名字含密钥的断链：结果说有这一处，目录名里的密钥遮掉', async () => {
+    const { result } = await forgotten({}, async (w) => {
+      const place = await historyInProject(w)
+      return { ...place, breaking: async () => {
+        await symlink(join(dirname(w.wsDir), 'nowhere'), join(dirname(w.wsDir), `demo-${FAKE_SECRET.github}`))
+        return { restore: async () => {} }
+      } }
+    })
+    expect(result.leftovers.map(l => basename(l.dir))).toContain(`demo-${FAKE_SECRET.github}`)
+    expect(result.message).toContain('有 1 处')
+    expect(result.message).toContain(SECRET_MASK)
+    expect(result.message).not.toContain(FAKE_SECRET.github)
+  })
+
+  it('两个目录遮完一样：仍按 2 处数', () => {
+    const [text] = leftoverSentences([history(`/r/demo-${FAKE_SECRET.github}`), history(`/r/demo-${FAKE_SECRET.github}1`)])
+    expect(text).toContain('2 ')
+    expect(text).not.toContain(FAKE_SECRET.github)
+  })
+
+  it('目录名里有换行：折成一行，日志里伪造不出新的一行', () => {
+    expect(leftoverSentences([history('/r/a\n[plastic-memory] 假的一行')]).join('')).not.toContain('\n')
   })
 })

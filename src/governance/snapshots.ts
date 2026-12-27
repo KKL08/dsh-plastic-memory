@@ -5,7 +5,7 @@ import type { CasKvTable, CheckedGet, CheckedGetKvTable, CheckedReadMark } from 
 import { UnreadableEntryError } from '../errors.ts'
 import { REDACTED_PLACEHOLDER, genId, type MemorySnapshot, type SnapshotRecord } from './schema.ts'
 import { RETENTION_MS } from '../retention.ts'
-import { maskSecrets, secretFields } from '../secrets.ts'
+import { logLine, maskSecrets, secretFields } from '../secrets.ts'
 import { roundValidity } from '../validity.ts'
 import { scopeAt, writeTargetOf, type SessionScope } from '../scope.ts'
 import type { LocateTarget, MemoryLogger, MemoryStore } from '../store.ts'
@@ -455,7 +455,7 @@ export class SnapshotStore {
           let isChanged = false
           const unprocessed: UnprocessedPlace[] = []
           await store.hardDelete(put, { at: scopeAt(put.workspacePath), unprocessed }, cur => (isChanged = editFingerprint(cur) !== fingerprint))
-          if (unprocessed.length > 0) this.log.warn(`[plastic-memory] 撤回刚写回的记忆 ${put.id} 时有 ${unprocessed.length} 处没处理：${[...new Set(unprocessed.map(u => u.dir))].join('、')}`)
+          if (unprocessed.length > 0) this.log.warn(`[plastic-memory] 撤回刚写回的记忆 ${put.id} 时有 ${unprocessed.length} 处没处理：${[...new Set(unprocessed.map(u => u.dir))].map(logLine).join('、')}`)
           if (isChanged) continue
           outcomes[i] = settled === undefined ? 'skipped' : 'redacted'
         }

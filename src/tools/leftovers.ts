@@ -2,6 +2,7 @@ import { dirname, join } from 'node:path'
 import { snapshotFileStem, type CheckedSnapshots, type SnapshotLeftovers } from '../governance/snapshots.ts'
 import type { SnapshotRecord } from '../governance/schema.ts'
 import type { MemoryRecord } from '../record-schema.ts'
+import { logLine } from '../secrets.ts'
 import { DREAM_SNAPSHOTS_DIR, SNAPSHOTS_DIR, STATE_DIR } from '../storage/paths.ts'
 import type { MemoryStore } from '../store.ts'
 
@@ -25,11 +26,11 @@ const TEXT: Record<Leftover['what'], (count: number, dirs: string) => string> = 
   'dream-dir': (_count, dirs) => `记忆梦境的快照没有查全，里面可能还有原文，在 ${dirs}`,
 }
 
-/** 每类一句，句末不带标点；同一处只算一次。都处理到了为空。 */
+/** 每类一句，句末不带标点；同一处只算一次。都处理到了为空。目录名可能带密钥、带换行：按原始路径数完，写出来时再遮、折成一行（也有调用方拿去写日志）。 */
 export function leftoverSentences(leftovers: readonly Leftover[]): string[] {
   return (Object.keys(TEXT) as Array<Leftover['what']>).flatMap((what) => {
     const places = new Map(leftovers.filter(l => l.what === what).map(l => [l.path, l.dir]))
-    return places.size === 0 ? [] : [TEXT[what](places.size, [...new Set(places.values())].join('、'))]
+    return places.size === 0 ? [] : [TEXT[what](places.size, [...new Set(places.values())].map(logLine).join('、'))]
   })
 }
 
