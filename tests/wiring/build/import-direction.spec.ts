@@ -6,7 +6,7 @@ import { zh as clientZh } from '../../../client/locales.ts'
 
 // 依赖方向守门：叶子 ← storage ← 记忆层 ← governance ← tools 执行器 ← GUI 层（gui/*）← tools 绑定层 ← 接线层（index.ts、domain-spec、宿主会话适配器）。
 // 每层只能 import 本层及更低层（GUI 层可 import 执行器、不 import 绑定层，执行器不 import GUI 层）；框架包（@deepseek-ai/*）的运行时 import 只许绑定层与接线层
-// （index.ts、domain-spec、宿主会话适配器）碰，type-only 引用任何层都允许。
+// （index.ts、domain-spec、宿主会话适配器）碰；执行器层及以下连类型也不引，登记的例外除外。
 // 静态读文件 + 正则扫描，不执行源码。
 
 const SRC_DIR = fileURLToPath(new URL('../../../src/', import.meta.url))
@@ -40,6 +40,10 @@ const ALLOWED_EXCEPTIONS: ReadonlyArray<{ from: string; to: string; reason: stri
   { from: 'pipeline', to: 'governance/op-steps', reason: '那条撤销记录随写入登记成提交后的步骤，中断后能补记' },
   { from: 'commit-change', to: 'governance/snapshots', reason: '落盘原语改前先拍快照，中断后补留历史版本也读它（只引类型，快照表由调用方注入）' },
   { from: 'storage/table', to: 'storage/history', reason: '记忆表契约带着历史版本的读写接口（只引类型）' },
+  { from: 'snapshot-message', to: '@deepseek-ai/dsh-llm', reason: '快照消息就是宿主的消息类型，还扩充了它的来源类型表（只引类型）' },
+  { from: 'governance/instructions', to: '@deepseek-ai/dsh-agent-instructions', reason: '指令文件由宿主的指令包读，这里写它的函数类型（只引类型）' },
+  { from: 'governance/host-llm', to: '@deepseek-ai/dsh-llm', reason: '把宿主的模型流接成语义层的模型调用（只引类型）' },
+  { from: 'tools/subagent-gate', to: '@deepseek-ai/dsh-tools', reason: '只读门包的是宿主的工具对象（只引类型）' },
 ]
 
 function layerOf(mod: string): LayerName | undefined {
@@ -146,7 +150,7 @@ describe('import 方向', () => {
     expect(violations).toEqual([])
   })
 
-  it('框架包的运行时 import 只在绑定层与接线层出现；type-only 不限层', () => {
+  it('框架包的运行时 import 只在绑定层与接线层出现', () => {
     const violations: string[] = []
     for (const e of edges) {
       if (!e.spec.startsWith(FRAMEWORK_PREFIX) || e.isTypeOnly) continue
@@ -154,6 +158,13 @@ describe('import 方向', () => {
       if (fromLayer === 'binding' || fromLayer === 'entry') continue
       violations.push(`${e.from} → ${e.spec}`)
     }
+    expect(violations).toEqual([])
+  })
+
+  it('执行器层及以下不 import 框架包，类型也不引（登记例外除外）', () => {
+    const violations = edges
+      .filter(e => e.spec.startsWith(FRAMEWORK_PREFIX) && LAYER[layerOf(e.from)!] <= LAYER.executor && !isException(e.from, e.spec))
+      .map(e => `${e.from} → ${e.spec}`)
     expect(violations).toEqual([])
   })
 

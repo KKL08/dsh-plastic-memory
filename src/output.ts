@@ -1,4 +1,5 @@
-import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+/** 可无损写成 JSON 的值，和宿主工具结果的 JsonValue 同形。 */
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
 
 /**
  * 工具执行结果 → 宿主可无损序列化的 JsonValue。
