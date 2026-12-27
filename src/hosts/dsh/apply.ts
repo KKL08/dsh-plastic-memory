@@ -30,7 +30,6 @@ import type { Config } from './config.ts'
 import type { ProjectAttributor } from '../../capabilities/project-attribution.ts'
 import type { ReadEventFn } from '../../tools/source.ts'
 import { changeNoticeMessageBody, lastVisibleSnapshot, shouldSendSnapshot, snapshotMessageBody } from '../../snapshot-message.ts'
-import { overflowScopeOf } from '../../governance/decisions.ts'
 import { createBackgroundLlmResolver } from '../../governance/background-llm.ts'
 import { isKnownTier } from '../../governance/dreams-tiers.ts'
 import { isKnownMaxDrillDowns } from '../../governance/drill-down.ts'
@@ -156,7 +155,7 @@ export async function apply(ctx: Context, config: Config) {
   const {
     rootLock, sidecar, store, registry, decisions, snapshots, dreamSnapshots, relatedRecheck, scanCache, ignores, holds, checkups, autoCheckups,
     dreams, dreamsConfig, selections, instructions, agentsMd, vectors, resolveEmbeddingKey, retentionMs, historyRetention,
-    workspaceOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental, toolDeps,
+    workspaceOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental, toolDeps, settingChanges,
   } = core
 
   // 工具从定义投影；定义上写着要过写入门的一并套上：子 agent 会话（delegationDepth ≥ 1）调用即拒，定义带放行条件的才放行。
@@ -425,31 +424,24 @@ export async function apply(ctx: Context, config: Config) {
 
   // 配置热生效：宿主只在 volatile 字段变化时发本事件（载荷是变化路径，如 [['governance', 'enabled']]），已提交的新值经 .get() 读到。
   // 所有会话的快照标过期（宿主每一步都组装，同一轮的下一步就按新配置重建），按变化项重注册工具，最后重写视图。
+  // 核心的部分按项交回，和重注册工具、重写视图穿插着调，先后有讲究：重注册在重算超限之前，重写视图在最后。
   // 事件的 Events 增广在 @deepseek-ai/cordis-plugin-loader（非直接依赖），按最小结构签名订阅，同下方 session/* 事件。
   const loaderEvents = ctx as unknown as {
     on(name: 'loader/volatile-update', fn: (paths: readonly (readonly string[])[]) => Promise<void>): () => void
   }
   const onVolatileUpdate = async (paths: readonly (readonly string[])[]) => {
     const changed = (...keys: string[]) => paths.some(path => keys.includes(path.join('.')))
-    if (changed('search.semantic.enabled', 'search.semantic.baseUrl', 'search.semantic.model', 'search.semantic.dimensions')) {
-      try {
-        core.configureVectors()
-      } catch (err) {
-        // 旧来源的向量文件删不掉：新来源已经生效，同一次热更新的其余配置照常处理
-        ctx.logger.error('[plastic-memory] 删除旧的向量文件失败:', err)
-      }
-    }
+    if (changed('search.semantic.enabled', 'search.semantic.baseUrl', 'search.semantic.model', 'search.semantic.dimensions')) settingChanges.semantic()
     // 决定类型表的配置：变了重建类型表，冻结快照也过期
     const typeKeys = ['template', 'customTypes', 'scenes', 'removedPresetTypes', 'builtinDecayDays', 'builtinTypeOverrides']
-    if (changed(...typeKeys)) {
+    if (changed(...typeKeys) && settingChanges.types()) {
       try {
-        core.rebuildRegistry()
         disposeSave()
         disposeSave = registerSave()
         disposeSearch()
         disposeSearch = registerSearch()
       } catch (err) {
-        // 自定义类型与内置重名：保留原类型表、memory_save 与 memory_search，等配置改对
+        // 工具注册不上：同一次热更新的其余配置照常处理
         ctx.logger.error('[plastic-memory] 类型配置热更新失败，沿用原类型表:', err)
       }
     }
@@ -459,24 +451,12 @@ export async function apply(ctx: Context, config: Config) {
       disposeSave()
       disposeSave = registerSave()
     }
-    // 原话功能关掉：在途的建库停下、关连接；库文件留着，要删走 delete-dialogue-records
-    if (changed('search.source', 'search.memoryQuotes') && !isDialogueEnabled()) dialogueCatchup.stop()
+    if (changed('search.source', 'search.memoryQuotes')) settingChanges.dialogueSource()
     // search.userDictionaryPath 不用在这里处理：memory_search 每次现读路径，变了下一次搜索就重建分词实例
     // 只有组装快照时读的字段变了才让冻结快照过期；主题色、提升路径、体检灵敏度这类改了不重建
-    if (changed(...typeKeys, 'snapshotTokenBudget', 'snapshotOverflow', 'evidenceLookup', 'search.source', 'search.memoryQuotes')) {
-      snapshotCache.markAllStale()
-    }
-    // 历史保留规则变了：清掉疏化的节流记录，各范围的下一次冻结按新规则疏化（冻结的快照文本不受影响，不标过期）
-    if (changed('history.cleanupOldVersions', 'history.keepAllDays')) snapshotCache.resetThinning()
-    // 改了上限或超限处理：已有的超限提醒按新配置当场重算（调高上限后不再提醒，档位按新上限算），重写视图时就是新结果
-    if (changed('snapshotTokenBudget', 'snapshotOverflow')) {
-      try {
-        const scopes = (await decisions.listOverflow()).map(overflowScopeOf).filter(s => s !== undefined)
-        await snapshotCache.resyncOverflow(scopes)
-      } catch (err) {
-        ctx.logger.error('[plastic-memory] 按新上限重算超限提醒失败:', err)
-      }
-    }
+    if (changed(...typeKeys, 'snapshotTokenBudget', 'snapshotOverflow', 'evidenceLookup', 'search.source', 'search.memoryQuotes')) settingChanges.snapshotContent()
+    if (changed('history.cleanupOldVersions', 'history.keepAllDays')) settingChanges.historyRetention()
+    if (changed('snapshotTokenBudget', 'snapshotOverflow')) await settingChanges.snapshotLimit()
     await views?.rewriteAll()
     // 体检开关变了：自动体检立刻重算（打开时到期的范围马上开始查）
     if (changed('governance.enabled')) void scheduler?.recheck()

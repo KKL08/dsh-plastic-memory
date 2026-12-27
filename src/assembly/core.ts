@@ -9,7 +9,7 @@ import { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
 import { ModelSelectionStore } from '../governance/background-llm.ts'
 import { CheckupRecordStore } from '../governance/checkup-records.ts'
-import { PendingDecisionsStore } from '../governance/decisions.ts'
+import { PendingDecisionsStore, overflowScopeOf } from '../governance/decisions.ts'
 import { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import { resolveDreamsConfig } from '../governance/dreams-gate.ts'
 import { DreamsStore } from '../governance/dreams-records.ts'
@@ -335,14 +335,49 @@ export function assembleCore({ environment, settings, log, capabilities, callbac
   }
   const confirm: ConfirmToolBindingDeps = { store, decisions, snapshots, dreamSnapshots, relatedRecheck, log, host, instructions, exceptions: checkupCache, tokenizer }
 
+  // 设置变化时各项的处理。按项交回，由接线排先后：它要在中间重注册工具
+  const settingChanges = {
+    semantic: () => {
+      try {
+        configureVectors()
+      } catch (err) {
+        // 旧来源的向量文件删不掉：新来源已经生效，同一次热更新的其余配置照常处理
+        log.error('[plastic-memory] 删除旧的向量文件失败:', err)
+      }
+    },
+    /** 重建类型表，返回成没成功。自定义类型与内置重名时不成功：原类型表照用，按它注册的工具也不用动。 */
+    types: () => {
+      try {
+        currentRegistry = buildRegistry()
+        return true
+      } catch (err) {
+        log.error('[plastic-memory] 类型配置热更新失败，沿用原类型表:', err)
+        return false
+      }
+    },
+    /** 原话功能关掉：在途的建库停下、关连接；库文件留着，要删走 delete-dialogue-records。 */
+    dialogueSource: () => { if (!isDialogueEnabled()) dialogueCatchup.stop() },
+    snapshotContent: () => { snapshotCache.markAllStale() },
+    /** 清掉疏化的节流记录，各范围的下一次冻结按新规则疏化（冻结的快照文本不受影响，不标过期）。 */
+    historyRetention: () => { snapshotCache.resetThinning() },
+    /** 已有的超限提醒按新配置当场重算（调高上限后不再提醒，档位按新上限算），重写视图时就是新结果。 */
+    snapshotLimit: async () => {
+      try {
+        const scopes = (await decisions.listOverflow()).map(overflowScopeOf).filter(s => s !== undefined)
+        await snapshotCache.resyncOverflow(scopes)
+      } catch (err) {
+        log.error('[plastic-memory] 按新上限重算超限提醒失败:', err)
+      }
+    },
+  }
+
   return {
     rootLock, sidecar, store, registry, decisions, snapshots, dreamSnapshots, relatedRecheck, scanCache, ignores, holds, checkups, autoCheckups,
-    dreams, dreamsConfig, selections, instructions, agentsMd, vectors, configureVectors, resolveEmbeddingKey, retentionMs, historyRetention,
+    dreams, dreamsConfig, selections, instructions, agentsMd, vectors, resolveEmbeddingKey, retentionMs, historyRetention,
     workspaceOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental,
     toolDeps: { save, search, forget, source, snapshot, scan, health, promote, confirm },
     /** 按创建顺序排，卸载时倒着跑。 */
     cleanups,
-    /** 按当前设置重建类型表；内置类型重名时抛错，原来的表不动。 */
-    rebuildRegistry: () => { currentRegistry = buildRegistry() },
+    settingChanges,
   }
 }
