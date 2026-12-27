@@ -16,6 +16,7 @@ export interface ForgetToolBindingDeps extends ForgetToolDeps {
 export function forgetDefinition(deps: ForgetToolBindingDeps) {
   return defineMemoryTool({
     name: 'memory_forget',
+    isGated: true,
     description: '把一条或多条记忆标记为已删除（软删除，不再注入和检索）。删除前自动快照，保留期内可恢复。含密钥的记忆例外：立即物理删除，不进最近删除、不可恢复，所有快照里的副本一并脱敏。用户明确要求遗忘、或确认记忆已错误/过期时使用；批量清理时一次传入全部 id。',
     parameters: {
       ids: { type: 'array', items: { type: 'string' }, required: true, description: '要遗忘的记忆 id 列表，单条也用数组' },
@@ -38,7 +39,7 @@ export function forgetDefinition(deps: ForgetToolBindingDeps) {
   })
 }
 
-/** memory_forget 的 DSH 工具。 */
+/** memory_forget 的 DSH 工具，不带写入门；注册用 toRegistrableTool。 */
 export function createForgetTool(deps: ForgetToolBindingDeps): ToolDefinition {
   return toDshTool(forgetDefinition(deps))
 }

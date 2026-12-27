@@ -26,6 +26,7 @@ interface PromoteToolArgs {
 export function promoteDefinition(deps: PromoteToolDeps) {
   return defineMemoryTool({
     name: 'memory_promote',
+    isGated: true,
     description: '把项目记忆提升到全局。用户点名要提升的记忆直接提升；提升建议里的候选，调用前先用 ask_user_question 让用户勾选，'
       + '只把用户勾选的 id 传进 ids。'
       + 'ids 取 memory_scan / memory_health 的提升建议，或用户点名的记忆。'
@@ -46,7 +47,7 @@ export function promoteDefinition(deps: PromoteToolDeps) {
   })
 }
 
-/** memory_promote 的 DSH 工具。 */
+/** memory_promote 的 DSH 工具，不带写入门；注册用 toRegistrableTool。 */
 export function createPromoteTool(deps: PromoteToolDeps): ToolDefinition {
   return toDshTool(promoteDefinition(deps))
 }

@@ -11,6 +11,10 @@ export interface MemoryToolDefinition<P, A, R> {
   parameters: P
   /** 收下、照样校验，但不列给模型的参数名。 */
   unlistedParams?: readonly string[]
+  /** 要不要过写入门（subagent-gate.ts）：会改记忆、账本或缓存的都要过。 */
+  isGated: boolean
+  /** 过写入门的工具放行子 agent 的条件，每次调用现读；不给就一律拒绝。 */
+  allowSubagent?: () => boolean
   /** 收校验过的参数和调用句柄，返回执行器的结果。 */
   execute: (args: A, call: CallHandle) => Promise<R>
   /** 把结果排成给模型看的文字。 */

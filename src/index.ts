@@ -1,4 +1,3 @@
-import { withWriteSession } from './storage/recent-changes.ts'
 import { createSaveHints, type SaveHints } from './save-signals.ts'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
@@ -30,22 +29,23 @@ import { stalenessNote } from './record-freshness.ts'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { SUBAGENT_MAX_SAVES_DEFAULT } from './pipeline.ts'
-import { createSaveTool } from './tools/save-tool.ts'
+import { saveDefinition } from './tools/save-tool.ts'
 import { relatedRecheckHook } from './tools/related-recheck.ts'
 import { FullTextLedger } from './search/full-text-ledger.ts'
-import { createSearchTool } from './tools/search-tool.ts'
+import { searchDefinition } from './tools/search-tool.ts'
 import { DialogueCallCap } from './tools/dialogue-call-cap.ts'
-import { createForgetTool } from './tools/forget-tool.ts'
-import { createConfirmTool } from './tools/confirm-tool.ts'
-import { createScanTool } from './tools/scan-tool.ts'
-import { createHealthTool } from './tools/health-tool.ts'
-import { createPromoteTool } from './tools/promote-tool.ts'
+import { forgetDefinition } from './tools/forget-tool.ts'
+import { confirmDefinition } from './tools/confirm-tool.ts'
+import { scanDefinition } from './tools/scan-tool.ts'
+import { healthDefinition } from './tools/health-tool.ts'
+import { promoteDefinition } from './tools/promote-tool.ts'
 import { AgentToolLoads, createLoadToolsTool } from './tools/load-tools-tool.ts'
 import type { PromoteTarget } from './tools/promote.ts'
 import { createAgentsMdWriter, agentsMdPath } from './storage/agents-md.ts'
-import { createSnapshotTool } from './tools/snapshot-tool.ts'
-import { createSourceTool } from './tools/source-tool.ts'
-import { gateSubagentWrites } from './tools/subagent-gate.ts'
+import { snapshotDefinition } from './tools/snapshot-tool.ts'
+import { sourceDefinition } from './tools/source-tool.ts'
+import { toRegistrableTool } from './tools/dsh-tool.ts'
+import type { WriteGateDeps } from './tools/subagent-gate.ts'
 import { UNKNOWN_SESSION_ID } from './tools/host-session.ts'
 import { createCordisHostSession } from './cordis-host-session.ts'
 import { createDshAttributor } from './hosts/dsh/attribution.ts'
@@ -561,26 +561,16 @@ export async function apply(ctx: Context, config: Config) {
   // memory_promote 与 /memory promote 共用一个写入器（进程内串行）
   const agentsMd = createAgentsMdWriter(agentsMdPath(), rootLock)
 
-  // 子 agent 只读门：写入与治理工具统一套门，子 agent 会话（delegationDepth ≥ 1）调用即拒；allowSubagent 给出放行条件的才放行。
-  // 门内的执行结束后（成功、失败都算，失败前可能已写了一部分）请求重写全局视图：模型改了记忆或账本，记忆页跟着变。
-  // 包装和注册分开：按需加载进 agent 作用域的工具和插件作用域里的用同一个包装
-  const wrapWrite = (tool: ToolDefinition, allowSubagent?: () => boolean) => gateSubagentWrites({
-    ...tool,
-    execute: async (args, exec) => {
-      try {
-        return await withWriteSession(exec.agent?.session.header.id, () => tool.execute(args, exec))
-      } finally {
-        void views?.request()
-      }
-    },
-  }, host, allowSubagent)
-  const registerWrite = (tool: ToolDefinition, allowSubagent?: () => boolean) => ctx.tools.register(wrapWrite(tool, allowSubagent))
+  // 工具从定义投影；定义上写着要过写入门的一并套上：子 agent 会话（delegationDepth ≥ 1）调用即拒，定义带放行条件的才放行。
+  // 门内的执行结束后请求重写全局视图：模型改了记忆或账本，记忆页跟着变。
+  // 投影和注册分开：按需加载进 agent 作用域的工具和插件作用域里的用同一个投影
+  const writeGate: WriteGateDeps = { host, onSettled: () => { void views?.request() } }
   // memory_save 的类型枚举与说明在注册时从类型表生成：模板或自定义类型热更新后注销重注册。
   // 子 agent 写入随治理开关：待确认记录的接受入口 memory_confirm 随开关注册，关着时子 agent 照旧只读（每次调用现读）；
   // 说明里的子 agent 段按注册时的开关写，开关热更新时也重注册；messageRef 参数同样按注册时的原话检索开关写
   const allowSubagentSave = () => config.governance.enabled.get()
-  const registerSave = () => registerWrite(
-    createSaveTool({
+  const registerSave = () => ctx.tools.register(toRegistrableTool(
+    saveDefinition({
     maxTopics: () => config.index.maxTopics.get(),
       store, registry, host, snapshots, decisions, relatedRecheck, onSaved, memoryRoot, homeDir: homedir(),
       maxSubagentSaves: () => config.subagent.maxSavesPerSession.get(),
@@ -588,9 +578,9 @@ export async function apply(ctx: Context, config: Config) {
       mergeWindowMinutes: () => config.history.mergeWindowMinutes.get(),
       // 核对 messageRef：和 memory_source 按引用读接同一组
       noReview, workspaceOf, dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled,
-    }, { allowSubagent: allowSubagentSave(), allowMessageRef: isDialogueEnabled() }),
-    allowSubagentSave,
-  )
+    }, { allowSubagent: allowSubagentSave, allowMessageRef: isDialogueEnabled() }),
+    writeGate,
+  ))
   let disposeSave = registerSave()
   const callCap = new DialogueCallCap()
   const fullTextLedger = new FullTextLedger()
@@ -598,7 +588,7 @@ export async function apply(ctx: Context, config: Config) {
   const onRaiseFailed = thresholdRaiseWarner(ctx.logger)
   const searchTokenizer = () => dialogueTokenizer({ userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger })
   // memory_search 的 types 说明同样从类型表生成，类型配置热更新时随 memory_save 一起重注册；执行时仍经转发对象现读类型表
-  const registerSearch = () => ctx.tools.register(createSearchTool({
+  const registerSearch = () => ctx.tools.register(toRegistrableTool(searchDefinition({
     store, registry, host, sessionRecall: snapshotCache, callCap, fullTextLedger, vectors,
     searchSource: () => config.search.source.get(),
     memoryQuotes: () => config.search.memoryQuotes.get(),
@@ -611,9 +601,9 @@ export async function apply(ctx: Context, config: Config) {
       budget: () => config.search.dialogueTokenBudget.get(), includeTools: () => config.search.dialogueToolResults.get(),
     },
     tokenizer: { userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger },
-  }))
+  }), writeGate))
   let disposeSearch = registerSearch()
-  registerWrite(createForgetTool({ store, snapshots, decisions, dreamSnapshots, log: ctx.logger, host }))
+  ctx.tools.register(toRegistrableTool(forgetDefinition({ store, snapshots, decisions, dreamSnapshots, log: ctx.logger, host }), writeGate))
   // memory_source：证据下钻（日常 + 治理都用，常驻）。sessionQuery 是 base bundle 默认服务，
   // 但按 llm 同款惯例 per-call 探测 + try/catch——某些 profile 缺席时工具内优雅降级，不挂载失败。
   // 生成处理建议时回查出处也用它（经 /memory 命令注入），没有会话的进程里同样能读。
@@ -630,32 +620,31 @@ export async function apply(ctx: Context, config: Config) {
     checkupCache, vectors, tokenCap: () => config.governance.scan.tokenCap.get(), sources: findingSources,
     isRelatedRecheckEnabled: () => config.governance.relatedRecheck.get(),
   }
-  ctx.tools.register(createSourceTool({ store, host, noReview, workspaceOf,
-    dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled, dialogueToolResults: () => config.search.dialogueToolResults.get() }))
-  const snapshotTool = () => wrapWrite(createSnapshotTool({ store, snapshots, host }))
+  ctx.tools.register(toRegistrableTool(sourceDefinition({ store, host, noReview, workspaceOf,
+    dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled, dialogueToolResults: () => config.search.dialogueToolResults.get() }), writeGate))
+  const snapshotTool = () => toRegistrableTool(snapshotDefinition({ store, snapshots, host }), writeGate)
   // 快照、体检、健康分、提升四个工具：全加载时注册在插件作用域，按需时经 memory_load_tools 注册进调用方 agent 的作用域，两条路共用这份定义。
   // 灵敏度与提升目标不必重注册：工具执行时经 getter 现读配置。
   const loadableTools = (): ToolDefinition[] => [
     snapshotTool(),
     // 垂直冲突对照每条记忆所在项目的指令文件，和触发调用的会话无关。
-    // 扫描会写语义缓存、登记待决冲突，归写工具；health 纯读，不套门
-    wrapWrite(createScanTool({
+    toRegistrableTool(scanDefinition({
       dreams, dreamsConfig: () => dreamsConfig().config,
       store, registry, decisions, cache: scanCache, ignores, holds, checkups, instructions, ...incremental, log: ctx.logger,
       host,
-    })),
-    createHealthTool({
+    }), writeGate),
+    toRegistrableTool(healthDefinition({
       dreams, dreamsConfig: () => dreamsConfig().config,
       store, registry, decisions, cache: scanCache, ignores, holds, checkups, autoCheckups,
       get thresholds() { return resolveHealthThresholds(config.governance.health.sensitivity.get()) },
       host, outputBudget: () => config.search.outputCharBudget.get(),
-    }),
+    }), writeGate),
     // memory_promote：把用户确认的候选提升 global。确认由模型先调 ask_user_question 完成
     // （工具内部弹 userQuestions 会被 web 会话拒绝 "requires agent-owned session"），本工具纯执行。
-    wrapWrite(createPromoteTool({
+    toRegistrableTool(promoteDefinition({
       store, agentsMd, snapshots, host,
       get defaultTarget(): PromoteTarget { return config.governance.globalPromoteTarget.get() === 'agents-md' ? 'agents-md' : 'global' },
-    })),
+    }), writeGate),
   ]
   // 按 agent 记下经入口加载的注册：agent 销毁时宿主撤掉它作用域里的注册，这里只移出表；插件卸载时逐个撤掉还在的
   const agentLoads = new AgentToolLoads(loadableTools)
@@ -673,10 +662,10 @@ export async function apply(ctx: Context, config: Config) {
       return
     }
     governanceTools = [
-      registerWrite(createConfirmTool({
+      ctx.tools.register(toRegistrableTool(confirmDefinition({
         store, decisions, snapshots, dreamSnapshots, relatedRecheck, log: ctx.logger, host, instructions, exceptions: checkupCache,
         tokenizer: { userDictionaryPath: () => config.search.userDictionaryPath.get(), log: ctx.logger },
-      })),
+      }), writeGate)),
       ...config.governance.toolLoading.get() === 'eager'
         ? loadableTools().map(tool => ctx.tools.register(tool))
         : [ctx.tools.register(createLoadToolsTool(agentLoads))],

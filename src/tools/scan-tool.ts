@@ -3,10 +3,11 @@ import { executeScan, renderScanResult, type ScanArgs, type ScanToolDeps } from 
 import { toDshTool } from './dsh-tool.ts'
 import { defineMemoryTool } from './tool-definition.ts'
 
-/** memory_scan 的定义，执行逻辑在 scan.ts。 */
+/** memory_scan 的定义，执行逻辑在 scan.ts。会写语义缓存、登记待处理发现，归写工具。 */
 export function scanDefinition(deps: ScanToolDeps) {
   return defineMemoryTool({
     name: 'memory_scan',
+    isGated: true,
     description: '对记忆库做体检。规则检查（密钥泄漏、过期、超长、孤儿引用、格式损坏）不调用模型、实时；内容检查用模型查矛盾、漏记的变化、例外、冗余、错位、模糊，'
       + '结果按作用域分别缓存、能沿用的直接复用，供 memory_health 使用。可裁决的发现登记为待处理发现，结果里给出 decisionId；其他发现作为检查结果列出。'
       + '开了记忆梦境的范围照样完整检查；记忆之间的矛盾交给记忆梦境处理，这里不生成处理建议。'
@@ -23,7 +24,7 @@ export function scanDefinition(deps: ScanToolDeps) {
   })
 }
 
-/** memory_scan 的 DSH 工具。 */
+/** memory_scan 的 DSH 工具，不带写入门；注册用 toRegistrableTool。 */
 export function createScanTool(deps: ScanToolDeps): ToolDefinition {
   return toDshTool(scanDefinition(deps))
 }

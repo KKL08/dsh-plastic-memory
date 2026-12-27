@@ -13,6 +13,7 @@ export interface SnapshotToolBindingDeps extends SnapshotToolDeps {
 export function snapshotDefinition(deps: SnapshotToolBindingDeps) {
   return defineMemoryTool({
     name: 'memory_snapshot',
+    isGated: true,
     description: '记忆快照管理：action=create 手动快照（大清理前先拍）；list 列出保留期内的快照（forget/裁决前会自动拍）；show 查看某快照与当前状态的差异；restore 恢复误删的记忆。',
     parameters: {
       action: { type: 'string', enum: ['create', 'list', 'show', 'restore'], required: true },
@@ -28,7 +29,7 @@ export function snapshotDefinition(deps: SnapshotToolBindingDeps) {
   })
 }
 
-/** memory_snapshot 的 DSH 工具。 */
+/** memory_snapshot 的 DSH 工具，不带写入门；注册用 toRegistrableTool。 */
 export function createSnapshotTool(deps: SnapshotToolBindingDeps): ToolDefinition {
   return toDshTool(snapshotDefinition(deps))
 }

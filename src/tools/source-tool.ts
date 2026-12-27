@@ -16,6 +16,7 @@ export interface SourceToolBindingDeps extends SourceToolDeps {
 export function sourceDefinition(deps: SourceToolBindingDeps) {
   return defineMemoryTool({
     name: 'memory_source',
+    isGated: false,
     description: [
       '回到原始会话看上下文：给 memoryId 读一条长期记忆的出处，给 messageRef 读原话检索结果里的一条消息，两个给一个。只读，只能读当前项目和全局记忆；原始会话读不到时会明确告知。',
       '只给 messageRef，读这条消息和前后各一轮；只给 memoryId，读出处附近的上下文。',

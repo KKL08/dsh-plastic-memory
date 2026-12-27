@@ -36,6 +36,7 @@ export const SEARCH_OFFSET_PARAMETER = { type: 'number', description: '跳过前
 export function searchDefinition(deps: SearchToolDeps) {
   return defineMemoryTool({
     name: 'memory_search',
+    isGated: false,
     description: [
       '查长期记忆（本项目和全局）和本项目过往对话的原话。找记忆用这个工具，代码和项目文件用 grep：记忆目录里混着已删除和别的项目的记忆，grep 也不排序。',
       '',

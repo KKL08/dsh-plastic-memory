@@ -20,6 +20,7 @@ export const MEMORY_IDS_PARAM_DESCRIPTION = 'accept-subagent 时一次接受一�
 export function confirmDefinition(deps: ConfirmToolBindingDeps) {
   return defineMemoryTool({
     name: 'memory_confirm',
+    isGated: true,
     description: [
       '处理记忆的确认和裁决：',
       '- action=refresh：确认某条记忆仍然准确，刷新新鲜度。',
@@ -55,7 +56,7 @@ export function confirmDefinition(deps: ConfirmToolBindingDeps) {
   })
 }
 
-/** memory_confirm 的 DSH 工具。 */
+/** memory_confirm 的 DSH 工具，不带写入门；注册用 toRegistrableTool。 */
 export function createConfirmTool(deps: ConfirmToolBindingDeps): ToolDefinition {
   return toDshTool(confirmDefinition(deps))
 }

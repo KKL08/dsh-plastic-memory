@@ -24,18 +24,19 @@ export const SAVE_TOPIC_ABOUT_DESCRIPTION = '新主题的一句说明，和 topi
 /** 收下但不列给模型的参数：force、confirmGlobal 只在被拦下后用，拒绝文字写了参数名和填法；confidence 不填就按 sourceMode 的上限。 */
 const UNLISTED_PARAMS = ['confidence', 'force', 'confirmGlobal']
 
-export interface SaveToolOptions { allowSubagent?: boolean; allowMessageRef?: boolean }
-
 /**
- * memory_save 的定义，执行逻辑在 save.ts。allowSubagent 为真时说明带子 agent 规则段（子 agent 写入随治理开关，见 index.ts）。
+ * memory_save 的定义，执行逻辑在 save.ts。allowSubagent 是写入门放行子 agent 的条件（随治理开关，见 index.ts），
+ * 建定义时放行就在说明里带子 agent 规则段。
  * allowMessageRef 为真时参数带 messageRef：原话检索关着时传了也会被拒，不列出来免得模型白试；开关变了由 index.ts 重注册。
  */
-export function saveDefinition(deps: SaveToolDeps, options: SaveToolOptions = {}) {
+export function saveDefinition(deps: SaveToolDeps, options: { allowSubagent?: () => boolean; allowMessageRef?: boolean } = {}) {
   const typeNames = deps.registry.all().map(t => t.name)
   const description = deps.registry.renderSaveDescription()
   return defineMemoryTool({
     name: 'memory_save',
-    description: options.allowSubagent ? `${description}\n\n${SUBAGENT_RULES}` : description,
+    isGated: true,
+    allowSubagent: options.allowSubagent,
+    description: options.allowSubagent?.() ? `${description}\n\n${SUBAGENT_RULES}` : description,
     parameters: {
       // name、type、content、summary 只在整条写入时必填（edits 时可省），scope 只在新建时必填，由管线按 action 校验
       action: { type: 'string', enum: ['create', 'update'], required: true, description: 'create 新建；update 改已有的一条。' },
@@ -83,7 +84,7 @@ export function saveDefinition(deps: SaveToolDeps, options: SaveToolOptions = {}
   })
 }
 
-/** memory_save 的 DSH 工具。 */
-export function createSaveTool(deps: SaveToolDeps, options: SaveToolOptions = {}): ToolDefinition {
-  return toDshTool(saveDefinition(deps, options))
+/** memory_save 的 DSH 工具，不带写入门；注册用 toRegistrableTool。 */
+export function createSaveTool(deps: SaveToolDeps, options: { allowSubagent?: boolean; allowMessageRef?: boolean } = {}): ToolDefinition {
+  return toDshTool(saveDefinition(deps, { ...options, allowSubagent: () => options.allowSubagent === true }))
 }
