@@ -422,7 +422,7 @@ export function pendingCommands(context: CommandContext) {
     entry: PendingDecision, plan: RewritePlan, runId: string, writes: readonly BatchWrite[], baseline: readonly string[] | undefined,
   ): Promise<{ kept: BatchWrite[]; unrecorded: string[] } | undefined> => {
     let snapshotId = ''
-    const warnUnread = (memoryId: string) => (deps.log ?? console).warn(`[plastic-memory] 刚写下的记忆 ${memoryId} 这一刻读不出，指向它的账本条目先留着`)
+    const warnUnread = (memoryId: string) => (deps.log ?? console).warn(`[plastic-memory] 无法确认记忆 ${memoryId} 是否已彻底删除，相关撤销记录先留着`)
     try {
       const changes = await recordedReceiptsOf(deps, runId)
       snapshotId = changes.find(c => c.snapshotId !== undefined)?.snapshotId ?? ''

@@ -193,7 +193,7 @@ describe.each(RULINGS.map(r => [r.what, r] as const))('%s', (_what, ruling) => {
     const result = await resolve(next, ruling)
     expect(reads.failed).toBeGreaterThan(0)
     await reads.restore()
-    expect(result).toMatchObject({ kind: 'error', message: expect.stringContaining('撤不回') })
+    expect(result).toMatchObject({ kind: 'error', message: expect.stringContaining('还没能确认撤回') })
     expect(await card(next)).toMatchObject({ openGroups: [expect.any(String)], changes: [{ memoryId: 'mem_old' }] })
     expect(await resolve(next, ruling)).toMatchObject({ kind: 'resolved' })
     await expectUndoable(next)

@@ -372,7 +372,7 @@ export async function closeRuledGroups(entryId: string, deps: ChangesetDeps): Pr
     const read = await deps.decisions.getChecked(entryId)
     if (read.kind === 'unreadable') throw new Error(`账本条目 ${entryId} 读不出`)
     for (const group of read.kind === 'found' ? read.entry.openGroups ?? [] : []) await deps.decisions.closeGroup(entryId, group)
-  }).catch((err: unknown) => (deps.log ?? console).warn(`[plastic-memory] 条目 ${entryId} 的裁决已经记上，「没做完」标记没去掉`, err))
+  }).catch((err: unknown) => (deps.log ?? console).warn(`[plastic-memory] 条目 ${entryId} 的裁决已经记上，「没做完」标记有没有去掉没能确认`, err))
 }
 
 /**

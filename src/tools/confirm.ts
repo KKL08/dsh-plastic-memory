@@ -489,7 +489,7 @@ async function resolveClaimed(
     await settleOpenGroups(deps, { by: 'main', own: entry.id })
     entry = await deps.decisions.get(entry.id)
     if (entry === undefined || (entry.openGroups?.length ?? 0) > 0) {
-      return { kind: 'error', message: `待处理发现 ${args.decisionId} 上次没做完的改动这一刻撤不回，这次没有处理，条目保留。` }
+      return { kind: 'error', message: `待处理发现 ${args.decisionId} 上次没做完的改动还没能确认撤回，这次没有继续处理，条目保留。` }
     }
   }
 
@@ -567,7 +567,7 @@ export async function updateRuling(
  */
 async function settleRuled(entry: PendingDecision, verdict: 'adopt' | 'as-versions', now: number, deps: ConfirmToolDeps): Promise<ConfirmResult | undefined> {
   if (!(await deps.decisions.settle(entry.id, verdict, now)) && (await deps.decisions.getChecked(entry.id)).kind !== 'absent') {
-    return { kind: 'error', message: `待处理发现 ${entry.id} 的账本条目这一刻读不出，处理结果没有记上；对记忆的改动会在下次处理它之前撤回。` }
+    return { kind: 'error', message: `待处理发现 ${entry.id} 的处理结果没有记上；下次处理前会先尝试撤回对记忆的改动。` }
   }
   await closeRuledGroups(entry.id, deps)
   return undefined

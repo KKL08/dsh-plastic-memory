@@ -116,7 +116,7 @@ export const RULING_AND_MOVE_ENTRIES: UnreadableEntry[] = [
       return {
         isHit,
         expectKept: async () => { expect((await e.decisions.listSettled()).map(d => d.id)).toEqual([cardId]) },
-        expectReported: () => expectLogged(logged(), '刚写下的记忆 mem_a 这一刻读不出'),
+        expectReported: () => expectLogged(logged(), '无法确认记忆 mem_a 是否已彻底删除'),
         after: { rest: async () => {
           expect(ok(result)).toMatchObject({ decisionId: cardId })
           ok(await e.run({ cmd: 'undo', decisionId: cardId }))
