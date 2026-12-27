@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, readdir, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
@@ -7,7 +7,7 @@ import * as plugin from '../../src/index.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { writeFormatVersion } from '../../src/storage/root-contract.ts'
 import { writeRelocationMarker, type RelocationMarker } from '../../src/storage/relocation-marker.ts'
-import { canDenyAccess, reportsNotDirectory } from '../helpers/platform.ts'
+import { canDenyAccess, canRenameDirInUse, reportsNotDirectory } from '../helpers/platform.ts'
 import { makeTmpRoot, registerPluginCleanup } from '../helpers/plugin-host.ts'
 import { boot, exists, relocationHome, rememberAt, treeOf, useOnce, withPlugin, type RelocationHome } from '../helpers/relocation-world.ts'
 import { fakeWorkspaceHost } from '../helpers/workspace-host.ts'
@@ -66,6 +66,8 @@ describe('不按盘上的情况定的', () => {
     })
     expect(await memoryFilesIn(memoryRoot)).not.toEqual([])
     expect(await exists(join(stateDir, 'op-journal.sqlite'))).toBe(true)
+    // 不搬家的也不去拿搬家锁
+    expect(await exists(join(w.userDir, '.state'))).toBe(false)
     expect(await exists(w.N)).toBe(false)
     expect(await exists(w.T)).toBe(false)
     await withPlugin(raw, async t => { expect(await t.search('海边')).toMatchObject([{ id, content: text }]) })
@@ -161,17 +163,17 @@ describe('缺省情形，按盘上的情况定', () => {
     await withPlugin({ memoryRoot: w.O }, async t => { expect(await t.search('海边')).toMatchObject([{ id }]) })
   })
 
-  it('只有老位置有：用老位置那一对，新位置什么都没建', async () => {
+  it.skipIf(!canRenameDirInUse)('只有老位置有：搬到新位置，用新位置那一对，老位置是两个链接', async () => {
     const id = await rememberAt(w.O, text)
     await withPlugin({}, async t => {
       expect(await t.search('海边')).toMatchObject([{ id, content: text }])
       await t.remember(otherText)
       await t.sync()
     })
-    expect((await lstat(w.O)).isDirectory()).toBe(true)
-    expect((await lstat(w.S)).isDirectory()).toBe(true)
-    expect(await exists(w.N)).toBe(false)
-    expect(await exists(w.T)).toBe(false)
+    expect(await memoryFilesIn(w.N)).toHaveLength(2)
+    expect((await lstat(w.T)).isDirectory()).toBe(true)
+    expect(await readlink(w.O)).toBe(w.N)
+    expect(await readlink(w.S)).toBe(w.T)
   })
 
   it('老位置是用户自己接到别处的链接、新位置不在：用老位置那一对，链接不动', async () => {
@@ -284,7 +286,7 @@ describe('缺省情形，按盘上的情况定', () => {
   })
 })
 
-it('在真的 cordis 上：看盘要等，等宿主说插件装好时工具已注册；卸载照常跑完', async () => {
+it.skipIf(!canRenameDirInUse)('在真的 cordis 上：看盘、搬家要等，等宿主说插件装好时工具已注册；卸载照常跑完', async () => {
   const host = new Context()
   const tools: string[] = []
   host.provide('tools' as never, { register: (def: { name: string }) => { tools.push(def.name); return () => {} } } as never)
@@ -293,7 +295,7 @@ it('在真的 cordis 上：看盘要等，等宿主说插件装好时工具已�
   expect(tools).toContain('memory_save')
   await fiber.dispose()
   await host.fiber.dispose()
-  expect(await exists(w.N)).toBe(false)
+  expect(await readlink(w.O)).toBe(w.N)
 })
 
 describe('定不了的时候不装配，盘上不动', () => {
@@ -339,12 +341,12 @@ describe('定不了的时候不装配，盘上不动', () => {
   it.each([
     ['缺省', () => ({})],
     ['配置里明写新位置', () => ({ memoryRoot: w.N })],
-  ])('新位置有没写完成的标记、本机状态还在老位置（%s）：不装配，没有另建一份本机状态', async (_label, raw) => {
+  ])('新位置有没写完成的标记、格式版本不认得（%s）：不接着做，盘上不动', async (_label, raw) => {
     await rememberAt(w.O, text)
     await writeRelocationMarker(w.O, unfinished())
+    await writeFormatVersion(w.O, { version: 1, read: 1, write: 2 })
     await rename(w.O, w.N)
-    await expectRefused(raw())
-    expect(await exists(w.T)).toBe(false)
+    expect((await expectRefused(raw())).message).toBe('这个记忆库已经被更新版本的插件升级，请升级本插件。')
   })
 
   it('没写完成的标记是别的机器带来的：不当成搬到一半，照常用新位置', async () => {
@@ -389,7 +391,15 @@ describe('记忆根在新位置时用哪个本机状态目录', () => {
     expect(await exists(w.T)).toBe(false)
   })
 
-  it('搬到一半，新的已经在，或者老的不在：用新的', async () => {
+  it('搬到一半，两个都在：没记搬过，用老的，新的那个是别的进程建出来的；记了搬过，用新的', async () => {
+    await interrupt()
+    await mkdir(w.T)
+    expect(await stateDir()).toBe(w.S)
+    await writeRelocationMarker(w.N, { ...unfinished(), stateMovedAt: 2 })
+    expect(await stateDir()).toBe(w.T)
+  })
+
+  it('搬到一半，老的不在：用新的', async () => {
     await interrupt()
     await rename(w.S, w.T)
     expect(await stateDir()).toBe(w.T)

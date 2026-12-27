@@ -30,8 +30,8 @@ describe('读写', () => {
     await writeRelocationMarker(root, started)
     expect(JSON.parse(await readFile(file(), 'utf8'))).toEqual(started)
     expect(await readRelocationMarker(root)).toEqual({ kind: 'valid', value: started })
-    await writeRelocationMarker(root, { ...started, completedAt: 200 })
-    expect(await readRelocationMarker(root)).toEqual({ kind: 'valid', value: { ...started, completedAt: 200 } })
+    await writeRelocationMarker(root, { ...started, stateMovedAt: 150, completedAt: 200 })
+    expect(await readRelocationMarker(root)).toEqual({ kind: 'valid', value: { ...started, stateMovedAt: 150, completedAt: 200 } })
     expect(await readdir(dirname(file()))).toEqual(['relocation.json'])
   })
 

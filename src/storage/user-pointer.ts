@@ -31,7 +31,7 @@ export async function readPointer(): Promise<ContractRead<MemoryPointer>> {
   return readContractFile(pointerPath(), pointerSchema)
 }
 
-/** 整份替换。只给用户确认过要换的场合用；自动补写用 createPointer。 */
+/** 整份替换。只给用户确认过要换的场合用，另加一种：自动搬家时，指针正好指着搬走的那一对。自动补写用 createPointer。 */
 export async function writePointer(value: MemoryPointer): Promise<void> {
   await writeContractFile(pointerPath(), value)
 }

@@ -6,7 +6,7 @@ import { probePath } from './path-probe.ts'
 
 /**
  * 搬家标记（`<记忆根>/.state/relocation.json`）：这份记忆从哪一对目录搬到哪一对。它在记忆根里面，记忆根改名时跟着走，
- * 所以标记在哪，就说明改名做没做；有没有 completedAt，说明后面的步骤做没做完。搬完一直留着，是「从哪搬来」的记录。
+ * 所以标记在哪，就说明改名做没做；有没有 stateMovedAt，说明本机状态目录搬没搬；有没有 completedAt，说明后面的步骤做没做完。搬完一直留着，是「从哪搬来」的记录。
  */
 
 const RELOCATION_FILE = 'relocation.json'
@@ -15,12 +15,13 @@ const RELOCATION_FILE = 'relocation.json'
 const rootPairSchema = z.looseObject({ memoryRoot: absolutePath, localStateDir: absolutePath })
 export type RootPair = Pick<z.infer<typeof rootPairSchema>, 'memoryRoot' | 'localStateDir'>
 
-/** startedAt、completedAt 是毫秒时刻；没有 completedAt 就是没写完成。 */
+/** 三个时间都是毫秒时刻。没有 stateMovedAt 时本机状态以老位置那一份为准，没有 completedAt 就是没写完成。 */
 const relocationMarkerSchema = z.looseObject({
   version: z.literal(1),
   from: rootPairSchema,
   to: rootPairSchema,
   startedAt: z.number(),
+  stateMovedAt: z.number().optional(),
   completedAt: z.number().optional(),
 })
 export type RelocationMarker = z.infer<typeof relocationMarkerSchema>
@@ -45,6 +46,7 @@ export function isUnfinishedMove(marker: RelocationMarker, from: RootPair, to: R
   return marker.completedAt === undefined && isSamePair(marker.from, from) && isSamePair(marker.to, to)
 }
 
-function isSamePair(a: RootPair, b: RootPair): boolean {
+/** 两对路径写得一样；路径都是解析过的绝对路径，不看盘。 */
+export function isSamePair(a: RootPair, b: RootPair): boolean {
   return a.memoryRoot === b.memoryRoot && a.localStateDir === b.localStateDir
 }

@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { expect, vi } from 'vitest'
 import { createSystemMessage } from '@deepseek-ai/dsh-llm'
-import { encodeMemoryCommand } from '../../src/gui/contract.ts'
+import { encodeMemoryCommand, type MemoryCommand } from '../../src/gui/contract.ts'
 import { RootSync } from '../../src/hosts/dsh/root-sync.ts'
 import { apply, Config } from '../../src/index.ts'
 import { CATCHUP_BACKGROUND_INTERVAL_MS } from '../../src/tools/dialogue-catchup.ts'
@@ -99,20 +99,26 @@ export async function boot(raw: object = {}, { registered = [], services = {} }:
   base.listeners.get('session/created')!(session)
   const exec = fakeExec({ agent: { session, options: {} } } as never)
   const call = (name: string, args: object) => tools.get(name)!.execute(args, exec)
+  /** 经 /memory 命令跑一条界面命令，返回它的结果。 */
+  const command = async (cmd: MemoryCommand): Promise<unknown> => {
+    const { text } = await commands[0]!.handler({ rawInput: encodeMemoryCommand(cmd).slice('/memory'.length), agent: { session } })
+    return JSON.parse(text!)
+  }
   return {
-    logs, dispose: base.dispose,
+    logs, dispose: base.dispose, call, command,
     /** 走一个发送点：冻结一次快照，空库这时会生成索引页。 */
     freeze: async () => {
       const payload = { agent: { session }, messages: [], turn: 1, step: 2, signal: new AbortController().signal }
       await base.listeners.get('agent/pre-step')!(payload, async () => ({ kind: 'enter', messages: [] }))
     },
-    /** 例行同步跑一拍，跑完才返回。 */
+    /** 五秒计时器跑一拍：例行同步和后台嵌入都跑完才返回。 */
     sync: async () => {
       const run = vi.spyOn(RootSync.prototype, 'run')
       try {
-        tick!()
+        const backfill = tick!()
         expect(run).toHaveBeenCalledTimes(1)
         await run.mock.results[0]!.value
+        await backfill
       } finally {
         run.mockRestore()
       }
@@ -126,9 +132,7 @@ export async function boot(raw: object = {}, { registered = [], services = {} }:
     search: async (query: string) => (await call('memory_search', { query }) as Search).hits,
     /** 把另一场对话标成「不回看」。 */
     markNoReview: async () => {
-      const line = encodeMemoryCommand({ cmd: 'mark-no-review', sessionIds: [OTHER_SESSION], isMarked: true })
-      const { text } = await commands[0]!.handler({ rawInput: line.slice('/memory'.length), agent: { session } })
-      expect(JSON.parse(text!)).toMatchObject({ ok: true })
+      expect(await command({ cmd: 'mark-no-review', sessionIds: [OTHER_SESSION], isMarked: true })).toMatchObject({ ok: true })
     },
     /** 读另一场对话的原话。先搜一次过往对话，对话记录库收进它之后才读得到。 */
     readOther: async () => {
