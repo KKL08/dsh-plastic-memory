@@ -3,7 +3,7 @@ import { anchorsOf, type MemoryRecord, type SourceAnchor } from '../record-schem
 import type { DialogueRecordStore } from '../storage/dialogue-records.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
 import type { DialogueSpeaker } from '../contract-codes.ts'
-import { messageKey, segmentKey } from '../search/dialogue-rank.ts'
+import { messageKey, segmentKey } from '../search/message-identity.ts'
 import type { DialogueSegment, FusionLane } from '../search/dialogue-rank.ts'
 import {
   MEMORY_QUOTE_LIMIT, QUOTE_ANNOTATION_CHARS, attachedQuoteCharsOf, fillMemoryQuotes, isLocatableRange, isSameAsMemory, judgeGuess, keywordRanker, lookbackTurns, memoryLabelOf, memoryQuoteCharsOf, orderTurnsByRelevance,

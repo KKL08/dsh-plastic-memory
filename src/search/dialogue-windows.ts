@@ -1,6 +1,7 @@
 import type { DialogueNeighbor, DialogueNeighbors } from '../storage/dialogue-records.ts'
-import { hasAllTerms, messageKey, segmentKey } from './dialogue-rank.ts'
+import { hasAllTerms } from './dialogue-rank.ts'
 import type { DialogueSegment, FilledDialogueSegment, FusedDialogueMessage } from './dialogue-rank.ts'
+import { messageKey, segmentKey, turnKey } from './message-identity.ts'
 import { writtenBodyChars } from './dialogue-format.ts'
 import { QUOTE_ANNOTATION_CHARS } from './memory-quotes.ts'
 
@@ -81,7 +82,6 @@ export interface DialogueWindowFill {
   /** units 末尾补位那批装进的段数（含补位消息的邻居）：整次输出字数上限先减这些段，减它们不算降级。 */
   fillUnits: number
 }
-const turnKey = (row: { sessionId: string; turnSeq: number }) => JSON.stringify([row.sessionId, row.turnSeq])
 type Destination = 'hidden' | 'given' | 'merged' | 'independent'
 interface MessagePlan {
   message: FusedDialogueMessage

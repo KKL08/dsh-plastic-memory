@@ -3,6 +3,7 @@ import { anchorTimeMatches, relocateByTime, turnOf } from '../session-log.ts'
 import { maskSecretSurface } from '../secrets.ts'
 import { SKIPPED_WATERMARK, type DialogueSessionState } from '../storage/dialogue-records.ts'
 import { rankSegments, type DialogueSegment } from './dialogue-rank.ts'
+import { turnKey } from './message-identity.ts'
 import { IDENTIFIER_GROUP_SEPARATOR, type DialogueTokenizer } from './dialogue-tokenizer.ts'
 import type { DialogueSpeaker } from '../contract-codes.ts'
 import {
@@ -160,7 +161,7 @@ export function quoteCoverage(session: DialogueSessionState | undefined, library
 
 /** 去重按轮：会话 + 这一轮 turn/start 的序号。 */
 export function quoteTurnKey(sessionId: string, turnSeq: number): string {
-  return JSON.stringify([sessionId, turnSeq])
+  return turnKey({ sessionId, turnSeq })
 }
 
 /** 认领一轮：第一次出现归 owner；已经有主的指回原主，不改。 */

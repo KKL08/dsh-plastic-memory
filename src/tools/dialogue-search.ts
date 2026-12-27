@@ -2,8 +2,9 @@ import type { DialogueSpeaker } from '../contract-codes.ts'
 import type { DialogueRecordStore, DialogueSearchOptions, DialogueMessageCounts, DialogueMessageHit } from '../storage/dialogue-records.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
 import { DIALOGUE_BM25_WEIGHTS } from '../search/dialogue-tokenizer.ts'
-import { createMessageRanker, createSegmentRanker, fuseMessages, messageKey, segmentKey, dialogueTerms } from '../search/dialogue-rank.ts'
+import { createMessageRanker, createSegmentRanker, fuseMessages, dialogueTerms } from '../search/dialogue-rank.ts'
 import type { DialogueSegment, DialogueMessageCandidate, DialogueQueryCandidate, FusedDialogueMessage, FusionLane } from '../search/dialogue-rank.ts'
+import { messageKey, segmentKey } from '../search/message-identity.ts'
 import { MESSAGE_INDEX_RULE } from '../search/segments.ts'
 import { isSameAsMemory, quoteTurnKey } from '../search/memory-quotes.ts'
 import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING, givenBeforeNote } from '../search/dialogue-format.ts'
@@ -102,7 +103,7 @@ export type MessageOf = (message: Pick<DialogueSegment, 'sessionId' | 'seq'>) =>
 export function messageReader(store: DialogueSearchDeps['store'], gen: number, includeTools: boolean, isInContext: DialogueContextFilter['isInContext']): MessageOf {
   const messages = new Map<string, ReturnType<MessageOf>>()
   return message => {
-    const key = JSON.stringify([message.sessionId, message.seq])
+    const key = messageKey(message)
     let read = messages.get(key)
     if (!read) {
       const { segments, segmentCount } = store.indexedSegmentsOf(gen, message.sessionId, message.seq, MESSAGE_INDEX_RULE)
@@ -519,16 +520,16 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
       const termNote = dialogueTermHitNote(terms.map((label, i) => ({ label, count: relaxation.counts!.terms[i]! })), relaxation.commonTerms, retrieval.includesCurrent)
       if (termNote) notes.push(termNote)
     }
-    const shownMessages = new Set([...trimmed.units, ...mergedHits].map(segment => JSON.stringify([segment.sessionId, segment.seq])))
-    const droppedMerged = new Set(trimmed.attachedHits.filter(segment => !shownMessages.has(JSON.stringify([segment.sessionId, segment.seq]))).map(segment => JSON.stringify([segment.sessionId, segment.seq])))
+    const shownMessages = new Set([...trimmed.units, ...mergedHits].map(messageKey))
+    const droppedMerged = new Set(trimmed.attachedHits.filter(segment => !shownMessages.has(messageKey(segment))).map(messageKey))
     // 附原话最终没显示的并入消息，全部命中段本会话都给过全文的：改列进已给过说明，不算没有列出
-    const droppedGiven = new Set(messages.filter(message => droppedMerged.has(JSON.stringify([message.sessionId, message.seq])) &&
-      message.segments.every(segment => alreadyGiven.has(segmentKey(segment)))).map(message => JSON.stringify([message.sessionId, message.seq])))
+    const droppedGiven = new Set(messages.filter(message => droppedMerged.has(messageKey(message)) &&
+      message.segments.every(segment => alreadyGiven.has(segmentKey(segment)))).map(messageKey))
     // 这次一段都没给出时没有新登记的段，再搜接不上
     const canContinue = input.canContinue === true && canRetry && (windows.length > 0 || hasQuoteInFull)
     const omitted = omittedNote(trimmed.omitted + [...droppedMerged].filter(key => !trimmed.omittedMerged.has(key) && !droppedGiven.has(key)).length, canContinue)
-    const givenKeys = new Set([...trimmed.givenBefore.map(row => JSON.stringify([row.sessionId, row.seq])), ...droppedGiven])
-    const givenRefs = messages.filter(message => givenKeys.has(JSON.stringify([message.sessionId, message.seq]))).map(formatMessageRef)
+    const givenKeys = new Set([...trimmed.givenBefore.map(messageKey), ...droppedGiven])
+    const givenRefs = messages.filter(message => givenKeys.has(messageKey(message))).map(formatMessageRef)
     const givenBefore = givenRefs.length > 0 ? givenBeforeNote(givenRefs) : undefined
     const fullSegments = trimmed.units.filter(unit => unit.isFull && !isSameAsRelated(unit, finalRelated)).map(unit => ({ key: segmentKey(unit), text: unit.text }))
     const hasCutHit = fill.units.slice(keep, fill.units.length - fill.fillUnits).some(unit => unit.isHit)

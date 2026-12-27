@@ -1,5 +1,6 @@
 import type { MemoryRecord } from '../record-schema.ts'
-import { segmentKey, type DialogueSegment } from './dialogue-rank.ts'
+import type { DialogueSegment } from './dialogue-rank.ts'
+import { segmentKey } from './message-identity.ts'
 
 /** 作用域身份包含项目路径，同 id、同正文的不同副本也各记各的。 */
 const keyOf = (record: MemoryRecord) => JSON.stringify(record.scope === 'global'
