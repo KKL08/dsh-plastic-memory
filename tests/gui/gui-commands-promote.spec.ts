@@ -421,7 +421,7 @@ describe('就地提升（对话卡片、右侧栏「这次新写入的」）：p
         listChecked: () => table.listChecked(),
       }),
     })
-    sync = () => e.decisions.syncPromoteCandidates(SESSION_WS, [], new Set(), e.clock.now)
+    sync = async () => { await e.decisions.syncPromoteCandidates(SESSION_WS, [], new Set(), e.clock.now) }
     const memoryId = await saveCandidate(e)
     const body = ok(await e.run({ cmd: 'promote-memory', memoryId, layer: wsScope, isCandidateRequired: true }))
     expect(isArmed).toBe(false)

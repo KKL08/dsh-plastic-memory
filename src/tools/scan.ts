@@ -45,10 +45,11 @@ import { applyIgnores, type AdviceIgnoreStore } from '../governance/advice-ignor
 import { dropMisreportedSecrets, type PendingHoldStore } from '../governance/pending-holds.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import { prereadScopes, listingNotes, requestedProjects, checkupScanWorkspaces, isScopeUnread as isScopeUnreadIn, renderDirectoryNotes, uniqueNotes } from './scope-preread.ts'
-import { isIncompleteNote, type DirectoryNote, type WorkspaceDirListing } from '../storage/table.ts'
+import type { DirectoryNote, WorkspaceDirListing } from '../storage/table.ts'
+import { isRootSeen } from '../storage/root-seen.ts'
 import { isWorkspaceGone, type ProjectGoneCheck } from '../storage/project-folder.ts'
 import { buildCrossWsPrompt, runCrossWsScan, findEntityDuplicates, summaryLine, CROSS_WS_PROMPT_VERSION, type CrossWsDuplicate } from '../governance/cross-ws.ts'
-import { decisionWorkspaces, decisionWorkspacesNote, locateCopy, locateCopyEvidence, readCopyEvidenceForDeletion, readScopeEvidence, workspaceLabel } from './workspace-gate.ts'
+import { decisionWorkspaces, decisionWorkspacesNote, locateCopy, locateCopyChecked, locateCopyEvidence, readCopyEvidenceForDeletion, readScopeEvidence, workspaceLabel } from './workspace-gate.ts'
 import { syncGlobalDefaults } from './global-defaults.ts'
 import { ledgerLabel, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, GLOBAL_SCOPE_KEY, type Scope } from '../scope.ts'
 import { createFindingSourceCheck, type FindingSourceDeps } from './finding-sources.ts'
@@ -889,17 +890,12 @@ async function clearRuleEntries(input: {
 }
 
 /**
- * 全库体检收尾：归属的项目不在了的未决对规则条条目清掉（已结清的不动）。目录清单读全（没有缺标记、读不了的目录）、记忆根的名单快照没有核实不了的路径，
+ * 全库体检收尾：归属的项目不在了的未决对规则条条目清掉（已结清的不动）。记忆根看全了（isRootSeen），
  * 项目按 isProjectGone 判为不在，才清；锁内重新取目录清单、名单快照再判一次。不看这一轮输入里有没有这份记忆。
  */
 async function dropGoneProjectEntries(deps: Pick<ScanCoreDeps, 'store' | 'decisions' | 'isProjectGone'>, listing: WorkspaceDirListing, checkpoint: () => void, log: MemoryLogger): Promise<void> {
   const listedOf = (l: WorkspaceDirListing) => new Set([...l.entries.map(e => e.workspacePath), ...(l.unreadable ?? []).map(e => e.workspacePath)])
-  const isRootSeen = async (l: WorkspaceDirListing) => {
-    if (l.directoryNotes.some(isIncompleteNote)) return false
-    const census = await deps.store.census()
-    return census !== undefined && census.unverified.length === 0
-  }
-  if (!(await isRootSeen(listing))) return
+  if (!(await isRootSeen(deps.store, listing))) return
   const isGone = deps.isProjectGone ?? isWorkspaceGone
   const ownerOf = (e: RuleEntrySnapshot['entry']) => verticalOwner(e.workspaces[0]!, e.baselineTarget.layer)
   for (const snap of await deps.decisions.ruleEntrySnapshots(e => ownerOf(e) !== GLOBAL_SCOPE_KEY)) {
@@ -907,7 +903,7 @@ async function dropGoneProjectEntries(deps: Pick<ScanCoreDeps, 'store' | 'decisi
     if (!(await isGone(listedOf(listing), ws))) continue
     const isDropped = await deps.decisions.dropRuleEntry(snap, async () => {
       const fresh = await deps.store.listWorkspaceDirs()
-      return await isRootSeen(fresh) && await isGone(listedOf(fresh), ws)
+      return await isRootSeen(deps.store, fresh) && await isGone(listedOf(fresh), ws)
     }, checkpoint)
     if (isDropped) log.info(`[plastic-memory] 体检清掉了一条规则条冲突 ${snap.entry.id}：项目 ${ws} 已不在`)
   }
@@ -999,7 +995,11 @@ async function syncPromoteCandidates(
       }
       const candidates = [...own.values()].filter(r => r.globalCandidate).map(r => ({ id: r.id, summary: r.summary, fingerprint: candidateFingerprint(r) }))
       if (shouldStop()) throw stopped()
-      await deps.decisions.syncPromoteCandidates(ws, candidates, new Set(own.keys()), now, id => deps.store.get(id, { workspacePath: ws }))
+      const unreadCount = await deps.decisions.syncPromoteCandidates(ws, candidates, new Set(own.keys()), now, {
+        read: id => deps.store.get(id, { workspacePath: ws }),
+        locate: id => locateCopyChecked(deps.store, id, { kind: 'workspace', workspacePath: ws }),
+      })
+      if (unreadCount > 0) log.warn(`[plastic-memory] ${ws} 有记忆文件读不出，${unreadCount} 条「留在本项目」的结论先留着，下次体检再核对`)
     } catch (err) {
       if (err instanceof ScanStopped) throw err
       log.warn(`[plastic-memory] 同步 ${ws} 的提升候选失败，下次体检再补`, err)
@@ -1419,6 +1419,8 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     const commit = commits.get(round.round)
     return commit !== undefined && commit.isCommitted && !commit.isSuperseded
   }
+  /** 这个范围的输入（项目连同全局）里有读不出的文件：不影响体检算不算做完，但查过的结论可能就是关于它的，不能当成没用了删。 */
+  const hasUnreadFiles = (scope: Scope): boolean => quarantinedIn(scope).length > 0 || (scope.kind === 'workspace' && quarantinedIn({ kind: 'global' }).length > 0)
   for (const round of rounds) {
     if (shouldStop()) throw stopped()
     const commit = commits.get(round.round)!
@@ -1427,6 +1429,10 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     const { coverage } = results.get(round.round)!
     // 指令文件取不到时应带为空，不带规则的行也算查过，不能当成全部重查做完（和清规则旧账同一条件）
     if (round.related ? !coverage.isReadComplete || round.files.kind === 'unavailable' || uncheckedCount(coverage) > 0 : !isFullyCovered(coverage)) continue
+    if (hasUnreadFiles(round.scope)) {
+      log.warn(`[plastic-memory] ${round.round} 有读不出的记忆文件，体检结果库里它的旧结论这次不清`)
+      continue
+    }
     resultsDb?.prune(round.round, commit.keep, round.recheckBefore, now)
   }
   // 前提修好之后收掉已挂的依据已变：只在规则层跑了、这个范围读全了、没有读不出的文件（项目连同全局）时收，
@@ -1457,8 +1463,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     }
     for (const scope of scopes) {
       if (shouldStop()) throw stopped()
-      const hasQuarantined = quarantinedIn(scope).length > 0 || (scope.kind === 'workspace' && quarantinedIn({ kind: 'global' }).length > 0)
-      if (!isReadCompleteFor(scope) || hasQuarantined) continue
+      if (!isReadCompleteFor(scope) || hasUnreadFiles(scope)) continue
       await afterCommit('收掉前提已修好的依据已变', () => deps.decisions.dropFixedPremiseChanges(ledgerLabel(scope), isTouched, confirmFixed, onDropped))
     }
   }
@@ -1557,7 +1562,8 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
         isCrossWsSkipped = true
       }
       if (cross?.hit !== undefined && isCrossDbWritten && rounds.every(r => r.isReadComplete && isPublished(r))) {
-        resultsDb?.prune(CROSS_WS_ROUND, new Set([cross.key]), cross.recheckBefore, now)
+        if (rounds.some(r => hasUnreadFiles(r.scope))) log.warn('[plastic-memory] 有读不出的记忆文件，体检结果库里跨项目比较的旧结论这次不清')
+        else resultsDb?.prune(CROSS_WS_ROUND, new Set([cross.key]), cross.recheckBefore, now)
       }
     }
 
@@ -1588,25 +1594,28 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
       if (r.created) created++
       else existing++
     }
-    // 只在成员所在范围读全时认定它已不在用；未读的项目保留待决项。
+    // 只在确认成员已不在用时收卡；所在范围没读全、在用的那份可能读不出的，保留待决项。
     for (const entry of await deps.decisions.list()) {
       if (kindOf(entry) !== 'cross-duplicate') continue
       await deps.decisions.withClaim(entry.id, async () => {
         const current = await deps.decisions.get(entry.id)
         if (current === undefined || current.settled !== undefined) return
+        const unread: string[] = []
         for (const [i, id] of current.memoryIds.entries()) {
           const label = current.workspaces?.[i]
           const scope = readScopes.find(s => scopeKey(s) === label)
           if (scope === undefined || isScopeUnread(scope)) continue
           // 认领之后按原作用域重读，恢复的成员或别处的同 id 副本都不能被预读快照误判。
-          // 定位接口会把目录不可读折成未找到；删除前先核对当前目录确实读全。
-          const read = await deps.store.readRaw(scope, { includeArchive: true })
-          if (read.directoryNotes.some(n => n.code === 'dir-unreadable')) continue
-          const member = await locateCopy(deps.store, id, scope)
-          if (member?.status === 'active') continue
+          const member = await locateCopyChecked(deps.store, id, scope)
+          if (member.value?.status === 'active') continue
+          if (member.unread.length > 0) {
+            unread.push(id)
+            continue
+          }
           await deps.decisions.remove(current.id)
-          break
+          return
         }
+        if (unread.length > 0) log.warn(`[plastic-memory] 有读不出的记忆文件或目录，说不准 ${unread.join('、')} 还在不在用，跨项目重复的卡 ${current.id} 先留着`)
       })
     }
 

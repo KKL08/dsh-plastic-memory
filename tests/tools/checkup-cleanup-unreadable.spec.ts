@@ -96,7 +96,7 @@ describe('一个范围里有一条记忆解析不了时体检这个范围', () =
     expect(r.calls.map(ids => [...ids].sort())).toEqual([['mem_a', 'mem_b'], ['mem_b']])
   })
 
-  it.fails('两条一起查过的结论留着', async () => {
+  it('两条一起查过的结论留着', async () => {
     const r = await rescanned()
     expect(r.after).toEqual(expect.arrayContaining(r.before))
   })
@@ -134,7 +134,7 @@ describe('比过跨项目重复之后，其中一个项目里有一条记忆解�
     expect(r).toMatchObject({ unparsed: 1, crossCalls: 1 })
   })
 
-  it.fails('上次比出的结论留着', async () => {
+  it('上次比出的结论留着', async () => {
     const r = await run()
     expect(r.after.rows).toEqual(expect.arrayContaining(r.before.rows))
   })
@@ -155,11 +155,11 @@ describe('跨项目重复的卡还没处理，成员的文件读不出', () => {
     expect(unreadable).toMatchObject({ before: { cards: [['mem_p1', 'mem_p2']] }, acted: false, unparsed: 1 })
   })
 
-  it.fails('解析不了：卡留着', async () => {
+  it('解析不了：卡留着', async () => {
     expect((await crossRescanned(e => corrupt(e, 'mem_p1', projectOf(P1)))).after.cards).toEqual([['mem_p1', 'mem_p2']])
   })
 
-  it.fails('连内容都读不出：卡留着', async () => {
+  it('连内容都读不出：卡留着', async () => {
     expect((await crossRescanned(async e => failRead((await e.store.locate('mem_p1', projectOf(P1)))!.filePath, Infinity))).after.cards).toEqual([['mem_p1', 'mem_p2']])
   })
 })

@@ -776,7 +776,7 @@ describe('删一方的裁决留在账本里', () => {
     const { entry } = await s.upsert({ kind: 'promote-candidate', memoryIds: ['mem_p'], summary: '', workspaces: ['/w'], fingerprint: 'c1' }, 1)
     await s.settle(entry.id, 'promoted', 2, { snapshotId: 'snap_p' })
     const read = async (id: string) => record({ id, scope: 'global' })
-    await s.syncPromoteCandidates('/w', [{ id: 'mem_p', summary: '', fingerprint: 'c1' }], new Set(['mem_p']), 3, read)
+    await s.syncPromoteCandidates('/w', [{ id: 'mem_p', summary: '', fingerprint: 'c1' }], new Set(['mem_p']), 3, { read, locate: async () => { throw new Error('已提升的条目不该走到这里') } })
     expect((await s.listSettled()).map(e => [e.id, e.settled?.verdict])).toEqual([[entry.id, 'promoted']])
     expect(await s.list()).toEqual([])
   })

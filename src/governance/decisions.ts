@@ -15,6 +15,7 @@ import { isUndoable, isUndoExpired } from './undo-rules.ts'
 import { isExpired } from '../record-freshness.ts'
 import type { CopyEvidence } from './premise-check.ts'
 import { RETENTION_MS } from '../retention.ts'
+import type { CheckedLocate } from '../storage/table.ts'
 import { copyKey, scanContentFingerprint, type ChangeReceipt } from './changeset.ts'
 import { editFingerprint } from './snapshots.ts'
 import { GLOBAL_SCOPE_KEY, ledgerLabel, scopeAt, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
@@ -1363,16 +1364,19 @@ export class PendingDecisionsStore {
    * 「留在本项目」过的指纹不变不再提示，内容改了旧结论作废、重新提示；已提升（promoted）的又成了本项目候选
    * （被快照恢复回来）回到待处理。未决条目的记忆不再是候选（已提升、标记被清、记忆没了）就移除；
    * 「留在本项目」的条目在记忆不再 active 时移除；promoted 留给撤销，由 sweep 按保留窗口清。
-   * 每条先认领、认领后重读（正被别人认领的跳过）；给了 read 时只在扫描数据与记忆此刻的状态一致时才动它
+   * 每条先认领、认领后重读（正被别人认领的跳过）；给了 memories 时只在扫描数据与记忆此刻的状态一致时才动它
    * （期间被提升、撤销的这次不动，下次体检再说）。
+   * 「留在本项目」的结论删了补不回来：在用的那份可能就在读不出的地方时（locate 带着 unread）留着。返回这样留下的条数。
    */
   async syncPromoteCandidates(
     scope: string,
     candidates: ReadonlyArray<{ id: string; summary: string; fingerprint: string }>,
     liveIds: ReadonlySet<string>,
     now: number,
-    read?: ReadMemory,
-  ): Promise<void> {
+    memories?: { read: ReadMemory; locate: (id: string) => Promise<CheckedLocate<MemoryRecord>> },
+  ): Promise<number> {
+    const read = memories?.read
+    let unreadCount = 0
     const candidateIds = new Set(candidates.map(c => c.id))
     for (const [key, seen] of await this.table.list()) {
       if (kindOf(seen) !== 'promote-candidate' || seen.workspaces?.[0] !== scope) continue
@@ -1387,14 +1391,17 @@ export class PendingDecisionsStore {
         } else if (e.settled === undefined) {
           if (!isCandidate && !isCandidateFresh) await this.table.delete(key)
         } else if (!liveIds.has(id)) {
-          const r = read === undefined ? undefined : await read(id)
-          if (r?.status !== 'active' || r.workspacePath !== scope) await this.table.delete(key)
+          const found = await memories?.locate(id)
+          if (found?.value?.status === 'active') return
+          if (found !== undefined && found.unread.length > 0) unreadCount++
+          else await this.table.delete(key)
         }
       })
     }
     for (const c of candidates) {
       await this.upsert({ kind: 'promote-candidate', memoryIds: [c.id], summary: c.summary, workspaces: [scope], fingerprint: c.fingerprint }, now, read)
     }
+    return unreadCount
   }
 
   /**
