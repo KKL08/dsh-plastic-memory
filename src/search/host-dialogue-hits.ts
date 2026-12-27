@@ -138,9 +138,8 @@ class HostQueries {
     const kept = new Map<string, HostHitPlace>()
     for (const seqRange of this.rangesOf(sessionId)) {
       for (const limit of new Set([Math.min(MATCHES_PER_SESSION, this.maxLimit), this.maxLimit])) {
-        const answer = await this.ask(() => this.deps.search.searchWithin({ sessionId, terms, fields: this.query.fields, limit, signal: this.signal, ...seqRange && { seqRange } }))
-        if (answer?.kind === 'session-missing' || answer?.isComplete === false) this.incomplete.add('session-incomplete')
-        if (answer?.kind !== 'answered') return [...kept.values()]
+        const answer = await this.within(sessionId, terms, limit, seqRange)
+        if (answer === undefined) return [...kept.values()]
         for (const match of answer.matches) {
           const place = placeOf(sessionId, match)
           if (this.canReturn(place)) kept.set(messageKey(place), place)
@@ -150,6 +149,20 @@ class HostQueries {
       }
     }
     return [...kept.values()]
+  }
+
+  /** 当前会话里全部词都中的命中，不限序号范围取一次，数其中仍在上下文里的。 */
+  async countInContext(terms: readonly string[]): Promise<{ count: number; hasMore: boolean }> {
+    const { sessionId } = this.query.current
+    const answer = await this.within(sessionId, terms, this.maxLimit)
+    return { count: answer?.matches.filter(match => this.inContext.has(placeOf(sessionId, match).seq)).length ?? 0, hasMore: answer?.hasMore ?? false }
+  }
+
+  /** 在一个会话里查一次；没查成的答 undefined。 */
+  private async within(sessionId: string, terms: readonly string[], limit: number, seqRange?: WithinSessionQuery['seqRange']) {
+    const answer = await this.ask(() => this.deps.search.searchWithin({ sessionId, terms, fields: this.query.fields, limit, signal: this.signal, ...seqRange && { seqRange } }))
+    if (answer?.kind === 'session-missing' || answer?.isComplete === false) this.incomplete.add('session-incomplete')
+    return answer?.kind === 'answered' ? answer : undefined
   }
 
   /**
@@ -205,12 +218,30 @@ export async function queryHostHits(query: HostHitsQuery, deps: HostHitsDeps): P
   const terms = hostTerms([...query.query].slice(0, DIALOGUE_QUERY_MAX_CHARS).join(''), deps.tokenizer)
   const literals = [...new Set(terms.map(({ literal }) => literal))]
   if (literals.length === 0) return { terms, words: [], hits: [], incomplete: [] }
+  return withQueries(query, deps, async queries => {
+    const { words, hits } = await collectHits(literals, query, queries)
+    return { terms, words, hits, incomplete: [...queries.incomplete] }
+  })
+}
+
+/** 当前会话里全部词都中、仍在上下文里的消息有几条。hasMore：宿主没给全，实际可能更多；到截止时间没查成的算 0 条。 */
+export interface HostHitsInContext {
+  count: number
+  hasMore: boolean
+  incomplete: HostIncompleteReason[]
+}
+
+/** 数当前会话里还在上下文里的命中，literals 是 queryHostHits 交回的词。当前会话要在放行清单里，它的上下文序号要读得出。 */
+export function countHostHitsInContext(query: HostHitsQuery, literals: readonly string[], deps: HostHitsDeps): Promise<HostHitsInContext> {
+  return withQueries(query, deps, async queries => ({ ...await queries.countInContext(literals), incomplete: [...queries.incomplete] }))
+}
+
+/** 起一组共用截止时间的查询，到点取消还没回来的。 */
+async function withQueries<T>(query: HostHitsQuery, deps: HostHitsDeps, run: (queries: HostQueries) => Promise<T>): Promise<T> {
   const canceller = new AbortController()
   const timer = setTimeout(() => canceller.abort(), query.deadline - Date.now())
   try {
-    const queries = new HostQueries(query, deps, canceller.signal)
-    const { words, hits } = await collectHits(literals, query, queries)
-    return { terms, words, hits, incomplete: [...queries.incomplete] }
+    return await run(new HostQueries(query, deps, canceller.signal))
   } finally {
     clearTimeout(timer)
   }

@@ -25,7 +25,7 @@ const LEAF_MODULES = new Set([
 // search/ranking、search/coverage、search/window、search/memory-candidates 与 store 同层：只 import 叶子，被执行器用；分词器与 jieba 切分器留在叶子（只碰 Node 内置，词典路径与日志器由调用方注入）
 const MEMORY_MODULES = new Set([
   'pipeline', 'create-gate', 'store', 'snapshot', 'snapshot-index', 'snapshot-message', 'runtime', 'type-registry', 'evidence-guidance', 'search/ranking', 'search/coverage',
-  'search/window', 'search/full-text-ledger', 'search/message-identity', 'search/dialogue-evidence', 'search/dialogue-candidates', 'search/host-dialogue-hits', 'search/host-dialogue-messages', 'search/dialogue-rank', 'search/dialogue-windows', 'search/memory-quotes', 'search/segments', 'search/dialogue-intake', 'search/memory-candidates', 'search/dialogue-format', 'change', 'commit-change', 'merged-history', 'session-id', 'links',
+  'search/window', 'search/full-text-ledger', 'search/message-identity', 'search/dialogue-evidence', 'search/dialogue-candidates', 'search/host-dialogue-hits', 'search/host-dialogue-messages', 'search/host-dialogue-candidates', 'search/dialogue-rank', 'search/dialogue-windows', 'search/memory-quotes', 'search/segments', 'search/dialogue-intake', 'search/memory-candidates', 'search/dialogue-format', 'change', 'commit-change', 'merged-history', 'session-id', 'links',
   'vector/embedding', 'vector/lifecycle',
   'topic-members', 'search/topic-context', 'history-thinning', 'nearest-id',
 ])

@@ -22,8 +22,8 @@ export interface DialogueCandidateProvider {
   prepare(): Promise<DialogueCandidateLookup>
 }
 
-/** 查一次候选。读库失败照原样抛。 */
-export type DialogueCandidateLookup = (input: DialogueCandidateInput) => Promise<DialogueCandidates>
+/** 查一次候选。读库失败照原样抛；unavailable：等的时候记录库换了代或被删了，这一路这次用不了。 */
+export type DialogueCandidateLookup = (input: DialogueCandidateInput) => Promise<DialogueCandidates | { kind: 'unavailable' }>
 
 export interface DialogueCandidateInput {
   query: string
@@ -35,6 +35,10 @@ export interface DialogueCandidateInput {
   includeTools: boolean
   /** 这次检索开的那次读取，挑段要读正文。 */
   evidence: DialogueEvidenceRead
+  /** 当前会话；读不出它有哪些消息在上下文里时，contextFilter 里没有它。用宿主搜索的一路要，自建的不用。 */
+  currentSessionId?: string
+  /** 到这个时刻（毫秒时间戳）不再等宿主的查询，带着已拿到的命中返回。用宿主搜索的一路要，自建的不用。 */
+  deadline?: number
 }
 
 /** 一次查询里原话这一路自己的检索项，只管这一路的匹配。 */
@@ -59,6 +63,8 @@ export interface DialogueCandidates extends DialogueQueryTerms {
   relaxation: DialogueRelaxation
   /** 当前会话有多少条命中因为还在上下文里没列出。 */
   excludedInContext: number
+  /** excludedInContext 没数全，实际可能更多。 */
+  isExcludedAtLeast?: boolean
   /** 分词器降级，只能按基本规则切词。 */
   isTokenizerDegraded: boolean
   /** 这一路自己知道没查全的原因；没给或是空的，就只看对话记录库收没收全。 */
@@ -106,8 +112,10 @@ export interface DialogueRelaxation {
   terms: string[]
   /** 没有用于放宽的常见词，不含剔光后加回的那一项。 */
   commonTerms: string[]
-  /** 条数顺序对应原查询去重后的检索项。 */
+  /** 条数顺序对应原查询去重后的检索项；用宿主搜索的一路给不出条数，恒为 undefined。 */
   counts: DialogueMessageCounts | undefined
+  /** 给不出条数的一路：一条全中的都没有时，范围内一条都没命中的检索项。 */
+  unmatchedTerms?: string[]
   isLimited: boolean
   /** 首轮候选中的缺词消息数。 */
   partialMessages: number
@@ -223,7 +231,7 @@ export function queryTermsOf(query: string, tokenizer: DialogueTokenizer): Dialo
 }
 
 /** 查对话记录库自己的全文索引得出候选。分词器在 prepare 里取好，查询从头到尾同步读库、中途不让出。 */
-export function createIndexedCandidates(deps: { store: DialogueCandidateStore; tokenizer(): Promise<DialogueTokenizer> }): DialogueCandidateProvider {
+export function createIndexedCandidates(deps: { store: DialogueCandidateStore; tokenizer(): Promise<DialogueTokenizer> }): { prepare(): Promise<(input: DialogueCandidateInput) => Promise<DialogueCandidates>> } {
   return {
     prepare: async () => {
       const tokenizer = await deps.tokenizer()

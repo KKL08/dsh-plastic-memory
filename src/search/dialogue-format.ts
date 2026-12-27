@@ -240,15 +240,18 @@ export const DIALOGUE_SEGMENT_GAP = '\n……\n'
 
 // 最多列八个词，避免说明本身挤占正文篇幅。
 const DIALOGUE_TERM_NOTE_MAX = 8
+const listTerms = (items: readonly string[]) => items.length > DIALOGUE_TERM_NOTE_MAX
+  ? `${items.slice(0, DIALOGUE_TERM_NOTE_MAX).join('、')} 等 ${items.length} 个` : items.join('、')
 /** 列出范围内消息条数，并点名零命中和未参与放宽的常见词。 */
 export function dialogueTermHitNote(counts: readonly TermHitCount[], commonTerms: readonly string[] = [], includesCurrent = false): string | undefined {
   if (counts.length === 0) return undefined
-  const list = (items: readonly string[]) => items.length > DIALOGUE_TERM_NOTE_MAX
-    ? `${items.slice(0, DIALOGUE_TERM_NOTE_MAX).join('、')} 等 ${items.length} 个` : items.join('、')
-  const head = `各关键词在范围内出现的消息条数：${list(counts.map(c => `${c.label} ${c.count} 条`))}${includesCurrent ? '（计数包含当前上下文里的消息）' : ''}。`
-  const zero = counts.filter(c => c.count === 0).map(c => c.label)
-  return head + (zero.length === 0 ? '' : `范围内一条都没命中的：${list(zero)}。`) + (commonTerms.length === 0 ? '' : `太常见、没有用来放宽的：${list(commonTerms)}。`)
+  const head = `各关键词在范围内出现的消息条数：${listTerms(counts.map(c => `${c.label} ${c.count} 条`))}${includesCurrent ? '（计数包含当前上下文里的消息）' : ''}。`
+  return head + dialogueUnmatchedNote(counts.filter(c => c.count === 0).map(c => c.label), commonTerms)
+}
+/** 点名零命中和未参与放宽的常见词，不带条数；两种都没有时是空串。 */
+export function dialogueUnmatchedNote(unmatchedTerms: readonly string[], commonTerms: readonly string[]): string {
+  return (unmatchedTerms.length === 0 ? '' : `范围内一条都没命中的：${listTerms(unmatchedTerms)}。`) + (commonTerms.length === 0 ? '' : `太常见、没有用来放宽的：${listTerms(commonTerms)}。`)
 }
 
-/** 在上下文里的命中省略正文，只告知消息条数。 */
-export const excludedMessagesNote = (n: number): string => `当前对话里还有 ${n} 条消息也含这些词，它们还在上下文里，没有列出。`
+/** 在上下文里的命中省略正文，只告知消息条数；isAtLeast：没数全，实际可能更多。 */
+export const excludedMessagesNote = (n: number, isAtLeast = false): string => `当前对话里${isAtLeast ? '至少' : ''}还有 ${n} 条消息也含这些词，它们还在上下文里，没有列出。`

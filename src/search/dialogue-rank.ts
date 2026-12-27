@@ -122,7 +122,7 @@ export function fuseLanes(lanes: readonly FusionLane[]): FusedTarget[] {
 export type TermMatch = 'whole' | 'part' | 'none'
 /** 给出的一段和它上面的命中项：逐项匹配对得上、且在这条消息命中项里的项，可以为空。 */
 export interface DialogueMessageSegment extends DialogueSegment { matched: string[] }
-/** 查询定好档的一条候选消息：档位、命中项、分数都来自全文索引，挑段不改它们。 */
+/** 查询定好档的一条候选消息：档位、命中项、分数在挑段之前就定了，挑段不改它们。 */
 export interface DialogueQueryCandidate extends MessageIdentity {
   turnSeq: number
   at: number | undefined
@@ -132,7 +132,7 @@ export interface DialogueQueryCandidate extends MessageIdentity {
   matched: string[]
   /** 缺词档里 matched 属于放宽保留项的个数；其余档是全部检索项数。 */
   matchedTermCount: number
-  /** 这条消息在全文索引里的 bm25。 */
+  /** 这一路自己的分数，只在这一路里比。自建索引是全文索引的 bm25，越小越好；宿主搜索的一路在正文上算，越大越好。 */
   score: number
 }
 /** 挑好段的候选消息。 */

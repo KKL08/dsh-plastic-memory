@@ -6,7 +6,7 @@ import { identityOf, messageKey, segmentKey, turnKey, type MessageIdentity } fro
 import type { DialogueEvidence, DialogueEvidenceRead } from '../search/dialogue-evidence.ts'
 import { messageReader, type DialogueCandidateProvider, type DialogueCandidates, type DialogueContextFilter, type DialogueRelaxation, type MessageOf } from '../search/dialogue-candidates.ts'
 import { isSameAsMemory } from '../search/memory-quotes.ts'
-import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING, DIALOGUE_INCOMPLETE_NOTES, DIALOGUE_TOOL_OUTPUT_UNINDEXED, givenBeforeNote } from '../search/dialogue-format.ts'
+import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, dialogueUnmatchedNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING, DIALOGUE_INCOMPLETE_NOTES, DIALOGUE_TOOL_OUTPUT_UNINDEXED, givenBeforeNote } from '../search/dialogue-format.ts'
 import { buildWindows, trimWindows, DIALOGUE_MAX_WINDOWS } from '../search/dialogue-windows.ts'
 import type { DialogueWindow, DialogueWindowMessage, DialogueWindowFill, MergeLimit } from '../search/dialogue-windows.ts'
 import { judgeTopHit } from '../search/coverage.ts'
@@ -169,7 +169,8 @@ export async function retrieveDialogue(args: { query: string }, context: SearchC
   const isContextUnknown = sessionIds.includes(context.session.id) && contextFilter.excludeMessages === undefined
   if (isContextUnknown) sessionIds = sessionIds.filter(id => id !== context.session.id)
   const includeTools = deps.includeTools?.() ?? false
-  const found = await findCandidates({ query: args.query, sessionIds, contextFilter, includeTools, evidence })
+  const found = await findCandidates({ query: args.query, sessionIds, contextFilter, includeTools, evidence, currentSessionId: context.session.id })
+  if ('kind' in found) return { kind: 'unavailable', notes: [], windows: [] }
   const notes: string[] = []
   // 对话记录库收全了，候选这一路自己也没说漏了什么，才算查全
   const incomplete = found.incomplete ?? []
@@ -182,7 +183,7 @@ export async function retrieveDialogue(args: { query: string }, context: SearchC
   if (found.isTokenizerDegraded) notes.push(dialogueNote('dialogue-tokenizer-basic'))
   if (isContextUnknown) notes.push(DIALOGUE_CONTEXT_UNAVAILABLE)
   if (found.query !== args.query) notes.push('检索词超过 2048 字符，原话只按前 2048 字符查。')
-  if (found.excludedInContext > 0) notes.push(excludedMessagesNote(found.excludedInContext))
+  if (found.excludedInContext > 0) notes.push(excludedMessagesNote(found.excludedInContext, found.isExcludedAtLeast))
   return { ...found, kind: 'ready', evidence, notes, isComplete, contextFilter, allowed: new Set(sessionIds), includesCurrent: sessionIds.includes(context.session.id), messageOf: messageReader(evidence, includeTools, contextFilter.isInContext) }
 }
 
@@ -360,8 +361,9 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     }
     if (semanticRefs.length) notes.push(`这几条按意思相近（向量近似）找到，没有命中查询词（${semanticRefs.join('、')}）。`)
     if (outsideRefs.length) notes.push(`这几条按意思相近（向量近似）找到，按查询词没有排进候选（${outsideRefs.join('、')}）。`)
-    if (relaxation.counts && (retrieval.isComplete || hasKeywords) && (relaxation.isRelaxed || !hasKeywords)) {
-      const termNote = dialogueTermHitNote(terms.map((label, i) => ({ label, count: relaxation.counts!.terms[i]! })), relaxation.commonTerms, retrieval.includesCurrent)
+    if ((relaxation.counts ?? relaxation.unmatchedTerms) && (retrieval.isComplete || hasKeywords) && (relaxation.isRelaxed || !hasKeywords)) {
+      const termNote = relaxation.counts ? dialogueTermHitNote(terms.map((label, i) => ({ label, count: relaxation.counts!.terms[i]! })), relaxation.commonTerms, retrieval.includesCurrent)
+        : dialogueUnmatchedNote(relaxation.unmatchedTerms!, relaxation.commonTerms)
       if (termNote) notes.push(termNote)
     }
     const shownMessages = new Set([...trimmed.units, ...mergedHits].map(messageKey))

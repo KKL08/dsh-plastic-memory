@@ -6,8 +6,12 @@ export interface CorpusMessage { sessionId: string; seq: number; text: string; f
 /** 假的宿主全文搜索能力：在给的几条消息里找全部词都在的，先后就是相关度的先后。 */
 export class CorpusSearch implements SessionSearch {
   indexedFields: SessionSearchField[] = ['title', 'prompt', 'response', 'thinking', 'tool-call']
+  /** 一次查询最多给几条。 */
+  maxLimit = 100
   /** 每次查询搜了哪些字段。 */
   readonly askedFields: (readonly SessionSearchField[])[] = []
+  /** 收到的单会话查询。 */
+  readonly within: WithinSessionQuery[] = []
   /** 跨会话查询报的覆盖情况。 */
   coverage: SessionSearchCoverage = { isComplete: true }
   /** 历史没法全搜的会话。 */
@@ -23,7 +27,7 @@ export class CorpusSearch implements SessionSearch {
   }
 
   status() {
-    return { isAvailable: true, indexedFields: this.indexedFields, maxLimit: 100, matching: 'substring' as const, canFilterSessions: true }
+    return { isAvailable: true, indexedFields: this.indexedFields, maxLimit: this.maxLimit, matching: 'substring' as const, canFilterSessions: true }
   }
 
   async searchSessions(query: SessionsQuery) {
@@ -34,6 +38,7 @@ export class CorpusSearch implements SessionSearch {
   }
 
   async searchWithin(query: WithinSessionQuery) {
+    this.within.push(query)
     const { from = 0, to = Infinity } = query.seqRange ?? {}
     const matches = this.find(query).filter(m => m.sessionId === query.sessionId && m.seq >= from && m.seq <= to)
     return { kind: 'answered' as const, matches: matches.slice(0, query.limit), hasMore: matches.length > query.limit, isComplete: !this.partial.has(query.sessionId) }
