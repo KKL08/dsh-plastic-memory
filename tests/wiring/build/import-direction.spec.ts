@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { posix } from 'node:path'
 import { zh as clientZh } from '../../../client/locales.ts'
 
-// 依赖方向守门：叶子 ← storage ← 记忆层 ← governance ← tools 执行器 ← GUI 层（gui/*）← tools 绑定层 ← 接线层（index.ts、domain-spec、宿主会话适配器、hosts/dsh/*）。
+// 依赖方向守门：叶子 ← storage ← 记忆层 ← governance ← tools 执行器（含工具定义、核心装配）← GUI 层（gui/*）← tools 绑定层 ← 接线层（index.ts、domain-spec、宿主会话适配器、hosts/dsh/*）。
 // 每层只能 import 本层及更低层（GUI 层可 import 执行器、不 import 绑定层，执行器不 import GUI 层）；框架包（@deepseek-ai/*）的运行时 import 只许绑定层与接线层
 // （见 ENTRY_MODULES 与 hosts/dsh/*）碰；执行器层及以下连类型也不引，登记的例外除外。
 // 静态读文件 + 正则扫描，不执行源码。
@@ -59,7 +59,7 @@ function layerOf(mod: string): LayerName | undefined {
   if (/^governance\/[^/]+$/.test(mod)) return 'governance'
   if (/^gui\/[^/]+$/.test(mod)) return 'gui'
   if (/^tools\/[^/]+-tool$/.test(mod)) return 'binding'
-  if (/^(tools|tool-defs)\/[^/]+$/.test(mod)) return 'executor'
+  if (/^(tools|tool-defs|assembly)\/[^/]+$/.test(mod)) return 'executor'
   return undefined
 }
 
@@ -186,10 +186,10 @@ describe('import 方向', () => {
   })
 })
 
-describe('工具定义的依赖方向', () => {
-  const imports = edges.filter(e => e.from.startsWith('tool-defs/'))
+describe.each([['工具定义', 'tool-defs/'], ['核心装配', 'assembly/']])('%s的依赖方向', (subject, dir) => {
+  const imports = edges.filter(e => e.from.startsWith(dir))
 
-  it('工具定义不引界面、工具绑定和宿主接线', () => {
+  it(`${subject}不引界面、工具绑定和宿主接线`, () => {
     const violations = imports
       .map(e => ({ from: e.from, to: resolveRelative(e.from, e.spec) }))
       .filter(e => e.to !== undefined && /^(gui\/|tools\/[^/]+-tool$|hosts\/)/.test(e.to))
@@ -197,7 +197,7 @@ describe('工具定义的依赖方向', () => {
     expect(violations).toEqual([])
   })
 
-  it('工具定义不引宿主包，类型也不引', () => {
+  it(`${subject}不引宿主包，类型也不引`, () => {
     expect(imports.filter(e => e.spec.startsWith(FRAMEWORK_PREFIX)).map(e => `${e.from} → ${e.spec}`)).toEqual([])
   })
 })
