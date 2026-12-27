@@ -24,7 +24,7 @@ import type { ModelSelectionStore, ResolvedLlm } from '../governance/background-
 import { applyChangeset, hasPendingReceiptsForFinish, isReceiptsUnsettled } from '../tools/changeset.ts'
 import type { RelatedRecheckHook } from '../commit-change.ts'
 import { basisOf, scopeKeyOf, type ChangeOp } from '../governance/changeset.ts'
-import { copyRefOf, legacyIdsOf, locateCopy, workspaceLabel, type CrossWorkspaceRejection, type GovernanceContext } from '../tools/workspace-gate.ts'
+import { copyRefOf, legacyIdsOf, locateCopy, locateCopyChecked, workspaceLabel, type CrossWorkspaceRejection, type GovernanceContext } from '../tools/workspace-gate.ts'
 import type { ApplyEditOp, DroppedLinksEntry, GuiErrorCode, MemoryCommand, MemoryCommandResult } from './contract.ts'
 import type { ViewWriter } from './view-writer.ts'
 import type { ReadEventFn } from '../tools/source.ts'
@@ -339,6 +339,8 @@ export function commandTools({ deps, cmd, gov, now }: CommandContext) {
   /** 命令带了作用域就只认那一份，否则按借来的会话定位（当前项目优先）。 */
   const locate = (memoryId: string, scope: Scope | undefined) =>
     scope === undefined ? deps.store.get(memoryId, { workspacePath: gov.workspacePath }) : locateCopy(deps.store, memoryId, scope)
+  /** 同 locate，分开「确认没有」和「读不出」：删除入口用，读不出的不能说成不存在。 */
+  const locateToDelete = (memoryId: string, scope: Scope | undefined) => locateCopyChecked(deps.store, memoryId, scope ?? { workspacePath: gov.workspacePath })
   /**
    * 「整理所选」各命令的定位与核对：按页面上那一份定位，都还在用（否则 not-found）、在同一个作用域（否则 invalid-args）、
    * 版本和卡片对得上（否则 stale）；not-found、stale 带上是哪几条。都过了返回定位到的记忆，顺序同 refs。
@@ -354,5 +356,5 @@ export function commandTools({ deps, cmd, gov, now }: CommandContext) {
     return records
   }
 
-  return { executorDeps, notFound, behind, editSecretsProblem, isErr, locate, locateBatch }
+  return { executorDeps, notFound, behind, editSecretsProblem, isErr, locate, locateToDelete, locateBatch }
 }

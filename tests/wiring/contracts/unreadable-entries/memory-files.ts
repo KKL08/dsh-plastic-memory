@@ -10,6 +10,8 @@ import { SidecarStore } from '../../../../src/storage/sidecar.ts'
 import { newWriteOp, type UnprocessedPlace } from '../../../../src/storage/table.ts'
 import { MemoryStore } from '../../../../src/store.ts'
 import { SnapshotStore } from '../../../../src/governance/snapshots.ts'
+import { PendingDecisionsStore } from '../../../../src/governance/decisions.ts'
+import { executeForget } from '../../../../src/tools/forget.ts'
 import { executeSnapshotTool } from '../../../../src/tools/snapshot.ts'
 import { UNSORTED_TITLE } from '../../../../src/topic-index.ts'
 import type { MemoryRecord } from '../../../../src/record-schema.ts'
@@ -280,6 +282,34 @@ export const MEMORY_FILE_ENTRIES: UnreadableEntry[] = [
           expect(await restore()).toMatchObject({ restored: ['mem_a'] })
           expect(await w.store.copiesOf('mem_a')).toHaveLength(1)
         } },
+      }
+    },
+  },
+  {
+    entry: '遗忘一条', fault: '它自己的文件解析不了，最近删除里还有同 id 的旧的一份',
+    async run() {
+      const w = open()
+      const sides = new SidecarStore({ root: memories(), schemas: sidecarSchemas, log: console })
+      await w.table.create(record({ id: 'mem_a', name: '在用的' }))
+      const path = (await w.table.locate('mem_a', GLOBAL))!.filePath
+      await w.table.create(record({ id: 'mem_a', name: '删掉的', status: 'deleted', deletedAt: Date.now() }))
+      const original = await readFile(path, 'utf8')
+      const broken = await corruptKeepingId(path)
+      const forget = () => executeForget({ ids: ['mem_a'], reason: '用户要求' }, { workspacePath: undefined }, {
+        store: w.store, snapshots: new SnapshotStore(sides.snapshots), decisions: new PendingDecisionsStore(sides.pending), log: console,
+      })
+      const result = await forget()
+      return {
+        isHit: (await w.table.locateChecked('mem_a', GLOBAL)).unread.length > 0,
+        expectKept: async () => {
+          await broken.restore()
+          expect(await readFile(path, 'utf8')).toBe(original)
+        },
+        expectReported: () => {
+          expect(result).toMatchObject({ ok: false, missing: [] })
+          expect(result.message).toContain('记忆 mem_a 的文件读不出，这次没有删除')
+        },
+        after: { redone: async () => { expect(await forget()).toMatchObject({ forgotten: ['mem_a'] }) } },
       }
     },
   },

@@ -273,10 +273,10 @@ describe('并成版本', () => {
     const entry = await report(w, 'missed-change', [await seed(w, 'mem_a'), await seed(w, 'mem_b')])
     const store = w.deps.store
     const get = store.get.bind(store)
-    // 第一次读旧的那条是裁决入口核对成员，第二次是变更集读依据：标签不在依据指纹里，夹在这两次之间改不会被当成依据已变
+    // 裁决入口核对成员走 locateChecked，之后变更集读依据才第一次走 get：标签不在依据指纹里，夹在这两次之间改不会被当成依据已变
     let reads = 0
     store.get = (async (id: string, ...rest: unknown[]) => {
-      if (id === 'mem_a' && ++reads === 2) await store.update((await get(id, GLOBAL))!, cur => ({ ...cur, tags: [...cur.tags, 'password=Abc12345xyz'] }))
+      if (id === 'mem_a' && ++reads === 1) await store.update((await get(id, GLOBAL))!, cur => ({ ...cur, tags: [...cur.tags, 'password=Abc12345xyz'] }))
       return (get as (...args: unknown[]) => Promise<unknown>)(id, ...rest)
     }) as never
     const r = await resolve(w, entry.id, 'as-versions', 'mem_b')

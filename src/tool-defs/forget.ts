@@ -29,11 +29,11 @@ export function forgetDefinition(deps: ForgetToolBindingDeps) {
       const { hardDeletedCopies: _copies, leftovers: _leftovers, ...result } = await executeForget(args, context, deps, dreamSnapshots === undefined ? {} : {
         purgePacks: (ids, deleted) => purgeDreamPacks({ store: deps.store, dreamSnapshots, log: deps.log ?? console }, ids, deleted),
       })
-      // 定位不到的逐个附上最接近的 id：只给模型。执行器的 message 界面也直接显示，「用这个 id 重发」不该出现在那里
+      // 确认没有的逐个附上最接近的 id（读不出的不在 unlocated 里）：只给模型。执行器的 message 界面也直接显示，「用这个 id 重发」不该出现在那里
       const hint = nearestIdHint(deps.store, visibleScope(sessionScopeOf(context)))
       let note = ''
       for (const id of result.unlocated) note += `${id}：${await hint(id)}。`
-      return { ...result, message: result.message + note }
+      return { ...result, unreadable: result.unreadable.map(u => u.id), message: result.message + note }
     },
     render: result => result.message,
   })

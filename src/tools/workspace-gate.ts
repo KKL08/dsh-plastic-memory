@@ -1,6 +1,6 @@
 import { dirname } from 'node:path'
 import type { MemoryRecord } from '../record-schema.ts'
-import { byPosition, isCompleteRead, pickLiveFirst, type CheckedLocate, type ScopeReadResult, type UnreadPlace } from '../storage/table.ts'
+import { byPosition, isCompleteRead, isScopeTarget, pickLiveFirst, type CheckedLocate, type LocateTarget, type ScopeReadResult, type UnreadPlace } from '../storage/table.ts'
 import type { GovernanceRejectCode } from '../contract-codes.ts'
 import type { LocateOptions, MemoryStore } from '../store.ts'
 import { isGlobalHidden, ledgerLabel, scopeAt, scopeKey, scopeOfMemory, sessionScopeOf, type Scope } from '../scope.ts'
@@ -67,13 +67,14 @@ export async function locateCopy(store: Pick<MemoryStore, 'get'>, id: string, ta
 /**
  * 同 locateCopy，分开「确认没有」和「读不出」：要拿「没有」去删、清、盖、放行的判断用（见 MemoryTable.locateChecked）。
  * 有这个 id、却没记在 target 这个作用域（读的途中目录的标记被改过）算读不出。
+ * target 给会话视角的目标时按会话定位，找到哪一份就是哪一份。找到时带上文件路径 filePath（带记忆名，不给人看）。
  */
-export async function locateCopyChecked(store: Pick<MemoryStore, 'locateChecked'>, id: string, target: Scope): Promise<CheckedLocate<MemoryRecord>> {
+export async function locateCopyChecked(store: Pick<MemoryStore, 'locateChecked'>, id: string, target: LocateTarget): Promise<CheckedLocate<MemoryRecord> & { readonly filePath?: string }> {
   const found = await store.locateChecked(id, target)
   if (found.value === undefined) return found
   const { filePath } = found.value
   const value = byPosition(found.value)
-  if (isCopyOf(value, target)) return { value, isReadable: true, unread: found.unread } as CheckedLocate<MemoryRecord>
+  if (!isScopeTarget(target) || isCopyOf(value, target)) return { value, isReadable: true, unread: found.unread, filePath } as CheckedLocate<MemoryRecord> & { filePath: string }
   const unread: readonly UnreadPlace[] = [...found.unread, { reason: 'same-id', path: filePath, dir: dirname(filePath) }]
   return { value: undefined, isReadable: false, unread } as CheckedLocate<MemoryRecord>
 }

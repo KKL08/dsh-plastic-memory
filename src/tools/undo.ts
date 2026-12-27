@@ -16,7 +16,7 @@ import type { MemoryRecord } from '../record-schema.ts'
 import { RecordNotFoundError } from '../errors.ts'
 import { sameScope, scopeAt, scopeOfLedger, scopeOfMemory, sessionScopeOf, writeTargetOf, type Scope } from '../scope.ts'
 import { LINK_UNDONE_STEP, indexReceiptUndoneStep, ledgerSteps, linkUndoneStep } from '../governance/op-steps.ts'
-import { newWriteOp, type LocatedRecord, type UnprocessedPlace } from '../storage/table.ts'
+import { newWriteOp, type LocatedRecord, type UnprocessedPlace, type UnreadPlace } from '../storage/table.ts'
 import { layerOf } from '../storage/history.ts'
 import type { RecoveredVersionReceipt } from '../governance/schema.ts'
 import { hasDropped, linksOutside, restoreLinks, withoutLinks, type DroppedLinks } from '../links.ts'
@@ -24,8 +24,9 @@ import { hasPendingReceiptsForFinish, receiptsOfEntry, recordedReceiptsOf, rever
 import { copyKey, firstRevertBlock, revertedAll, type ChangeReceipt, type UndoRevertCheck } from '../governance/changeset.ts'
 import { updateRuling } from './confirm.ts'
 import { leftoverSentences } from './leftovers.ts'
+import { restoreBlocked, unreadableForRestore } from './unreadable-target.ts'
 import { premiseBlockOf, type PremiseBlock } from './undo-premise.ts'
-import { copyRefOf, crossWorkspaceNote, gateRecords, isCopyOf, isVisible, locateCopy, targetStateOf, type CrossWorkspaceRejection, type GovernanceContext } from './workspace-gate.ts'
+import { copyRefOf, crossWorkspaceNote, gateRecords, isCopyOf, isVisible, locateCopy, locateCopyChecked, targetStateOf, type CrossWorkspaceRejection, type GovernanceContext } from './workspace-gate.ts'
 
 export interface UndoDeps {
   store: MemoryStore
@@ -1002,8 +1003,11 @@ export async function restoreDeleted(
   args: { memoryId: string; scope?: Scope; allowCrossWorkspace?: boolean }, context: GovernanceContext, deps: UndoDeps,
 ): Promise<RestoreDeletedResult> {
   const { memoryId, scope } = args
-  const rec = scope === undefined ? await deps.store.get(memoryId, { workspacePath: context.workspacePath }) : await locateCopy(deps.store, memoryId, scope)
-  if (rec?.status !== 'deleted') return notFound(memoryId, 'no-entry')
+  const notRestored = (message: string): RestoreDeletedResult => ({ kind: 'error', code: 'failed', message })
+  const found = await locateCopyChecked(deps.store, memoryId, scope ?? { workspacePath: context.workspacePath })
+  const rec = found.value
+  const unreadable = unreadableForRestore(memoryId, found)
+  if (rec?.status !== 'deleted') return rec === undefined && unreadable !== undefined ? notRestored(unreadable) : notFound(memoryId, 'no-entry')
   const now = deps.now ?? Date.now
   await deps.snapshots.sweep(now())
   const snapshots = await deps.snapshots.list()
@@ -1027,7 +1031,12 @@ export async function restoreDeleted(
   if (snapshot === undefined) {
     const { rejected } = gateRecords([rec], context, args.allowCrossWorkspace)
     if (rejected.length > 0) return crossWorkspace(rejected)
-    if (!(await deps.store.restoreArchived(rec, { at: scope ?? writeTargetOf(rec, sessionScopeOf(context)), now: now() }))) return notFound(memoryId, 'no-entry')
+    // 在用目录里另有它读不出的一份：搬回去会多出第二份
+    if (unreadable !== undefined) return notRestored(unreadable)
+    const unread: UnreadPlace[] = []
+    if (!(await deps.store.restoreArchived(rec, { at: scope ?? writeTargetOf(rec, sessionScopeOf(context)), now: now(), unread }))) {
+      return unread.length > 0 ? notRestored(restoreBlocked(memoryId)) : notFound(memoryId, 'no-entry')
+    }
     return { kind: 'restored', restored: [memoryId] }
   }
   const at: Pick<RestoreOptions, 'target' | 'session'> = scope !== undefined ? { target: 'exact' } : { target: 'hint', session: sessionScopeOf(context) }
@@ -1035,8 +1044,8 @@ export async function restoreDeleted(
   if (rejected.length > 0) return crossWorkspace(rejected)
   const r = await deps.snapshots.restore(snapshot, [memoryId], deps.store, { ...at, overwrite: false, now })
   if (r.skipped.length > 0) {
-    const why = r.redacted.length > 0 ? '含密钥已物理删除，快照里只剩脱敏副本' : r.unreadable !== undefined ? '现在的文件或所在目录读不出' : '快照后被修改过'
-    return { kind: 'error', code: 'failed', message: `记忆 ${memoryId} ${why}，没有恢复` }
+    if (r.unreadable !== undefined) return notRestored(restoreBlocked(memoryId))
+    return notRestored(`记忆 ${memoryId} ${r.redacted.length > 0 ? '含密钥已物理删除，快照里只剩脱敏副本' : '快照后被修改过'}，没有恢复`)
   }
   return { kind: 'restored', restored: r.restored, snapshotId: snapshot.id }
 }

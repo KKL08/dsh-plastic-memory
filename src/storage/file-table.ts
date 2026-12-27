@@ -2383,11 +2383,19 @@ export class FileTable implements MemoryTable {
     if (raw !== undefined && fingerprintOf(raw) === before) await this.removeFile(path)
   }
 
+  /** 同 locateSlot；unread 只在没找到时记进读不出的地方。 */
+  private async locateNoting(id: string, target: LocateTarget, unread: UnreadPlace[] | undefined): Promise<LocatedSlot | undefined> {
+    const places: UnreadPlace[] | undefined = unread && []
+    const slot = await this.locateSlot(id, target, places)
+    if (slot === undefined && places !== undefined) unread!.push(...places)
+    return slot
+  }
+
   /** 锁内 locate → attempt；attempt 因复核失败作废就重新 locate 再来，总共 WRITE_ATTEMPTS 次。 */
-  private async withFreshLocate<T>(key: string, target: LocateTarget, attempt: (current: LocatedSlot | undefined) => Promise<T>): Promise<T> {
+  private async withFreshLocate<T>(key: string, target: LocateTarget, attempt: (current: LocatedSlot | undefined) => Promise<T>, unread?: UnreadPlace[]): Promise<T> {
     for (let i = 0; i < WRITE_ATTEMPTS; i++) {
       try {
-        return await attempt(await this.locateSlot(key, target))
+        return await attempt(await this.locateNoting(key, target, unread))
       } catch (err) {
         if (!(err instanceof StaleReadError)) throw err
       }
@@ -2412,17 +2420,17 @@ export class FileTable implements MemoryTable {
     }))
   }
 
-  async update(id: string, from: LocateTarget, fn: (current: MemoryRecord) => MemoryRecord, op?: WriteOp, removedCopies?: Scope[]): Promise<MemoryRecord> {
+  async update(id: string, from: LocateTarget, fn: (current: MemoryRecord) => MemoryRecord, op?: WriteOp, removedCopies?: Scope[], unread?: UnreadPlace[]): Promise<MemoryRecord> {
     // 锁内重读磁盘：外部编辑不丢；写盘前又被改就在新内容上重算 fn
     return this.locked(() => this.withFreshLocate(id, from, async current => {
       if (!current) throw new RecordNotFoundError(id)
       return this.persist(id, current, fn(byPosition(current)), isScopeTarget(from), op, removedCopies)
-    }))
+    }, unread))
   }
 
-  async delete(id: string, at: LocateTarget, skipIf?: (current: LocatedFile) => boolean, given?: WriteOp, opts: { isHistoryCarried?: boolean; removedCopies?: Scope[]; unprocessed?: UnprocessedPlace[] } = {}): Promise<boolean> {
+  async delete(id: string, at: LocateTarget, skipIf?: (current: LocatedFile) => boolean, given?: WriteOp, opts: { isHistoryCarried?: boolean; removedCopies?: Scope[]; unprocessed?: UnprocessedPlace[]; unread?: UnreadPlace[] } = {}): Promise<boolean> {
     return this.locked(async () => {
-      const found = await this.locateSlot(id, at)
+      const found = await this.locateNoting(id, at, opts.unread)
       const slot = found && this.toLocated(found)
       if (!slot || skipIf?.(slot)) return false
       const op = given ?? newWriteOp()

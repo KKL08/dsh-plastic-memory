@@ -6,7 +6,8 @@ import { kindOf, type SnapshotRecord } from '../governance/schema.ts'
 import { executeConfirm } from '../tools/confirm.ts'
 import { executeForget, purgeDreamPacks, type DeletedCopy } from '../tools/forget.ts'
 import { snapshotLeftovers, undecidedSnapshots, type Leftover } from '../tools/leftovers.ts'
-import { unreadPlacesOf, type UnprocessedPlace } from '../storage/table.ts'
+import { unreadableAtDelete, unreadableTarget, type UnreadableTarget } from '../tools/unreadable-target.ts'
+import { unreadPlacesOf, type UnprocessedPlace, type UnreadPlace } from '../storage/table.ts'
 import { executeUndo, restoreDeleted, type UndoOutcome } from '../tools/undo.ts'
 import { scopeKeyOf } from '../governance/changeset.ts'
 import { copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, locateCopy, workspaceLabel } from '../tools/workspace-gate.ts'
@@ -116,7 +117,7 @@ const partialIf = (leftovers: readonly Leftover[]): { isPartial?: true } => (lef
 /** 改记忆本身这一类命令的处理函数：撤销、恢复、删除、确认、直接改与合并、整理所选、迁移类型。afterSection 收写入段结束后才做的后续。 */
 export function memoryCommands(context: CommandContext, afterSection: AfterSectionJob[]) {
   const { deps, cmd, gov, exec, now } = context
-  const { executorDeps, notFound, behind, editSecretsProblem, isErr, locate, locateBatch } = commandTools(context)
+  const { executorDeps, notFound, behind, editSecretsProblem, isErr, locate, locateToDelete, locateBatch } = commandTools(context)
   /** 彻底删除之后清记忆梦境快照包里这几条的原文（见 purgeDreamPacks，deleted 是实际删掉的各份）：登记到写入段之后做；没接梦境快照时不清。有没清成的，结果改成只做成一部分。 */
   const purgePacksAfterSection = (ids: readonly string[], deleted: readonly DeletedCopy[]) => {
     const dreamSnapshots = deps.dreamSnapshots
@@ -165,12 +166,19 @@ export function memoryCommands(context: CommandContext, afterSection: AfterSecti
           ? behind('stale', [command.memoryId], `记忆 ${command.memoryId} 的位置或副本刚变了，界面会换成最新内容。没有删除`)
           : gone
       }
+      // 读不出的先说读不出。读不出的是认不出是谁的文件时不妨碍说位置变了：别的层明明找得到
+      const notDeleted = async (problem: UnreadableTarget | undefined, gone: Err, isMissingInLayer?: boolean): Promise<Err> => {
+        if (problem === undefined) return await notFoundOrMoved(gone, isMissingInLayer)
+        const failed = fail(cmd, 'failed', problem.text)
+        return problem.reason === 'unidentified' ? await notFoundOrMoved(failed, isMissingInLayer) : failed
+      }
       if (isHardDelete) {
         if (deps.isLegacyImportSettled !== undefined && !(await deps.isLegacyImportSettled())) {
           return fail(cmd, 'failed', '旧数据迁移还没收尾（升级前的快照没导完，或宿主里的旧副本还没清掉），彻底删除暂不可用，下次启动会再试。未做任何改动')
         }
-        const rec = await locate(command.memoryId, command.layer)
-        if (!rec) return await notFoundOrMoved(notFound(command.memoryId), true)
+        const found = await locateToDelete(command.memoryId, command.layer)
+        const rec = found.value
+        if (!rec) return await notDeleted(unreadableTarget(command.memoryId, found, command.layer !== undefined), notFound(command.memoryId), true)
         if (rec.status === 'deleted') {
           // 最近删除里的一条：不等保留期到，现在就清掉。先清账本、再抹快照、最后物理删除归档文件（召回统计行由存储层
           // 按「哪层都没有它了」清）；中途失败时归档文件还在，重试即可，此时恢复就是普通恢复。只认它自己那一层，别层同 id 的副本不碰
@@ -191,8 +199,11 @@ export function memoryCommands(context: CommandContext, afterSection: AfterSecti
           // 锁内复核：定位之后被别处恢复成在用的，不删
           let isRestored = false
           const unprocessed: UnprocessedPlace[] = []
-          if (!(await deps.store.hardDelete(rec, { at: scopeAt(rec.workspacePath), isHistoryCarried: true, unprocessed }, current => (isRestored = current.status !== 'deleted')))) {
-            return isRestored ? fail(cmd, 'failed', `记忆 ${command.memoryId} 刚被恢复或改过，没有彻底删除`) : notFound(command.memoryId)
+          const unread: UnreadPlace[] = []
+          if (!(await deps.store.hardDelete(rec, { at: scopeAt(rec.workspacePath), isHistoryCarried: true, unprocessed, unread }, current => (isRestored = current.status !== 'deleted')))) {
+            if (isRestored) return fail(cmd, 'failed', `记忆 ${command.memoryId} 刚被恢复或改过，没有彻底删除`)
+            const problem = unreadableAtDelete(rec.id, unread, found.filePath)
+            return problem !== undefined ? fail(cmd, 'failed', problem.text) : notFound(command.memoryId)
           }
           // 清掉这一份副本的条目，指向它的裁决撤销随之找不到；别的作用域里同 id 那一份的条目留着
           await clearDeleted(deps, [copyRefOf(rec)])
@@ -210,6 +221,7 @@ export function memoryCommands(context: CommandContext, afterSection: AfterSecti
       )
       if (r.rejected.length > 0) return fail(cmd, 'cross-workspace', r.message, r.rejected)
       if ((r.skippedSecrets?.length ?? 0) > 0) return fail(cmd, 'has-secret', `记忆 ${command.memoryId} 含密钥，删除后不可恢复，未做任何改动`)
+      if (r.unreadable.length > 0) return await notDeleted(r.unreadable[0], notFound(command.memoryId))
       if (!r.ok) return await notFoundOrMoved(fail(cmd, 'not-found', r.message))
       // 读到之后被别处改过或搬走：没删，不能报成功
       if (r.skipped.length > 0) return { ...fail(cmd, 'stale', `记忆 ${command.memoryId} 刚在别处被改过或移动，没有删除`), memoryIds: [command.memoryId] }

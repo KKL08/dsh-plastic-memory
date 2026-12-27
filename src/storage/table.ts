@@ -355,8 +355,9 @@ export interface MemoryTable {
    *  fn 拿到的当前记录按位置看（同 byPosition、MemoryStore.get）：.archive/ 里 status 仍写着 active 的交给 fn 时是 deleted。
    *  有没有变都和这一份比（put 同）：稳定字段、召回统计都相同就不写文件、不记操作日志、不补 deletedAt，返回 fn 的返回值；
    *  只有召回统计变了只写召回统计。op.topic 只在这一份在用时生效（内容没变也照样挪主题），归档的不挪。
-   *  removedCopies：给了就记进这次写入连带物理删掉的同 id 其余副本所在的作用域（被写的那一份本身不算）。 */
-  update(id: string, from: LocateTarget, fn: (current: MemoryRecord) => MemoryRecord, op?: WriteOp, removedCopies?: Scope[]): Promise<MemoryRecord>
+   *  removedCopies：给了就记进这次写入连带物理删掉的同 id 其余副本所在的作用域（被写的那一份本身不算）。
+   *  unread：给了、又没找到时，记进这次定位读不出的地方；还是空的才是确实没有。 */
+  update(id: string, from: LocateTarget, fn: (current: MemoryRecord) => MemoryRecord, op?: WriteOp, removedCopies?: Scope[], unread?: UnreadPlace[]): Promise<MemoryRecord>
   /** 物理删除（含 .archive/ 里的文件）；at 同 update，清副本见 LocateTarget。
    *  召回统计行只在哪个作用域都没有这个 id 了才清。skipIf：对锁内定位到的当前文件求值，为真就不删、返回 false。 */
   delete(id: string, at: LocateTarget, skipIf?: (current: LocatedFile) => boolean, op?: WriteOp, opts?: {
@@ -366,6 +367,8 @@ export interface MemoryTable {
     removedCopies?: Scope[]
     /** 给了就记进这次没处理的地方：要清副本的目录里读不出的，和可能留着它历史版本、却核实不了或分不出是不是它的目录。读得出的照删，不因它们拒绝。 */
     unprocessed?: UnprocessedPlace[]
+    /** 给了、又没找到时（返回 false），记进这次定位读不出的地方；还是空的才是确实没有。 */
+    unread?: UnreadPlace[]
   }): Promise<boolean>
   /** 这个 id 在哪些作用域有副本（任何状态，含只在 .archive/ 里的）：全局在前，项目按路径排序，同一作用域只算一次。在写锁内扫（理由同 locate）。 */
   copiesOf(id: string): Promise<Scope[]>

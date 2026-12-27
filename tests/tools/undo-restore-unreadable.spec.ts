@@ -152,6 +152,49 @@ it('从最近删除恢复一条，在用目录里还有它解析不了的一份�
   await e.store.softDelete(current, { at: GLOBAL, now: NOW })
   await writeFile(filePath, original.replace(/^type: .*$/m, 'type: ['))
   const before = await filesOf()
-  expect(await e.restore('mem_b')).toMatchObject({ kind: 'error', code: 'failed', message: '记忆 mem_b 现在的文件或所在目录读不出，没有恢复' })
+  expect(await e.restore('mem_b')).toMatchObject({ kind: 'error', code: 'failed', message: '记忆 mem_b 的文件或所在目录读不出，这次没有恢复。' })
   expect(await filesOf()).toEqual(before)
+})
+
+describe('从最近删除恢复一条，没有快照覆盖它', () => {
+  /** mem_b 在最近删除里；breaking 之后恢复。 */
+  async function restored(breaking: (path: string, e: ReturnType<typeof open>) => unknown) {
+    const e = open()
+    for (const id of ['mem_a', 'mem_b']) await e.store.create(record({ id, name: id }))
+    await e.store.softDelete({ id: 'mem_b' }, { at: GLOBAL, now: NOW })
+    await breaking((await e.store.locate('mem_b', GLOBAL))!.filePath, e)
+    const before = await filesOf()
+    const result = await e.restore('mem_b')
+    expect(await filesOf()).toEqual(before)
+    return result
+  }
+  const UNREADABLE = { kind: 'error', code: 'failed', message: '记忆 mem_b 的文件或所在目录读不出，这次没有恢复。' }
+
+  it('归档文件解析不了：说读不出，不说不存在或已处理', async () => {
+    expect(await restored(path => corruptFile(path, text => text.replace(/^type: .*$/m, 'type: [')))).toEqual(UNREADABLE)
+  })
+
+  it('归档文件连内容都读不出：说无法确认它还在不在', async () => {
+    expect(await restored(path => failRead(path, Infinity))).toMatchObject({ kind: 'error', code: 'failed', message: '有记忆文件读不出，无法确认 mem_b 是否还在。这次没有恢复。' })
+  })
+
+  it('在用目录里另有它解析不了的一份：不写出第二份', async () => {
+    expect(await restored(path => writeFile(join(root, GLOBAL_DIR, 'twin.md'), '').then(async () =>
+      writeFile(join(root, GLOBAL_DIR, 'twin.md'), (await readFile(path, 'utf8')).replace(/^type: .*$/m, 'type: ['))))).toEqual(UNREADABLE)
+  })
+
+  it('找到之后、写回之前归档文件读不出：说读不出', async () => {
+    expect(await restored((path, e) => {
+      const sweep = e.snapshots.sweep.bind(e.snapshots)
+      e.snapshots.sweep = async (...args) => {
+        await corruptFile(path, text => text.replace(/^type: .*$/m, 'type: ['))
+        return sweep(...args)
+      }
+    })).toEqual(UNREADABLE)
+  })
+
+  it('确实没有这条：照旧说不存在或已处理', async () => {
+    const e = open()
+    expect(await e.restore('mem_none')).toMatchObject({ kind: 'error', code: 'not-found' })
+  })
 })

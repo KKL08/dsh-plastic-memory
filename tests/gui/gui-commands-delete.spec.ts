@@ -38,15 +38,16 @@ describe('restore', () => {
   it('forget：读到之后这条被别处改过，不删，回 stale，不报成功', async () => {
     const e = env()
     await e.store.create(record({ id: 'mem_late', name: '戊', content: '旧正文' }))
-    const get = e.store.get.bind(e.store)
+    const locate = e.store.locateChecked.bind(e.store)
     let isFired = false
-    vi.spyOn(e.store, 'get').mockImplementation(async (id, hint, opts) => {
-      const r = await get(id, hint, opts)
-      if (id === 'mem_late' && !isFired && r !== undefined) {
+    vi.spyOn(e.store, 'locateChecked').mockImplementation(async (id, target) => {
+      const found = await locate(id, target)
+      if (id === 'mem_late' && !isFired && found.value !== undefined) {
         isFired = true
+        const r = found.value.record
         await e.store.put({ ...r, content: '别处刚改的正文', updatedAt: r.updatedAt + 1 })
       }
-      return r
+      return found
     })
     const body = err(await e.run({ cmd: 'forget', memoryId: 'mem_late' }))
     vi.restoreAllMocks()
@@ -241,13 +242,13 @@ describe('彻底删除与旧 KV 导入', () => {
 describe('forget 与并发写入的密钥', () => {
   /** 第一次按 id 定位之后，另一个会话往这条记忆里写进密钥（模拟两次读之间的竞态）。 */
   const secretAfterFirstLookup = (e: ReturnType<typeof env>, id: string) => {
-    const get = e.store.get.bind(e.store)
+    const locate = e.store.locateChecked.bind(e.store)
     let isInjected = false
-    e.store.get = async (key, hint) => {
-      const found = await get(key, hint)
+    e.store.locateChecked = async (key, target) => {
+      const found = await locate(key, target)
       if (key === id && !isInjected) {
         isInjected = true
-        await e.store.put({ ...(await get(key, hint))!, content: `token ${FAKE_SECRET.sk}` })
+        await e.store.put({ ...(await e.store.get(key, target))!, content: `token ${FAKE_SECRET.sk}` })
       }
       return found
     }

@@ -5,15 +5,16 @@ import { isScopeTarget } from '../storage/table.ts'
 import type { CopyRef, PendingDecisionsStore } from '../governance/decisions.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { MemorySnapshot } from '../governance/schema.ts'
-import type { UnprocessedPlace } from '../storage/table.ts'
+import type { UnprocessedPlace, UnreadPlace } from '../storage/table.ts'
 import { editFingerprint, redactRecord } from '../governance/snapshots.ts'
 import { hasSecret, maskSecrets } from '../secrets.ts'
 import {
-  copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, isCopyOf, legacyIdsOf, locateCopy,
+  copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, isCopyOf, legacyIdsOf, locateCopyChecked,
   type CrossWorkspaceRejection, type GovernanceContext, type OtherWorkspaceMark,
 } from './workspace-gate.ts'
 import { ledgerLabel, scopeKey, scopeOfMemory, sessionScopeOf, writeTargetOf, type Scope } from '../scope.ts'
 import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
+import { unreadableAtDelete, unreadableTarget, type UnreadableTarget } from './unreadable-target.ts'
 import { leftoverSentences, packDirLeftover, packLeftovers, snapshotLeftovers, undecidedSnapshots, type Leftover } from './leftovers.ts'
 
 /** memory_forget 工具的依赖，纯逻辑层与框架绑定层共用。 */
@@ -77,6 +78,8 @@ export interface ForgetResult {
   skippedSecrets?: string[]
   /** 读到之后被别处改过或搬走、这次没删的。 */
   skipped: string[]
+  /** 读不出、说不准还在不在，这次没删的：不算进 missing、unlocated、skipped。说法已在 message 里。 */
+  unreadable: UnreadableTarget[]
 }
 
 /**
@@ -100,17 +103,24 @@ export async function executeForget(
   // 去重保证快照、计数、删除日志中都不会出现重复
   const uniqueIds = [...new Set(ids)]
 
-  // 预读范围：按 id 逐条两级定位（含非 active，当前 workspace 优先），已删的计入 missing；
+  // 预读范围：按 id 逐条两级定位（含非 active，当前 workspace 优先），已删的计入 missing，读不出的单列、不说成没有；
   // 定位到的再过跨 workspace 门，其他项目的记录不带参数时单独列出、不进快照
   const located: MemoryRecord[] = []
   const missing: string[] = []
   const unlocated: string[] = []
+  const unreadable: UnreadableTarget[] = []
+  const pathOf = new Map<string, string | undefined>()
   for (const id of uniqueIds) {
-    const record = options.target === undefined
-      ? await deps.store.get(id, { workspacePath: context.workspacePath })
-      : await locateCopy(deps.store, id, options.target)
-    if (record && record.status !== 'deleted') located.push(record)
-    else missing.push(id)
+    const found = await locateCopyChecked(deps.store, id, options.target ?? { workspacePath: context.workspacePath })
+    const record = found.value
+    if (record && record.status !== 'deleted') {
+      located.push(record)
+      pathOf.set(id, found.filePath)
+      continue
+    }
+    const problem = unreadableTarget(id, found, options.target !== undefined)
+    if (problem !== undefined) { unreadable.push(problem); continue }
+    missing.push(id)
     if (record === undefined) unlocated.push(id)
   }
   const { allowed, rejected, otherWorkspaces } = gateRecords(located, context, args.allowCrossWorkspace)
@@ -121,12 +131,13 @@ export async function executeForget(
   const found = options.isSoftOnly === true ? allowed.filter(r => !isSecret(r)) : allowed
   const softOnlyFields = () => (options.isSoftOnly === true ? { skippedSecrets } : {})
   const secretNote = () => (skippedSecrets.length > 0 ? `${skippedSecrets.length} 条含密钥（${skippedSecrets.join('、')}），只能彻底删除，未做改动。` : '')
+  const unreadableNote = () => unreadable.map(u => u.text).join('')
 
   if (found.length === 0) {
-    const missingText = missing.length > 0 ? `没有找到可遗忘的记忆（${missing.join('、')}），可能 id 有误或已删除。` : '没有遗忘任何记忆。'
+    const missingText = missing.length > 0 ? `没有找到可遗忘的记忆（${missing.join('、')}），可能 id 有误或已删除。` : unreadable.length > 0 ? '' : '没有遗忘任何记忆。'
     return {
-      ok: false, forgotten: [], hardDeleted: [], hardDeletedCopies: [], leftovers: [], skipped: [], missing, unlocated, rejected, otherWorkspaces, snapshotId: null, clearedDecisions: 0, ...softOnlyFields(),
-      message: `${missingText}${secretNote()}${wsNote}`,
+      ok: false, forgotten: [], hardDeleted: [], hardDeletedCopies: [], leftovers: [], skipped: [], unreadable, missing, unlocated, rejected, otherWorkspaces, snapshotId: null, clearedDecisions: 0, ...softOnlyFields(),
+      message: `${missingText}${unreadableNote()}${secretNote()}${wsNote}`,
     }
   }
 
@@ -170,16 +181,23 @@ export async function executeForget(
   const hardDeletedCopies: DeletedCopy[] = []
   const skipped: string[] = []
   const unprocessed: UnprocessedPlace[] = []
+  /** 读到过、动手删时却没找到（或条件不符没删）：那次定位读不出的说读不出，其余算被别处动过。 */
+  const notDeleted = (id: string, unread: readonly UnreadPlace[]) => {
+    const problem = unreadableAtDelete(id, unread, pathOf.get(id))
+    if (problem !== undefined) unreadable.push(problem)
+    else skipped.push(id)
+  }
   const purge = async (record: MemoryRecord) => {
     const removedCopies: Scope[] = []
-    if (await deps.store.hardDelete(record, { at: targetOf(record), removedCopies, unprocessed }, options.isChanged)) {
+    const unread: UnreadPlace[] = []
+    if (await deps.store.hardDelete(record, { at: targetOf(record), removedCopies, unprocessed, unread }, options.isChanged)) {
       forgotten.push(record.id)
       hardDeleted.push(record.id)
       alsoRemoved.push(...removedOf(record, removedCopies))
       const own = scopeOfMemory(record)
       const scopes = own !== undefined ? [own, ...removedCopies] : removedCopies
       hardDeletedCopies.push(...scopes.map(scope => ({ id: record.id, scope })))
-    } else skipped.push(record.id)
+    } else notDeleted(record.id, unread)
   }
   // 读过之后另一个会话才写进密钥的：锁内按当前内容判出来，不软删
   const lateSecrets: MemoryRecord[] = []
@@ -192,7 +210,8 @@ export async function executeForget(
     // 改得含了密钥的照旧交给下面的密钥判断（改走硬删、所有快照脱敏，用不着撤销）
     const isChanged = (cur: MemoryRecord) => options.isChanged?.(cur) === true || (!isSecret(cur) && isChangedSinceRead(cur, record))
     const removedCopies: Scope[] = []
-    const outcome = await deps.store.softDeleteUnlessSecret(record, { at: targetOf(record), isChanged, isSecret, removedCopies })
+    const unread: UnreadPlace[] = []
+    const outcome = await deps.store.softDeleteUnlessSecret(record, { at: targetOf(record), isChanged, isSecret, removedCopies, unread })
     if (outcome === 'deleted') {
       forgotten.push(record.id)
       alsoRemoved.push(...removedOf(record, removedCopies))
@@ -200,7 +219,7 @@ export async function executeForget(
     else if (outcome === 'has-secret') {
       if (options.isSoftOnly === true) skippedSecrets.push(record.id)   // 只软删：照样交回调用方
       else lateSecrets.push(record)
-    } else skipped.push(record.id)
+    } else notDeleted(record.id, unread)
   }
   if (lateSecrets.length > 0) {
     // 改走硬删，同样先脱敏所有快照（含本次这份）再物理删除
@@ -230,8 +249,8 @@ export async function executeForget(
     : ''
   const restoreNote = hardDeleted.length < forgotten.length ? `已自动快照（${snapshot.id}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复（工具列表里没有它时先调 memory_load_tools）。` : ''
   return {
-    ok: true, forgotten, hardDeleted, hardDeletedCopies, leftovers, skipped, missing, unlocated, rejected, otherWorkspaces, snapshotId: snapshot.id, clearedDecisions, ...softOnlyFields(),
-    message: `已遗忘 ${forgotten.length} 条记忆${missingNote}。${hardNote}${restoreNote}${skippedNote}${secretNote()}${wsNote}`,
+    ok: true, forgotten, hardDeleted, hardDeletedCopies, leftovers, skipped, unreadable, missing, unlocated, rejected, otherWorkspaces, snapshotId: snapshot.id, clearedDecisions, ...softOnlyFields(),
+    message: `已遗忘 ${forgotten.length} 条记忆${missingNote}。${hardNote}${restoreNote}${skippedNote}${unreadableNote()}${secretNote()}${wsNote}`,
   }
 }
 

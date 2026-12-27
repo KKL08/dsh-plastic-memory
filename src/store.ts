@@ -5,7 +5,7 @@ import { expandQueryTerms, matchScore } from './text.ts'
 import {
   byPosition, isIncompleteNote, newWriteOp, outgoingLinks, resolveLiveFirst, sortLinkRefs,
   type LinkQuery, type MemoryLogger, type MemoryTable, type LocateTarget, type LocateOptions, type ScopeReadOptions, type ScopeReadResult, type KeywordMatch,
-  type DirectoryNote, type QuarantineEntry, type OpStep, type OpStepHandler, type PendingStepState, type WriteOp, type IndexOpOptions, type IndexOpOutcome, type IndexUndoOutcome, type RootCensus, type TopicIntent, type UnprocessedPlace,
+  type DirectoryNote, type QuarantineEntry, type OpStep, type OpStepHandler, type PendingStepState, type WriteOp, type IndexOpOptions, type IndexOpOutcome, type IndexUndoOutcome, type RootCensus, type TopicIntent, type UnprocessedPlace, type UnreadPlace,
 } from './storage/table.ts'
 import type { BatchKvTable } from './kv-table.ts'
 import type { RecallStats } from './storage/schema.ts'
@@ -51,6 +51,8 @@ export interface DeleteOptions {
   now?: number
   /** 物理删除带去向的记忆时，并成版本的先把它那一版放到去向那条名下（最近删除里的彻底删除）。密钥硬删不给。 */
   isHistoryCarried?: boolean
+  /** 给了、又没找到要动的那一份时，记进动手的那次定位读不出的地方；还是空的才是确实没有（见 MemoryTable.delete）。 */
+  unread?: UnreadPlace[]
 }
 
 /**
@@ -192,7 +194,7 @@ export class MemoryStore {
   ): Promise<boolean> {
     return this.table.delete(record.id, deleteTarget(record, opts), skipIf && (found => skipIf(byPosition(found))), undefined, {
       ...(opts.isHistoryCarried === true ? { isHistoryCarried: true } : {}), ...(opts.removedCopies !== undefined ? { removedCopies: opts.removedCopies } : {}),
-      ...(opts.unprocessed !== undefined ? { unprocessed: opts.unprocessed } : {}),
+      ...(opts.unprocessed !== undefined ? { unprocessed: opts.unprocessed } : {}), ...(opts.unread !== undefined ? { unread: opts.unread } : {}),
     })
   }
 
@@ -221,7 +223,7 @@ export class MemoryStore {
         // 过了保留期的归档文件等维护点来清，清之前也不能复活：恢复的资格不看文件清没清
         if (deletedAt !== undefined && deletedAt < cutoff) throw new RecordNotFoundError(r.id)
         return { ...r, status: 'active', updatedAt: now }
-      })
+      }, undefined, undefined, opts.unread)
     } catch (err) {
       if (err instanceof RecordNotFoundError) return false   // 定位之后被别处删掉
       throw err
@@ -244,14 +246,18 @@ export class MemoryStore {
     } = {},
   ): Promise<'deleted' | 'has-secret' | 'changed' | 'missing'> {
     const target = deleteTarget(record, opts)
-    if (!(await this.table.locate(record.id, target, { isMissRechecked: true }))) return 'missing'
+    const found = await this.table.locateChecked(record.id, target)
+    if (found.value === undefined) {
+      opts.unread?.push(...found.unread)
+      return 'missing'
+    }
     try {
       // 走 update 的读改写：写盘前又被改就在新内容上重判，判密钥看的始终是将被覆盖的那份
       let outcome: 'deleted' | 'has-secret' | 'changed' = 'deleted'
       await this.table.update(record.id, target, (r) => {
         outcome = opts.isChanged?.(r) === true ? 'changed' : (opts.isSecret ?? hasSecret)(r) ? 'has-secret' : 'deleted'
         return outcome === 'deleted' ? { ...markDeleted(r, opts.now), ...(opts.mergedInto !== undefined ? { mergedInto: opts.mergedInto } : {}) } : r
-      }, opts.op, opts.removedCopies)
+      }, opts.op, opts.removedCopies, opts.unread)
       return outcome
     } catch (err) {
       if (err instanceof RecordNotFoundError) return 'missing'   // 定位之后被别处删掉
