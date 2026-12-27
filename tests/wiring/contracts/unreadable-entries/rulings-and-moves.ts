@@ -1,5 +1,7 @@
-import { expect } from 'vitest'
+import { expect, onTestFinished } from 'vitest'
 import { readFileSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { conflictFingerprint } from '../../../../src/governance/decisions.ts'
 import type { PendingDecision } from '../../../../src/governance/schema.ts'
@@ -10,6 +12,7 @@ import type { Scope } from '../../../../src/scope.ts'
 import { ARCHIVE_DIR, GLOBAL_DIR, STATE_DIR, workspaceDirName } from '../../../../src/storage/paths.ts'
 import { refOf } from '../../../helpers/gui-command-edits.ts'
 import { OTHER_WS, SESSION_WS, env, err, ok, root, seedPair } from '../../../helpers/gui-command-env.ts'
+import { linkProjectOutside } from '../../../helpers/linked-project.ts'
 import { record } from '../../../helpers/record.ts'
 import { breakDirectory, breakMidway, clearReadFaults, corruptFile, failRead, type FailingRead } from '../../../helpers/read-faults.ts'
 import type { UnreadableEntry } from './entry.ts'
@@ -169,6 +172,35 @@ export const RULING_AND_MOVE_ENTRIES: UnreadableEntry[] = [
         expectReported: () => { expect(err(result)).toMatchObject({ detail: expect.stringContaining('读不出'), undoBlock: { reason: 'unreadable' } }) },
         after: { redone: async () => {
           await e.store.softDelete({ id: 'mem_y' }, { at: GLOBAL })
+          ok(await act())
+          expect(await contentOf(e, 'mem_x')).toEqual(['旧正文', 'active'])
+        } },
+      }
+    },
+  },
+  {
+    entry: '撤销一次修改，没有记忆依据现在这一版才放行', fault: '依据它的记忆所在的项目是自己起名的链接，断了',
+    async run() {
+      const e = env()
+      await e.store.create(record({ id: 'mem_x', content: '旧正文' }))
+      const op = { kind: 'edit' as const, ...await refOf(e, 'mem_x', GLOBAL), content: '新正文', name: '新名', summary: '新摘要', tags: [] }
+      const { decisionId } = ok(await e.run({ cmd: 'apply-edits', ops: [op], keep: [] }))
+      const premises = [{ id: 'mem_x', digest: premiseDigest((await e.store.get('mem_x', GLOBAL))!) }]
+      await e.store.create(record({ id: 'mem_y', name: '依据它的决定', premises, ...inScope(IN_WS) }))
+      const outside = await mkdtemp(join(tmpdir(), 'pm-linked-'))
+      onTestFinished(() => rm(outside, { recursive: true, force: true }))
+      const link = await linkProjectOutside(root, outside, SESSION_WS, 'my-project')
+      await e.store.listWorkspaceDirs()
+      const fault = await breakDirectory(link)
+      const act = () => e.run({ cmd: 'undo', decisionId: decisionId! })
+      const result = await act()
+      return {
+        isHit: (await e.store.listWorkspaceDirs()).entries.length === 0,
+        expectKept: async () => { expect(await contentOf(e, 'mem_x')).toEqual(['新正文', 'active']) },
+        expectReported: () => { expect(err(result)).toMatchObject({ detail: expect.stringContaining('读不出'), undoBlock: { reason: 'unreadable', path: link } }) },
+        after: { redone: async () => {
+          await fault.restore()
+          await e.store.softDelete({ id: 'mem_y' }, { at: IN_WS })
           ok(await act())
           expect(await contentOf(e, 'mem_x')).toEqual(['旧正文', 'active'])
         } },

@@ -292,6 +292,8 @@ export interface WorkspaceDirListing {
    * 要说清这一次漏没漏项目的调用方看它。指向普通文件的链接不算。缺省没有。
    */
   unverifiedDirs?: string[]
+  /** 根下核实不了的条目里，之前认出过是哪个项目的：这个项目还在，只是这一次没列出来。进程起来之后还没认出过的不在其中。缺省没有。 */
+  unverifiedProjects?: Array<{ workspacePath: string; dir: string }>
 }
 
 /**

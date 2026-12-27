@@ -444,11 +444,11 @@ export class MemoryStore {
     return isListed ? found : { ...found, isComplete: false }
   }
 
-  /** 反向查询看的目录：全局记忆看全局和所有项目，项目记忆看本项目。列项目目录有读不全的（读不了、缺标记）时 isListed 为假。 */
+  /** 反向查询看的目录：全局记忆看全局和所有项目，项目记忆看本项目。列项目目录有读不全的（读不了、缺标记，之前认出过的项目这次核实不了）时 isListed 为假。 */
   private async linkDirsOf(scope: Scope): Promise<{ dirs: string[]; isListed: boolean }> {
     if (scope.kind === 'global') {
       const listing = await this.table.listWorkspaceDirs()
-      return { dirs: [this.table.globalDir, ...listing.entries.map(e => e.dir)], isListed: !listing.directoryNotes.some(isIncompleteNote) }
+      return { dirs: [this.table.globalDir, ...listing.entries.map(e => e.dir)], isListed: listing.unverifiedProjects === undefined && !listing.directoryNotes.some(isIncompleteNote) }
     }
     const own = await this.table.workspaceDirs(scope.workspacePath)
     return { dirs: own.dirs, isListed: own.directoryNotes.length === 0 }

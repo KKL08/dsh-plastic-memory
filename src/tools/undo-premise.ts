@@ -22,7 +22,7 @@ export type PremiseBlock =
   | { reason: 'premise'; memoryId: string; dependents: Array<{ id: string; name: string }>; dependentCount: number }
   | { reason: 'unreadable'; memoryId: string; dir?: string }
 
-type PremiseStore = Pick<MemoryStore, 'indexedLinksTo' | 'listWorkspaceDirs' | 'locateChecked' | 'readRaw'>
+type PremiseStore = Pick<MemoryStore, 'globalDir' | 'indexedLinksTo' | 'listWorkspaceDirs' | 'locateChecked' | 'readRaw'>
 
 /**
  * 把 now（这条记忆此刻的样子）撤成 after 会不会挡住。三种效果才查依赖方：前提指纹（premiseDigest）变了、从在用变成不在用、
@@ -50,6 +50,7 @@ export async function premiseBlockOf(store: PremiseStore, now: MemoryRecord | un
   const dependents: Array<{ id: string; name: string }> = []
   for (const ref of refs) {
     const source = scopeOf(ref)
+    if (source === undefined) return unreadableBlock(now.id, ref.sourceDir)
     if (!isMismatched && reachableScopes(source).some(s => sameScope(s, afterScope))) continue
     // 确认没有的不再依赖它：预检不在写入段里，反向查询之后可能被删掉、搬走；派生库里也可能还留着手删文件的行，要等下次整份核对才清。
     // 它那一层有读不出的文件时确认不了（读不出的可能就是它），挡住；归档里找到一份、在用的那份读不出，同样确认不了。
@@ -66,12 +67,16 @@ export async function premiseBlockOf(store: PremiseStore, now: MemoryRecord | un
 
 /**
  * 依赖方在哪个作用域（按来源目录还原）：项目记忆的反向查询只看本项目，来源都在本项目；全局记忆的看全局和各项目，
- * 来源目录是哪个项目的就是哪个项目，其余是全局。
+ * 来源目录是哪个项目的就是哪个项目。反向查询刚列着的目录，这一次清单里没有，认不出是哪个项目的：为 undefined。
  */
-async function sourceScopes(store: PremiseStore, scope: Scope): Promise<(ref: LinkRef) => Scope> {
+async function sourceScopes(store: PremiseStore, scope: Scope): Promise<(ref: LinkRef) => Scope | undefined> {
   if (scope.kind === 'workspace') return () => scope
   const projects = new Map((await store.listWorkspaceDirs()).entries.map(e => [e.dir, e.workspacePath]))
-  return ref => scopeAt(ref.sourceDir === undefined ? undefined : projects.get(ref.sourceDir))
+  return ({ sourceDir }) => {
+    if (sourceDir === undefined || sourceDir === store.globalDir) return scope
+    const workspacePath = projects.get(sourceDir)
+    return workspacePath === undefined ? undefined : scopeAt(workspacePath)
+  }
 }
 
 const unreadableBlock = (memoryId: string, dir: string | undefined): PremiseBlock =>
@@ -81,5 +86,6 @@ const unreadableBlock = (memoryId: string, dir: string | undefined): PremiseBloc
 async function unreadableDir(store: PremiseStore, scope: Scope): Promise<string | undefined> {
   const read = await store.readRaw(scope.kind === 'global' ? undefined : scope, { includeArchive: true })
   const file = read.quarantined[0]?.path ?? read.listedUnread?.[0]
-  return read.directoryNotes.find(isIncompleteNote)?.path ?? (file === undefined ? undefined : dirname(file))
+  const dir = read.directoryNotes.find(isIncompleteNote)?.path ?? (file === undefined ? undefined : dirname(file))
+  return dir ?? (scope.kind === 'global' ? (await store.listWorkspaceDirs()).unverifiedProjects?.[0]?.dir : undefined)
 }
