@@ -40,18 +40,15 @@ export class NoReviewList {
     }
   }
 
+  /** 清单里有没有会话。只看文件在不在，内容坏了也算有；目录读不了抛错。 */
+  async hasAny(): Promise<boolean> {
+    return (await this.fileNames()).length > 0
+  }
+
   /** 清单里的全部会话 id。有一条读不出是谁，整份清单就不可信，抛错。 */
   async sessionIds(): Promise<Set<string>> {
-    let names: string[]
-    try {
-      names = await readdir(this.dir)
-    } catch (err) {
-      if (errnoCode(err) === 'ENOENT') return new Set()
-      throw err
-    }
     const ids = new Set<string>()
-    for (const name of names) {
-      if (!name.endsWith('.json')) continue
+    for (const name of await this.fileNames()) {
       let text: string
       try {
         text = await readFile(join(this.dir, name), 'utf8')
@@ -63,6 +60,15 @@ export class NoReviewList {
       ids.add(noReviewMarkSchema.parse(JSON.parse(text)).sessionId)
     }
     return ids
+  }
+
+  private async fileNames(): Promise<string[]> {
+    try {
+      return (await readdir(this.dir)).filter(name => name.endsWith('.json'))
+    } catch (err) {
+      if (errnoCode(err) === 'ENOENT') return []
+      throw err
+    }
   }
 
   /** 标成不回看；已经标过的保留原来的时刻。 */
