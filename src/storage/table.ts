@@ -233,6 +233,9 @@ export interface UnreadPlace {
   readonly dir: string
 }
 
+/** 操作日志里有没有等着补做的步骤：有、没有、此刻读不出（见 MemoryTable.hasPendingStepChecked）。 */
+export type PendingStepState = 'pending' | 'none' | 'unreadable'
+
 declare const checkedLocate: unique symbol
 
 /** 三值定位结果的标记：只有定位的一方造得出，随手拼的、拿别种带完整性的结果拼的，传不进只收它的函数。 */
@@ -394,10 +397,12 @@ export interface MemoryTable {
   replaceIndex?(dir: string, files: IndexFiles): Promise<void>
   /** 撤销一个做过的索引操作：这一步写下的效果还在才撤，不在了返回 stale、什么都不动。 */
   undoIndexPlan?(dir: string, plan: IndexPlan, opts?: { steps?: (op: string) => readonly OpStep[] }): Promise<IndexUndoOutcome>
-  /** 这个操作是不是提交了、还有步骤等着补做。 */
+  /** 这个操作是不是提交了、还有步骤等着补做。收尾据它决定清不清没确认的回执：操作日志此刻读不出时答是，回执先留着。 */
   isOpPending?(op: string): boolean
-  /** 操作日志里还等着补做的步骤有没有一个对得上 match。 */
+  /** 操作日志里还等着补做的步骤有没有一个对得上 match。读不出时答没有，只给显示和预检用。 */
   hasPendingStep?(match: (step: OpStep) => boolean): boolean
+  /** 同 hasPendingStep，分开「没有」和「操作日志此刻读不出」：收尾据「没有」关组、删条目。 */
+  hasPendingStepChecked?(match: (step: OpStep) => boolean): PendingStepState
   /**
    * 带着 op 的那次写入里，文件表自己的 kind 那一步当场没做成（留给下一次进写入段补做）。按这一步自己的结果判，
    * 不看整条日志行；没有操作日志时同样记得。调用方在写入返回之后、finishOp 之前问；finishOp 之后不再记得。

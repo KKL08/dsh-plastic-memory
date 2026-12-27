@@ -7,7 +7,7 @@ import type { MemoryRecord } from '../record-schema.ts'
 import { scopeOfMemory, type Scope } from '../scope.ts'
 import {
   byPosition, resolveDuplicates, pickLiveFirst, isCompleteRead, isIncompleteNote, isScopeTarget, scopesOf, newWriteOp, outgoingLinks, sortLinkRefs,
-  type LinkQuery, type LinkRef, type MemoryTable, type WriteOp, type TopicIntent, type OpStep, type OpStepHandler, type MemoryLogger, type DirectoryNote, type QuarantineEntry, type LocatedFile, type LocatedRecord,
+  type LinkQuery, type LinkRef, type MemoryTable, type WriteOp, type TopicIntent, type OpStep, type OpStepHandler, type PendingStepState, type MemoryLogger, type DirectoryNote, type QuarantineEntry, type LocatedFile, type LocatedRecord,
   type LocateTarget, type LocateOptions, type CheckedLocate, type UnreadPlace, type UnprocessedPlace, type ScopeReadOptions, type ScopeReadResult, type WorkspaceDirListing, type KeywordMatch,
 } from './table.ts'
 import type { KvTable } from '../kv-table.ts'
@@ -1785,14 +1785,25 @@ export class FileTable implements MemoryTable {
     if (after !== undefined) await this.recordTopicPages(step.dir, after)
   }
 
-  /** 这个操作是不是还在操作日志里等着补做（提交了、后面的步骤没走完）。没有操作日志时没有补做，一律为否。 */
+  /** 这个操作是不是还在操作日志里等着补做（提交了、后面的步骤没走完）。没有操作日志时没有补做，一律为否；日志此刻读不出时答是。 */
   isOpPending(op: string): boolean {
-    return this.isJournaling() && this.journal!.pending().some(row => row.op === op)
+    if (!this.isJournaling()) return false
+    const { ops, isReadable } = this.journal!.pendingChecked()
+    if (!isReadable) this.log.warn(`[plastic-memory] 操作日志这一刻读不出，看不出操作 ${op} 还要不要补做，按还要补做处理`)
+    return !isReadable || ops.some(row => row.op === op)
   }
 
   /** 操作日志里还等着补做的步骤有没有一个对得上 match。没有操作日志时没有补做，一律为否。 */
   hasPendingStep(match: (step: OpStep) => boolean): boolean {
     return this.isJournaling() && this.journal!.pending().some(row => Array.isArray(row.steps) && row.steps.some(match))
+  }
+
+  /** 同 hasPendingStep，日志此刻读不出时答 unreadable。没有操作日志时没有补做，一律为 none。 */
+  hasPendingStepChecked(match: (step: OpStep) => boolean): PendingStepState {
+    if (!this.isJournaling()) return 'none'
+    const { ops, isReadable } = this.journal!.pendingChecked()
+    if (ops.some(row => row.steps.some(match))) return 'pending'
+    return isReadable ? 'none' : 'unreadable'
   }
 
   /** 带着 op 的那次写入里，自己的 kind 那一步当场没做成（见 MemoryTable.hasUnfinishedOwnStep）。 */
@@ -2292,11 +2303,17 @@ export class FileTable implements MemoryTable {
 
   async locateWrittenBy(id: string, target: Scope, opId: string): Promise<LocatedFile | undefined> {
     return this.locked(async () => {
-      const own = target.kind === 'global' ? [{ dir: this.globalDir, loc: { scope: 'global' } as FileLocation }] : await this.hintDirs(target.workspacePath)
-      const written = (await this.scanForId(id, own)).find(copy => copy.writeOp === opId)
-      // 日志行上记着已提交、文件上却找不到：读不出，或之后被手改换掉了。不能答「没写」，调用方会把它的改前快照当没用的删掉
-      if (written === undefined && this.isJournaling() && this.journal!.pending().some(row => row.op === opId && row.isCommitted === true)) {
-        throw new Error(`操作 ${opId} 已经提交，但这一刻在文件上认不出它`)
+      const unread: UnreadPlace[] = []
+      const own = target.kind === 'global' ? [{ dir: this.globalDir, loc: { scope: 'global' } as FileLocation }] : await this.ownDirs(target.workspacePath, unread)
+      const written = (await this.scanForId(id, own, true, unread)).find(copy => copy.writeOp === opId)
+      if (written === undefined) {
+        // 不能答「没写」的三种情形：调用方会把它的改前快照当没用的删掉，把它所在的组当成撤干净了
+        const journaled = this.isJournaling() ? this.journal!.pendingChecked() : undefined
+        // 日志行上记着已提交、文件上却找不到：读不出，或之后被手改换掉了
+        if (journaled?.ops.some(row => row.op === opId && row.isCommitted === true)) throw new Error(`操作 ${opId} 已经提交，但这一刻在文件上认不出它`)
+        // 日志行没标已提交（写下之后、标记之前就出了错）、也可能是日志读不出
+        if (unread.length > 0) throw new Error(`${unread[0]!.dir} 里有读不出的地方，分不出操作 ${opId} 写成了没有`)
+        if (journaled?.isReadable === false) throw new Error(`操作日志这一刻读不出，分不出操作 ${opId} 写成了没有`)
       }
       return written && this.toLocated(written)
     })

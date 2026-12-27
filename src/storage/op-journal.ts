@@ -112,6 +112,12 @@ function swapPaths<T extends Pick<PendingOp, 'target' | 'steps'>>(row: T, swap: 
   return { ...row, target, steps }
 }
 
+/** 待完成的行，带读没读出来（见 OpJournal.pendingChecked）。 */
+export interface PendingRead {
+  readonly ops: readonly PendingOp[]
+  readonly isReadable: boolean
+}
+
 export interface OpJournalOptions {
   /** 库文件的路径（接线层给 localStateDir 下的那个）。 */
   path: string
@@ -180,15 +186,25 @@ export class OpJournal implements RecentChangeLog, UsageSignalLog {
    * 这里打开跳过不记成写入过程里跳过过：锁外的查询没有漏记写入，库里的待完成行恢复后照常补做。
    */
   pending(): PendingOp[] {
-    if (this.hasSkippedOpen) return []
-    const rows = this.exec(db => db.prepare('SELECT op, at, body FROM ops ORDER BY seq').all() as Array<{ op: string; at: number; body: string }>, false) ?? []
-    return rows.flatMap((row) => {
-      try {
-        return [{ op: row.op, at: row.at, ...swapPaths(JSON.parse(row.body) as Omit<PendingOp, 'op' | 'at'>, this.paths.load) }]
-      } catch {
-        return []
-      }
-    })
+    return (this.pendingRows() ?? []).flatMap(row => parsePending(row, this.paths.load) ?? [])
+  }
+
+  /**
+   * 待完成的行，带读没读出来：要拿「没有」去清回执、删条目的收尾用它（pending 把读不出也答成没有）。
+   * 读不出：库正忙、读写不了、写锁内的打开跳过过还没清理、查询出错，或有一行读不懂。这个进程整个没有日志（node:sqlite 不可用、
+   * 库是更新的版本建的、库建不出来）算读得出、一行都没有：按读不出算的话，收尾永远做不成。打开方式同 pending。
+   */
+  pendingChecked(): PendingRead {
+    const rows = this.pendingRows()
+    if (rows === undefined) return { ops: [], isReadable: this.isBroken }
+    const ops = rows.flatMap(row => parsePending(row, this.paths.load) ?? []).filter(op => Array.isArray(op.steps) && op.steps.every(step => typeof step?.kind === 'string'))
+    return { ops, isReadable: ops.length === rows.length }
+  }
+
+  /** 待完成的行的原样，读不出为 undefined。 */
+  private pendingRows(): PendingRow[] | undefined {
+    if (this.hasSkippedOpen) return undefined
+    return this.exec(db => db.prepare('SELECT op, at, body FROM ops ORDER BY seq').all() as unknown as PendingRow[], false)
   }
 
   /**
@@ -437,6 +453,17 @@ export class OpJournal implements RecentChangeLog, UsageSignalLog {
   private giveUp(reason: string): undefined {
     this.isBroken = true
     this.log.warn(`[plastic-memory] 操作日志库不可用，写入被打断时不再补做记账：${this.path}（${reason}）`)
+    return undefined
+  }
+}
+
+interface PendingRow { op: string; at: number; body: string }
+
+/** 一行待完成操作，里面的记忆目录路径换成现在的；正文解析不了为 undefined。 */
+function parsePending(row: PendingRow, swap: PathSwap): PendingOp | undefined {
+  try {
+    return { op: row.op, at: row.at, ...swapPaths(JSON.parse(row.body) as Omit<PendingOp, 'op' | 'at'>, swap) }
+  } catch {
     return undefined
   }
 }

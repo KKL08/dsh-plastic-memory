@@ -5,7 +5,7 @@ import { expandQueryTerms, matchScore } from './text.ts'
 import {
   byPosition, isIncompleteNote, newWriteOp, outgoingLinks, resolveLiveFirst, sortLinkRefs,
   type LinkQuery, type MemoryLogger, type MemoryTable, type LocateTarget, type LocateOptions, type ScopeReadOptions, type ScopeReadResult, type KeywordMatch,
-  type DirectoryNote, type QuarantineEntry, type OpStep, type OpStepHandler, type WriteOp, type IndexOpOptions, type IndexOpOutcome, type IndexUndoOutcome, type RootCensus, type TopicIntent, type UnprocessedPlace,
+  type DirectoryNote, type QuarantineEntry, type OpStep, type OpStepHandler, type PendingStepState, type WriteOp, type IndexOpOptions, type IndexOpOutcome, type IndexUndoOutcome, type RootCensus, type TopicIntent, type UnprocessedPlace,
 } from './storage/table.ts'
 import type { BatchKvTable } from './kv-table.ts'
 import type { RecallStats } from './storage/schema.ts'
@@ -382,6 +382,11 @@ export class MemoryStore {
   /** 操作日志里还等着补做的步骤有没有一个对得上 match（见 MemoryTable.hasPendingStep）。 */
   hasPendingStep(match: (step: OpStep) => boolean): boolean {
     return this.table.hasPendingStep?.(match) ?? false
+  }
+
+  /** 同 hasPendingStep，分开「没有」和「读不出」（见 MemoryTable.hasPendingStepChecked）。 */
+  hasPendingStepChecked(match: (step: OpStep) => boolean): PendingStepState {
+    return this.table.hasPendingStepChecked?.(match) ?? 'none'
   }
 
   /** 这次写入里文件表自己的 kind 那一步当场没做成（见 MemoryTable.hasUnfinishedOwnStep）；表不支持时为否。 */
