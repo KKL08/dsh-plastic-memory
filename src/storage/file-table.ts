@@ -314,6 +314,8 @@ export class FileTable implements MemoryTable {
   private readonly unfinishedOwn = new Map<string, OpStep[]>()
   /** 整份核对时拿不准归属的历史目录（层目录 + 记忆 id）：这个进程里不再为它扫各个作用域。 */
   private readonly unresolvedOrphans = new Set<string>()
+  /** 这个进程里最近一次认出的「目录 → 项目」。链接的标记一时读不出时，靠它知道这个目录是哪个项目的（见 lostDirs）。 */
+  private readonly knownDirs = new Map<string, string>()
   readonly globalDir: string
   readonly history: VersionHistory = new FileVersionHistory()
 
@@ -610,6 +612,7 @@ export class FileTable implements MemoryTable {
         loc = found
       }
       if (loc.loc.scope !== 'workspace') continue   // 只有 global 目录会落到这支，已被 isWorkspaceDirName 排除
+      this.knownDirs.set(dir, loc.loc.workspacePath)
       const listed = await this.listMemoryFiles(dir)
       if ('note' in listed) {
         // 标记读得到、目录列不出：是项目，只是不知道顶层有没有记忆，单列给体检按没读全查
@@ -626,6 +629,17 @@ export class FileTable implements MemoryTable {
     return { entries, directoryNotes, ...(unreadable.length > 0 ? { unreadable } : {}), unverified: rootEntries.filter(e => e.kind === 'unverified') }
   }
 
+  /**
+   * 根下核实不了的条目里属于这个项目的：叫它的标准目录名、又打不开的，加上之前认出过是它的。少了它们，这个项目就没读全。
+   * 其余核实不了的看不出是谁的，不算（一个无关的坏链接不拖住别的项目）；进程起来之后还没认出过的改名链接也在其中。
+   */
+  private lostDirs(listing: RootListing, workspacePath: string): string[] {
+    const standard = join(this.opts.root, workspaceDirName(workspacePath))
+    return listing.unverified
+      .filter(e => (e.path === standard && e.reason === 'unopenable') || this.knownDirs.get(e.path) === workspacePath)
+      .map(e => e.path)
+  }
+
   async ensureWorkspaceDir(workspacePath: string): Promise<void> {
     await this.locked(() => this.workspaceDirFor(workspacePath))
   }
@@ -636,7 +650,10 @@ export class FileTable implements MemoryTable {
     const loc: FileLocation = { scope: 'workspace', workspacePath }
     const dir = join(this.opts.root, workspaceDirName(workspacePath))
     try {
-      if ((await this.readMarker(dir)) === workspacePath) return [{ dir, loc }]
+      if ((await this.readMarker(dir)) === workspacePath) {
+        this.knownDirs.set(dir, workspacePath)
+        return [{ dir, loc }]
+      }
     } catch { /* 不可读：走清单 */ }
     let read = listing
     if (read === undefined) {
@@ -648,7 +665,7 @@ export class FileTable implements MemoryTable {
   }
 
   async workspaceDirs(workspacePath: string): Promise<{ dirs: string[]; directoryNotes: DirectoryNote[] }> {
-    let listing: WorkspaceDirListing | undefined
+    let listing: RootListing | undefined
     const dirs = await this.hintDirs(workspacePath, undefined, read => { listing = read })
     if (listing === undefined) return { dirs: dirs.map(d => d.dir), directoryNotes: [] }
     // 标准目录的标记没对上、走了清单：标准目录名可能是断链（或探测出错）。清单不收核实不了的链接，光看根下认不出是哪个项目的，
@@ -656,15 +673,19 @@ export class FileTable implements MemoryTable {
     // 根下的路径一律探测出错，再记一条只是同一个原因
     const unreadable = listing.directoryNotes.filter(n => n.code === 'dir-unreadable')
     const own = unreadable.some(n => n.path === this.opts.root) ? undefined : await this.probeDir(join(this.opts.root, workspaceDirName(workspacePath)))
-    return { dirs: dirs.map(d => d.dir), directoryNotes: [...unreadable, ...(own !== undefined && 'note' in own ? [own.note] : [])] }
+    if (own !== undefined && 'note' in own) unreadable.push(own.note)
+    for (const dir of this.lostDirs(listing, workspacePath)) {
+      if (!unreadable.some(n => n.path === dir)) unreadable.push(this.note('dir-unreadable', dir, maskDiagnostic(`项目的记忆目录这一刻核实不了：${dir}`)))
+    }
+    return { dirs: dirs.map(d => d.dir), directoryNotes: unreadable }
   }
 
   /**
    * 按 id 定位时一个项目要看的目录（同 hintDirs）。给了 unread、标准目录又没对上时，记下可能属于这个项目却看不到的地方：
-   * 记忆根、标准目录名那里、标着这个项目的目录列不出来算 unlisted；分不出属于哪个项目的目录算 unidentified；标着别的项目的不算。
+   * 记忆根、标准目录名那里、标着这个项目的目录列不出来、这个项目的链接核实不了（见 lostDirs）算 unlisted；分不出属于哪个项目的目录算 unidentified；标着别的项目的不算。
    */
   private async ownDirs(workspacePath: string, unread?: UnreadPlace[]): Promise<ScopeDir[]> {
-    let listing: WorkspaceDirListing | undefined
+    let listing: RootListing | undefined
     const dirs = await this.hintDirs(workspacePath, undefined, read => { listing = read })
     if (unread === undefined || listing === undefined) return dirs
     const { root } = this.opts
@@ -676,6 +697,7 @@ export class FileTable implements MemoryTable {
       const isOwn = owner !== undefined || n.path === root || (n.path === standard && n.code === 'dir-unreadable')
       noteUnread(unread, isOwn ? 'unlisted' : 'unidentified', n.path)
     }
+    for (const dir of this.lostDirs(listing, workspacePath)) noteUnread(unread, 'unlisted', dir)
     // 记忆根读不出时，根下的路径一律探测不出，不再探测。清单不列的两种靠按路径查：标准目录是断链，标准目录在、标记却没有或标着别的项目
     if (dirs.some(d => d.dir === standard) || unread.some(u => u.path === root)) return dirs
     const own = await this.probeDir(standard)

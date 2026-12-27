@@ -3,8 +3,9 @@ import { mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { ARCHIVE_DIR, GLOBAL_DIR, STATE_DIR, WORKSPACE_MARKER, workspaceDirName } from '../../src/storage/paths.ts'
 import { env, err, ok, OTHER_WS, root } from '../helpers/gui-command-env.ts'
+import { linkProjectOutside } from '../helpers/linked-project.ts'
 import { record } from '../helpers/record.ts'
-import { breakDirectory, clearReadFaults, corruptFile, failRead } from '../helpers/read-faults.ts'
+import { breakDirectory, clearReadFaults, corruptFile, failRead, type FailingRead } from '../helpers/read-faults.ts'
 
 // 改名或删除一个类型时，这一类里有记忆读不出：没处理到它，不能报成全都处理完了。走界面命令，真实目录。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
@@ -109,6 +110,25 @@ it('一个链接项目的标记读不出一次：清单里没有它，不报成�
   const marker = failRead(join(link, WORKSPACE_MARKER))
   expect(err(await e.run(RETYPE)).detail).toBe(`1 处没处理成功，可以重试：${link} 读不出`)
   expect(marker.failed).toBe(1)
+  expect(ok(await e.run(RETYPE)).migrated).toBe(1)
+})
+
+it.each([
+  ['插件起的', workspaceDirName(OTHER_WS), 2],
+  ['自己起的', '我的项目', 1],
+])('列出项目之后，链接（名字是%s）的标记才读不出：不当成空项目，不报成功', async (_what, name, misses) => {
+  const e = env()
+  await e.store.create(record({ id: 'mem_p', type: 'client', scope: 'workspace', workspacePath: OTHER_WS }))
+  const link = await linkProjectOutside(root, join(root, STATE_DIR, '项目实际在这里'), OTHER_WS, name)
+  const list = e.store.listWorkspaceDirs.bind(e.store)
+  let marker: FailingRead | undefined
+  e.store.listWorkspaceDirs = async () => {
+    const listing = await list()
+    marker ??= failRead(join(link, WORKSPACE_MARKER), misses)
+    return listing
+  }
+  expect(err(await e.run(RETYPE)).detail).toBe(`1 处没处理成功，可以重试：${link} 读不出`)
+  expect(marker!.failed).toBe(misses)
   expect(ok(await e.run(RETYPE)).migrated).toBe(1)
 })
 

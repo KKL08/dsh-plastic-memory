@@ -87,8 +87,8 @@ it('链接沿用插件起的目录名，断了：读取说明目录读不出，�
 })
 
 describe('链接是自己起的名字，断了', () => {
-  it('前提：向量算好过；清单和读取都没有说明，名单快照记着有一处核实不了', async () => {
-    expect(await reconciled('broken', 'my-project')).toMatchObject({ before: 0, listed: 0, listingNotes: 0, readNotes: [], unverified: 1 })
+  it('前提：向量算好过；清单没有说明，按项目读时说目录读不出（之前认出过它），名单快照记着有一处核实不了', async () => {
+    expect(await reconciled('broken', 'my-project')).toMatchObject({ before: 0, listed: 0, listingNotes: 0, readNotes: ['dir-unreadable'], unverified: 1 })
   })
 
   it('向量留着', async () => {

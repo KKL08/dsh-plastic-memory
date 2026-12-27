@@ -10,6 +10,7 @@ import { DREAM_SNAPSHOTS_DIR, GLOBAL_DIR, SNAPSHOTS_DIR, STATE_DIR, WORKSPACE_MA
 import { applyChangeset } from '../../src/tools/changeset.ts'
 import { env, err, ok, OTHER_WS, root } from '../helpers/gui-command-env.ts'
 import { record } from '../helpers/record.ts'
+import { linkProjectOutside } from '../helpers/linked-project.ts'
 import { breakMidway, clearReadFaults, failRead, type FailingRead, type Moment } from '../helpers/read-faults.ts'
 
 // 还原、撤回记忆梦境的运行，开头核对范围读得全，途中有一条记忆才读不出：不能当成它已被彻底删除跳过，更不能接着删掉退路。
@@ -360,20 +361,25 @@ it('根下有一个缺标记的无关目录：项目目录改过名、要拿回�
   expect(await statusOf()).toBe('deleted')
 })
 
-describe('项目目录的标记有一会儿读不出：不当成这个项目没有目录', () => {
+describe.each([
+  ['实体目录', undefined, 2],
+  ['链接，名字是插件起的', workspaceDirName(OTHER_WS), 2],
+  ['链接，名字是自己起的', '我的项目', 1],
+] as const)('项目目录（%s）的标记有一会儿读不出：不当成这个项目没有目录', (_what, linkName, misses) => {
   const WS: Scope = { kind: 'workspace', workspacePath: OTHER_WS }
   const seededWs = async () => {
     const e = env({ withDreams: true, dreamSnapshots: {}, log: quiet })
     await e.store.create(record({ id: 'mem_a', summary: '运行前的摘要', scope: 'workspace', workspacePath: OTHER_WS, createdAt: e.clock.now - 10, updatedAt: e.clock.now - 10 }))
+    if (linkName !== undefined) await linkProjectOutside(root, join(root, STATE_DIR, '项目实际在这里'), OTHER_WS, linkName)
     await dreamWith(e, WS, async () => [await editOf(e, 'mem_a', WS)])
     return e
   }
-  /** 从这个方法被调用起，标记读不出两次：按目录名认一次、按清单找一次。 */
+  /** 从这个方法被调用起，标记读不出 misses 次：按目录名认一次（自己起的名字没有这一次）、按清单找一次。 */
   const breakAt = (e: Env, method: 'packScope' | 'scopeDirs') => {
     const original = e.store[method].bind(e.store) as (...args: unknown[]) => Promise<unknown>
     let reads: FailingRead | undefined
     Object.assign(e.store, { [method]: (...args: unknown[]) => {
-      reads ??= failRead(join(root, workspaceDirName(OTHER_WS), WORKSPACE_MARKER), 2)
+      reads ??= failRead(join(root, linkName ?? workspaceDirName(OTHER_WS), WORKSPACE_MARKER), misses)
       return original(...args)
     } })
     return () => reads?.failed
@@ -384,7 +390,7 @@ describe('项目目录的标记有一会儿读不出：不当成这个项目没�
     const e = await seededWs()
     const failed = breakAt(e, 'packScope')
     expect(err(await e.run({ cmd: 'restore-dreams-run', scope: WS, chain: 'run_1' })).code).toBe('failed')
-    expect(failed()).toBe(2)
+    expect(failed()).toBe(misses)
     expect([await summaryIn(e), await stateOf(WS)]).toEqual(['梦境改的摘要', undefined])
   })
 
@@ -393,10 +399,53 @@ describe('项目目录的标记有一会儿读不出：不当成这个项目没�
     ok(await e.run({ cmd: 'restore-dreams-run', scope: WS, chain: 'run_1' }))
     const failed = breakAt(e, 'scopeDirs')
     expect(err(await e.run({ cmd: 'undo-dreams-restore', scope: WS })).code).toBe('failed')
-    expect(failed()).toBe(2)
+    expect(failed()).toBe(misses)
     expect(await readdir(dirOf(WS))).toEqual(expect.arrayContaining([RESTORE_FILE, RESTORE_PACK_FILE]))
     ok(await e.run({ cmd: 'undo-dreams-restore', scope: WS }))
     expect([await summaryIn(e), await stateOf(WS)]).toEqual(['梦境改的摘要', undefined])
+  })
+})
+
+describe('项目目录是链接', () => {
+  const WS: Scope = { kind: 'workspace', workspacePath: OTHER_WS }
+  const linked = async () => {
+    const e = env({ withDreams: true, dreamSnapshots: {}, log: quiet })
+    await e.store.create(record({ id: 'mem_a', summary: '运行前的摘要', scope: 'workspace', workspacePath: OTHER_WS, createdAt: e.clock.now - 10, updatedAt: e.clock.now - 10 }))
+    return { e, link: await linkProjectOutside(root, join(root, STATE_DIR, '项目实际在这里'), OTHER_WS) }
+  }
+
+  it('重新启动后第一次找它，标记就读不出：按插件起的名字认得出是它，不当成没有目录', async () => {
+    const { link } = await linked()
+    const restarted = env({ log: quiet })
+    const marker = failRead(join(link, WORKSPACE_MARKER), 2)
+    await expect(restarted.store.scopeDirs(WS)).rejects.toThrow(`记忆目录读不出：${link}`)
+    expect(marker.failed).toBe(2)
+    expect(await restarted.store.scopeDirs(WS)).toEqual([link])
+  })
+
+  it('改过名的链接标记读不出时按 id 找：说读不出，不说没有这条', async () => {
+    const { e, link } = await linked()
+    const renamed = join(root, '我的项目')
+    await rename(link, renamed)
+    expect((await e.store.locateChecked('mem_a', WS)).value?.record.id).toBe('mem_a')
+    const marker = failRead(join(renamed, WORKSPACE_MARKER))
+    expect(await e.store.locateChecked('mem_a', WS)).toEqual({ value: undefined, isReadable: false, unread: [{ reason: 'unlisted', path: renamed, dir: renamed }] })
+    expect(marker.failed).toBe(1)
+  })
+
+  it('读不出的是另一个项目的链接：不挡这个项目的还原和撤回', async () => {
+    const { e, link } = await linked()
+    await rename(link, join(root, '我的项目'))
+    const other = record({ id: 'mem_o', scope: 'workspace', workspacePath: '/proj/third', createdAt: e.clock.now - 10, updatedAt: e.clock.now - 10 })
+    await e.store.create(other)
+    const otherLink = await linkProjectOutside(root, join(root, STATE_DIR, '另一个项目'), '/proj/third', '另一个')
+    expect((await e.store.listWorkspaceDirs()).entries).toHaveLength(2)   // 两个都认出过
+    await dreamWith(e, WS, async () => [await editOf(e, 'mem_a', WS)])
+    const marker = failRead(join(otherLink, WORKSPACE_MARKER), Infinity)
+    ok(await e.run({ cmd: 'restore-dreams-run', scope: WS, chain: 'run_1' }))
+    ok(await e.run({ cmd: 'undo-dreams-restore', scope: WS }))
+    expect(marker.failed).toBeGreaterThan(0)
+    expect((await e.store.get('mem_a', WS))?.summary).toBe('梦境改的摘要')
   })
 })
 

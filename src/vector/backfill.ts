@@ -224,12 +224,11 @@ export class VectorBackfill {
         }
         existing?.delete(copyKey)
       }
-      if (existing?.size && complete) {
-        if (listedCount > 0 || !hasMemories.has(key)) db.removeMemories([...existing.keys()])
-        else {
+      if (existing?.size) {
+        if (listedCount === 0 && hasMemories.has(key)) {
           emptyReads.add(key)
           if (!this.emptyReadLogged.has(key)) this.log?.warn(`[plastic-memory] ${logLine(key)} 列得出有记忆、这次却一条都没读到，它的向量先留着`)
-        }
+        } else if (complete) db.removeMemories([...existing.keys()])
       }
       if (pending.size) this.queue.set(key, pending)
     }
