@@ -18,7 +18,6 @@ import { createCrossProcessLock } from '../../../src/storage/root-lock.ts'
 import { UNSORTED_TITLE, readIndex } from '../../../src/topic-index.ts'
 import { premiseBlockOf } from '../../../src/tools/undo-premise.ts'
 import { movedHome, type MovedHome } from '../../helpers/moved-root.ts'
-import { canRenameDirInUse } from '../../helpers/platform.ts'
 import { record } from '../../helpers/record.ts'
 import { loadRelease022PendingContract, openRelease022Storage, type StorageRelease } from '../../helpers/release-022.ts'
 import { installWriteFaults, writeFaults } from '../../helpers/write-faults.ts'
@@ -85,7 +84,7 @@ function withDatabase<T>(file: string, work: (db: DatabaseSync) => T): T {
 }
 const storedRows = () => withDatabase(OP_JOURNAL_FILE, db => (db.prepare('SELECT body FROM ops ORDER BY seq').all() as Array<{ body: string }>).map(r => r.body))
 
-describe.skipIf(!canRenameDirInUse)('0.2.2 用过的记忆库搬到新位置', () => {
+describe('0.2.2 用过的记忆库搬到新位置', () => {
   it('0.2.2 从老位置的链接读到的和搬之前一样，这个版本从新位置读到的也一样；两边新写的互相看得到', async () => {
     const readAll = async (from: StorageRelease) => {
       const records: MemoryRecord[] = []

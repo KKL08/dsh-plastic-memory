@@ -5,6 +5,7 @@ import { basename, dirname, join, relative } from 'node:path'
 import { RootLockTimeoutError } from '../../errors.ts'
 import { adviceIgnoreSchema, memorySnapshotSchema, pendingDecisionSchema, scanCacheSchema } from '../../governance/schema.ts'
 import { mergeActivity } from '../../governance/session-activity.ts'
+import { retryWhileOccupied } from '../../rename-file.ts'
 import { userDir } from '../../storage/paths.ts'
 import { probePath } from '../../storage/path-probe.ts'
 import {
@@ -24,6 +25,9 @@ import { createPointer, deletePointerCandidate, readPointer, readPointerCandidat
  *
  * 记忆根改名成功是分界点。之前哪一步不成，盘上什么都没动，照旧用老的一对；之后断在哪一步，标记都留着没写完成，
  * 下次启动从 finishMove 接着做，不退回，也不另建一份本机状态。
+ *
+ * Windows 上走同一套，机制上只差三处：老位置留的是目录联接（linkDir）；改名之前先放开目录里的写锁（moveAway）；
+ * 改名遇到文件被占用时等一会儿再试（retryWhileOccupied），一直占着就和别的改名失败一样处理。
  */
 
 /** 缺省的两对位置，都是绝对路径。legacy 固定在 ~/.dsh 下，不看 DSH_HOME；current 在用户目录下。 */
@@ -63,6 +67,8 @@ export async function isInterrupted(places: RelocationPlaces): Promise<boolean> 
   return await interruptedMarker(places) !== undefined
 }
 
+type MoveOutcome = 'moved' | 'kept' | 'changed'
+
 /**
  * 只有老位置有记忆库时调。
  * - moved：记忆根已经在新位置；后面的步骤可能没做完，本机状态目录用哪个要按盘上的样子定；
@@ -70,47 +76,67 @@ export async function isInterrupted(places: RelocationPlaces): Promise<boolean> 
  * - changed：等锁的时候别的进程动过，要从头再看一遍。
  * 改名之后老位置又被重建、分不清哪一份是用户的，抛错。
  */
-export async function moveLegacyRoot(places: RelocationPlaces, log: MemoryLogger): Promise<'moved' | 'kept' | 'changed'> {
+export async function moveLegacyRoot(places: RelocationPlaces, log: MemoryLogger): Promise<MoveOutcome> {
   const { legacy, current } = places
   const keep = (reason: string) => {
     logOnce(log, `[plastic-memory] 记忆库没有搬到新位置，照旧用 ${legacy.memoryRoot}：${reason}`)
     return 'kept' as const
   }
-  // 目录里有文件开着时改名会失败，目录联接的行为也没有实测过
-  if (process.platform === 'win32') return keep('Windows 上不自动搬')
+  // 重试的时候不重写标记：刚写的文件会被杀毒软件打开来看，每次都写就每次都改不了名
+  let isMarked = false
+  let renameError: unknown
   try {
     return await withLock(userDir(), log, async () => {
       // 老位置已经不是真实目录时不能去拿它的锁：拿锁会把它建出来
       if (!(await isOnlyLegacy(places))) return 'changed'
-      return withLock(legacy.memoryRoot, log, async () => {
+      // 重试从拿锁、看条件重新来：等的时候别的进程可能写了东西、开始了对话
+      return retryWhileOccupied(() => moveAway<MoveOutcome>(legacy.memoryRoot, log, async () => {
         // 以前的版本不认搬家锁，等记忆根的写锁时也可能变
         if (!(await isOnlyLegacy(places))) return 'changed'
         const blocker = await findBlocker(places, log).catch((err: unknown) => `检查能不能搬时出错（${describeError(err)}）`)
         if (blocker !== undefined) return keep(blocker)
         try {
-          await writeRelocationMarker(legacy.memoryRoot, { version: 1, from: legacy, to: current, startedAt: Date.now() })
-          renameAndLink(legacy.memoryRoot, current.memoryRoot)
+          if (!isMarked) await writeRelocationMarker(legacy.memoryRoot, { version: 1, from: legacy, to: current, startedAt: Date.now() })
+          isMarked = true
         } catch (err) {
           return keep(`没有改成名（${describeError(err)}）`)
         }
-        await tryFinish(places, log)
+        return undefined
+      }, async isLocked => {
+        try {
+          renameAndLink(legacy.memoryRoot, current.memoryRoot)
+        } catch (err) {
+          renameError = err
+          throw err
+        }
+        // 锁库跟着记忆根走：还拿着的就是新位置的锁
+        await (isLocked ? tryFinish(places, log) : finishLocked(places, log))
         return 'moved'
-      })
+      }))
     })
   } catch (err) {
     if (err instanceof LockNotHeldError) return keep(err.message)
+    if (err === renameError) return keep(`没有改成名（${describeError(err)}）`)
     throw err
   }
 }
 
 /** 搬到一半的接着做完。拿不到锁时抛错：这时用起来，就要在一对还没定的目录里选。 */
 export async function resumeMove(places: RelocationPlaces, log: MemoryLogger): Promise<void> {
-  const { memoryRoot } = places.current
   try {
-    await withLock(userDir(), log, () => withLock(memoryRoot, log, async () => {
+    await withLock(userDir(), log, () => finishLocked(places, log))
+  } catch (err) {
+    throw err instanceof LockNotHeldError ? unsettled(places, err) : err
+  }
+}
+
+/** 拿着搬家锁时调：再拿新位置的写锁，把剩下的做完。 */
+async function finishLocked(places: RelocationPlaces, log: MemoryLogger): Promise<void> {
+  try {
+    await withLock(places.current.memoryRoot, log, async () => {
       // 等锁的时候别的进程可能已经做完了
       if (await isInterrupted(places)) await tryFinish(places, log)
-    }))
+    })
   } catch (err) {
     throw err instanceof LockNotHeldError ? unsettled(places, err) : err
   }
@@ -151,7 +177,7 @@ async function isAnySessionRunning(memoryRoot: string, log: MemoryLogger): Promi
 function renameAndLink(from: string, to: string): void {
   renameSync(from, to)
   try {
-    symlinkSync(to, from)
+    linkDir(to, from)
   } catch { /* 多半是正在等锁的旧进程把原处的目录重建出来了 */ }
 }
 
@@ -194,12 +220,13 @@ async function linkOldRoot({ legacy, current }: RelocationPlaces, log: MemoryLog
     return false
   }
   // 改名之后被旧进程重建出来的。先不拿锁看一遍：有用户的东西就一样都不往里写
-  const isAside = !(await mayHoldUserContent(oldRoot)) && await withLock(oldRoot, log, async () => {
-    if (await mayHoldUserContent(oldRoot)) return false
-    setAside(oldRoot, log)
-    link(newRoot, oldRoot)
-    return true
-  })
+  const isAside = !(await mayHoldUserContent(oldRoot)) && await retryWhileOccupied(() => moveAway<boolean>(oldRoot, log,
+    async () => (await mayHoldUserContent(oldRoot) ? false : undefined),
+    async () => {
+      setAside(oldRoot, log)
+      link(newRoot, oldRoot)
+      return true
+    }))
   if (!isAside) log.warn(`[plastic-memory] 两个位置各有一份记忆，用的是 ${newRoot}；${oldRoot} 这一份没有用上，原样留着`)
   return isAside
 }
@@ -211,19 +238,32 @@ async function linkOldRoot({ legacy, current }: RelocationPlaces, log: MemoryLog
 async function moveStateDir({ legacy, current }: RelocationPlaces, log: MemoryLogger): Promise<void> {
   const [oldDir, newDir] = [legacy.localStateDir, current.localStateDir]
   const isMoved = (await requireMarker(current.memoryRoot)).stateMovedAt !== undefined
-  if (!isMoved && await placeOf(oldDir) === 'directory') {
-    if (await placeOf(newDir) !== 'missing') setAside(newDir, log)
+  const hasNew = await placeOf(newDir) !== 'missing'
+  // 新的在、老的是空的：老的不会是真的那一份。Windows 上建目录联接要先建空目录，断在中间就是这样
+  if (!isMoved && await placeOf(oldDir) === 'directory' && !(hasNew && (await readdir(oldDir)).length === 0)) {
+    if (hasNew) setAside(newDir, log)
     // 改名和建链接挨着，记标记排在后面：断在中间时老位置已经是链接，旧进程不会再建一个出来，让下次启动错认
-    renameSync(oldDir, newDir)
-    linkOver(newDir, oldDir, log)
+    let isRenamed = false
+    try {
+      await retryWhileOccupied(() => {
+        if (!isRenamed) renameSync(oldDir, newDir)
+        isRenamed = true
+        linkOver(newDir, oldDir, log)
+      })
+    } catch (err) {
+      // 链接没建成，但真的那一份已经在新位置：不记下来，老位置又被重建时，下次启动会把真的当成挡路的挪走
+      if (isRenamed) await stampMarker(current.memoryRoot, 'stateMovedAt')
+      throw err
+    }
   }
   await mkdir(newDir, { recursive: true })
+  // 到这里真的那一份在新位置：先记下来，下面的链接没建成，下次启动也不会认错
+  if (!isMoved) await stampMarker(current.memoryRoot, 'stateMovedAt')
   const place = await placeOf(oldDir)
   if (place === 'missing' || place === 'directory') {
     await mkdir(dirname(oldDir), { recursive: true })
-    linkOver(newDir, oldDir, log)
+    await retryWhileOccupied(() => { linkOver(newDir, oldDir, log) })
   } else if (!(await linksTo(oldDir, newDir))) log.warn(`[plastic-memory] ${oldDir} 现在指向别处，没有动它`)
-  if (!isMoved) await stampMarker(current.memoryRoot, 'stateMovedAt')
 }
 
 /** 指针正好指着搬走的那一对时换成新的一对，没有就补上，别的不动。这个宿主留的候选里，指着搬前搬后这几对的删掉。 */
@@ -250,19 +290,22 @@ async function stampMarker(memoryRoot: string, step: 'stateMovedAt' | 'completed
   await writeRelocationMarker(memoryRoot, { ...await requireMarker(memoryRoot), [step]: Date.now() })
 }
 
+/** 建指向目录的链接。类型只有 Windows 看：目录联接不要管理员权限，目录的符号链接要；target 是绝对路径。 */
+const linkDir = (target: string, path: string) => { symlinkSync(target, path, 'junction') }
+
 function link(target: string, path: string): void {
   mkdirSync(dirname(path), { recursive: true })
-  symlinkSync(target, path)
+  linkDir(target, path)
 }
 
 /** 在 path 建指向 target 的链接；那里已经有目录，就是搬走之后被重建出来的，挪开再建。同步做完。 */
 function linkOver(target: string, path: string, log: MemoryLogger): void {
   try {
-    symlinkSync(target, path)
+    linkDir(target, path)
   } catch (err) {
     if (errnoCode(err) !== 'EEXIST') throw err
     setAside(path, log)
-    symlinkSync(target, path)
+    linkDir(target, path)
   }
 }
 
@@ -288,6 +331,17 @@ async function withLock<T>(root: string, log: MemoryLogger, work: () => Promise<
   } catch (err) {
     throw err instanceof RootLockTimeoutError ? new LockNotHeldError(`等不到 ${root} 的锁，别的进程正占着`, { cause: err }) : err
   }
+}
+
+/**
+ * 拿着 root 的写锁跑 check，没有拦下（返回 undefined）就跑 move，由它给 root 改名；isLocked 是 move 跑的时候锁还拿不拿着。
+ * Windows 不许给里面有文件开着的目录改名，锁库就开在 root 里，所以在那里先放锁、紧接着跑 move：
+ * 这时别的进程拿到了锁，锁库就是开着的，改名会失败，一样挡得住。
+ */
+async function moveAway<T>(root: string, log: MemoryLogger, check: () => Promise<T | undefined>, move: (isLocked: boolean) => Promise<T>): Promise<T> {
+  const isLockInTheWay = process.platform === 'win32'
+  const settled = await withLock(root, log, async () => await check() ?? (isLockInTheWay ? undefined : await move(true)))
+  return settled ?? move(false)
 }
 
 const unsettled = ({ current }: RelocationPlaces, cause: LockNotHeldError) =>

@@ -2,7 +2,6 @@ import { cpSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { expectedPlaces, moveProblems, runRelocationCases, seedOldLibrary, type RelocationHandoff } from '../../../scripts/host-contract/relocation.ts'
-import { canRenameDirInUse } from '../../helpers/platform.ts'
 import { registerPluginCleanup } from '../../helpers/plugin-host.ts'
 import { boot, relocationHome, type RelocationHome } from '../../helpers/relocation-world.ts'
 import { fakeWorkspaceHost } from '../../helpers/workspace-host.ts'
@@ -44,7 +43,7 @@ it('预期的两对位置和插件用的一样', () => {
   expect(expectedPlaces(w.home, w.userDir)).toEqual({ before: { memoryRoot: w.O, localStateDir: w.S }, after: { memoryRoot: w.N, localStateDir: w.T } })
 })
 
-describe.skipIf(!canRenameDirInUse)('查搬家的几条', () => {
+describe('查搬家的几条', () => {
   it('0.2.2 写的老库：第一趟搬成、工具照常、存下一条，重启后都还在', async () => {
     await seed()
     const first = await launch(false)

@@ -9,14 +9,13 @@ import { GUI_VIEW_DIR, GUI_VIEW_FILES } from '../../src/gui/contract.ts'
 import { locateRoots } from '../../src/hosts/dsh/relocation.ts'
 import type { Scope } from '../../src/scope.ts'
 import { layerOf } from '../../src/storage/history.ts'
-import type { RelocationMarker } from '../../src/storage/relocation-marker.ts'
 import { createCrossProcessLock } from '../../src/storage/root-lock.ts'
 import { writePointerCandidate } from '../../src/storage/user-pointer.ts'
 import { coreInputs } from '../helpers/core-inputs.ts'
-import { canRenameDirInUse, stubPlatform } from '../helpers/platform.ts'
+import { canRenameDirInUse } from '../helpers/platform.ts'
 import { registerPluginCleanup, sidecarAt } from '../helpers/plugin-host.ts'
 import { record } from '../helpers/record.ts'
-import { boot, exists, relocationHome, rememberAt, treeOf, useOnce, withPlugin, type Booted, type RelocationHome } from '../helpers/relocation-world.ts'
+import { boot, exists, expectMovedIn, markerAt, relocationHome, rememberAt, treeOf, useOnce, withPlugin, type Booted, type RelocationHome } from '../helpers/relocation-world.ts'
 import { fakeWorkspaceHost } from '../helpers/workspace-host.ts'
 import { writeFaults } from '../helpers/write-faults.ts'
 
@@ -45,7 +44,6 @@ const quiet = { info() {}, warn() {}, error() {} }
 const pointerFile = () => join(w.userDir, 'pointer.json')
 const candidateFile = () => join(w.userDir, 'candidates/dsh.json')
 const readJson = async (path: string) => JSON.parse(await readFile(path, 'utf8')) as unknown
-const markerAt = async (root: string) => await readJson(join(root, MARKER)) as RelocationMarker
 const pair = (memoryRoot: string, localStateDir: string) => ({ memoryRoot, localStateDir })
 const errno = (code: string) => Object.assign(new Error(`${code}: 用例注入的`), { code })
 /** 只定位置（要搬就搬），不装配：盘上只有搬家自己动过的东西。 */
@@ -77,14 +75,7 @@ function skipWaits() {
 const whileLocked = <T>(root: string, work: () => Promise<T>) => createCrossProcessLock({ root, log: quiet }).run(work)
 
 /** 搬完了：两个真实目录在新位置，老位置是两个链接，指针和标记都是新的一对。 */
-async function expectMoved() {
-  expect((await lstat(w.N)).isDirectory()).toBe(true)
-  expect((await lstat(w.T)).isDirectory()).toBe(true)
-  expect(await readlink(w.O)).toBe(w.N)
-  expect(await readlink(w.S)).toBe(w.T)
-  expect(await readJson(pointerFile())).toMatchObject(pair(w.N, w.T))
-  expect(await markerAt(w.N)).toMatchObject({ version: 1, from: pair(w.O, w.S), to: pair(w.N, w.T), startedAt: expect.any(Number), stateMovedAt: expect.any(Number), completedAt: expect.any(Number) })
-}
+const expectMoved = () => expectMovedIn(w)
 
 /** 缺省启动，读得到那条、能接着记。 */
 let launches = 0
@@ -159,16 +150,10 @@ describe('不能搬的时候照旧用老位置', () => {
     expect(await exists(w.N)).toBe(false)
   }
 
-  it('Windows 上', async () => {
-    stubPlatform('win32')
-    await expectKept('Windows')
-    expect(await exists(w.T)).toBe(false)
-  })
-
   it('~/.dsh 是接到别处的链接', async () => {
     const dotfiles = join(w.home, 'dotfiles/dsh')
     await mkdir(dotfiles, { recursive: true })
-    await symlink(dotfiles, join(w.home, '.dsh'))
+    await symlink(dotfiles, join(w.home, '.dsh'), 'junction')
     await expectKept('上级目录是链接')
     expect((await lstat(join(w.home, '.dsh'))).isSymbolicLink()).toBe(true)
   })
@@ -186,7 +171,7 @@ describe('不能搬的时候照旧用老位置', () => {
     const elsewhere = join(w.home, '别处/state')
     await mkdir(elsewhere, { recursive: true })
     await mkdir(dirname(w.S), { recursive: true })
-    await symlink(elsewhere, w.S)
+    await symlink(elsewhere, w.S, 'junction')
     await expectKept('本机状态目录')
     expect(await readlink(w.S)).toBe(elsewhere)
     expect(await exists(join(elsewhere, 'op-journal.sqlite'))).toBe(true)
@@ -278,7 +263,7 @@ describe('不能搬的时候照旧用老位置', () => {
   })
 })
 
-describe.skipIf(!canRenameDirInUse)('搬', () => {
+describe('搬', () => {
   const semantic = { search: { semantic: { enabled: true, baseUrl: 'https://embed.test', model: 'test' } } }
 
   /** 检索（带关联的、只按意思相近的）、关联、出处各问一遍。 */
@@ -337,7 +322,8 @@ describe.skipIf(!canRenameDirInUse)('搬', () => {
 
     await withPlugin(semantic, async t => {
       // 除了路径，和搬之前答的一样
-      const asBefore = JSON.parse(JSON.stringify(answers).replaceAll(w.O, w.N)) as typeof answers
+      const inJson = (path: string) => JSON.stringify(path).slice(1, -1)
+      const asBefore = JSON.parse(JSON.stringify(answers).replaceAll(inJson(w.O), inJson(w.N))) as typeof answers
       const now = await ask(t, id)
       expect(JSON.parse(JSON.stringify(now))).toEqual(asBefore)
       expect((now.memories as { hits: object[] }).hits).toEqual(expect.arrayContaining([
@@ -380,6 +366,26 @@ describe.skipIf(!canRenameDirInUse)('搬', () => {
     await locate()
     expect(writes[writes.indexOf(`rename ${w.N}`) + 1]).toBe(`symlink ${w.O}`)
     expect(writes[writes.indexOf(`rename ${w.T}`) + 1]).toBe(`symlink ${w.S}`)
+  })
+
+  it('改名的时候拿着记忆根的写锁：别的进程写不进去', async () => {
+    await rememberAt(w.O, text)
+    const isLocked = (root: string) => {
+      const db = new DatabaseSync(join(root, '.state/lock/write-lock.sqlite'))
+      try {
+        db.exec('BEGIN IMMEDIATE')
+        return false
+      } catch { return true } finally { db.close() }
+    }
+    const seen: boolean[] = []
+    writeFaults.before = (op, path) => {
+      // 里面有库开着就改不了名的系统上，记忆根改名时锁已经放开，由打开的文件挡住别的进程
+      if (op === 'rename' && path === w.N && canRenameDirInUse) seen.push(isLocked(w.O))
+      if (op === 'rename' && path === w.T) seen.push(isLocked(w.N))
+    }
+    await locate()
+    await expectMoved()
+    expect(seen).toEqual(canRenameDirInUse ? [true, true] : [true])
   })
 
   it('没有本机状态目录的：新位置建一个空的，老位置照样留链接', async () => {
@@ -458,7 +464,7 @@ describe.skipIf(!canRenameDirInUse)('搬', () => {
   })
 })
 
-describe.skipIf(!canRenameDirInUse)('几个进程', () => {
+describe('几个进程', () => {
   it('同时启动：一个搬，另一个等它搬完用新位置', async () => {
     const id = await rememberAt(w.O, text)
     let lockTries = 0
@@ -488,7 +494,7 @@ describe.skipIf(!canRenameDirInUse)('几个进程', () => {
         writeFaults.before = undefined
         writeFileSync(join(w.O, MARKER), JSON.stringify({ version: 1, from: pair(w.O, w.S), to: pair(w.N, w.T), startedAt: 1 }))
         renameSync(w.O, w.N)
-        symlinkSync(w.N, w.O)
+        symlinkSync(w.N, w.O, 'junction')
       }
       await expect(boot()).rejects.toThrow('只做了一半')
       expect(tries).toBe(3)
@@ -573,7 +579,7 @@ async function interruptBefore(step: string) {
   revive()
 }
 
-describe.skipIf(!canRenameDirInUse)('搬到一半进程没了', () => {
+describe('搬到一半进程没了', () => {
   it.each(steps.map(([name]) => name))('断在「%s」之前：下次启动做完，和一次做完一样', async step => {
     const id = await rememberAt(w.O, text)
     await leavePendingRow()
@@ -656,7 +662,7 @@ describe.skipIf(!canRenameDirInUse)('搬到一半进程没了', () => {
   })
 })
 
-describe.skipIf(!canRenameDirInUse)('记忆根搬了，后面有一步做不成', () => {
+describe('记忆根搬了，后面有一步做不成', () => {
   /** 每次写到这个位置都失败。 */
   const failAt = ([op, path]: readonly [string, string]) => {
     writeFaults.before = (o, p) => { if (o === op && p === path) throw errno('EACCES') }
@@ -684,7 +690,8 @@ describe.skipIf(!canRenameDirInUse)('记忆根搬了，后面有一步做不成'
     await expectUsable(id)
   })
 
-  it('用着新记忆根和老本机状态的进程：照常能用，例行同步不写指针；别的进程做完之后，它也不把这一对写出去', async () => {
+  // 它开着老的本机状态目录里的库，那个目录能不能改名看系统
+  it.skipIf(!canRenameDirInUse)('用着新记忆根和老本机状态的进程：照常能用，例行同步不写指针；别的进程做完之后，它也不把这一对写出去', async () => {
     const id = await rememberAt(w.O, text)
     await rm(pointerFile())
     failAt(['rename', w.T])
@@ -735,7 +742,7 @@ describe.skipIf(!canRenameDirInUse)('记忆根搬了，后面有一步做不成'
   })
 })
 
-describe.skipIf(!canRenameDirInUse)('改名之后老位置又被旧进程重建出来', () => {
+describe('改名之后老位置又被旧进程重建出来', () => {
   /** 断在记忆根改名之后、建链接之前。 */
   async function rootMovedOnly() {
     const id = await rememberAt(w.O, text)
@@ -881,7 +888,7 @@ describe.skipIf(!canRenameDirInUse)('改名之后老位置又被旧进程重建�
     const id = await rootMovedOnly()
     const elsewhere = join(w.home, '别处')
     await mkdir(elsewhere)
-    await symlink(elsewhere, w.O)
+    await symlink(elsewhere, w.O, 'junction')
     const state = await treeOf(w.S)
     await expectUsable(id)
     expect(await readlink(w.O)).toBe(elsewhere)
@@ -931,7 +938,7 @@ describe.skipIf(!canRenameDirInUse)('改名之后老位置又被旧进程重建�
   })
 })
 
-describe.skipIf(!canRenameDirInUse)('记忆根搬了、本机状态目录还没搬时，别的进程先把新的本机状态目录建了出来', () => {
+describe('记忆根搬了、本机状态目录还没搬时，别的进程先把新的本机状态目录建了出来', () => {
   /** 配置里明写新位置的进程，在新记忆根出现之前就装配好了：它写登记清单之前会建这个目录。 */
   const intrude = () => {
     mkdirSync(w.T)
@@ -977,7 +984,7 @@ describe.skipIf(!canRenameDirInUse)('记忆根搬了、本机状态目录还没�
   })
 })
 
-describe.skipIf(!canRenameDirInUse)('搬完之后', () => {
+describe('搬完之后', () => {
   async function moved() {
     const id = await rememberAt(w.O, text)
     await locate()
@@ -1004,7 +1011,7 @@ describe.skipIf(!canRenameDirInUse)('搬完之后', () => {
   })
 })
 
-it.skipIf(!canRenameDirInUse)('两个 Profile，一个缺省、一个明写老位置，两处各有记忆：各用各的，互不相干', async () => {
+it('两个 Profile，一个缺省、一个明写老位置，两处各有记忆：各用各的，互不相干', async () => {
   const id = await withPlugin({}, t => t.remember(text))
   const oldId = await rememberAt(w.O, otherText)
   const [mine, theirs] = [await boot(), await boot({ memoryRoot: w.O })]

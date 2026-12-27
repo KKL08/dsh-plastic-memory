@@ -30,19 +30,27 @@ function realOf(path: string): string {
   try { return realpathSync.native(path) } catch { return path }
 }
 
-/** 关掉 dir 之下还开着的库。 */
-export function closeDatabasesUnder(dir: string): void {
+/** dir 之下还开着的库。 */
+function databasesUnder(dir: string): DatabaseSync[] {
   const prefixes = [dir, realOf(dir)].map(d => d + sep)
+  const found: DatabaseSync[] = []
   for (const ref of opened) {
     const db = ref.deref()
     if (db === undefined || !db.isOpen) opened.delete(ref)
     else {
       const location = db.location()
-      if (location === null || !prefixes.some(p => location.startsWith(p) || realOf(location).startsWith(p))) continue
-      db.close()
-      opened.delete(ref)
+      if (location !== null && prefixes.some(p => location.startsWith(p) || realOf(location).startsWith(p))) found.push(db)
     }
   }
+  return found
+}
+
+/** 本进程在 dir 之下有没有开着的库。 */
+export const hasOpenDatabaseUnder = (dir: string): boolean => databasesUnder(dir).length > 0
+
+/** 关掉 dir 之下还开着的库。 */
+export function closeDatabasesUnder(dir: string): void {
+  for (const db of databasesUnder(dir)) db.close()
 }
 
 export function removeTree(dir: string): void {

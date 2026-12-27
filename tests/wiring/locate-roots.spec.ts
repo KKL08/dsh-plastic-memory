@@ -7,7 +7,7 @@ import * as plugin from '../../src/index.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { writeFormatVersion } from '../../src/storage/root-contract.ts'
 import { writeRelocationMarker, type RelocationMarker } from '../../src/storage/relocation-marker.ts'
-import { canDenyAccess, canRenameDirInUse, reportsNotDirectory } from '../helpers/platform.ts'
+import { canNameWithTrailingSpace, canDenyAccess, reportsNotDirectory } from '../helpers/platform.ts'
 import { makeTmpRoot, registerPluginCleanup } from '../helpers/plugin-host.ts'
 import { boot, exists, relocationHome, rememberAt, treeOf, useOnce, withPlugin, type RelocationHome } from '../helpers/relocation-world.ts'
 import { fakeWorkspaceHost } from '../helpers/workspace-host.ts'
@@ -100,7 +100,7 @@ describe('不按盘上的情况定的', () => {
     await expectUsedOnly({}, join(dshHome, 'memories'), await digestDirIn(dshHome))
   })
 
-  it.each(['', '  ', '~/.dsh'])('DSH_HOME 是 %j：照旧用相对当前目录的那一对', async raw => {
+  const expectRelativeToCwd = async (raw: string) => {
     await rememberAt(w.O, otherText)
     vi.stubEnv('DSH_HOME', raw)
     const before = process.cwd()
@@ -111,7 +111,9 @@ describe('不按盘上的情况定的', () => {
     } finally {
       process.chdir(before)
     }
-  })
+  }
+  it.each(['', '~/.dsh'])('DSH_HOME 是 %j：照旧用相对当前目录的那一对', expectRelativeToCwd)
+  it.skipIf(!canNameWithTrailingSpace)('DSH_HOME 是 "  "：照旧用相对当前目录的那一对', () => expectRelativeToCwd('  '))
 
   it.each([
     ['原样', () => w.N],
@@ -163,7 +165,7 @@ describe('缺省情形，按盘上的情况定', () => {
     await withPlugin({ memoryRoot: w.O }, async t => { expect(await t.search('海边')).toMatchObject([{ id }]) })
   })
 
-  it.skipIf(!canRenameDirInUse)('只有老位置有：搬到新位置，用新位置那一对，老位置是两个链接', async () => {
+  it('只有老位置有：搬到新位置，用新位置那一对，老位置是两个链接', async () => {
     const id = await rememberAt(w.O, text)
     await withPlugin({}, async t => {
       expect(await t.search('海边')).toMatchObject([{ id, content: text }])
@@ -286,7 +288,7 @@ describe('缺省情形，按盘上的情况定', () => {
   })
 })
 
-it.skipIf(!canRenameDirInUse)('在真的 cordis 上：看盘、搬家要等，等宿主说插件装好时工具已注册；卸载照常跑完', async () => {
+it('在真的 cordis 上：看盘、搬家要等，等宿主说插件装好时工具已注册；卸载照常跑完', async () => {
   const host = new Context()
   const tools: string[] = []
   host.provide('tools' as never, { register: (def: { name: string }) => { tools.push(def.name); return () => {} } } as never)
@@ -328,7 +330,7 @@ describe('定不了的时候不装配，盘上不动', () => {
   ])('%s的格式版本不认得：不装配，连锁库都没有多出来', async (_label, memoryRoot) => {
     await writeFormatVersion(memoryRoot(), { version: 1, read: 1, write: 2 })
     expect((await expectRefused()).message).toBe('这个记忆库已经被更新版本的插件升级，请升级本插件。')
-    expect(await readdir(memoryRoot(), { recursive: true })).toEqual(['.state', '.state/format.json'])
+    expect(await readdir(memoryRoot(), { recursive: true })).toEqual(['.state', join('.state', 'format.json')])
   })
 
   it('标记读不出：不装配，不猜搬到了哪一步', async () => {

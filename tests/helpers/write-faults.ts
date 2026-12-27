@@ -1,5 +1,6 @@
 import type { Stats } from 'node:fs'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
+import { hasOpenDatabaseUnder } from './remove-tree.ts'
 
 /**
  * 让插件的某一次写盘失败，或在它之前插一件事。测试文件里要自己挂上，不挂不起作用：
@@ -7,11 +8,13 @@ import { createRequire, syncBuiltinESMExports } from 'node:module'
  *   vi.mock('node:fs', async importOriginal => (await import('../helpers/write-faults.ts')).faultyWrites(await importOriginal()))
  *
  * before 在每次写调用之前跑，抛错就是这一次失败；异步的调用还可以返回 promise，等它落定再执行。op 不分同步异步（renameSync 也是 rename）；
- * path 是被改动的位置，改名、建链接时是新出现的那一个，原来的在 from。建锁目录也会报给它。
+ * path 是被改动的位置，改名、建链接时是新出现的那一个，原来的在 from；args 是这次调用的全部参数。建锁目录也会报给它。
+ * refusesOpenDirs 照 Windows 的规矩改名：要改名的目录里有本进程开着的 SQLite 库，就报 EPERM，在 before 之后看。
  * devOf 换掉 fs/promises.stat 读到的盘号，返回 undefined 的照旧。
  */
 export const writeFaults = {
-  before: undefined as ((op: string, path: string, from: string | undefined) => void | Promise<void>) | undefined,
+  before: undefined as ((op: string, path: string, from: string | undefined, args: unknown[]) => void | Promise<void>) | undefined,
+  refusesOpenDirs: false,
   devOf: undefined as ((path: string) => number | undefined) | undefined,
 }
 
@@ -32,15 +35,22 @@ export function faultyWrites(actual: Record<string, unknown>) {
       }]
     }
     if (!WRITES.has(op)) return [key, value]
-    const before = (args: unknown[]) => writeFaults.before?.(op, String(args[HAS_TARGET.has(op) ? 1 : 0]), HAS_TARGET.has(op) ? String(args[0]) : undefined)
+    const before = (args: unknown[]) => writeFaults.before?.(op, String(args[HAS_TARGET.has(op) ? 1 : 0]), HAS_TARGET.has(op) ? String(args[0]) : undefined, args)
+    const refuse = (args: unknown[]) => {
+      if (writeFaults.refusesOpenDirs && op === 'rename' && hasOpenDatabaseUnder(String(args[0]))) {
+        throw Object.assign(new Error(`EPERM: 目录里有库开着，rename '${String(args[0])}'`), { code: 'EPERM' })
+      }
+    }
     if (key !== op) {
       return [key, (...args: unknown[]) => {
         void before(args)
+        refuse(args)
         return call(args)
       }]
     }
     return [key, async (...args: unknown[]) => {
       await before(args)
+      refuse(args)
       return call(args)
     }]
   }))

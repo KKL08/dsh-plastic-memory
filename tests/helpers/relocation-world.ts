@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto'
-import { access, mkdir, readFile, readdir, readlink, realpath } from 'node:fs/promises'
+import { access, lstat, mkdir, readFile, readdir, readlink, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { expect, vi } from 'vitest'
 import { createSystemMessage } from '@deepseek-ai/dsh-llm'
 import { encodeMemoryCommand, type MemoryCommand } from '../../src/gui/contract.ts'
 import { RootSync } from '../../src/hosts/dsh/root-sync.ts'
 import { apply, Config } from '../../src/index.ts'
+import type { RelocationMarker } from '../../src/storage/relocation-marker.ts'
 import { CATCHUP_BACKGROUND_INTERVAL_MS } from '../../src/tools/dialogue-catchup.ts'
 import { fakeExec } from './exec.ts'
 import { hostSession } from './host-session.ts'
@@ -44,15 +45,31 @@ export async function relocationHome(): Promise<RelocationHome> {
 
 export const exists = (path: string) => access(path).then(() => true, () => false)
 
-/** 一棵目录树里的每一项：文件是内容摘要，链接是目标。要在用它的插件卸载之后取：会打开锁库。 */
+/** 一棵目录树里的每一项：文件是内容摘要，链接是目标；路径的分隔符在各个系统上都写成 /。要在用它的插件卸载之后取：会打开锁库。 */
 export async function treeOf(dir: string): Promise<Record<string, string>> {
   const tree: Record<string, string> = {}
   for (const entry of await readdir(dir, { withFileTypes: true, recursive: true })) {
     const path = join(entry.parentPath, entry.name)
-    tree[path.slice(dir.length + 1)] = entry.isSymbolicLink() ? `→ ${await readlink(path)}`
+    tree[path.slice(dir.length + 1).split(sep).join('/')] = entry.isSymbolicLink() ? `→ ${await readlink(path)}`
       : entry.isDirectory() ? '目录' : createHash('sha256').update(await readFile(path)).digest('hex')
   }
   return tree
+}
+
+const readJson = async (path: string) => JSON.parse(await readFile(path, 'utf8')) as unknown
+
+/** 一个记忆根里的搬家标记。 */
+export const markerAt = async (root: string) => await readJson(join(root, '.state/relocation.json')) as RelocationMarker
+
+/** 搬完了：两个真实目录在新位置，老位置是两个链接，指针和标记都是新的一对。 */
+export async function expectMovedIn({ userDir, O, S, N, T }: RelocationHome): Promise<void> {
+  const pair = (memoryRoot: string, localStateDir: string) => ({ memoryRoot, localStateDir })
+  expect((await lstat(N)).isDirectory()).toBe(true)
+  expect((await lstat(T)).isDirectory()).toBe(true)
+  expect(await readlink(O)).toBe(N)
+  expect(await readlink(S)).toBe(T)
+  expect(await readJson(join(userDir, 'pointer.json'))).toMatchObject(pair(N, T))
+  expect(await markerAt(N)).toMatchObject({ version: 1, from: pair(O, S), to: pair(N, T), startedAt: expect.any(Number), stateMovedAt: expect.any(Number), completedAt: expect.any(Number) })
 }
 
 type ToolDef = { name: string; execute(args: unknown, exec: unknown): Promise<unknown> }
