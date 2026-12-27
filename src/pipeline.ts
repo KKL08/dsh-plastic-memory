@@ -7,6 +7,7 @@ import { ALREADY_REVIEWED_REASON, CHANGE_KINDS, CONFIDENCE_BY_SOURCE, NOT_DELEGA
 import { applyChange, CHANGE_KIND_QUESTIONS, initialProvenance, type ChangeAnchor, type ChangeFields } from './change.ts'
 import { commitChange, isSameRecord, type RelatedRecheckHook } from './commit-change.ts'
 import { UNKNOWN_SESSION_ID } from './session-id.ts'
+import type { SaveDelegation } from './capabilities/call.ts'
 import { anchorRangeOf, type AnchorFacts } from './session-log.ts'
 import type { MemoryStore, QueryScope } from './store.ts'
 import { newWriteOp, type TopicIntent } from './storage/table.ts'
@@ -93,16 +94,7 @@ type WholeWriteKey = 'name' | 'type' | 'scope' | 'content' | 'summary' | 'tags'
 /** 写入管线的入参（memory_save 的参数）：整条写入的必填项由 resolveInput 按 action 校验；tags 缺省按空数组。 */
 export type SaveInput = Omit<SaveCandidate, WholeWriteKey> & Partial<Pick<SaveCandidate, WholeWriteKey>> & { edits?: SaveEdit[] }
 
-/**
- * 子 agent 会话的委派上下文：深度、直接父会话取自宿主 header，根会话沿父链解析（解析不到缺省），
- * mode 现读宿主 subagent 投影、不落盘。只来自宿主，不来自工具参数；主会话没有这一块。
- */
-export interface SaveDelegation {
-  depth: number
-  parentSessionId: string
-  rootSessionId?: string
-  mode: 'one-shot' | 'continuable'
-}
+export type { SaveDelegation }
 
 /**
  * 显式传了 supersedes 时每一项这次的结果。superseded：已接替；kept：更新时原记录里已有、目标现已不在用，按现状保留这条关系

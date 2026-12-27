@@ -50,7 +50,7 @@ function layerOf(mod: string): LayerName | undefined {
   if (LEAF_MODULES.has(mod)) return 'leaf'
   if (MEMORY_MODULES.has(mod)) return 'memory'
   if (ENTRY_MODULES.has(mod)) return 'entry'
-  if (/^base\/[^/]+$/.test(mod)) return 'leaf'
+  if (/^(base|capabilities)\/[^/]+$/.test(mod)) return 'leaf'
   if (/^storage\/[^/]+$/.test(mod)) return 'storage'
   if (/^governance\/[^/]+$/.test(mod)) return 'governance'
   if (/^gui\/[^/]+$/.test(mod)) return 'gui'

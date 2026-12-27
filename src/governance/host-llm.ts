@@ -1,19 +1,13 @@
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { reportedTokens, type SemanticLlm } from './semantic-scan.ts'
+import type { HostModelRoute, SemanticLlm } from '../capabilities/models.ts'
+import { reportedTokens } from './semantic-scan.ts'
 
 /** 宿主 llm 服务的结构子集（ctx.get('llm')）。 */
 export interface HostLlmService {
   stream?: (req: GenerateOptions) => AsyncIterable<StreamChunk>
 }
 
-/** 一次调用用哪个模型：宿主路由名与模型 id，两者都要有才能调；sessionId 随请求交给宿主，部分提供方（如 OpenCode Go）靠它路由，缺了拒绝请求。
- *  reasoningEffort 是适配器给的推理强度取值，给了才随请求带上；缺省时用模型自己的默认强度。 */
-export interface HostModelRoute {
-  provider?: string
-  model?: string
-  reasoningEffort?: string
-  sessionId?: string
-}
+export type { HostModelRoute }
 
 export { MODEL_UNAVAILABLE_HOST_CODES, isModelUnavailableCode } from '../base/shapes.ts'
 

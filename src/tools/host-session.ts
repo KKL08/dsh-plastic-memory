@@ -6,6 +6,7 @@ import type { HostModelCatalog } from '../governance/background-llm.ts'
 import type { SaveDelegation } from '../pipeline.ts'
 import type { DelegationHeader } from './subagent-gate.ts'
 import type { SessionLog } from '../session-log.ts'
+import type { HostSessionEntry } from '../capabilities/session-logs.ts'
 import { UNKNOWN_SESSION_ID } from '../session-id.ts'
 
 /** 宿主没给会话 id 时用的哨兵：会话视图、新写入名单遇到它都跳过。 */
@@ -33,13 +34,7 @@ export interface HostContext {
   }
 }
 
-/** 宿主登记的一个会话：工作目录（没有为 undefined）、是不是子 agent 会话、此刻是不是开着。 */
-export interface HostSessionEntry {
-  id: string
-  cwd: string | undefined
-  isSubagent: boolean
-  isLive: boolean
-}
+export type { HostSessionEntry }
 
 /**
  * 插件读宿主会话的唯一入口。宿主服务缺席、键未注册、读取抛错时各方法自己退化（null、0、按一次性），
