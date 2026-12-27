@@ -14,8 +14,8 @@ import { type CommandContext, type CommandOf, type Err, type MemoryCommandDeps, 
 const busyScope = (cmd: MemoryCommand['cmd'], scope: Scope) => fail(cmd, 'busy', `${scope.kind === 'global' ? '全局' : scope.workspacePath} 正在体检、整理或运行记忆梦境，做完再来`)
 
 /**
- * 还原、撤回和它们的预览共用的拒绝（认领之外）：这个范围读不全回 failed；有做到一半的还原、有没做完的运行（或梦境记录读不全）、
- * 操作日志里这个范围的条目还有没补完的步骤，回 busy。看不出有没有没补完的步骤也不放行，回 failed：操作日志此刻读不出，
+ * 还原、撤回和它们的预览共用的拒绝（认领之外）：这个范围读不全回 failed；有做到一半的还原、有没做完的运行、
+ * 操作日志里这个范围的条目还有没补完的步骤，回 busy。看不出有没有的也不放行，回 failed：梦境记录读不全，操作日志此刻读不出，
  * 或步骤所属的条目不在读得出的账本里（账本读不全，它可能就是这个范围的）。都不是时返回空。
  */
 export async function restoreRefusal(cmd: MemoryCommand['cmd'], scope: Scope, deps: MemoryCommandDeps): Promise<Err | undefined> {
@@ -23,7 +23,9 @@ export async function restoreRefusal(cmd: MemoryCommand['cmd'], scope: Scope, de
   if (unreadable !== undefined) return unreadable
   if (await deps.dreamSnapshots!.isRestoring(scope)) return busyScope(cmd, scope)
   const state = await deps.dreams!.read()
-  if (!state.isComplete || state.records.get(scopeKey(scope))?.unfinished !== undefined) return busyScope(cmd, scope)
+  if (state.records.get(scopeKey(scope))?.unfinished !== undefined) return busyScope(cmd, scope)
+  const act = cmd === 'undo-dreams-restore' ? '撤回' : '还原'
+  if (!state.isComplete) return fail(cmd, 'failed', `记忆梦境的记录读不全，看不出这个范围有没有没做完的运行，这次不${act}`)
   const label = ledgerLabel(scope)
   const { entries, isComplete } = await deps.decisions.listAllChecked()
   const scopeOfEntry = new Map(entries.map(e => [e.id, e.workspaces?.[0]]))
@@ -31,7 +33,6 @@ export async function restoreRefusal(cmd: MemoryCommand['cmd'], scope: Scope, de
     deps.store.hasPendingStepChecked(step => 'entryId' in step && typeof step.entryId === 'string' && isHit(step.entryId))
   const own = pendingOf(id => scopeOfEntry.get(id) === label)
   if (own === 'pending') return busyScope(cmd, scope)
-  const act = cmd === 'undo-dreams-restore' ? '撤回' : '还原'
   if (own === 'unreadable') return fail(cmd, 'failed', `操作日志这一刻读不出，看不出这个范围还有没有没做完的写入，这次不${act}`)
   if (!isComplete && pendingOf(id => !scopeOfEntry.has(id)) !== 'none') return fail(cmd, 'failed', `待处理和运行记录读不全，这次不${act}`)
   return undefined
@@ -136,8 +137,7 @@ export function dreamsCommands(context: CommandContext) {
         if (refused !== undefined) return refused
         if (command.cmd === 'undo-dreams-restore') {
           const { records, isComplete } = await deps.dreams.read()
-          // 读不全：看不出还原之后梦境有没有开始过新的一串
-          if (!isComplete) return busyScope(cmd, scope)
+          if (!isComplete) return fail(cmd, 'failed', '记忆梦境的记录读不全，看不出还原之后有没有又运行过，这次不撤回')
           const counts = await snaps.undoRestore(scope, records.get(scopeKey(scope)), controller.signal, command.restoredAt)
           return counts === undefined ? fail(cmd, 'stale', '没有能撤回的还原') : { ok: true, cmd, dreamsRestoreUndo: counts }
         }

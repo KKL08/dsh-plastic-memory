@@ -112,10 +112,10 @@ it('还原一次运行，有要补的步骤、条目读不出：不还原，什�
   expect(await run('restore', { isPending: true, isBroken: true })).toMatchObject({ result: { ok: false }, wasPending: true, isComplete: false, summary: '梦境改的摘要' })
 })
 
-it('撤回动手前最后一次读梦境记录读不全：看不出还原之后梦境有没有又跑过，不撤回', async () => {
+it('梦境记录读不全：动手前最后一次读的（看不出还原之后又跑过没有）、开头那次读的（看不出有没有没做完的运行），都说读不全、不做，不说成正在运行', async () => {
   let reads = 0
-  let brokenAt: number | undefined
-  const read = async () => ({ records: new Map(), isComplete: ++reads !== brokenAt })
+  let brokenAt: number | 'always' | undefined
+  const read = async () => ({ records: new Map(), isComplete: ++reads !== brokenAt && brokenAt !== 'always' })
   const e = env({ dreams: { read, noteUndoneMerges: async () => {} } as unknown as NonNullable<Parameters<typeof env>[0]>['dreams'], dreamSnapshots: {}, log: quiet })
   await e.store.create(record({ id: 'mem_a', summary: '运行前的摘要', createdAt: e.clock.now - 10, updatedAt: e.clock.now - 10 }))
   const snaps = e.dreamSnapshots!
@@ -141,6 +141,10 @@ it('撤回动手前最后一次读梦境记录读不全：看不出还原之后�
   ok(await e.run({ cmd: 'restore-dreams-run', scope: GLOBAL, chain: RUN }))
   reads = 0
   brokenAt = readsBefore
-  expect(err(await e.run({ cmd: 'undo-dreams-restore', scope: GLOBAL })).code).toBe('busy')
+  expect(err(await e.run({ cmd: 'undo-dreams-restore', scope: GLOBAL }))).toMatchObject({ code: 'failed', detail: '记忆梦境的记录读不全，看不出还原之后有没有又运行过，这次不撤回' })
   expect((await e.store.get('mem_a', GLOBAL))?.summary).toBe('运行前的摘要')
+  brokenAt = 'always'
+  for (const [cmd, word] of [[{ cmd: 'undo-dreams-restore', scope: GLOBAL }, '撤回'], [{ cmd: 'undo-dreams-restore', scope: GLOBAL, preview: true }, '撤回'], [{ cmd: 'restore-dreams-run', scope: GLOBAL, chain: RUN }, '还原']] as const) {
+    expect(err(await e.run(cmd))).toMatchObject({ code: 'failed', detail: `记忆梦境的记录读不全，看不出这个范围有没有没做完的运行，这次不${word}` })
+  }
 })
