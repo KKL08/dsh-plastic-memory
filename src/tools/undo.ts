@@ -7,14 +7,14 @@ import type { ReadInstructions } from '../governance/instructions.ts'
 import type { RuleEditWriteFailure } from '../contract-codes.ts'
 import type { RecentActionBlockReason } from '../base/shapes.ts'
 import type { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
-import { editFingerprint, type SnapshotStore } from '../governance/snapshots.ts'
+import { editFingerprint, restoreLocationOf, type RestoreOptions, type SnapshotStore } from '../governance/snapshots.ts'
 import { matchOwnWrite, relationCheckAmong, writtenBack, type OwnWriteMatch } from '../governance/touched-rule.ts'
 import { retentionDays } from '../retention.ts'
 import { asUndoable, expectedFingerprints, isStillOwnWrite, ownWriteMatchOf, undoRuleOf, undoStateOf, undoStateOfAll, type TargetCopies, type UndoableEntry, type UndoRule } from '../governance/undo-rules.ts'
 import { kindOf, snapshotIdFor, verdictLoser, type IndexReceipt, type MemorySnapshot, type PendingDecision, type SnapshotRecord } from '../governance/schema.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { RecordNotFoundError } from '../errors.ts'
-import { sameScope, scopeAt, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
+import { sameScope, scopeAt, scopeOfLedger, scopeOfMemory, sessionScopeOf, writeTargetOf, type Scope } from '../scope.ts'
 import { LINK_UNDONE_STEP, indexReceiptUndoneStep, ledgerSteps, linkUndoneStep } from '../governance/op-steps.ts'
 import { newWriteOp, type LocatedRecord } from '../storage/table.ts'
 import { layerOf } from '../storage/history.ts'
@@ -572,11 +572,11 @@ async function snapshotOf(entry: UndoableEntry, deps: UndoDeps): Promise<MemoryS
 
 /**
  * 按快照恢复前的跨项目门：快照里的记录与它此刻的现状任一方落在其他项目，就按那个项目判定（写回快照里的位置）。
- * exact 按记录自己的作用域读现状，hint 按它的 workspacePath 提示定位（与写回时的定位一致）。
+ * 现状按写回时的目标读（restoreLocationOf）。
  */
-async function gateRestore(records: readonly SnapshotRecord[], target: 'exact' | 'hint', allow: boolean | undefined, context: GovernanceContext, store: MemoryStore) {
+async function gateRestore(records: readonly SnapshotRecord[], at: Pick<RestoreOptions, 'target' | 'session'>, allow: boolean | undefined, context: GovernanceContext, store: MemoryStore) {
   const seen = await Promise.all(records.map(async (r) => {
-    const current = await store.get(r.id, target === 'exact' ? scopeAt(r.workspacePath) : { workspacePath: r.workspacePath })
+    const current = await store.get(r.id, restoreLocationOf(r, at))
     return current !== undefined && !isVisible(current, context) ? current : r
   }))
   return gateRecords(seen, context, allow).rejected
@@ -631,7 +631,7 @@ async function restoreOwnWrites(entry: UndoableEntry, rule: UndoRule, allow: boo
   const blocked = ownWritesPrecheck(entry, rule, { records, copies })
   if (snapshot === undefined || blocked?.reason === 'expired') return notFound(`${entry.id} 改前的快照（可能已超过 ${retentionDays(deps.snapshots.retentionMs())} 天）`, 'expired')
   // 先过跨项目门：放行一部分就恢复一部分，合并会只回来一半
-  const rejected = await gateRestore(records, 'exact', allow, context, deps.store)
+  const rejected = await gateRestore(records, { target: 'exact' }, allow, context, deps.store)
   if (rejected.length > 0) return crossWorkspace(rejected)
   if (blocked !== undefined) return precheckError(blocked)
   const main = records.find(r => r.id === rule.targets[0])!
@@ -760,8 +760,9 @@ async function restoreVerdict(entry: UndoableEntry, rule: UndoRule, allow: boole
   }
   const reopenBlock = await reopenedMemberDeleted(entry, rule, deps)
   if (reopenBlock !== undefined) return reopenBlock
+  // 撤销提升不带会话：写回原项目要连带清掉全局那份，只有会话视角的目标会清
   const target = isPromote ? 'hint' : 'exact'
-  const rejected = await gateRestore(records, target, allow, context, deps.store)
+  const rejected = await gateRestore(records, { target }, allow, context, deps.store)
   if (rejected.length > 0) return crossWorkspace(rejected)
   // 撤销提升只搬全局那一份，且它得仍在用、内容同快照：之后又搬走、删掉、改过的不动。按提示定位恢复时比的可能是
   // 原项目里同 id 的另一份，顺带清掉的却是全局这份，所以全局这份在这里先比
@@ -957,7 +958,7 @@ async function restoreMergedLoser(
     if (current?.settled?.at !== at || current.settled.verdict !== 'plan-applied' || verdictLoser(current, 'plan-applied') !== memoryId) {
       return notFound(decisionId, 'no-entry')
     }
-    const rejected = await gateRestore(snapshot.data.filter(r => r.id === memoryId), 'exact', allow, context, deps.store)
+    const rejected = await gateRestore(snapshot.data.filter(r => r.id === memoryId), { target: 'exact' }, allow, context, deps.store)
     if (rejected.length > 0) return crossWorkspace(rejected)
     const r = await deps.snapshots.restore(snapshot, [memoryId], deps.store, { target: 'exact', overwrite: cur => cur?.status === 'deleted', now: deps.now ?? Date.now })
     if (r.restored.length === 0) return changed(memoryId, r.redacted.length > 0 ? 'redacted' : 'changed')
@@ -1001,13 +1002,13 @@ export async function restoreDeleted(
   if (snapshot === undefined) {
     const { rejected } = gateRecords([rec], context, args.allowCrossWorkspace)
     if (rejected.length > 0) return crossWorkspace(rejected)
-    if (!(await deps.store.restoreArchived(rec, { at: scope, now: now() }))) return notFound(memoryId, 'no-entry')
+    if (!(await deps.store.restoreArchived(rec, { at: scope ?? writeTargetOf(rec, sessionScopeOf(context)), now: now() }))) return notFound(memoryId, 'no-entry')
     return { kind: 'restored', restored: [memoryId] }
   }
-  const target = scope !== undefined ? 'exact' : 'hint'
-  const rejected = await gateRestore(snapshot.data.filter(r => r.id === memoryId), target, args.allowCrossWorkspace, context, deps.store)
+  const at: Pick<RestoreOptions, 'target' | 'session'> = scope !== undefined ? { target: 'exact' } : { target: 'hint', session: sessionScopeOf(context) }
+  const rejected = await gateRestore(snapshot.data.filter(r => r.id === memoryId), at, args.allowCrossWorkspace, context, deps.store)
   if (rejected.length > 0) return crossWorkspace(rejected)
-  const r = await deps.snapshots.restore(snapshot, [memoryId], deps.store, { target, overwrite: false, now })
+  const r = await deps.snapshots.restore(snapshot, [memoryId], deps.store, { ...at, overwrite: false, now })
   if (r.skipped.length > 0) {
     const why = r.redacted.length > 0 ? '含密钥已物理删除，快照里只剩脱敏副本' : '快照后被修改过'
     return { kind: 'error', code: 'failed', message: `记忆 ${memoryId} ${why}，没有恢复` }

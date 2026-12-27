@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isInScope, ledgerLabel, sameScope, scopeAt, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../../src/scope.ts'
+import { isInScope, ledgerLabel, sameScope, scopeAt, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, sessionScopeOf, visibleScope, writeTargetOf, type Scope } from '../../src/scope.ts'
 import { checkupKey } from '../../src/gui/contract.ts'
 
 // 作用域的身份：判等、从记录推作用域、归属、标准键、组合键、账本标签。
@@ -97,5 +97,29 @@ describe('键', () => {
   it('账本标签 global 还原成全局，其余还原成项目', () => {
     expect(scopeOfLedger('global')).toEqual(GLOBAL)
     expect(scopeOfLedger('/w/app')).toEqual(APP)
+  })
+})
+
+describe('会话可用范围', () => {
+  it.each([
+    [{ workspacePath: '/w/app' }, true],
+    [{ workspacePath: undefined }, true],
+    [{ workspacePath: '/w/app', usesGlobal: undefined }, true],
+    [{ workspacePath: '/w/app', usesGlobal: true }, true],
+    [{ workspacePath: '/w/app', usesGlobal: false }, false],
+  ])('%o：不给开关按用全局，给了照给的', (source, usesGlobal) => {
+    expect(sessionScopeOf(source)).toStrictEqual({ workspacePath: source.workspacePath, usesGlobal })
+  })
+
+  it('可见集合只带项目和开关，来源上别的字段不带过去', () => {
+    const context = { workspacePath: '/w/app', usesGlobal: true, delegationDepth: 0 }
+    expect(visibleScope(context)).toStrictEqual({ kind: 'visible', workspacePath: '/w/app', usesGlobal: true })
+  })
+
+  it.each([
+    [{ scope: 'workspace' as const, workspacePath: '/w/blog' }, '/w/blog'],
+    [{ scope: 'global' as const }, undefined],
+  ])('写回目标按记录自己的项目算，不按会话的：%o', (record, workspacePath) => {
+    expect(writeTargetOf(record, { workspacePath: '/w/app', usesGlobal: true })).toStrictEqual({ workspacePath })
   })
 })

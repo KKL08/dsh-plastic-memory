@@ -658,7 +658,7 @@ describe('move-memory（建议整理「放错层」的移到项目）', () => {
     const { scope: _s, workspacePath: _w, ...before } = original()
     expect(rest).toEqual(before)
     // 索引跟着变：维护后项目的索引有它，全局的没有
-    await e.store.maintain({ kind: 'visible', workspacePath: SESSION_WS })
+    await e.store.maintain({ kind: 'visible', workspacePath: SESSION_WS, usesGlobal: true })
     expect(await indexedIds(dirname(moved.filePath))).toContain('mem_g')
     expect(await indexText(dirname(moved.filePath))).toContain('装依赖用 pnpm')
     expect(await indexedIds(join(root, GLOBAL_DIR))).not.toContain('mem_g')

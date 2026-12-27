@@ -255,7 +255,7 @@ describe('被前提引用的版本：查全部能指向它的目录，手改的�
     await withChain(e, 'mem_s')
     await e.store.create(record({ id: 'mem_p', name: '项目里的一条', scope: 'workspace', workspacePath: WS }))
     // 整份核对一遍：派生库里这几层都记成核对过，之后不经插件放进来的文件只有按文件签名核对才看得见
-    await e.store.maintain({ kind: 'visible', workspacePath: WS })
+    await e.store.maintain({ kind: 'visible', workspacePath: WS, usesGlobal: true })
     await placeFile(wsDir(), 'tong-bu-lai-de.md', record({
       id: 'mem_synced', name: '同步来的决定', type: 'decision', scope: 'workspace', workspacePath: WS,
       premises: [{ id: 'mem_s', digest: premiseDigest(pageAt('mem_s', 2)) }],

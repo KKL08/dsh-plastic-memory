@@ -15,7 +15,7 @@ import { isQuickCorrection } from './storage/usage-signals.ts'
 import { INDEX_RECEIPT_STEP, indexReceiptStep, LINK_CHANGE_STEP, MODEL_CHANGE_STEP, ledgerSteps, linkChangeStep, modelChangeStep } from './governance/op-steps.ts'
 import { linkShapeProblem, mergeLinks, resolveLinks, type ResolvedLinks } from './links.ts'
 import { nearestIdHint } from './nearest-id.ts'
-import { ledgerLabel, scopeAt, scopeOfMemory, type Scope } from './scope.ts'
+import { ledgerLabel, scopeAt, scopeOfMemory, sessionScopeOf, visibleScope, writeTargetOf, type Scope } from './scope.ts'
 import type { TypeRegistry } from './type-registry.ts'
 import type { PendingDecisionsStore } from './governance/decisions.ts'
 import type { SnapshotStore } from './governance/snapshots.ts'
@@ -267,12 +267,12 @@ type Rejection = { code: RejectCode; subcode?: SaveRejectSubcode; reason: string
  * 已被取代的也回 target-missing：它不再带入，改了用不上、也撤不了，原因指出取代它的那条。只有这一支和定位不到的那一支多读一次存储。
  * 子 agent 会话不走这一支：它改不了别人的记录，指路也照做不了，交给归属检查和写入段里的复核。
  */
-async function checkUpdateTarget(id: string | undefined, target: MemoryRecord | undefined, deps: Pick<PipelineDeps, 'store' | 'workspacePath' | 'delegation'>): Promise<{ target: MemoryRecord } | Rejection> {
+async function checkUpdateTarget(id: string | undefined, target: MemoryRecord | undefined, deps: Pick<PipelineDeps, 'store' | 'workspacePath' | 'usesGlobal' | 'delegation'>): Promise<{ target: MemoryRecord } | Rejection> {
   const { workspacePath } = deps
   if (!target || target.status === 'deleted') {
     const reason = `更新目标不存在或已删除：${id ?? '(缺 id)'}`
     if (target !== undefined || id === undefined) return { code: 'target-missing', reason }
-    return { code: 'target-missing', reason: `${reason}。${await nearestIdHint(deps.store, { kind: 'visible', workspacePath })(id)}。` }
+    return { code: 'target-missing', reason: `${reason}。${await nearestIdHint(deps.store, visibleScope(sessionScopeOf(deps)))(id)}。` }
   }
   if (target.scope === 'workspace' && target.workspacePath !== workspacePath) {
     return { code: 'cross-workspace', reason: `不能跨项目修改其他 workspace 的记忆：目标属于 ${target.workspacePath ?? '(未知项目)'}，当前会话在 ${workspacePath ?? '(无工作目录)'}。请在该项目的会话里更新。` }
@@ -719,7 +719,7 @@ async function runLinkOnly(input: SaveInput, deps: PipelineDeps, now: number): P
     if (!isSamePlace || (deps.delegation !== undefined && notOwnPending(current, session.id) !== undefined)) {
       return changedAfterRead(target.id, current, deps.delegation !== undefined)
     }
-    const links = await resolveLinks(store, { id: current.id, scope }, input)
+    const links = await resolveLinks(store, { id: current.id, scope }, input, deps.usesGlobal)
     if ('problem' in links) return linkRejection(links.problem)
     const merged = mergeLinks(current, links)
     if ('problem' in merged) return linkRejection(merged.problem)
@@ -762,6 +762,8 @@ export async function runSavePipeline(
     store: MemoryStore
     registry: TypeRegistry
     workspacePath: string | undefined
+    /** 这场会话用不用全局记忆；不给按用（见 sessionScopeOf）。 */
+    usesGlobal?: boolean
     /** turnStartSeq：触发本次保存的当轮 turn/start 事件 seq（绑定层机械回找），缺省 0（整会话兜底）。 */
     session: { id: string; lastSeq: number; turnStartSeq?: number }
     /** 改写（update）、替代（supersedes）前拍快照用（快照先行，对齐 forget 的可恢复性）。必填：漏接线时编译就报错，测试传内存实现。 */
@@ -957,7 +959,7 @@ export async function runSavePipeline(
       topicMemberIds,
       name: candidate.name, summary: candidate.summary, content: candidate.content,
       // 有定位不到的接替目标时这次一定拒绝，不先报重复：抄错 id 对应的旧条目正好和新内容相近，报重复会盖住「id 错了」
-      workspacePath: deps.workspacePath!, skipDuplicate: candidate.force === true || missingSupersedes.length > 0,
+      workspacePath: deps.workspacePath!, usesGlobal: deps.usesGlobal, skipDuplicate: candidate.force === true || missingSupersedes.length > 0,
       excludeIds: new Set(replaced.map(r => r.id)),
       ...(deps.delegation ? { subagentSessionId: session.id } : {}),
     }, { store, tokenizer: deps.tokenizer, now: () => now })
@@ -1103,7 +1105,7 @@ export async function runSavePipeline(
     let links: ResolvedLinks | undefined
     if (hasLinks(candidate)) {
       const owner = candidate.action === 'create' ? { id: parsed.data.id, scope: scopeOfMemory(parsed.data)! } : { id: target!.id, scope: scopeOfMemory(target!)! }
-      const checked = await resolveLinks(store, owner, candidate)
+      const checked = await resolveLinks(store, owner, candidate, deps.usesGlobal)
       if ('problem' in checked) return linkRejection(checked.problem)
       links = checked
     }
@@ -1136,7 +1138,7 @@ export async function runSavePipeline(
       const isPreviousChecked = change === 'state-change' && candidate.previous !== undefined
       let previous: string | undefined
       const committed = await commitChange<PipelineResult>({
-        target: target!, kind: change!, anchor, quote, by, at: now, topic: topicIntent(input, deps),
+        target: target!, scope: writeTargetOf(target!, sessionScopeOf(deps)), kind: change!, anchor, quote, by, at: now, topic: topicIntent(input, deps),
         prepare: (current) => {
           let content = candidate.content
           if (resolved.edits !== undefined && current.content !== target!.content) {

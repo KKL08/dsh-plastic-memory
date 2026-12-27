@@ -46,7 +46,7 @@ describe('外部写者', () => {
               const decoded = decodeFile(await readFile(join(w.root, rel), 'utf8'), { path: rel, loc: { scope: 'global' } })
               if (!decoded.ok) problems.push(`解析失败：${rel}（${decoded.error}）`)
             }
-            await w.store.maintain({ kind: 'visible', workspacePath: W })
+            await w.store.maintain({ kind: 'visible', workspacePath: W, usesGlobal: true })
             for (const dir of [join(w.root, GLOBAL_DIR), join(w.root, workspaceDirName(W))]) {
               const mismatch = await indexMismatch(w, dir)
               if (mismatch !== undefined) problems.push(mismatch)

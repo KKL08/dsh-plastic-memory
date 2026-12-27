@@ -10,7 +10,7 @@ import {
   crossWorkspaceNote, gateRecords, locateCopy,
   type CrossWorkspaceRejection, type GovernanceContext, type OtherWorkspaceMark,
 } from './workspace-gate.ts'
-import type { Scope } from '../scope.ts'
+import { sessionScopeOf, writeTargetOf, type Scope } from '../scope.ts'
 import { droppedLinksNote, hasDropped, linksOutside, withoutLinks, type DroppedLinks } from '../links.ts'
 
 export type PromoteTarget = 'global' | 'agents-md'
@@ -70,7 +70,7 @@ export async function executePromote(
   const skipped: string[] = []
   const located: MemoryRecord[] = []
   // 指明了副本的按同一个作用域写回，别的作用域里同 id 的副本再新也不改到它头上，也不被当成其余副本清掉
-  const from = options.target
+  const fromOf = (r: MemoryRecord) => options.target ?? writeTargetOf(r, sessionScopeOf(context))
   for (const id of args.confirmedIds) {
     const r = options.target === undefined
       ? await deps.store.get(id, { workspacePath: context.workspacePath })
@@ -95,7 +95,7 @@ export async function executePromote(
     const dismissed: string[] = []
     for (const r of found) {
       // 无损 JSON 不变式：解构剔键而非置 undefined。读到之后被别处删掉的计入 skipped，同预读时就不在
-      if (await deps.store.updateIfLive(r, ({ globalCandidate, ...rest }) => rest, from)) dismissed.push(r.id)
+      if (await deps.store.updateIfLive(r, ({ globalCandidate, ...rest }) => rest, fromOf(r))) dismissed.push(r.id)
       else skipped.push(r.id)
     }
     const skipNote = skipped.length > 0 ? `（${skipped.length} 条不存在或已删除，见 skipped）` : ''
@@ -152,7 +152,7 @@ export async function executePromote(
         return review({ ...rest, scope: 'global' })
       }
       const op = newWriteOp({ topic: { kind: 'carry' } })
-      const written = await deps.store.updateIfLive(r, promote, from, { isChanged, op })
+      const written = await deps.store.updateIfLive(r, promote, fromOf(r), { isChanged, op })
       if (written !== undefined) await deps.store.finishOp(op, written)
       const isWritten = written !== undefined   // 没写：读到之后被别处删掉或改过
       if (isWritten && hasDropped(dropped)) droppedLinks.push({ id: r.id, ...dropped })
@@ -160,13 +160,13 @@ export async function executePromote(
     }
     // 两步无法原子：先软删再写 AGENTS.md，append 失败回滚软删——失败方向宁可"没提升"
     // 也不能"两处并存"（原顺序 append 成功+softDelete 失败会双份注入且结果谎报 promoted）。
-    if (!(await deps.store.updateIfLive(r, cur => review({ ...cur, status: 'deleted', updatedAt: now, deletedAt: cur.deletedAt ?? now }), from, { isChanged }))) {
+    if (!(await deps.store.updateIfLive(r, cur => review({ ...cur, status: 'deleted', updatedAt: now, deletedAt: cur.deletedAt ?? now }), fromOf(r), { isChanged }))) {
       return false   // 读到之后被别处删掉（软删）或改过：不写 AGENTS.md
     }
     try {
       await deps.agentsMd.append(`${r.name} — ${r.content}`)
     } catch {
-      await deps.store.put(r, from)
+      await deps.store.put(r, fromOf(r))
       return false
     }
     return true

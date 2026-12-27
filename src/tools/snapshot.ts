@@ -1,4 +1,5 @@
 import type { MemoryStore } from '../store.ts'
+import { sessionScopeOf, visibleScope, writeTargetOf } from '../scope.ts'
 import type { SnapshotStore, SnapshotDiffEntry } from '../governance/snapshots.ts'
 import { retentionDays } from '../retention.ts'
 import type { MemoryRecord } from '../record-schema.ts'
@@ -54,7 +55,7 @@ export async function executeSnapshotTool(
     const gated = uniqueIds
       ? gateRecords((await Promise.all(uniqueIds.map(id => deps.store.get(id, { workspacePath: context.workspacePath }))))
           .filter((r): r is MemoryRecord => r !== undefined && r.status !== 'deleted'), context, args.allowCrossWorkspace)
-      : { allowed: await deps.store.query({ scope: { kind: 'visible', workspacePath: context.workspacePath }, status: ['active'] }), rejected: [], otherWorkspaces: [] }
+      : { allowed: await deps.store.query({ scope: visibleScope(sessionScopeOf(context)), status: ['active'] }), rejected: [], otherWorkspaces: [] }
     const { allowed: records, rejected, otherWorkspaces } = gated
     const snap = await deps.snapshots.capture({
       operation: 'manual',
@@ -96,9 +97,10 @@ export async function executeSnapshotTool(
   // show / restore 的预读范围：快照内每个记录的现状，按该记录自己的 workspace 定位（含非 active）——restore 的 put 按同一
   // 提示定位，冲突判断看的就是将被覆盖的那份文件；按会话 workspace 定位会在同 id 多副本时比错对象。
   const current = new Map<string, MemoryRecord>()
-  for (const { id, workspacePath } of snap.data) {
-    const r = await deps.store.get(id, { workspacePath })
-    if (r) current.set(id, r)
+  const session = sessionScopeOf(context)
+  for (const rec of snap.data) {
+    const r = await deps.store.get(rec.id, writeTargetOf(rec, session))
+    if (r) current.set(rec.id, r)
   }
   // 跨 workspace 门：快照里的记录与它的现状任一方落在其他项目，就按那个项目判定（restore 写回快照里的位置）
   const targets = args.action === 'restore' && args.memoryIds ? snap.data.filter(r => args.memoryIds!.includes(r.id)) : snap.data
@@ -127,6 +129,7 @@ export async function executeSnapshotTool(
   // restore
   const { restored, skipped, redacted } = await deps.snapshots.restore(snap, [...allowedIds], deps.store, {
     target: 'hint',
+    session,
     overwrite: args.overwriteChanged ?? false,
     now: () => deps.now?.() ?? Date.now(),
   })

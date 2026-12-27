@@ -165,7 +165,7 @@ describe.each(backends)('后端一致性：$name', ({ make }) => {
     const s = new MemoryStore(table, undefined, new InMemoryBatchKvTable())
 
     // visible(/repo-with-hyphens/sub-dir) → global + ws=/a，ws=/b 因 scope 不匹配被排除
-    const visibleA = await s.query({ scope: { kind: 'visible', workspacePath: '/home/dev/repo-with-hyphens/sub-dir' } })
+    const visibleA = await s.query({ scope: { kind: 'visible', workspacePath: '/home/dev/repo-with-hyphens/sub-dir', usesGlobal: true } })
     expect(visibleA.map(r => r.id).sort()).toEqual([recA.id, recGlobal.id].sort())
 
     // 缺省 status 过滤排除 deleted（即便 scope 命中 visible 范围）
@@ -446,7 +446,7 @@ describe.each(backends)('后端一致性：$name', ({ make }) => {
     await h.seedFile({ dir: h.globalDir, fileName: 't.md', record: record({ id: 'mem_q2', content: 'global 同时', updatedAt: 100 }) })
     await h.seedFile({ dir: h.wsDir(WS_A), fileName: 't.md', record: ws(WS_A, { id: 'mem_q2', content: '本项目同时', updatedAt: 100 }) })
     await h.seedFile({ dir: h.wsDir(WS_B), fileName: 'b.md', record: ws(WS_B, { id: 'mem_q3', content: '别的项目' }) })
-    const visible = await store.query({ scope: { kind: 'visible', workspacePath: WS_A } })
+    const visible = await store.query({ scope: { kind: 'visible', workspacePath: WS_A, usesGlobal: true } })
     expect(visible.map(r => [r.id, r.content]).sort()).toEqual([['mem_q1', 'global 较新'], ['mem_q2', '本项目同时']])
     expect((await table.workspaceDirs(WS_A)).dirs).toEqual([h.wsDir(WS_A)])
   })

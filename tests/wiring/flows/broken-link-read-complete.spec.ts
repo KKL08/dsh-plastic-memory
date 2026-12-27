@@ -371,11 +371,11 @@ describe('记忆目录本身是断链', () => {
     await w.store.create(projectMemory(Q, 'Q 的约定'))
     await (await linkOut(w.dir(P))).cut()
     expect((await w.unreadable(scopeAt(P))).map(n => n.path)).toEqual([w.dir(P)])
-    expect((await w.unreadable({ kind: 'visible', workspacePath: P })).map(n => n.path)).toEqual([w.dir(P)])
+    expect((await w.unreadable({ kind: 'visible', workspacePath: P, usesGlobal: true })).map(n => n.path)).toEqual([w.dir(P)])
     expect((await w.inject(P)).split('\n')).toContain(PARTIAL_MEMORY_TEXT)
     for (const other of [Q, R]) {
       expect(await w.unreadable(scopeAt(other))).toEqual([])
-      expect(await w.unreadable({ kind: 'visible', workspacePath: other })).toEqual([])
+      expect(await w.unreadable({ kind: 'visible', workspacePath: other, usesGlobal: true })).toEqual([])
       expect((await w.inject(other)).split('\n')).not.toContain(PARTIAL_MEMORY_TEXT)
     }
     expect(await w.unreadable(GLOBAL)).toEqual([])
@@ -478,8 +478,8 @@ describe('记忆目录本身是断链', () => {
       const w = world()
       await w.store.create(globalMemory('全局回答约定'))
       await w.store.create(projectMemory(P, 'P 的约定'))
-      expect(await w.unreadable({ kind: 'visible', workspacePath: P })).toEqual([])
-      expect((await w.store.readRaw({ kind: 'visible', workspacePath: P })).records.map(l => l.record.content).sort()).toEqual(['P 的约定', '全局回答约定'])
+      expect(await w.unreadable({ kind: 'visible', workspacePath: P, usesGlobal: true })).toEqual([])
+      expect((await w.store.readRaw({ kind: 'visible', workspacePath: P, usesGlobal: true })).records.map(l => l.record.content).sort()).toEqual(['P 的约定', '全局回答约定'])
     })
 
     it('记忆根是指向存在目录的可用链接：不出说明，读得出里面的记忆', async () => {
@@ -503,7 +503,7 @@ describe('记忆目录本身是断链', () => {
       const w = world()
       await mkdir(w.memRoot, { recursive: true })
       await symlink(join(outside, 'nowhere'), join(w.memRoot, 'stray-link'))
-      expect(await w.unreadable({ kind: 'visible', workspacePath: R })).toEqual([])
+      expect(await w.unreadable({ kind: 'visible', workspacePath: R, usesGlobal: true })).toEqual([])
       expect(await w.inject(R)).toContain(COLD_START_TEXT)
       expect(await readDreamMarks(w.store, scopeAt(R))).toBeDefined()
       expect((await w.healthRows()).every(r => r.isReadComplete === undefined)).toBe(true)

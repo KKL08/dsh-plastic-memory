@@ -1051,7 +1051,7 @@ describe('外部写进来的文字（补充）', () => {
 })
 
 describe('带主题的取候选（findTopicCandidates、topicGroupOf）', () => {
-  const visible = { kind: 'visible' as const, workspacePath: WS }
+  const visible = { kind: 'visible' as const, workspacePath: WS, usesGlobal: true }
   const deps = () => ({ store: env().store, now: () => T0 })
   const keys = (groups: ReadonlyArray<{ scope: string; name: string }>) => groups.map(g => `${g.scope}/${g.name}`)
 

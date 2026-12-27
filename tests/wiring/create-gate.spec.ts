@@ -27,7 +27,7 @@ describe('新建闸', () => {
     expect(result).toMatchObject({ kind: 'duplicate-suspected', existing: { id: 'mem_existing' } })
     const shown = renderSaveResult(result)
     for (const word of ['mem_existing', 'corroborate', 'update', 'force: true', 'state-change']) expect(shown).toContain(word)
-    expect((await deps.store.query({ scope: { kind: 'visible', workspacePath: '/proj' } })).length).toBe(1)
+    expect((await deps.store.query({ scope: { kind: 'visible', workspacePath: '/proj', usesGlobal: true } })).length).toBe(1)
   })
 })
 
@@ -75,7 +75,7 @@ describe('新建近邻', () => {
     const tokens = ['deploy.sh', 'backup.sh', 'restore.sh', 'launch.sh', 'stop.sh', 'check.sh', 'clean.sh']
     for (const [i, token] of tokens.entries()) await deps.store.create(record({ id: `mem_${i}`, type: i % 2 ? 'preference' : 'knowledge', content: token, summary: `脚本步骤 ${i}` }))
     const input = { ...gateInput, content: tokens.join(' '), skipDuplicate: true }
-    const ranked = await findMemoryCandidates({ query: `${input.name}\n${input.summary}\n${input.content}`, scope: { kind: 'visible', workspacePath: '/proj' } }, deps)
+    const ranked = await findMemoryCandidates({ query: `${input.name}\n${input.summary}\n${input.content}`, scope: { kind: 'visible', workspacePath: '/proj', usesGlobal: true } }, deps)
     const result = await runCreateGate(input, deps)
     if (result.kind !== 'pass') throw new Error(result.kind)
     expect(result.similar).toHaveLength(5)
@@ -105,7 +105,7 @@ describe('新建近邻', () => {
     }))
     const input = { ...gateInput, name: 'Docker Compose', summary: 'Docker Compose', content: 'Docker Compose' }
     // 对照：普通检索打开旧状态补召回时，同样的查询能补进这条
-    const prior = await findMemoryCandidates({ query: `${input.name}\n${input.summary}\n${input.content}`, scope: { kind: 'visible', workspacePath: '/proj' }, includesPriorState: true }, deps)
+    const prior = await findMemoryCandidates({ query: `${input.name}\n${input.summary}\n${input.content}`, scope: { kind: 'visible', workspacePath: '/proj', usesGlobal: true }, includesPriorState: true }, deps)
     expect(prior.candidates.map(c => c.record.id)).toEqual(['mem_old_state'])
     const result = await runCreateGate(input, deps)
     expect(result).toEqual({ kind: 'pass', similar: [] })

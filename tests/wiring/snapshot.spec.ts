@@ -23,7 +23,7 @@ const withPassive = buildTypeRegistry({ template: 'coding', customTypes: { link:
 // 本文件默认时间戳为 0。
 const record = (partial: Partial<MemoryRecord> = {}) => baseRecord({ createdAt: 0, updatedAt: 0, lastConfirmedAt: 0, ...partial })
 // assembleSnapshot 吃预读的可见记录：按调用方（runtime）的口径从 store 预读
-const visible = (store: MemoryStore, workspacePath?: string) => store.query({ scope: { kind: 'visible', workspacePath } })
+const visible = (store: MemoryStore, workspacePath?: string) => store.query({ scope: { kind: 'visible', workspacePath, usesGlobal: true } })
 
 describe('assembleSnapshot', () => {
   const base = { registry, workspacePath: undefined, budget: 4000, now: 10 * DAY }

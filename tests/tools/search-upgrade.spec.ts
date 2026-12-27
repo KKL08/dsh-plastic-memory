@@ -130,7 +130,7 @@ describe('低置信标注', () => {
       id: 'mem_idx_inferred', type: 'knowledge', name: '索引区条目', content: '知识正文', summary: '知识摘要',
       source: { sessionId: 's', eventRange: [0, 1], sourceMode: 'agent-inferred' },
     }))
-    const { text } = assembleSnapshot({ records: await store.query({ scope: { kind: 'visible', workspacePath: undefined } }), registry, workspacePath: undefined, budget: 4000, now: 10 })
+    const { text } = assembleSnapshot({ records: await store.query({ scope: { kind: 'visible', workspacePath: undefined, usesGlobal: true } }), registry, workspacePath: undefined, budget: 4000, now: 10 })
     expect(text).toContain(`模型推断出的偏好${INFERENCE_NOTE}`)
     expect(text).toContain(`[mem_idx_inferred] 索引区条目（知识摘要）${INFERENCE_NOTE}`)
   })

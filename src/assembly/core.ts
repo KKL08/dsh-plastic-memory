@@ -100,6 +100,8 @@ export interface CoreCallbacks {
 export interface CoreInputs {
   environment: CoreEnvironment
   settings: CoreSettings
+  /** 这个宿主的会话用不用全局记忆，快照按它带入；工具从调用上下文取同一个值。 */
+  usesGlobal: boolean
   log: MemoryLogger
   capabilities: CoreCapabilities
   callbacks: CoreCallbacks
@@ -115,7 +117,7 @@ export interface CoreCleanup {
  * 核心装配：建出存储和各用例的依赖，不认识宿主。从头到尾同步跑完、不碰磁盘；返回之前外面拿不到任何对象，
  * 所以补做步骤的处理器一定先于第一次写入登记好。
  */
-export function assembleCore({ environment, settings, log, capabilities, callbacks }: CoreInputs) {
+export function assembleCore({ environment, settings, usesGlobal, log, capabilities, callbacks }: CoreInputs) {
   const { memoryRoot } = environment
   const { host, getReadEvent } = capabilities
   const cleanups: CoreCleanup[] = []
@@ -254,7 +256,7 @@ export function assembleCore({ environment, settings, log, capabilities, callbac
   // 上限、超限处理、溯源档位是 getter：每次构建快照时现读配置（SnapshotCache 一次构建只取一次）。
   const snapshotCache = new SnapshotCache({
     recentChanges: journal,
-    store, registry, overflowLedger: decisions, snapshots, dreamSnapshots, memoryRoot, host, log,
+    store, registry, overflowLedger: decisions, snapshots, dreamSnapshots, memoryRoot, host, usesGlobal, log,
     get budget() { return settings.snapshotTokenBudget.get() },
     get overflow() { return settings.snapshotOverflow.get() },
     get evidenceLookup() { return settings.evidenceLookup.get() },

@@ -557,7 +557,7 @@ describe('runSavePipeline：新记忆 id 的排列', () => {
       const store = open()
       expect(await store.get(old.id)).toMatchObject({ id: old.id, name: 'mock 服务端口' })
       expect(await store.get(saved.record.id)).toMatchObject({ id: saved.record.id, name: 'mock 禁令' })
-      const found = await findMemoryCandidates({ query: 'mock', scope: { kind: 'visible', workspacePath: '/proj' } }, { store, now: () => FROZEN })
+      const found = await findMemoryCandidates({ query: 'mock', scope: { kind: 'visible', workspacePath: '/proj', usesGlobal: true } }, { store, now: () => FROZEN })
       expect(found.candidates.map(c => c.record.id).sort()).toEqual([old.id, saved.record.id].sort())
     } finally {
       await rm(root, { recursive: true, force: true })
@@ -686,7 +686,7 @@ describe('runSavePipeline：有效期', () => {
     const stored = (await store.get(created.record.id))!
     expect(stored.validTo).toBeUndefined()
     const afterDeadline = local(2026, 11, 6, 9, 0)
-    const found = await findMemoryCandidates({ query: 'mock', scope: { kind: 'visible', workspacePath: '/proj' } }, { store, now: () => afterDeadline })
+    const found = await findMemoryCandidates({ query: 'mock', scope: { kind: 'visible', workspacePath: '/proj', usesGlobal: true } }, { store, now: () => afterDeadline })
     expect(found.candidates.map(c => c.record.id)).toContain(created.record.id)
   })
 
@@ -694,13 +694,13 @@ describe('runSavePipeline：有效期', () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const created = await save({ validFrom: '2026-11-01 09:30' }, store)
     if (created.kind !== 'saved') throw new Error(created.kind)
-    const before = await findMemoryCandidates({ query: 'mock', scope: { kind: 'visible', workspacePath: '/proj' } }, { store, now: () => NOW })
+    const before = await findMemoryCandidates({ query: 'mock', scope: { kind: 'visible', workspacePath: '/proj', usesGlobal: true } }, { store, now: () => NOW })
     expect(before.candidates.map(c => c.record.id)).not.toContain(created.record.id)
     const cleared = await runSavePipeline(candidate({ action: 'update', change: 'correct', id: created.record.id, content: '测试里不要 mock 数据库，现在就算数', validFrom: '' }), deps(store))
     if (cleared.kind !== 'updated') throw new Error(JSON.stringify(cleared))
     expect('validFrom' in cleared.record).toBe(false)
     expect((await store.get(created.record.id))!.validFrom).toBeUndefined()
-    const found = await findMemoryCandidates({ query: 'mock', scope: { kind: 'visible', workspacePath: '/proj' } }, { store, now: () => NOW })
+    const found = await findMemoryCandidates({ query: 'mock', scope: { kind: 'visible', workspacePath: '/proj', usesGlobal: true } }, { store, now: () => NOW })
     expect(found.candidates.map(c => c.record.id)).toContain(created.record.id)
   })
 
@@ -712,7 +712,7 @@ describe('runSavePipeline：有效期', () => {
     if (cleared.kind !== 'updated') throw new Error(JSON.stringify(cleared))
     expect('validFrom' in cleared.record).toBe(false)
     expect(cleared.record.validTo).toBe(local(2026, 11, 5, 18, 0))
-    const found = await findMemoryCandidates({ query: 'mock', scope: { kind: 'visible', workspacePath: '/proj' } }, { store, now: () => NOW })
+    const found = await findMemoryCandidates({ query: 'mock', scope: { kind: 'visible', workspacePath: '/proj', usesGlobal: true } }, { store, now: () => NOW })
     expect(found.candidates.map(c => c.record.id)).toContain(created.record.id)
   })
 

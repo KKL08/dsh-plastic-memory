@@ -5,7 +5,7 @@ import { anchorsOf, newMemoryId, type MemoryRecord } from '../record-schema.ts'
 import { initialProvenance, type ChangeAnchor } from '../change.ts'
 import { historyWithMerged } from '../merged-history.ts'
 import type { MemoryTypeDefinition } from '../types.ts'
-import { scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
+import { scopeKey, scopeOfLedger, visibleScope, type Scope } from '../scope.ts'
 import { maskSecrets } from '../secrets.ts'
 import { isOwnEvent, isRealUserMessage, reviewLogProblem, type SessionLog } from '../session-log.ts'
 import { findMemoryCandidates } from '../search/memory-candidates.ts'
@@ -456,7 +456,8 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
           return r
         },
       }
-      const set = await findMemoryCandidates({ query: `${draft.name}\n${draft.summary}\n${draft.content}`, scope: { kind: 'visible', workspacePath }, includesNotYetInEffect: true }, { store, now: deps.now })
+      // 后台整理，和哪场会话无关：不看会话的开关，全局恒算在内
+      const set = await findMemoryCandidates({ query: `${draft.name}\n${draft.summary}\n${draft.content}`, scope: visibleScope({ workspacePath, usesGlobal: true }), includesNotYetInEffect: true }, { store, now: deps.now })
       const opts = { excludeIds: new Set<string>() }
       const full = (m: { id: string; scope: string }) => set.candidates.find(c => c.record.id === m.id && c.record.scope === m.scope)?.record
       const nearShown = findNearDuplicate(draft, set, opts)

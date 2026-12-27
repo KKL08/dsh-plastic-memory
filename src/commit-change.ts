@@ -1,12 +1,12 @@
 import { isDeepStrictEqual } from 'node:util'
 import { applyChange, applyMeta, stateStartOf, type Change, type ChangeAnchor, type ChangeFields } from './change.ts'
 import { memoryRecordSchema, type ChangeKind, type MemoryRecord } from './record-schema.ts'
-import type { MemoryLogger, MemoryStore } from './store.ts'
+import type { LocateTarget, MemoryLogger, MemoryStore } from './store.ts'
 import type { SnapshotStore } from './governance/snapshots.ts'
 import { layerOf, newVersionId, REPLACED_VERSION, STATE_CHANGE_VERSION, type HistoryLayer, type HistoryVersion, type VersionHistory } from './storage/history.ts'
 import { INDEX_ROW_STEP } from './storage/file-table.ts'
 import { newWriteOp, type TopicIntent, type OpStep, type OpStepHandler } from './storage/table.ts'
-import { scopeOfMemory, type Scope } from './scope.ts'
+import { scopeOfMemory } from './scope.ts'
 import { toToolOutput } from './output.ts'
 import { isCurrentPremise } from './links.ts'
 
@@ -104,10 +104,10 @@ export interface CommitChangeInput<Stop = never> {
   /** 本次写入之后归主题的要求。 */
   topic?: TopicIntent
   /**
-   * 只动这个作用域里的那一份：按它定位、按它写回，别的作用域里同 id 的副本不碰。不给时按会话视角（当前项目优先），
-   * 写回时顺带清掉另一层的同 id 副本（会话里它们是同一条的重复）。
+   * 按它定位、按它写回。给作用域只动那一份，别的作用域里同 id 的副本不碰；给会话视角的目标（会话里的保存按 writeTargetOf 给）时
+   * 当前项目优先，写回时顺带清掉另一层的同 id 副本（会话里它们是同一条的重复）。不给时按 target 自己的项目做会话视角。
    */
-  scope?: Scope
+  scope?: LocateTarget
   /** 调用方读到的那一版，用来找到要改的那一份：锁内看到它不在了、状态变了或换了作用域就不写。别的字段不比，按锁内读到的最新版拼。 */
   target: MemoryRecord
   /** meta：只改元数据（注入档位、关联和前提），不动修改时间、出处清单和最近一次内容改动，照常拍改前快照。 */

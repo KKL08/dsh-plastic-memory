@@ -147,7 +147,7 @@ describe('和已有记忆的关系', () => {
     const previous = `${ENGLISH.name} ${ENGLISH.summary} ${ENGLISH.content}`
     const [old] = await seed(w, [{ type: 'knowledge', name: '代码托管', summary: '代码放哪里', content: '代码放在自建 Gitea 上。', stateSince: NOW - 1000, changeTrail: [{ at: NOW - 1000, kind: 'state-change', previous }] }])
     // 对照：普通检索打开旧状态补召回时，同样的查询能补进这条
-    const prior = await findMemoryCandidates({ query: `${ENGLISH.name}\n${ENGLISH.summary}\n${ENGLISH.content}`, scope: { kind: 'visible', workspacePath: '/proj/a' }, includesPriorState: true }, { store: w.store })
+    const prior = await findMemoryCandidates({ query: `${ENGLISH.name}\n${ENGLISH.summary}\n${ENGLISH.content}`, scope: { kind: 'visible', workspacePath: '/proj/a', usesGlobal: true }, includesPriorState: true }, { store: w.store })
     expect(prior.candidates.map(c => c.record.id)).toEqual([old!.id])
     w.reviewReplies.push({ items: [ENGLISH] })
     await dream(w)

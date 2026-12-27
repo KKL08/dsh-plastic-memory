@@ -211,7 +211,7 @@ describe('memory-detail：历史版本', () => {
         expect(await mergedOf(GLOBAL)).toEqual([old.id])
       }
       e.clock.now += RETENTION_MS + MINUTE
-      await e.store.maintain({ kind: 'visible', workspacePath: WS })
+      await e.store.maintain({ kind: 'visible', workspacePath: WS, usesGlobal: true })
       expect(await e.store.get(old.id, GLOBAL), String(isUndone)).toBeUndefined()
       const placed = async (dir: string) => (await e.store.history.list({ dir, loc: { scope: 'global' } }, keeper.id)).versions.filter(v => v.mergedFrom !== undefined).map(v => v.mergedFrom)
       expect(await placed(join(root, GLOBAL_DIR)), String(isUndone)).toEqual(isUndone ? [old.id] : [])

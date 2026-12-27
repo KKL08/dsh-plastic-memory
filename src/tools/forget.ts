@@ -10,7 +10,7 @@ import {
   copyHistory, copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy,
   type CrossWorkspaceRejection, type GovernanceContext, type OtherWorkspaceMark,
 } from './workspace-gate.ts'
-import { ledgerLabel, scopeKey, scopeOfMemory, type Scope } from '../scope.ts'
+import { ledgerLabel, scopeKey, scopeOfMemory, sessionScopeOf, writeTargetOf, type Scope } from '../scope.ts'
 import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 
 /** memory_forget 工具的依赖，纯逻辑层与框架绑定层共用。 */
@@ -144,12 +144,12 @@ export async function executeForget(
   const removedOf = (record: MemoryRecord, scopes: readonly Scope[]) => scopes.map(scope => ({ scopeKey: ledgerLabel(scope), memoryId: record.id }))
   const hardDeleted: string[] = []
   const hardDeletedCopies: DeletedCopy[] = []
-  // 指明了副本：删的时候也只认那个作用域，与定位同口径
-  const deleteOpts = { at: options.target }
+  // 指明了副本：删的时候也只认那个作用域，与定位同口径；没指明的按定位到的那条算
+  const targetOf = (record: MemoryRecord) => options.target ?? writeTargetOf(record, sessionScopeOf(context))
   const skipped: string[] = []
   const purge = async (record: MemoryRecord) => {
     const removedCopies: Scope[] = []
-    if (await deps.store.hardDelete(record, { ...deleteOpts, removedCopies }, options.isChanged)) {
+    if (await deps.store.hardDelete(record, { at: targetOf(record), removedCopies }, options.isChanged)) {
       forgotten.push(record.id)
       hardDeleted.push(record.id)
       alsoRemoved.push(...removedOf(record, removedCopies))
@@ -169,7 +169,7 @@ export async function executeForget(
     // 改得含了密钥的照旧交给下面的密钥判断（改走硬删、所有快照脱敏，用不着撤销）
     const isChanged = (cur: MemoryRecord) => options.isChanged?.(cur) === true || (!isSecret(cur) && isChangedSinceRead(cur, record))
     const removedCopies: Scope[] = []
-    const outcome = await deps.store.softDeleteUnlessSecret(record, { ...deleteOpts, isChanged, isSecret, removedCopies })
+    const outcome = await deps.store.softDeleteUnlessSecret(record, { at: targetOf(record), isChanged, isSecret, removedCopies })
     if (outcome === 'deleted') {
       forgotten.push(record.id)
       alsoRemoved.push(...removedOf(record, removedCopies))

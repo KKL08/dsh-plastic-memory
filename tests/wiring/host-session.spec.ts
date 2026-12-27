@@ -159,7 +159,7 @@ describe('宿主服务缺席、未注册、调用抛错时各自退化，同一�
   it('没有会话：会话 id 用哨兵，证据锚终点为 0、轮起点不知道，不带委派、不警告', async () => {
     const { host, warnings } = boot()
     const context = await host.contextOf(execOf())
-    expect(context).toEqual({ workspacePath: undefined, delegationDepth: 0, session: { id: UNKNOWN_SESSION_ID, lastSeq: 0, turnStartSeq: undefined } })
+    expect(context).toEqual({ workspacePath: undefined, usesGlobal: true, delegationDepth: 0, session: { id: UNKNOWN_SESSION_ID, lastSeq: 0, turnStartSeq: undefined } })
     expect(warnings).toEqual([])
   })
 })

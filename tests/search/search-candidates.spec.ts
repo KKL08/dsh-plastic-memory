@@ -147,7 +147,7 @@ describe('取记忆候选', () => {
     cache.markRecalled = async () => { calls.push('markRecalled') }
     cache.injectedCore = () => { calls.push('injectedCore'); return undefined }
 
-    const found = await findMemoryCandidates({ query: '数据库', scope: { kind: 'visible', workspacePath: WS } }, { store, now: () => NOW })
+    const found = await findMemoryCandidates({ query: '数据库', scope: { kind: 'visible', workspacePath: WS, usesGlobal: true } }, { store, now: () => NOW })
     expect(found.candidates.length).toBeGreaterThan(3)
     expect(calls).toEqual([])
     for (const c of found.candidates) expect(await recallCount(c.record.id)).toBe(0)
@@ -155,7 +155,7 @@ describe('取记忆候选', () => {
 
   it('候选是读盘原样、排好序的全部命中，没有按条数截断，也没有名次和版本字段', async () => {
     const { store, search } = await seeded()
-    const found = await findMemoryCandidates({ query: '接口约定', scope: { kind: 'visible', workspacePath: WS } }, { store, now: () => NOW })
+    const found = await findMemoryCandidates({ query: '接口约定', scope: { kind: 'visible', workspacePath: WS, usesGlobal: true } }, { store, now: () => NOW })
     expect(found.candidates).toHaveLength(14)
     expect(Object.keys(found.candidates[0]).sort()).toEqual(['filePath', 'record', 'tier', 'tokenHits'])
     expect(Object.keys(found).sort()).toEqual(['at', 'candidates', 'diagnostics', 'isDirectHit'])
@@ -163,14 +163,14 @@ describe('取记忆候选', () => {
     const hits = (await search({ query: '接口约定', limit: 5 })).hits
     expect(hits.map(h => h.id)).toEqual(found.candidates.slice(0, 5).map(c => c.record.id))
     // 密钥在候选里没有遮盖，输出时由执行器遮
-    const secret = await findMemoryCandidates({ query: '口令', scope: { kind: 'visible', workspacePath: WS } }, { store, now: () => NOW })
+    const secret = await findMemoryCandidates({ query: '口令', scope: { kind: 'visible', workspacePath: WS, usesGlobal: true } }, { store, now: () => NOW })
     expect(secret.candidates[0].record.content).toContain('sk-abcdefghijklmnop1234')
     expect((await search({ query: '口令' })).hits[0].content).not.toContain('sk-abcdefghijklmnop1234')
   })
 
   it('查询恰是某条记忆的 id：那一条在最前，并标出是 id 直达', async () => {
     const { store } = await seeded()
-    const scope = { kind: 'visible', workspacePath: WS } as const
+    const scope = { kind: 'visible', workspacePath: WS, usesGlobal: true } as const
     const direct = await findMemoryCandidates({ query: ' mem_db_naming ', scope }, { store, now: () => NOW })
     expect(direct.isDirectHit).toBe(true)
     expect(direct.candidates[0].record.id).toBe('mem_db_naming')
@@ -179,7 +179,7 @@ describe('取记忆候选', () => {
 
   it('诊断带齐说明要用的词项、分组、逐词命中条数；类型缺失时带范围内各类型的条数', async () => {
     const { store } = await seeded()
-    const scope = { kind: 'visible', workspacePath: WS } as const
+    const scope = { kind: 'visible', workspacePath: WS, usesGlobal: true } as const
     const found = await findMemoryCandidates({ query: '数据库 火星探测', scope }, { store, now: () => NOW })
     expect(found.diagnostics.tokens.length).toBeGreaterThan(0)
     const mentions = (r: MemoryRecord) => [r.name, r.summary, r.content, ...r.tags].some(x => x.includes('数据库'))
@@ -206,7 +206,7 @@ describe('取候选的时刻', () => {
     // 分词要等词典加载：加载期间时间走过了 validTo
     resetJieba({ ...defaultJiebaLoader, importJieba: async () => { now = NOW + 2; return defaultJiebaLoader.importJieba() } })
     try {
-      const found = await findMemoryCandidates({ query: '火星探测', scope: { kind: 'visible', workspacePath: WS } }, { store, now: () => now })
+      const found = await findMemoryCandidates({ query: '火星探测', scope: { kind: 'visible', workspacePath: WS, usesGlobal: true } }, { store, now: () => now })
       expect(found.at).toBe(NOW + 2)
       expect(found.candidates).toEqual([])
     } finally {
@@ -223,7 +223,7 @@ describe('memory_search 拿到候选之后', () => {
       await run()
       return table.reads - before
     }
-    const scope = { kind: 'visible', workspacePath: WS } as const
+    const scope = { kind: 'visible', workspacePath: WS, usesGlobal: true } as const
     for (const args of [{ query: '数据库 火星探测' }, { query: '接口约定', limit: 3 }, { query: '数据库', types: ['decision'] }, { query: 'mem_db_mock' }] satisfies SearchArgs[]) {
       const candidatesOnly = await readsOf(() => findMemoryCandidates({ ...args, scope }, { store, now: () => NOW }))
       // 带会话与不带会话两条记账路径，读盘次数都和只取候选一样
