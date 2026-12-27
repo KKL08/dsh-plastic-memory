@@ -266,6 +266,14 @@ describe('import 方向：GUI 两条边', () => {
     }
     expect(violations).toEqual([])
   })
+
+  it('界面里只有入口 client/index.tsx 引网关的 DSH 实现，别的产品代码只认 client/gateway 的接口', () => {
+    const importers = clientEdges
+      .filter(e => !/\.spec\.tsx?$/.test(e.from) && e.from !== 'client/test-utils.tsx')
+      .filter(e => resolveRelative(e.from, e.spec)?.replace(/\.tsx?$/, '') === 'client/gateway-dsh')
+      .map(e => e.from)
+    expect(importers).toEqual(['client/index.tsx'])
+  })
 })
 
 describe('治理层只经 KvTable 接口用侧表', () => {
