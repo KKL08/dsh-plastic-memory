@@ -1,8 +1,8 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { InferArgs, ParameterSchemaSpec, ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { toToolOutput } from './output.ts'
-import { createWriteGate, type WriteGateDeps } from './subagent-gate.ts'
-import type { MemoryToolDefinition } from './tool-definition.ts'
+import { createWriteGate, type WriteGateDeps } from '../tool-defs/subagent-gate.ts'
+import type { MemoryToolDefinition } from '../tool-defs/tool-definition.ts'
 
 /** 把工具定义投影成 DSH 工具，不带写入门：入参由 defineTool 按完整的参数表校验，结果收成无损 JSON 再交给宿主。 */
 export function toDshTool<const P extends ParameterSchemaSpec, R>(definition: MemoryToolDefinition<P, InferArgs<P>, R>): ToolDefinition {

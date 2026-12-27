@@ -747,7 +747,7 @@ it('节选说明写的取全文方法和工具说明一样：query 填 id、sour
 
 // —— 源码里的句子都登记过 ——
 
-const SOURCES_SCANNED = ['tools/search.ts', 'tools/search-budget.ts', 'tools/search-tool.ts', 'tools/search-history.ts', 'tools/dialogue-search.ts', 'tools/memory-quotes.ts', 'search/dialogue-format.ts']
+const SOURCES_SCANNED = ['tools/search.ts', 'tools/search-budget.ts', 'tools/search-tool.ts', 'tool-defs/search.ts', 'tools/search-history.ts', 'tools/dialogue-search.ts', 'tools/memory-quotes.ts', 'search/dialogue-format.ts']
 /** 讲接下来怎么做的句子里常见的词。 */
 const GUIDING = /再搜|接着搜|继续搜|检索一次|重新|重试|source:|match:|填记忆 id|offset|翻页|接着给|换|再查|重搜|query 填|source 传|填进 query|请|改用|可以|配 (?:history|version)|次数/
 /** 含上面这些词、但不在结果里要模型接着调 memory_search 的句子。 */

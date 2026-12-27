@@ -16,6 +16,7 @@ const realPkg = JSON.parse(readFileSync('package.json', 'utf8')) as Record<strin
 
 const packedFiles = [
   'lib/index.js', 'lib/client.js',
+  ...['confirm', 'forget', 'health', 'promote', 'save', 'scan', 'search', 'snapshot', 'source', 'subagent-gate', 'tool-definition'].map(name => `lib/tool-defs/${name}.js`),
   'locale/en.json', 'locale/zh.json', 'locale/detail.en.md', 'locale/detail.zh.md',
   'assets/icon.svg', 'cordis.patch.yml',
   'README.md', 'README.en.md', 'THIRD_PARTY_NOTICES.md', 'LICENSE',

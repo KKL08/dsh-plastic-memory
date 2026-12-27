@@ -59,7 +59,7 @@ function layerOf(mod: string): LayerName | undefined {
   if (/^governance\/[^/]+$/.test(mod)) return 'governance'
   if (/^gui\/[^/]+$/.test(mod)) return 'gui'
   if (/^tools\/[^/]+-tool$/.test(mod)) return 'binding'
-  if (/^tools\/[^/]+$/.test(mod)) return 'executor'
+  if (/^(tools|tool-defs)\/[^/]+$/.test(mod)) return 'executor'
   return undefined
 }
 
@@ -183,6 +183,22 @@ describe('import 方向', () => {
       .map(e => `${e.from} → ${e.to}`)
       .filter(key => !present.has(key))
     expect(stale).toEqual([])
+  })
+})
+
+describe('工具定义的依赖方向', () => {
+  const imports = edges.filter(e => e.from.startsWith('tool-defs/'))
+
+  it('工具定义不引界面、工具绑定和宿主接线', () => {
+    const violations = imports
+      .map(e => ({ from: e.from, to: resolveRelative(e.from, e.spec) }))
+      .filter(e => e.to !== undefined && /^(gui\/|tools\/[^/]+-tool$|hosts\/)/.test(e.to))
+      .map(e => `${e.from} → ${e.to}`)
+    expect(violations).toEqual([])
+  })
+
+  it('工具定义不引宿主包，类型也不引', () => {
+    expect(imports.filter(e => e.spec.startsWith(FRAMEWORK_PREFIX)).map(e => `${e.from} → ${e.spec}`)).toEqual([])
   })
 })
 
