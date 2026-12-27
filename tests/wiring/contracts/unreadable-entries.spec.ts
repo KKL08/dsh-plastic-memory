@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearReadFaults } from '../../helpers/read-faults.ts'
+import { CHECKUP_ENTRIES } from './unreadable-entries/checkup.ts'
 import type { UnreadableEntry } from './unreadable-entries/entry.ts'
 import { HISTORY_VERSION_ENTRIES } from './unreadable-entries/history-versions.ts'
 import { LEDGER_ENTRIES } from './unreadable-entries/ledger.ts'
@@ -12,7 +13,7 @@ import { SIDE_TABLE_ENTRIES } from './unreadable-entries/side-tables.ts'
 vi.mock('node:fs/promises', async importOriginal => (await import('../../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
 const ENTRIES: UnreadableEntry[] = [
-  ...SIDE_TABLE_ENTRIES, ...LEDGER_ENTRIES, ...OPEN_GROUP_ENTRIES, ...MEMORY_FILE_ENTRIES, ...HISTORY_VERSION_ENTRIES,
+  ...SIDE_TABLE_ENTRIES, ...LEDGER_ENTRIES, ...OPEN_GROUP_ENTRIES, ...MEMORY_FILE_ENTRIES, ...HISTORY_VERSION_ENTRIES, ...CHECKUP_ENTRIES,
 ]
 
 let logged: string[]
