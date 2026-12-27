@@ -2,9 +2,9 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { RootLock } from '../root-lock.ts'
-import { RootLockTimeoutError } from '../errors.ts'
+import { RootLockTimeoutError, RootLockUnavailableError } from '../errors.ts'
 import { STATE_DIR } from './paths.ts'
-import { assertFormatWritable } from './root-contract.ts'
+import { DSH_HOST, assertFormatWritable, listHosts } from './root-contract.ts'
 import { describeError } from './state-files.ts'
 import type { MemoryLogger } from './table.ts'
 import { WriteSection } from './write-section.ts'
@@ -73,14 +73,18 @@ export function inTransaction<T>(db: DatabaseSync, fn: () => T): T {
 
 /**
  * 写入点注入的锁：跨进程锁外面套一层写入段（进程内也互斥、可重入，见 write-section.ts）。
- * 每个顶层段进入前检查记忆根的格式这一版写不写得了，写不了就抛错、这一段不写。
+ * 每个顶层段进入前检查两样，不满足就抛错、这一段不写：记忆根的格式这一版写得了；根上登记了别的宿主时，真拿到了锁。
  */
 export function createRootLock(opts: RootLockOptions): WriteSection {
-  return new WriteSection(createCrossProcessLock(opts), async () => { assertFormatWritable(opts.root) })
+  const crossProcess = createCrossProcessLock(opts)
+  return new WriteSection(crossProcess, async () => {
+    assertFormatWritable(opts.root)
+    await crossProcess.assertLockedIfShared()
+  })
 }
 
 /** 只有跨进程互斥的那一层：同一实例内可嵌套、可并发进入（按持有计数），不提供进程内互斥。写入点不直接用它。 */
-export function createCrossProcessLock(opts: RootLockOptions): RootLock {
+export function createCrossProcessLock(opts: RootLockOptions): SqliteRootLock {
   return new SqliteRootLock(opts)
 }
 
@@ -116,13 +120,18 @@ export function loadSqliteQuietly(): SqliteModule | undefined {
   }
 }
 
-/** 一批持有者：同一实例里同时处在 run 内的写者共用一次获取、一条连接。ready 为 undefined 表示退回了无锁。 */
+/** 为什么没拿到锁：加载、打开或初始化报的「忙」以外的错。 */
+interface LockFailure { error: unknown }
+
+/** 一批持有者：同一实例里同时处在 run 内的写者共用一次获取、一条连接。ready 为 undefined 表示退回了无锁，原因记在 failure。 */
 interface Batch {
   holders: number
   ready: Promise<DatabaseSync | undefined>
+  failure?: LockFailure
 }
 
 class SqliteRootLock implements RootLock {
+  private readonly root: string
   private readonly dir: string
   private readonly path: string
   private readonly log: MemoryLogger
@@ -130,11 +139,15 @@ class SqliteRootLock implements RootLock {
   private readonly loadSqlite: () => SqliteModule | undefined
   private sqlite: SqliteModule | undefined
   private batch: Batch | undefined
-  /** 加载、打开或初始化报了「忙」以外的错（node:sqlite 不可用、锁库损坏、目录不可写）：本实例此后不再拿锁。 */
-  private unavailable = false
+  /** 加载、打开或初始化报了「忙」以外的错（node:sqlite 不可用、锁库损坏、目录不可写）：本实例此后不再拿锁，
+   *  除非有写入因此被拒（见 assertLockedIfShared）。 */
+  private failure: LockFailure | undefined
+  /** 从上次拿到锁以来记过日志的警告。 */
+  private readonly warned = new Set<string>()
 
   constructor(opts: RootLockOptions) {
     // 懒打开：构造不做 I/O，第一次 run 才加载 node:sqlite、建锁目录
+    this.root = opts.root
     this.dir = join(opts.root, STATE_DIR, LOCK_DIR)
     this.path = join(this.dir, LOCK_FILE)
     this.log = opts.log
@@ -143,7 +156,7 @@ class SqliteRootLock implements RootLock {
   }
 
   async run<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.unavailable) return fn()
+    if (this.failure !== undefined) return fn()
     const batch = this.batch ?? this.startBatch()
     batch.holders++
     const db = await batch.ready
@@ -153,17 +166,41 @@ class SqliteRootLock implements RootLock {
       if (--batch.holders === 0) {
         this.batch = undefined
         if (db !== undefined) release(db)
+        // failure 到这时还在，就是没有写入因此被拒：这个实例从此无锁写
+        else if (this.failure !== undefined) this.warnOnce('本进程退回进程内保护，与其他进程同开时写入不互斥', this.failure)
       }
     }
   }
 
   isExclusive(): boolean {
-    return !this.unavailable
+    return this.currentFailure() === undefined
+  }
+
+  /** 在 run 里面问，答的是这一次获取。先看在跑的那一批：failure 会被清掉，已经退回无锁的一批在走完之前仍是没拿到，之后并进来的也是。 */
+  private currentFailure(): LockFailure | undefined {
+    return this.batch?.failure ?? this.failure
+  }
+
+  /**
+   * 在 run 里面调：这一次没真正拿到锁、记忆根上又登记了 DSH 以外的宿主，就抛错。只有 DSH 时照旧无锁写。
+   * 抛错的同时放开重新拿锁：不然一次临时的故障，会让写入一直被拒到重启。
+   */
+  async assertLockedIfShared(): Promise<void> {
+    const failure = this.currentFailure()
+    if (failure === undefined) return
+    const hosts = await listHosts(this.root)
+    if (hosts.every(host => host === DSH_HOST)) return
+    this.failure = undefined
+    this.warnOnce('记忆库还有别的程序在用，这次没有写', failure)
+    throw new RootLockUnavailableError(this.path, failure.error)
   }
 
   private startBatch(): Batch {
     const batch: Batch = { holders: 0, ready: Promise.resolve(undefined) }
-    batch.ready = this.acquire().catch((err: unknown) => {
+    batch.ready = this.acquire().then(db => {
+      if (db === undefined) batch.failure = this.failure
+      return db
+    }, (err: unknown) => {
       // 这次获取失败：等它的写者一起收到错误，下一次 run 重新获取
       if (this.batch === batch) this.batch = undefined
       throw err
@@ -181,7 +218,9 @@ class SqliteRootLock implements RootLock {
     for (;;) {
       try {
         await mkdir(this.dir, { recursive: true })
-        return openLocked(sqlite, this.path)
+        const db = openLocked(sqlite, this.path)
+        this.warned.clear()
+        return db
       } catch (err) {
         if (!isSqliteBusy(err)) return this.giveUp(err)
       }
@@ -206,9 +245,15 @@ class SqliteRootLock implements RootLock {
 
   /** 不删锁库：别的进程可能正持有它。 */
   private giveUp(err: unknown): undefined {
-    this.unavailable = true
-    this.log.warn(`[plastic-memory] 记忆根写锁不可用，本进程退回进程内保护，与其他进程同开时写入不互斥：${this.path}（${describeError(err)}）`)
+    this.failure = { error: err }
     return undefined
+  }
+
+  /** 被拒之后每次写入都重新拿锁，锁一直坏就每次都到这里：同样的结果、同样的原因只记第一次。 */
+  private warnOnce(outcome: string, { error }: LockFailure): void {
+    const message = `[plastic-memory] 记忆根写锁不可用，${outcome}：${this.path}（${describeError(error)}）`
+    if (!this.warned.has(message)) this.log.warn(message)
+    this.warned.add(message)
   }
 }
 

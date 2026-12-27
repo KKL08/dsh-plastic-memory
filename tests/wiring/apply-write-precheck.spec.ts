@@ -1,6 +1,7 @@
-import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { RootLockUnavailableError } from '../../src/errors.ts'
 import { registerPluginCleanup } from '../helpers/plugin-host.ts'
 import { setup } from '../helpers/plugin-setup.ts'
 
@@ -20,7 +21,7 @@ async function contents(memoryRoot: string): Promise<Record<string, string>> {
   return Object.fromEntries(await Promise.all(files.map(async path => [path, await readFile(path, 'latin1')] as const)))
 }
 
-/** 运行中写不了的情形：怎么造出来、怎么消掉、保存时抛什么。 */
+/** 运行中写不了的两种情形：各自怎么造出来、怎么消掉、保存时抛什么。 */
 const REFUSALS = [
   {
     name: '格式被更新的版本升级',
@@ -29,6 +30,16 @@ const REFUSALS = [
     },
     end: (memoryRoot: string) => rm(join(memoryRoot, '.state', 'format.json')),
     error: '这个记忆库已经被更新版本的插件升级，这次没有保存。请重启 DeepSeek Harness 并升级本插件。',
+  },
+  {
+    name: '另有别的宿主、锁库坏了',
+    async begin(memoryRoot: string) {
+      await mkdir(join(memoryRoot, '.state', 'hosts'), { recursive: true })
+      await writeFile(join(memoryRoot, '.state', 'hosts', 'another-host.json'), '{"version":1}', 'utf8')
+      await writeFile(join(memoryRoot, '.state', 'lock', 'write-lock.sqlite'), 'this is not a sqlite database\n'.repeat(200), 'utf8')
+    },
+    end: (memoryRoot: string) => rm(join(memoryRoot, '.state', 'lock', 'write-lock.sqlite')),
+    error: RootLockUnavailableError,
   },
 ]
 

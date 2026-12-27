@@ -100,6 +100,9 @@ const hostDescriptionSchema = z.looseObject({
 })
 export type HostDescription = z.infer<typeof hostDescriptionSchema>
 
+/** DSH 登记用的宿主名。 */
+export const DSH_HOST = 'dsh'
+
 const hostDescriptionPath = (memoryRoot: string, host: string) => join(memoryRoot, STATE_DIR, HOSTS_DIR, `${host}.json`)
 
 export async function readHostDescription(memoryRoot: string, host: string): Promise<ContractRead<HostDescription>> {

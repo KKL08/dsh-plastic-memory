@@ -49,3 +49,13 @@ export class RootLockTimeoutError extends Error {
     this.code = 'root-lock-timeout'
   }
 }
+
+/** 记忆根上登记了别的宿主，这次又没真正拿到写锁（锁库打不开）：这次写入没有执行，下一次写入会重新去拿锁。 */
+export class RootLockUnavailableError extends Error {
+  readonly code: 'root-lock-unavailable'
+  constructor(lockPath: string, cause: unknown) {
+    super('记忆库正被别的程序使用，这次没有保存，请稍后再试。', { cause: new Error(`写锁打不开：${lockPath}`, { cause }) })
+    this.name = 'RootLockUnavailableError'
+    this.code = 'root-lock-unavailable'
+  }
+}
