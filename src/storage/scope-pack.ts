@@ -257,22 +257,35 @@ async function signatureAt(path: string): Promise<Signature | undefined> {
  */
 type EntryMatch = 'target' | 'unsure' | 'other' | Buffer
 
-/** 表头里的 id 行，值不带引号（插件自己写的都是这样）。 */
-const ID_LINE = Buffer.from('\nid: ')
-const CLOSE_FENCE = Buffer.from('\n---')
-const isLetter = (byte: number | undefined) => byte !== undefined && ((byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a))
+/** 插件写出的记忆文件都这样开头：id 是表头的第一个键。 */
+const ID_HEAD = Buffer.from('---\nid: ')
+const NEWLINE = 0x0a
+const UNDERSCORE = 0x5f
+const isLetter = (byte: number) => (byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a)
+const isDigitOrDash = (byte: number) => (byte >= 0x30 && byte <= 0x39) || byte === 0x2d
 
-/** 表头里不带引号写着一个 id：字节里搜不到要找的 id 时，它就是别的记忆的，不用解析。 */
-function hasPlainId(data: Buffer): boolean {
-  const at = data.indexOf(ID_LINE)
-  return at >= 0 && at < data.indexOf(CLOSE_FENCE, 3) && isLetter(data[at + ID_LINE.length])
+/**
+ * 表头第一行就是一个普通的 id（同 mem_1a2b，不带引号、注释）：它是记忆自己的，字节里搜不到要找的 id 时就是别的记忆的，不用解析。
+ * 写在别处的 id 行可能是嵌套对象里的，不在这里认。逐字节看，不切片、不转字符串。
+ */
+function startsWithPlainId(data: Buffer): boolean {
+  if (data.length < ID_HEAD.length || data.compare(ID_HEAD, 0, ID_HEAD.length, 0, ID_HEAD.length) !== 0) return false
+  let hasUnderscore = false
+  for (let at = ID_HEAD.length; at < data.length; at++) {
+    const byte = data[at]!
+    if (byte === NEWLINE) return hasUnderscore
+    if (byte === UNDERSCORE) hasUnderscore = true
+    else if (!isLetter(byte) && !(isDigitOrDash(byte) && at > ID_HEAD.length)) return false
+  }
+  return false
 }
 
 /**
  * 逐条判断包里的条目是不是 ids 这几条记忆的，清包和只看不清共用。loc 是这个范围的位置（解析记忆文件要带）。
  *
- * 包里有几万个条目，逐条只做必要的判断：历史版本按路径认；记忆文件的字节里没有这几个 id、表头又明写着别的 id 的不解析。
- * id 加了引号或转义、折了行、没写（按路径派生）的，字节里搜不到也可能是它，照样解析；伴生文件形态的可能本来就解析不了，也解析。逐条解析、转成字符串的小分配会让进程峰值涨过上限。
+ * 包里有几万个条目，逐条只做必要的判断：历史版本按路径认；字节里没有这几个 id、表头又以别的 id 开头的不解析。
+ * id 加了引号或转义、折了行、没写（按路径派生）、不在第一行的，字节里搜不到也可能是它，照样解析；伴生文件形态的可能本来就解析不了，也解析。逐条解析、转成字符串的小分配会让进程峰值涨过上限。
+ * 不带目录名前缀的旧格式包也走这里：路径里少了目录名，没写 id 的派生不出来，算分不清；路径认不出是记忆文件的，写着它的 id 也只算分不清。
  */
 function entryMatcher(ids: ReadonlySet<string>, loc: FileLocation): (entry: TarEntry) => EntryMatch {
   const historyMarks = [...ids].map(id => `/${HISTORY_DIR}/${encodeURIComponent(id)}/`)
@@ -298,12 +311,11 @@ function entryMatcher(ids: ReadonlySet<string>, loc: FileLocation): (entry: TarE
       return kept === text ? 'other' : Buffer.from(kept)
     }
     const isMentioned = idBytes.some(id => entry.data.includes(id))
-    if (!isMemoryPath(entry.path)) return isMentioned ? matchUnread(entry, entry.data.toString('utf8')) : 'other'
-    if (!isMentioned && !hasSpace && hasPlainId(entry.data) && !isCompanionLikeFileName(basename(entry.path))) return 'other'
+    if (!isMentioned && !hasSpace && startsWithPlainId(entry.data) && !isCompanionLikeFileName(basename(entry.path))) return 'other'
     const text = entry.data.toString('utf8')
-    // 包里的路径就是相对记忆根的路径（记忆目录都在记忆根下）：没写 id 的文件按它派生 id，同记忆表读文件
-    const decoded = decodeFile(text, { path: entry.path, loc, relPath: entry.path, mtimeMs: entry.mtimeMs })
-    if (decoded.ok) return ids.has(decoded.record.id) ? 'target' : 'other'
+    // 带目录名的路径就是相对记忆根的路径（记忆目录都在记忆根下）：没写 id 的文件按它派生 id，同记忆表读文件
+    const decoded = decodeFile(text, { path: entry.path, loc, mtimeMs: entry.mtimeMs, ...(splitPackPath(entry.path) !== undefined ? { relPath: entry.path } : {}) })
+    if (decoded.ok) return !ids.has(decoded.record.id) ? 'other' : isMemoryPath(entry.path) ? 'target' : 'unsure'
     return matchUnread(entry, text)
   }
 }
