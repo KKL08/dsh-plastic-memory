@@ -3,8 +3,8 @@ import type { MemoryRecord, MergedInto } from './record-schema.ts'
 import { RecordNotFoundError } from './errors.ts'
 import { expandQueryTerms, matchScore } from './text.ts'
 import {
-  byPosition, isIncompleteNote, newWriteOp, outgoingLinks, resolveLiveFirst, sortLinkRefs,
-  type LinkQuery, type MemoryLogger, type MemoryTable, type LocateTarget, type LocateOptions, type ScopeReadOptions, type ScopeReadResult, type KeywordMatch,
+  byPosition, isIncompleteNote, newWriteOp, outgoingLinks, resolveLiveFirst, sortLinkRefs, unreadPlacesOf,
+  type LinkQuery, type LocatedFile, type MemoryLogger, type MemoryTable, type LocateTarget, type LocateOptions, type ScopeReadOptions, type ScopeReadResult, type KeywordMatch,
   type DirectoryNote, type QuarantineEntry, type OpStep, type OpStepHandler, type PendingStepState, type WriteOp, type IndexOpOptions, type IndexOpOutcome, type IndexUndoOutcome, type RootCensus, type TopicIntent, type UnprocessedPlace, type UnreadPlace,
 } from './storage/table.ts'
 import type { BatchKvTable } from './kv-table.ts'
@@ -106,6 +106,10 @@ export class MemoryStore {
     return found === undefined ? undefined : byPosition(found)
   }
   locate(id: string, target: LocateTarget = {}, opts?: LocateOptions) { return this.table.locate(id, target, opts) }
+  /** 定位到的这一份此刻的记录，位置即作用域（同 get）。 */
+  recordAt(found: LocatedFile): MemoryRecord { return byPosition(found) }
+  /** 一次读取里没读到的地方，读全了是空的（见 unreadPlacesOf）。 */
+  unreadPlaces(read: Parameters<typeof unreadPlacesOf>[0]) { return unreadPlacesOf(read) }
   /** 同 locate，分开「确认没有」和「读不出」（见 MemoryTable.locateChecked）。 */
   locateChecked(id: string, target: LocateTarget = {}) { return this.table.locateChecked(id, target) }
   /** 这个 id 在哪些作用域有副本（任何状态，含只在 .archive/ 里的）：全局在前，项目按路径排序。 */

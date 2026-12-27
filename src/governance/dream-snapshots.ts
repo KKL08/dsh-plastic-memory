@@ -4,7 +4,7 @@ import { basename, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { MemoryStore } from '../store.ts'
-import { byPosition, isCompleteRead, unreadPlacesOf, type LocatedFile, type MemoryLogger, type UnreadPlace } from '../storage/table.ts'
+import type { LocatedFile, MemoryLogger, UnreadPlace } from '../storage/table.ts'
 import { ledgerLabel, scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { maskDiagnostic } from '../secrets.ts'
@@ -67,7 +67,7 @@ export type DreamSnapshotNote = z.infer<typeof dreamSnapshotNoteSchema>
 
 /** 还原要用的存储：拍包、读包、读这个范围、带范围写回、软删、主题索引、历史版本、维护；快照目录里的文件改动进它的写入段。 */
 export type RestoreStore = Pick<MemoryStore,
-  'packScope' | 'clearAbandonedTmp' | 'readScopePack' | 'packEntries' | 'purgePack' | 'packHolds' | 'scopeDirs' | 'readRaw' | 'locateChecked' | 'listWorkspaceDirs' | 'get' | 'newOp' | 'copiesOf' | 'update' | 'softDelete' | 'finishOp'
+  'packScope' | 'clearAbandonedTmp' | 'readScopePack' | 'packEntries' | 'purgePack' | 'packHolds' | 'scopeDirs' | 'readRaw' | 'unreadPlaces' | 'locateChecked' | 'recordAt' | 'listWorkspaceDirs' | 'get' | 'newOp' | 'copiesOf' | 'update' | 'softDelete' | 'finishOp'
   | 'undoIndexPlan' | 'applyIndexOp' | 'removeEmptyTopicPages' | 'readIndex' | 'replaceIndex' | 'history' | 'maintain' | 'writeSection'>
 
 export interface DreamSnapshotsOptions {
@@ -734,7 +734,7 @@ export class DreamSnapshots {
         items.push({ memoryId: id, action: 'skip', skip: (await store.copiesOf(id)).length > 0 ? 'moved' : 'gone' })
         continue
       }
-      const current = byPosition(found)
+      const current = store.recordAt(found)
       const packed = pack.records.get(id)?.record
       if (packed === undefined && mine.some(c => c.kind === 'create')) {
         if (current.status === 'active') items.push({ memoryId: id, action: 'recently-deleted' })
@@ -776,7 +776,8 @@ export class DreamSnapshots {
   private async planFull(scope: Scope, note: DreamSnapshotNote, packPath: string, auto: readonly ChangeReceipt[]): Promise<RestoreItem[]> {
     const { store } = this.opts
     const read = await store.readRaw(scope, { includeArchive: true })
-    if (!isCompleteRead(read)) throw unreadError(unreadPlacesOf(read), STOPPED.plan)
+    const unread = store.unreadPlaces(read)
+    if (unread.length > 0) throw unreadError(unread, STOPPED.plan)
     const current = new Map(read.records.map(l => [l.record.id, l.record]))
     const created = new Set(auto.filter(c => c.kind === 'create').map(c => c.memoryId))
     // 包里的每条：在包里时在不在用、写回后和现在一样不一样（只有现在也在这个范围里的才比）、档位留不留现值
@@ -1069,7 +1070,7 @@ export class DreamSnapshots {
   /** 同 find，给这一条此刻的记录。 */
   private async read(scope: Scope, id: string, stopped: Stopped): Promise<MemoryRecord | undefined> {
     const found = await this.find(scope, id, stopped)
-    return found && byPosition(found)
+    return found && this.opts.store.recordAt(found)
   }
 
   /** 改前快照里这一条的样子：快照不在了、里面没有它或已经遮掉时为空，快照读不出时抛错。 */
