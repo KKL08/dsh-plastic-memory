@@ -1,3 +1,4 @@
+// GUI 契约的一部分：待处理视图。引用方一律从 contract.ts 引；这里和 contract.ts 一样要能在浏览器里运行，不碰 node:*。
 import { z } from 'zod'
 import { OVERFLOW_MODES, PROPOSAL_ACTIONS, SUGGESTION_FAILURE_KINDS } from '../contract-codes.ts'
 import type { Scope } from './contract-common.ts'

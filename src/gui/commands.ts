@@ -41,7 +41,7 @@ export interface MemoryCommandDefinition {
 }
 
 /** 一条动作命令怎么过门、怎么执行、做完重不重写视图。门的先后和少数命令的特例写在 run 里，不在这里。 */
-export interface CommandRule {
+interface CommandRule {
   /** 体检关闭时拒绝。 */
   needsGovernance: boolean
   /**

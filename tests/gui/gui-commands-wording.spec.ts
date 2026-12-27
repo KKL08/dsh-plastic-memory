@@ -10,13 +10,14 @@ import ts from 'typescript'
 const GUI_DIR = fileURLToPath(new URL('../../src/gui/', import.meta.url))
 const COMMANDS_FILES = readdirSync(GUI_DIR).filter(name => /^commands.*\.ts$/.test(name)).map(name => `${GUI_DIR}${name}`)
 
-/** 收集一份源码里所有字符串字面量、模板字面量各段的文本，带所在行号。 */
-function literalTexts(path: string): { line: number; text: string }[] {
+/** 收集一份源码里所有字符串字面量、模板字面量各段的文本，带文件名和所在行号。 */
+function literalTexts(path: string): { file: string; line: number; text: string }[] {
   const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true)
-  const found: { line: number; text: string }[] = []
+  const file = path.slice(GUI_DIR.length)
+  const found: { file: string; line: number; text: string }[] = []
   const visit = (node: ts.Node): void => {
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
-      found.push({ line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, text: node.text })
+      found.push({ file, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, text: node.text })
     }
     ts.forEachChild(node, visit)
   }
@@ -25,7 +26,7 @@ function literalTexts(path: string): { line: number; text: string }[] {
 }
 
 describe('界面命令失败原话的说法', () => {
-  it('commands.ts 的字符串和模板字面量里不出现「待决项」，统一说「待处理发现」', () => {
+  it('commands*.ts 的字符串和模板字面量里不出现「待决项」，统一说「待处理发现」', () => {
     const hits = COMMANDS_FILES.flatMap(literalTexts).filter(({ text }) => text.includes('待决项'))
     expect(hits).toEqual([])
   })

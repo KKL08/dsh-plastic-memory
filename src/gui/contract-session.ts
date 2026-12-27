@@ -1,3 +1,4 @@
+// GUI 契约的一部分：这次对话和会话归属。引用方一律从 contract.ts 引；这里和 contract.ts 一样要能在浏览器里运行，不碰 node:*。
 import { z } from 'zod'
 import { frozenSnapshotSchema } from '../base/shapes.ts'
 import { viewVersion as version } from './contract-common.ts'

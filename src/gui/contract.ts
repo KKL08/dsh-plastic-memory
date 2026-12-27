@@ -49,8 +49,8 @@ export { applyEdits, type SaveEdit } from '../edits.ts'
 export { detectSecrets } from '../secrets.ts'
 
 /**
- * GUI 契约（命名契约：视图与命令的标识符只在这一处定义）。服务端 GUI 层与浏览器半侧共用，归 GUI 层：
- * 只 import zod 与叶子，且必须能在浏览器里运行（不碰 node:*）。
+ * GUI 契约（命名契约：视图与命令的标识符定义在 contract*.ts 这几个文件里，都从这里转出，引用方只引这一个）。
+ * 服务端 GUI 层与浏览器半侧共用，归 GUI 层：只 import zod、叶子和同层的 contract-*.ts，且必须能在浏览器里运行（不碰 node:*）。
  * 只有结构和稳定码，没有界面文案；时间一律是毫秒时间戳，「3 天前」「已过期」由客户端按当前时间算。
  * 记忆文字（名称、正文、摘要、标签）进视图前已遮盖密钥片段；文件路径保留原样，供「打开文件」。
  */

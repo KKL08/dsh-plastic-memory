@@ -1,3 +1,4 @@
+// GUI 契约的一部分：各视图共用的片段。引用方一律从 contract.ts 引；这里和 contract.ts 一样要能在浏览器里运行，不碰 node:*。
 import { z } from 'zod'
 import { memoryRecordSchema } from '../record-schema.ts'
 
