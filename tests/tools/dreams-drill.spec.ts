@@ -31,7 +31,7 @@ import { maintainStep, runDreams, type DreamsRunDeps, type DreamsStep } from '..
 import { adoptDrillProposal, dismissDrillProposal, drillDownStep, drillRead, isDrillProposalAdoptable, type DrillSourceDeps } from '../../src/tools/dreams-drill.ts'
 import { executeUndo } from '../../src/tools/undo.ts'
 import { executeSource, renderSourceResult } from '../../src/tools/source.ts'
-import type { HostSession, HostSessionEntry } from '../../src/tools/host-session.ts'
+import type { HostSessionEntry, SessionLogs } from '../../src/capabilities/session-logs.ts'
 import type { RawEvent, SessionLog } from '../../src/session-log.ts'
 import type { MemoryRecord, SourceAnchor } from '../../src/record-schema.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from '../helpers/in-memory-kv.ts'
@@ -87,7 +87,7 @@ let logFails: Set<string>
 let readCalls: string[]
 /** 宿主会话列表被列了几次。 */
 let listCalls: number
-const host: Pick<HostSession, 'readSessionLog' | 'listSessions' | 'archivedSessionIds'> = {
+const host: Pick<SessionLogs, 'readSessionLog' | 'listSessions' | 'archivedSessionIds'> = {
   readSessionLog: async (id: string) => {
     readCalls.push(id)
     return logFails.has(id) ? null : sessions.get(id) ?? null

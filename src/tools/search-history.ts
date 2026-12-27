@@ -5,7 +5,7 @@ import { maskSecrets, maskSecretSurface } from '../secrets.ts'
 import { sourceNote } from '../index-line.ts'
 import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT } from './search.ts'
 import { isVisible } from './workspace-gate.ts'
-import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { CallHandle } from '../capabilities/call.ts'
 import type { SearchNoteCode } from '../contract-codes.ts'
 import type { SearchArgs, SearchHit, SearchToolDeps } from './search.ts'
 
@@ -97,7 +97,7 @@ export interface HistorySearchOutcome {
  * 按 id 定位记忆（scope 照普通检索的语义：缺省会话视角、当前项目优先），再列它的历史或读一版。
  * 定位不到、在最近删除里：memory-not-found；被取代的照常读。失败与读不全的处理见各说明码。
  */
-export async function executeHistorySearch(args: HistorySearchArgs, exec: ToolRunContext, deps: SearchToolDeps): Promise<HistorySearchOutcome> {
+export async function executeHistorySearch(args: HistorySearchArgs, exec: CallHandle, deps: SearchToolDeps): Promise<HistorySearchOutcome> {
   const { workspacePath } = await deps.host.contextOf(exec)
   if (args.scope === 'workspace' && workspacePath === undefined) return { hits: [], noteCode: 'no-workspace', note: '当前会话没有工作目录，无法限定项目范围；查全局记忆请用 scope: "global"。' }
   const target = args.scope === 'global' ? { kind: 'global' as const }

@@ -3,7 +3,7 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { executeForget, purgeDreamPacks, type DreamPackPurgeDeps, type ForgetResult, type ForgetToolDeps } from './forget.ts'
 import { toToolOutput } from './output.ts'
 import { ALLOW_CROSS_WORKSPACE_PARAM, type GovernanceContext } from './workspace-gate.ts'
-import type { ContextHost } from './host-session.ts'
+import type { ContextHost } from '../capabilities/caller-identity.ts'
 import { nearestIdHint } from '../nearest-id.ts'
 
 export interface ForgetToolBindingDeps extends ForgetToolDeps {

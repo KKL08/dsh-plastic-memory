@@ -3,7 +3,7 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { executeConfirm, type ConfirmResult, type ConfirmToolDeps } from './confirm.ts'
 import { toToolOutput } from './output.ts'
 import { ALLOW_CROSS_WORKSPACE_PARAM, type GovernanceContext } from './workspace-gate.ts'
-import type { ContextHost } from './host-session.ts'
+import type { ContextHost } from '../capabilities/caller-identity.ts'
 import { VERDICTS_BY_KIND } from '../governance/schema.ts'
 
 export interface ConfirmToolBindingDeps extends ConfirmToolDeps {

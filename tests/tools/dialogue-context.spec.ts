@@ -16,6 +16,7 @@ import { sourceHost, sessionLog } from '../helpers/source-host.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
+import { readsOf } from '../helpers/session-reads.ts'
 
 const LOG = { info() {}, warn() {}, error() {} }
 const NOTE = '这次没查当前会话更早的内容'
@@ -50,7 +51,7 @@ async function setup(handle: object = { surface: { nodes: [11, 21] } }, onRead =
   ])
   add('other', [{ seq: 11, turnSeq: 10, text: 'alpha beta 别的会话' }])
   db.completeBuild(gen)
-  const context: SearchContext = { workspacePath: '/proj', session: { id: 'cur', lastSeq: 1000, handle } }
+  const context: SearchContext = { workspacePath: '/proj', session: { id: 'cur', lastSeq: 1000, ...readsOf(handle) } }
   const host = { ...sourceHost({ cur: sessionLog([]), other: sessionLog([]) }), listSessions: vi.fn(async () => entries), contextOf: async () => context }
   const noReview = new NoReviewList(dir)
   const workspaceOf = async (cwd: string | undefined) => cwd
@@ -107,7 +108,7 @@ it.each([
   ['序号清单是对象', { surface: { nodes: {} } }],
 ] as const)('%s 时整段排除当前会话并说明，其他会话照常', async (_label, handle) => {
   const { context, dialogue } = await setup()
-  context.session.handle = handle
+  Object.assign(context.session, readsOf(handle))
   const result = await retrieveDialogue({ query: 'alpha beta' }, context, dialogue, createContextFilter(context))
   expect(result.kind).toBe('ready')
   if (result.kind !== 'ready') throw new Error('未检索')
@@ -118,7 +119,7 @@ it.each([
 
 it('当前会话不在放行范围时不加未查当前会话的说明', async () => {
   const { context, dialogue, entries } = await setup()
-  context.session.handle = undefined
+  Object.assign(context.session, readsOf(undefined))
   entries[0]!.cwd = '/other'
   const result = await searchDialogue({ query: 'alpha beta' }, context, dialogue)
   expect(result.windows.map(group => group.sessionId)).toEqual(['other'])
@@ -173,7 +174,7 @@ it('只查记忆时读取记忆期间上下文变化，附原话仍使用请求�
 
 it.each(['both', 'memory'] as const)('%s 路径拿不到上下文时不附当前会话原话，整路说明只给一次', async source => {
   const { deps, store, context } = await setup()
-  context.session.handle = undefined
+  Object.assign(context.session, readsOf(undefined))
   await store.put(record({ id: 'mem_context', scope: 'workspace', workspacePath: '/proj', content: 'alpha beta 记忆', summary: 'alpha beta', source: { sessionId: 'cur', eventRange: [10, 12], sourceMode: 'user-explicit' } }))
   const result = await executeSearch({ query: 'alpha beta', source }, fakeExec(), deps)
   expect(result.hits[0]!.quote).toBeUndefined()
@@ -202,7 +203,7 @@ it('上下文没有匹配消息时不加排除说明，读不到上下文时不�
   expect(count).toHaveBeenCalledTimes(1)
   expect(empty.notes.join('')).not.toContain('条消息也含这些词')
   count.mockClear()
-  const unknown = await searchDialogue({ query: 'alpha beta' }, { ...context, session: { ...context.session, handle: {} } }, dialogue)
+  const unknown = await searchDialogue({ query: 'alpha beta' }, { ...context, session: { ...context.session, ...readsOf({}) } }, dialogue)
   expect(count).not.toHaveBeenCalled()
   expect(unknown.notes.join('')).toContain(NOTE)
 })

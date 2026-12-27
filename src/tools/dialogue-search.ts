@@ -12,7 +12,7 @@ import type { DialogueWindow, DialogueWindowMessage, DialogueWindowFill, MergeLi
 import { groupQueryTerms, judgeTopHit } from '../search/coverage.ts'
 import { estimateTokens } from '../snapshot.ts'
 import type { SearchContext } from './search.ts'
-import type { HostSession, HostSessionEntry } from './host-session.ts'
+import type { HostSessionEntry, SessionLogs } from '../capabilities/session-logs.ts'
 import { sessionTable, sessionReadPolicy, type SessionTable } from './session-access.ts'
 import { CATCHUP_FOCUS_BUDGET_MS, CATCHUP_QUEUE_BUDGET_MS } from './dialogue-catchup.ts'
 import type { DialogueCatchup, DialogueReadiness } from './dialogue-catchup.ts'
@@ -24,7 +24,7 @@ export const DIALOGUE_PATH_BUDGET_MS = 6000
 export interface DialogueSearchDeps {
   store: Pick<DialogueRecordStore, 'state' | 'search' | 'termHits' | 'countMessages' | 'countExcluded' | 'segmentsOf' | 'indexedSegmentsOf' | 'turnsOf' | 'session' | 'isQueued' | 'neighborsOf'>
   catchup: Pick<DialogueCatchup, 'beforeSearch' | 'isOutOfScope'>
-  host: Pick<HostSession, 'listSessions' | 'sessionTitleOf'>
+  host: Pick<SessionLogs, 'listSessions' | 'sessionTitleOf'>
   noReview: { sessionIds(): Promise<Set<string>> }
   workspaceOf(cwd: string | undefined): Promise<string | undefined>
   tokenizer(): Promise<DialogueTokenizer>
@@ -85,8 +85,8 @@ export interface DialogueContextFilter {
 
 /** 在异步读库前记下宿主给的序号；清单不可用时，当前会话整段不参与。 */
 export function createContextFilter(context: SearchContext): DialogueContextFilter {
-  const nodes = (context.session.handle as { surface?: { nodes?: unknown } } | undefined)?.surface?.nodes
-  const seqs = Array.isArray(nodes) && nodes.every(Number.isInteger) ? [...nodes] as number[] : undefined
+  const listed = context.session.inContextSeqs?.()
+  const seqs = listed === undefined ? undefined : [...listed]
   const inContext = new Set(seqs)
   const sessionId = context.session.id
   return {
@@ -127,8 +127,7 @@ async function allowedSessions(context: SearchContext, deps: DialogueSearchDeps)
 
 /** 检索前追库：当前会话先追，没有后台计时器时顺带推进待建队列。原话检索和附原话走同一个入口。 */
 export function catchUpFor(context: SearchContext, deps: Pick<DialogueSearchDeps, 'catchup' | 'hasBackgroundTimer'>): Promise<DialogueReadiness> {
-  const handle = context.session.handle as { header?: { cwd?: string } } | undefined
-  const cwd = handle?.header === undefined ? context.workspacePath : handle.header.cwd
+  const cwd = context.session.cwd ?? context.workspacePath
   return deps.catchup.beforeSearch({ sessionId: context.session.id, cwd, isSubagent: context.delegation !== undefined }, CATCHUP_FOCUS_BUDGET_MS, deps.hasBackgroundTimer?.() ? 0 : CATCHUP_QUEUE_BUDGET_MS)
 }
 

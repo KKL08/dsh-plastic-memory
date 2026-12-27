@@ -15,7 +15,7 @@ import { buildTypeRegistry } from '../../src/type-registry.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog, user } from '../helpers/source-host.ts'
-import { fakeExec } from '../helpers/exec.ts'
+import { fakeExec, sessionOf } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import type { SearchArgs, SearchContext, SearchToolDeps } from '../../src/tools/search.ts'
 import { apply, Config } from '../../src/index.ts'
@@ -44,6 +44,7 @@ async function world(opts: { source?: SearchSource } = {}) {
   db.completeBuild(gen)
   const library = db
   const host = { ...sourceHost({ s: sessionLog([user(2, '部署前先跑一遍测试')]) }, { s: '会话标题' }),
+    sessionOf,
     contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 100 } })),
     listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }]) }
   const noReview = new NoReviewList(dir)

@@ -21,6 +21,7 @@ import {
 import { fuseMessages, termMatchesOf, type DialogueMessageCandidate } from '../../src/search/dialogue-rank.ts'
 import { DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_NO_HIT, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_REREAD_EMPTY_NOTE, omittedNote } from '../../src/search/dialogue-format.ts'
 import { resetJieba } from '../../src/search/jieba-segmenter.ts'
+import { readsOf } from '../helpers/session-reads.ts'
 
 // 全文索引一条消息一行：存储层用真 node:sqlite、临时目录，三列索引词手写（空格分开的词），分词器另测。
 
@@ -470,7 +471,7 @@ function rank(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, ses
   const filter = createContextFilter(ELSEWHERE)
   return queryAndRank(query, t, store, gen, sessionIds, includeTools, filter.excludeMessages, messageReader(store, gen, includeTools, filter.isInContext), opts.fill ?? false)
 }
-const ELSEWHERE = { workspacePath: '/w/app', session: { id: 'elsewhere', lastSeq: 0, handle: { surface: { nodes: [] } } } }
+const ELSEWHERE = { workspacePath: '/w/app', session: { id: 'elsewhere', lastSeq: 0, ...readsOf({ surface: { nodes: [] } }) } }
 
 describe('整词列补算', () => {
   let tokenizer: DialogueTokenizer

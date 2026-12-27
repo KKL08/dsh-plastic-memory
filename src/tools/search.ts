@@ -4,7 +4,7 @@ import { VERSION_ID_PATTERN } from '../storage/history.ts'
 import type { SearchSource } from '../contract-codes.ts'
 import { createContextFilter, retrieveDialogue, finishDialogue, renderDialogueSearch, runPath, catchUpFor, listSessionTable, shareDialogueReads, DIALOGUE_PATH_BUDGET_MS, type DialogueSearchDeps, type FinishedDialogue, type DialogueRetrieval, type DialogueFusionInput } from './dialogue-search.ts'
 import { dialogueNote, renderSearchSections, DIALOGUE_QUERY_REQUIRED, MEMORY_QUOTES_UNAVAILABLE } from '../search/dialogue-format.ts'
-import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { CallContext, CallHandle } from '../capabilities/call.ts'
 import type { MemoryStore, QueryScope } from '../store.ts'
 import type { SearchNoteCode } from '../contract-codes.ts'
 import type { QueryTokenizerOptions } from '../search/jieba-segmenter.ts'
@@ -20,7 +20,8 @@ import type { FullTextLedger, SegmentGiven } from '../search/full-text-ledger.ts
 import { matchWindows } from '../search/window.ts'
 import { judgeTopHit, matchedTerms } from '../search/coverage.ts'
 import type { TypeRegistry } from '../type-registry.ts'
-import type { ContextHost } from './host-session.ts'
+import type { CallerIdentity, ContextHost } from '../capabilities/caller-identity.ts'
+import type { ToolResultLimit } from '../capabilities/tool-result-limit.ts'
 import type { DialogueCallCap } from './dialogue-call-cap.ts'
 import { memoryBridgeCandidates, MEMORY_BRIDGE_DEADLINE_MS } from './memory-bridge.ts'
 import { sourceNote, formatIndexLine, injectionText, searchChangeNotes } from '../index-line.ts'
@@ -30,17 +31,15 @@ import { executeHistorySearch, UNVERIFIED_VERSION_NOTE, type HistoryListing, typ
 import { findTopicCandidates, type TopicScope } from '../search/topic-context.ts'
 import { usableMembers, topicDisplayName, topicDisplayAbout } from '../topic-members.ts'
 import { ALL_TOPICS, WEAK_SEARCH_NOTE_CODES } from '../contract-codes.ts'
-import { finalizeSearch, prepareSearchBudget, type BrowseRowDraft, type HitDraft, type MemoryPage, type PrunerSource, type PrunerThreshold, type SearchDraft } from './search-budget.ts'
+import { finalizeSearch, prepareSearchBudget, type BrowseRowDraft, type HitDraft, type MemoryPage, type PrunerThreshold, type SearchDraft } from './search-budget.ts'
 
 /** memory_search 运行时需要的会话上下文，由宿主会话适配器的 contextOf 提供。 */
 export interface SearchContext {
   /** 宿主委派信息；子 agent 只读自己的会话。 */
   delegation?: object
   workspacePath: string | undefined
-  /**
-   * handle：宿主的 session 对象，快照缓存与召回去重按它分会话；拿不到 session 时缺省。
-   */
-  session: { id: string; lastSeq: number; handle?: object }
+  /** 快照缓存与召回去重按 handle 分会话；拿不到 session 时 handle、cwd、inContextSeqs 都缺省。 */
+  session: Pick<CallContext['session'], 'id' | 'lastSeq' | 'handle' | 'cwd' | 'inContextSeqs'>
 }
 
 /** 会话的快照与召回去重（SnapshotCache 满足它）。 */
@@ -61,8 +60,8 @@ export interface SearchToolDeps {
   memoryQuotes?: () => boolean
   store: MemoryStore
   registry: TypeRegistry
-  /** 带裁剪服务读取入口时按宿主阈值和配置的上限限制输出长度；不带（纯逻辑测试）时不限。 */
-  host: ContextHost<SearchContext> & Partial<PrunerSource>
+  /** 带裁剪服务读取入口时按宿主阈值和配置的上限限制输出长度，带 sessionOf 时 callCap 按它给的会话对象计数；不带（纯逻辑测试）时都不限。 */
+  host: ContextHost<SearchContext> & Partial<ToolResultLimit> & Partial<Pick<CallerIdentity, 'sessionOf'>>
   /** 配置里检索输出上限的原值，每次检索开头现读一次；没传按默认 7500。 */
   outputBudget?: () => number
   /** 该调高宿主阈值却没调成时调用，带原因（见 thresholdRaiseWarner）；没传时不记日志。 */
@@ -75,7 +74,7 @@ export interface SearchToolDeps {
   fullTextLedger?: FullTextLedger
   /** 有效期判定、计召回用的时钟，缺省取当前时间。 */
   now?: () => number
-  /** 原话检索的连续调用上限，按 `exec.agent.session` 分会话；没传时不限次数。 */
+  /** 原话检索的连续调用上限，按 host.sessionOf 给的会话对象分会话；没传时不限次数。 */
   callCap?: DialogueCallCap
 }
 
@@ -467,7 +466,7 @@ function attachTopicCatalog(outcome: SearchOutcome, catalog: TopicRef[]): Search
  */
 async function executeMemorySearch(
   args: SearchArgs,
-  exec: ToolRunContext,
+  exec: CallHandle,
   deps: SearchToolDeps,
   run: SearchRun,
   onListed?: (listed: MemoryListing) => void,
@@ -732,7 +731,7 @@ function withQuoteBlocks(outcome: SearchOutcome, quotes: MemoryQuotes, merged: F
 /**
  * 解析来源、分路检索。开头定一个截止时间，原话检索和附原话都用它剩下的部分；追库和会话表各路共用、各只做一次。
  */
-export async function executeSearch(args: SearchArgs, exec: ToolRunContext, deps: SearchToolDeps): Promise<SearchOutcome> {
+export async function executeSearch(args: SearchArgs, exec: CallHandle, deps: SearchToolDeps): Promise<SearchOutcome> {
   // 每次检索都先看要不要调宿主阈值：预设重载会换上阈值复原的新实例。调完再读阈值和配置的上限，整次检索照它；
   // 宿主没给读取入口（纯逻辑测试）时不限长度
   const budget = prepareSearchBudget(deps.host, exec, deps.outputBudget?.(), deps.onRaiseFailed)?.budget
@@ -749,7 +748,7 @@ export async function executeSearch(args: SearchArgs, exec: ToolRunContext, deps
     })
 }
 
-async function searchOutcome(args: SearchArgs, exec: ToolRunContext, deps: SearchToolDeps, run: SearchRun): Promise<SearchOutcome> {
+async function searchOutcome(args: SearchArgs, exec: CallHandle, deps: SearchToolDeps, run: SearchRun): Promise<SearchOutcome> {
   // * 读作「全部主题」：配了 query 或 types 就是在全部主题里查，先去掉 topic 再校验，source 照没传 topic 的规则放行
   if (args.topic?.trim() === ALL_TOPICS && ((args.query ?? '').trim() !== '' || (args.types?.length ?? 0) > 0)) {
     const { topic: _topic, ...rest } = args
@@ -769,7 +768,7 @@ async function searchOutcome(args: SearchArgs, exec: ToolRunContext, deps: Searc
  * 只查记忆时保留记忆执行器的行为（带原话开着就在结果定了以后附原话）。含原话时原话这一路隔离故障：出任何故障、超时都退回只查记忆，
  * 记忆段和不开这些功能时一样，说明一次。两者都查时，记忆一路照常算；附原话、记忆按名次记到出处轮、和原话检索融合、按预算装填都在原话这一路里做。
  */
-async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: SearchToolDeps, deadline: number, run: SearchRun): Promise<SearchOutcome> {
+async function searchSources(args: SearchArgs, exec: CallHandle, deps: SearchToolDeps, deadline: number, run: SearchRun): Promise<SearchOutcome> {
   let context: Promise<SearchContext> | undefined
   let contextFilter!: ReturnType<typeof createContextFilter>
   const host = deps.host
@@ -798,7 +797,7 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
     return { ...found, page, moreNote: memoryPageNote(page, found.hits.length) }
   }
   // 名额不够时，说明里不劝人再搜原话。写说明时现问
-  const canRetry = () => deps.callCap?.hasCallsToSpare(exec.agent?.session) !== false
+  const canRetry = () => deps.callCap?.hasCallsToSpare(host.sessionOf?.(exec)) !== false
   const fallenBack = (found: SearchOutcome) => asked === 'dialogue' ? markPage(found, { isDialogueFallback: true }) : found
   // 带原话开不开只在开头读一次：检索中途改了设置，下次检索才生效
   const isQuoting = deps.memoryQuotes?.() === true && deps.dialogue !== undefined && hasQuery
@@ -814,7 +813,7 @@ async function searchSources(args: SearchArgs, exec: ToolRunContext, deps: Searc
   }
   if (!hasQuery) return source === 'dialogue' ? { hits: [], dialogueText: DIALOGUE_QUERY_REQUIRED, onlyDialogue: true } : executeMemorySearch(args, exec, deps, run)
   // 含原话的调用在任何异步读取之前占名额，失败也不退还。
-  if (deps.callCap?.claim(exec.agent?.session) === false) {
+  if (deps.callCap?.claim(host.sessionOf?.(exec)) === false) {
     const dialogueText = dialogueNote('dialogue-search-limit')
     if (source === 'dialogue') return { hits: [], dialogueText, onlyDialogue: true }
     let listing: MemoryListing | undefined

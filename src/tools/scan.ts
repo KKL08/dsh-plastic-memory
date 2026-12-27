@@ -1,6 +1,6 @@
 import { dirname, isAbsolute } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { CallHandle } from '../capabilities/call.ts'
 import { dropRelatedRechecks } from './related-recheck.ts'
 import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { CheckupInitiator, CodedNote, ScanNoteCode } from '../contract-codes.ts'
@@ -36,7 +36,8 @@ import { isModelUnavailableCode } from '../governance/host-llm.ts'
 import {
   cacheInstructions, isFileClearable, isFileGone, isRuleReadComplete, isRuleVerifiable, sourceOf, type InstructionFiles, type ReadInstructions,
 } from '../governance/instructions.ts'
-import type { ContextHost, HostSession } from './host-session.ts'
+import type { ContextHost } from '../capabilities/caller-identity.ts'
+import type { ModelSource } from '../capabilities/models.ts'
 import { checkupKey, isCoverageClear, isFullyCovered, uncheckedCount, type CheckupCause, type CheckupCoverage } from '../base/shapes.ts'
 import { copyAt, scoreScope, scopeView, validateScopePaths, crossScopeConflicts, checkupRowBase, coverageText, ignoredNote, findingFingerprints, GLOBAL_CACHE_KEY, TIER_LABEL } from '../governance/scope-health.ts'
 import { applyIgnores, type AdviceIgnoreStore } from '../governance/advice-ignores.ts'
@@ -79,7 +80,7 @@ export interface ScanToolDeps {
   instructions: ReadInstructions
   /** 宿主会话，都按触发调用的会话取：llmOf 按调用解析——provider/model 只能从触发调用的 agent 拿到，插件加载时不存在，
    *  null = 拿不到 LLM（语义层跳过并说明）；contextOf 给当前会话的 workspace（默认口径"当前项目"的来源）。 */
-  host: ContextHost<{ workspacePath: string | undefined }> & Pick<HostSession, 'llmOf'>
+  host: ContextHost<{ workspacePath: string | undefined }> & Pick<ModelSource, 'llmOf'>
   /** 体检结果库：内容检查按批存的结论和例外表（见 storage/checkup-cache.ts）。缺省按库里什么都没有处理，每次整批重查，例外表不同步。 */
   checkupCache?: Pick<CheckupCache, 'readRound' | 'write' | 'markRecheck' | 'prune' | 'dropRound' | 'rounds' | 'retryOpen' | 'exceptionWorkspaces' | 'replaceExceptions' | 'putException' | 'readAllExceptions'>
   /** 一次体检内容检查的 token 上限（配置 governance.scan.tokenCap，每次现读）；缺省或不是正的有限数用默认值。 */
@@ -1046,7 +1047,7 @@ function stopped(): ScanStopped {
  * 默认口径=当前 workspace 的可见集合（global + 本项目）；scope='all' 或 scopes 列表进入全库体检；
  * run.isGlobalOnly 只查全局（记忆页的全局体检），给出时忽略 scope / scopes。
  */
-export async function executeScan(args: ScanArgs, deps: ScanToolDeps, exec: ToolRunContext, run: ScanRun = {}): Promise<ScanToolResult> {
+export async function executeScan(args: ScanArgs, deps: ScanToolDeps, exec: CallHandle, run: ScanRun = {}): Promise<ScanToolResult> {
   // 开始时间、模型在调用进来时就定，不等解析会话
   const startedAt = deps.now?.() ?? Date.now()
   const llm = deps.host.llmOf(exec)

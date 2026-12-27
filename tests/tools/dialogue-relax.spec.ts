@@ -14,6 +14,7 @@ import type { DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import type { SearchTier } from '../../src/search/ranking.ts'
 import { estimateTokens } from '../../src/snapshot.ts'
 import * as ranking from '../../src/search/dialogue-rank.ts'
+import { readsOf } from '../helpers/session-reads.ts'
 
 const LOG = { info() {}, warn() {}, error() {} }
 let dir: string
@@ -43,7 +44,7 @@ async function setup() {
   }
   const filler = (n = 20) => add('filler', Array.from({ length: n }, () => ({ text: 'unrelated' })))
   const run = (query: string, nodes: number[] = [], includeTools = false, allowed = sessions) => {
-    const filter = createContextFilter({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 10000, handle: { surface: { nodes } } } })
+    const filter = createContextFilter({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 10000, ...readsOf({ surface: { nodes } }) } })
     return queryAndRank(query, tokenizer, db, gen, allowed, includeTools, filter.excludeMessages, messageReader(db, gen, includeTools, filter.isInContext), false)
   }
   /** 首轮原查询：有全中时补位。 */

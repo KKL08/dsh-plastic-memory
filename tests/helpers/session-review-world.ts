@@ -19,7 +19,7 @@ import { BUILTIN_TYPES } from '../../src/type-registry.ts'
 import type { Scope } from '../../src/scope.ts'
 import { maintainStep, runDreams, type DreamsRunDeps, type DreamsStep } from '../../src/tools/dreams-run.ts'
 import { countUnreviewed, sessionReviewStep, type SessionReviewDeps } from '../../src/tools/dreams-review.ts'
-import type { HostSession, HostSessionEntry } from '../../src/tools/host-session.ts'
+import type { HostSessionEntry, SessionLogs } from '../../src/capabilities/session-logs.ts'
 import type { RawEvent, SessionLog } from '../../src/session-log.ts'
 import type { MemoryRecord, SourceAnchor } from '../../src/record-schema.ts'
 import { executeUndo } from '../../src/tools/undo.ts'
@@ -83,7 +83,7 @@ export interface ReviewWorld {
   readCalls: string[]
   archivedCalls: number
   onArchived?: (call: number) => void | Promise<void>
-  host: Pick<HostSession, 'readSessionLog' | 'listSessions' | 'archivedSessionIds' | 'sessionTitleOf'>
+  host: Pick<SessionLogs, 'readSessionLog' | 'listSessions' | 'archivedSessionIds' | 'sessionTitleOf'>
   noReviewView: { isMarkedNoReview(id: string): Promise<boolean>; sessionIds(): Promise<Set<string>> }
   /** 模型替身：按系统提示词分两段，按次取回复。 */
   reviewReplies: Reply[]

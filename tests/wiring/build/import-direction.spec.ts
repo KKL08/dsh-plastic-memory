@@ -28,8 +28,8 @@ const MEMORY_MODULES = new Set([
   'vector/embedding', 'vector/lifecycle',
   'topic-members', 'search/topic-context', 'history-thinning', 'nearest-id',
 ])
-// 接线层：index.ts、交给 ctx.storageDomain.open 的域定义、宿主会话适配器（后两个只被 index.ts 用）
-const ENTRY_MODULES = new Set(['index', 'domain-spec', 'cordis-host-session'])
+// 接线层：index.ts、交给 ctx.storageDomain.open 的域定义、宿主会话适配器和它读会话对象的函数
+const ENTRY_MODULES = new Set(['index', 'domain-spec', 'cordis-host-session', 'cordis-session-reads'])
 
 const FRAMEWORK_PREFIX = '@deepseek-ai/'
 

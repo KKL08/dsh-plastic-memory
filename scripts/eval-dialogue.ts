@@ -54,6 +54,7 @@ import { DIALOGUE_EVAL_RECORDED_CALLS as recordedCalls, isSentenceQuestion as is
 import { DIALOGUE_SHAPE_QUERIES as shapeQueries, DIALOGUE_SHAPE_SESSIONS as shapeSessions, DIALOGUE_SHAPE_CATEGORIES as shapeCategories } from '../tests/fixtures/dialogue-eval-shapes.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from '../tests/helpers/in-memory-kv.ts'
 import { record } from '../tests/helpers/record.ts'
+import { readsOf } from '../tests/helpers/session-reads.ts'
 
 type Source = 'dialogue' | 'both'
 type Weights = readonly [number, number, number]
@@ -109,7 +110,7 @@ export async function setup(root: string, fixture: { sessions: readonly EvalSess
   const { sessions, memories } = fixture
   const tokenizer = await dialogueTokenizer({ log })
   const db = new DialogueRecordStore({ path: join(root, 'dialogue.sqlite'), log })
-  const context = { workspacePath: root, session: { id: sessions[0]!.log.header.id!, lastSeq: sessions[0]!.log.events.at(-1)!.seq!, handle: { surface: { nodes: [] } } } }
+  const context = { workspacePath: root, session: { id: sessions[0]!.log.header.id!, lastSeq: sessions[0]!.log.events.at(-1)!.seq!, ...readsOf({ surface: { nodes: [] } }) } }
   const host = {
     contextOf: async () => context,
     readSessionLog: async (id: string) => sessions.find(s => s.log.header.id === id)?.log ?? null,

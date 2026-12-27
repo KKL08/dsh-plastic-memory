@@ -23,7 +23,7 @@ import { applyChangeset } from './changeset.ts'
 import { CHANGE_RECEIPT_STEP, drillProposalAdoptedStep, ledgerSteps } from '../governance/op-steps.ts'
 import type { DrillDownReport, PendingDecision, RecoveredVersionReceipt } from '../governance/schema.ts'
 import { ask } from './dreams-tidy.ts'
-import type { HostSession } from './host-session.ts'
+import type { SessionLogs } from '../capabilities/session-logs.ts'
 import type { RevisedDraft } from '../base/shapes.ts'
 
 /**
@@ -117,7 +117,7 @@ export function recoveredVersion(current: MemoryRecord, input: {
 
 /** 读会话要的：宿主的会话日志、会话列表、存档状态，「不回看」清单，这次运行的下钻上限。 */
 export interface DrillSourceDeps {
-  host: Pick<HostSession, 'readSessionLog' | 'listSessions' | 'archivedSessionIds'>
+  host: Pick<SessionLogs, 'readSessionLog' | 'listSessions' | 'archivedSessionIds'>
   noReview: Pick<NoReviewList, 'isMarkedNoReview'>
   limit: number
 }
@@ -263,7 +263,7 @@ export interface DrillDownStepDeps {
   store: Pick<MemoryStore, 'readRaw' | 'history'>
   /** 未决账本：只读，找有未决「依据已变」条目的决定（当缺口线索）。 */
   decisions: Pick<PendingDecisionsStore, 'list'>
-  host: Pick<HostSession, 'readSessionLog' | 'listSessions' | 'archivedSessionIds'>
+  host: Pick<SessionLogs, 'readSessionLog' | 'listSessions' | 'archivedSessionIds'>
   noReview: Pick<NoReviewList, 'isMarkedNoReview'>
   /** 配置里的下钻上限原值（brewingDreams.maxDrillDowns），用时经 resolveMaxDrillDowns。 */
   maxDrillDowns: () => unknown

@@ -25,6 +25,7 @@ import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
+import { readsOf } from '../helpers/session-reads.ts'
 
 const LOG = { info() {}, warn() {}, error() {} }
 const at = (seq: number) => SOURCE_TIME + seq
@@ -80,7 +81,7 @@ async function setup(records: MemoryRecord[], opts: { context?: Partial<SearchCo
     readSessionLog: vi.fn(async (id: string): Promise<SessionLog | null> => all[id] ?? null),
     sessionTitleOf: vi.fn(async () => undefined),
     listSessions: vi.fn(async () => listed.map(entry)),
-    contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 's1', lastSeq: 100, handle: { surface: { nodes: [] } } }, ...opts.context })),
+    contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 's1', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) }, ...opts.context })),
   }
   const noReview = new NoReviewList(dir)
   const workspaceOf = async (cwd: string | undefined) => cwd
@@ -368,7 +369,7 @@ describe('取不到', () => {
     // 先检索一次进入稳态：当前项目已在范围里，下次对账还没到
     await run(deps)
     host.listSessions.mockResolvedValue(['s1', 'cur2'].map(id => ({ id, cwd: '/proj', isSubagent: false, isLive: true })))
-    host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 'cur2', lastSeq: 100, handle: { surface: { nodes: [] } } } })
+    host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 'cur2', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) } })
     expect(quoteOf((await run(deps)).result, 'mem_c2')).toContain(QUOTE_PENDING)
   })
 

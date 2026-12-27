@@ -1,6 +1,5 @@
 import { expect, it } from 'vitest'
-import { createCordisHostSession } from '../../src/cordis-host-session.ts'
-import type { HostSession } from '../../src/tools/host-session.ts'
+import { createCordisHostSession, type CordisHostSession } from '../../src/cordis-host-session.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { hostSession } from '../helpers/host-session.ts'
 import { readUserTurn } from '../helpers/session-log.ts'
@@ -26,9 +25,10 @@ const services: Record<string, unknown> = {
 const boot = () => createCordisHostSession({ lookup: name => services[name], logger: { warn() {} }, resolveCwd: async cwd => cwd })
 
 /** 每个方法一组参数，和宿主服务都在时该得到的结果。 */
-const CASES: { [K in keyof HostSession]: [args: Parameters<HostSession[K]>, expected: unknown] } = {
+const CASES: { [K in keyof CordisHostSession]: [args: Parameters<CordisHostSession[K]>, expected: unknown] } = {
   contextOf: [[exec], expect.objectContaining({ workspacePath: '/repo', delegationDepth: 1 })],
   saveContextOf: [[exec], expect.objectContaining({ delegation: expect.objectContaining({ rootSessionId: 'sess-main' }) })],
+  sessionOf: [[exec], child],
   llmOf: [[exec], expect.objectContaining({ provider: 'p', model: 'm' })],
   defaultLlm: [[], expect.objectContaining({ model: 'default' })],
   llmForRoute: [[{ provider: 'p', model: 'picked' }], expect.objectContaining({ model: 'picked' })],
@@ -47,7 +47,7 @@ const CASES: { [K in keyof HostSession]: [args: Parameters<HostSession[K]>, expe
 }
 
 it.each(Object.entries(CASES))('%s 单独取出来调用，结果照常', async (name, [args, expected]) => {
-  const detached = boot()[name as keyof HostSession] as (...args: unknown[]) => unknown
+  const detached = boot()[name as keyof CordisHostSession] as (...args: unknown[]) => unknown
   expect(await detached(...args)).toEqual(expected)
 })
 

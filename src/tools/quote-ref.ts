@@ -2,13 +2,13 @@ import type { MessageRefCheck } from '../pipeline.ts'
 import { parseMessageRef } from '../search/dialogue-format.ts'
 import { anchorFactsOf, anchorRangeOf, isRealUserMessage, toolCallOf, type SessionLog, type ToolCallInfo } from '../session-log.ts'
 import { DialogueStoreUnavailable, SKIPPED_WATERMARK, type DialogueRecordStore, type DialogueSegmentRecord } from '../storage/dialogue-records.ts'
-import type { HostSession } from './host-session.ts'
+import type { SessionLogs } from '../capabilities/session-logs.ts'
 import { sessionReadPolicy, sessionTable } from './session-access.ts'
 import { dialogueRowOf } from './source.ts'
 
 /** 核对 messageRef 要读的东西：和 memory_source 按引用读是同一组。缺了会话表那三项按这次读不到会话信息处理。 */
 export interface QuoteRefDeps {
-  host: Pick<HostSession, 'readSessionLog'> & Partial<Pick<HostSession, 'listSessions'>>
+  host: Pick<SessionLogs, 'readSessionLog'> & Partial<Pick<SessionLogs, 'listSessions'>>
   noReview?: { sessionIds(): Promise<Set<string>> }
   workspaceOf?: (cwd: string | undefined) => Promise<string | undefined>
   dialogueStore?: Pick<DialogueRecordStore, 'state' | 'segmentsOf' | 'isQueued' | 'session'>

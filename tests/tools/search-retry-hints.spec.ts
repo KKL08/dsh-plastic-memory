@@ -23,7 +23,7 @@ import { DIALOGUE_PATH_BUDGET_MS } from '../../src/tools/dialogue-search.ts'
 import { createSearchTool } from '../../src/tools/search-tool.ts'
 import { executeSearch, renderSearchResult, type SearchArgs, type SearchContext, type SearchToolDeps } from '../../src/tools/search.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'
-import { fakeExec } from '../helpers/exec.ts'
+import { fakeExec, sessionOf } from '../helpers/exec.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { record } from '../helpers/record.ts'
 import { event, user } from '../helpers/source-host.ts'
@@ -177,6 +177,7 @@ async function world(o: WorldOptions = {}) {
   const deps: SearchToolDeps = {
     store, registry, now: () => clock.now, callCap: cap, fullTextLedger: new FullTextLedger(),
     host: {
+      sessionOf,
       contextOf: async () => ({ workspacePath: o.hasNoWorkspace ? undefined : '/proj', session: { id: 'cur', lastSeq: 0, handle } }),
       toolResultPrunerOf: () => ({ config: o.isThresholdUnreadable ? {} : { thresholdChars: 8192 } }),
     },

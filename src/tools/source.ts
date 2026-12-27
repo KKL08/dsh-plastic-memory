@@ -9,7 +9,7 @@ import { UNKNOWN_SESSION_ID } from '../session-id.ts'
 import { byPosition } from '../storage/table.ts'
 import { layerOf, byVersionEnd, REPLACED_VERSION } from '../storage/history.ts'
 import { formatValidity } from '../validity.ts'
-import type { HostSession } from './host-session.ts'
+import type { SessionLogs } from '../capabilities/session-logs.ts'
 import { UNVERIFIED_VERSION_NOTE } from './search-history.ts'
 import { DialogueStoreUnavailable, type DialogueGeneration, type DialogueRecordStore, type DialogueSegmentRecord } from '../storage/dialogue-records.ts'
 import { formatMessageRef, parseMessageRef, renderDialogueLine, wrapDialogueQuote, MESSAGE_REF_MARK, type MessageRef } from '../search/dialogue-format.ts'
@@ -33,7 +33,7 @@ export interface ReadEventFn {
 /** 记忆锚经宿主读日志；消息引用先凭会话放行，再按参数读取库或日志。 */
 export interface SourceToolDeps {
   store: MemoryStore
-  host: Pick<HostSession, 'readSessionLog' | 'sessionTitleOf'> & Partial<Pick<HostSession, 'listSessions'>>
+  host: Pick<SessionLogs, 'readSessionLog' | 'sessionTitleOf'> & Partial<Pick<SessionLogs, 'listSessions'>>
   noReview?: { sessionIds(): Promise<Set<string>> }
   workspaceOf?: (cwd: string | undefined) => Promise<string | undefined>
   dialogueStore?: Pick<DialogueRecordStore, 'state' | 'segmentsOf' | 'turnsOf' | 'isQueued'>

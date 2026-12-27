@@ -3,7 +3,7 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { executePromote, type PromoteTarget, type PromoteDeps, type PromoteResult } from './promote.ts'
 import { toToolOutput } from './output.ts'
 import { ALLOW_CROSS_WORKSPACE_PARAM, type GovernanceContext } from './workspace-gate.ts'
-import type { ContextHost } from './host-session.ts'
+import type { ContextHost } from '../capabilities/caller-identity.ts'
 
 export interface PromoteToolDeps extends PromoteDeps {
   defaultTarget: PromoteTarget

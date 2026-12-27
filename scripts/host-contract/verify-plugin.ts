@@ -1701,7 +1701,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const message = session.append('user/message', createUserMessage({ content: [{ type: 'text', text: '检索时这句已经在当前上下文里' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
       const host = createCordisHostSession({ lookup: key => ctx.get(key), logger: { warn() {} }, resolveCwd: async cwd => cwd })
       const context = await host.contextOf(exec as never)
-      const nodes = context.session.handle?.surface.nodes
+      const nodes = context.session.inContextSeqs?.()
       return {
         ok: Array.isArray(nodes) && nodes.every(Number.isInteger) && nodes.includes(message.seq),
         detail: `userSeq=${message.seq} nodes=${JSON.stringify(nodes)}`,

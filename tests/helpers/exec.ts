@@ -8,3 +8,6 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 export function fakeExec(overrides: Partial<ToolRunContext> = {}): ToolRunContext {
   return { signal: new AbortController().signal, ...overrides } as ToolRunContext
 }
+
+/** 假宿主的 sessionOf：和适配器一样，取执行上下文里的会话对象。 */
+export const sessionOf = (call: object): object | undefined => (call as ToolRunContext).agent?.session

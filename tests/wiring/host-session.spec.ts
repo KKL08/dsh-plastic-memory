@@ -163,6 +163,38 @@ describe('宿主服务缺席、未注册、调用抛错时各自退化，同一�
   })
 })
 
+describe('从会话对象上取的几样：原样给出，不经解析、不包装', () => {
+  it('会话对象同步给出，和上下文里的是同一个；没有会话为 undefined', async () => {
+    const { host } = boot()
+    const s = session('sess-a')
+    expect(host.sessionOf(execOf(s))).toBe(s)
+    expect((await host.contextOf(execOf(s))).session.handle).toBe(s)
+    expect(host.sessionOf(execOf())).toBeUndefined()
+  })
+
+  it('工作目录是会话开头记的那个，和解析出的项目分开；会话没有工作目录时为 undefined', async () => {
+    const { host } = boot()
+    const context = await host.contextOf(execOf(session('sess-a', { cwd: '/a/sub' })))
+    expect(context.workspacePath).toBe('/ws/a/sub')
+    expect(context.session.cwd).toBe('/a/sub')
+    expect((await host.contextOf(execOf(session('sess-b')))).session.cwd).toBeUndefined()
+  })
+
+  it('仍在上下文里的消息序号每次调用现读；清单缺失、不是一串整数时为 undefined', async () => {
+    const { host } = boot()
+    const surface: { nodes?: unknown } = { nodes: [1, 4] }
+    const { inContextSeqs } = (await host.contextOf(execOf({ header: { id: 'sess-a' }, seq: 9, surface } as unknown as Session))).session
+    expect(inContextSeqs!()).toEqual([1, 4])
+    surface.nodes = [1, 4, 7]
+    expect(inContextSeqs!()).toEqual([1, 4, 7])
+    for (const nodes of [undefined, {}, ['1'], [1.5]]) {
+      surface.nodes = nodes
+      expect(inContextSeqs!()).toBeUndefined()
+    }
+    expect((await host.contextOf(execOf({ header: { id: 'sess-b' }, seq: 9 } as unknown as Session))).session.inContextSeqs!()).toBeUndefined()
+  })
+})
+
 describe('子 agent 的保存上下文沿父链解析到根会话；父链读不到时根会话留空、不报错', () => {
   const continuable = projections({ turnBoundary: { openTurnStartSeq: 0 }, subagent: { identity: { mode: 'continuable' } } })
   /** sessionQuery 替身：filterSessions 按 id 给出 header，记下问过哪些 id。 */

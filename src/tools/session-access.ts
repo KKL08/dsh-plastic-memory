@@ -1,13 +1,13 @@
 import type { MemoryRecord } from '../record-schema.ts'
 import type { SessionLog } from '../session-log.ts'
-import type { HostSession } from './host-session.ts'
+import type { SessionLogs } from '../capabilities/session-logs.ts'
 
 /** 一个会话当下的读取事实，每次现查。isMarkedNoReview：用户不让回看这个会话（没给清单时为 false）。 */
 export interface SessionFacts { exists: boolean; log: SessionLog | null; isMarkedNoReview: boolean }
 
 /** 读取事实与日志一起返回，调用方无需重复读取。各条读取入口拿同一份事实，放不放行各自定。 */
 export async function sessionFacts(
-  sessionId: string, host: Pick<HostSession, 'readSessionLog'>, noReview?: { isMarkedNoReview(sessionId: string): Promise<boolean> },
+  sessionId: string, host: Pick<SessionLogs, 'readSessionLog'>, noReview?: { isMarkedNoReview(sessionId: string): Promise<boolean> },
 ): Promise<SessionFacts> {
   const [log, isMarkedNoReview] = await Promise.all([host.readSessionLog(sessionId), noReview?.isMarkedNoReview(sessionId) ?? false])
   return { exists: log !== null, log, isMarkedNoReview }
@@ -66,7 +66,7 @@ export interface SessionTable {
 
 /** 每次现查会话和不回看清单，同一工作目录只解析一次项目根。 */
 export async function sessionTable(
-  host: Pick<HostSession, 'listSessions'>,
+  host: Pick<SessionLogs, 'listSessions'>,
   noReview: { sessionIds(): Promise<Set<string>> },
   workspaceOf: (cwd: string | undefined) => Promise<string | undefined>,
 ): Promise<SessionTable> {

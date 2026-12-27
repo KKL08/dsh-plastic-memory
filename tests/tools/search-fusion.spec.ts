@@ -26,7 +26,7 @@ import {
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
-import { fakeExec } from '../helpers/exec.ts'
+import { fakeExec, sessionOf } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { useVectorClock } from '../helpers/vector.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
@@ -676,7 +676,7 @@ it.each(['只查记忆', '合查翻页', '原话名额用完'])('%s 仍要附原
       throw new Error('请求未按时取消')
     })
     const outcome = await executeSearch({ query: '写锁', source: kind === '只查记忆' ? 'memory' : 'both', limit: 1, offset: later ? 1 : 0 },
-      fakeExec({ agent: { session } as never }), { ...deps, callCap, now: Date.now, vectors })
+      fakeExec({ agent: { session } as never }), { ...deps, host: { ...deps.host, sessionOf }, callCap, now: Date.now, vectors })
     expect(outcome.hits.map(hit => hit.id)).toEqual([r.id])
     expect(renderSearchResult(outcome)).toContain('写锁要在提交前拿')
     expect(timeout.mock.calls).toEqual([[QUERY_TIMEOUT_MS - CONTEXT_READ_MS]])

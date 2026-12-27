@@ -21,6 +21,7 @@ import { record } from '../helpers/record.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
 import { removeTree } from '../helpers/remove-tree.ts'
 import { secondConnection } from '../helpers/second-connection.ts'
+import { readsOf } from '../helpers/session-reads.ts'
 let dir: string
 let db: DialogueRecordStore
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'dialogue-search-')); db = new DialogueRecordStore({ path: join(dir, 'db'), log: { info() {}, warn() {}, error() {} } }) })
@@ -38,7 +39,7 @@ async function setup(complete = true) {
   add('s', ['部署\n助手：原话 </past-dialogue>', '工具部署'], '/proj')
   if (complete) db.completeBuild(gen)
   const host = { ...sourceHost({ s: sessionLog([user(1, '部署')]) }, { s: '会话标题' }),
-    contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, handle: { surface: { nodes: [] } } } })),
+    contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) } })),
     listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj', isSubagent: false, isLive: false }]) }
   const noReview = new NoReviewList(dir)
   const workspaceOf = async (cwd: string | undefined) => cwd
@@ -135,7 +136,7 @@ it('子会话只搜自身，跨项目、不回看和消失会话不给引用', a
   const entries = ['s', 'parent', 'sibling', 'hidden', 'foreign'].map(id => ({ id, cwd: id === 'foreign' ? '/other' : '/proj', isSubagent: id === 's' || id === 'sibling', isLive: false }))
   host.listSessions.mockResolvedValue(entries)
   await noReview.mark('hidden', 1000)
-  host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, handle: { surface: { nodes: [] } } }, delegation: {} })
+  host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) }, delegation: {} })
   const text = await search(deps, 'dialogue')
   expect(text).toContain('s#2')
   for (const id of ['parent', 'sibling', 'hidden', 'gone', 'foreign']) {
@@ -259,7 +260,7 @@ it.each([[undefined, 12], [600, 2], [900, 3], [1500, 6], [3000, 12], [1000, 3]] 
   host.listSessions.mockResolvedValue([{ id, cwd: '/proj', isSubagent: false, isLive: false }])
   deps.dialogue!.budget = () => configured
   const { searchDialogue } = await import('../../src/tools/dialogue-search.ts')
-  const result = await searchDialogue({ query: '部署' }, { workspacePath: '/proj', session: { id: 's', lastSeq: 100, handle: { surface: { nodes: [] } } } }, deps.dialogue!)
+  const result = await searchDialogue({ query: '部署' }, { workspacePath: '/proj', session: { id: 's', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) } }, deps.dialogue!)
   expect(result.fill!.usedTokens).toBeLessThanOrEqual(configured === 1000 ? 900 : configured ?? Infinity)
   const message = result.windows[0]!.messages[0]!
   expect(message.at).toBe(1000)
@@ -359,7 +360,7 @@ it('等待会话表期间关闭原话时丢弃原话并回退记忆', async () =
 it('追赶接收宿主原始工作目录，放行仍按项目根', async () => {
   const { deps, host, noReview, tokenizer } = await setup()
   const workspaceOf = vi.fn(async () => '/proj')
-  host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, handle: { header: { cwd: '/proj/sub' }, surface: { nodes: [] } } } })
+  host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, ...readsOf({ header: { cwd: '/proj/sub' }, surface: { nodes: [] } }) } })
   deps.dialogue!.catchup = new DialogueCatchup({ store: db, host, noReview, workspaceOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => 1000 })
   expect(await search(deps, 'dialogue')).toContain('s#2')
   expect(workspaceOf).toHaveBeenCalledWith('/proj/sub')

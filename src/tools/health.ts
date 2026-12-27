@@ -1,6 +1,7 @@
-import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import type { ContextHost } from './host-session.ts'
-import { lowSearchBudgetOf, readPrunerThreshold, PRUNE_MARKER_CHARS, SUGGESTED_THRESHOLD_CHARS, type LowSearchBudget, type PrunerSource } from './search-budget.ts'
+import type { CallHandle } from '../capabilities/call.ts'
+import type { ContextHost } from '../capabilities/caller-identity.ts'
+import type { ToolResultLimit } from '../capabilities/tool-result-limit.ts'
+import { lowSearchBudgetOf, readPrunerThreshold, PRUNE_MARKER_CHARS, SUGGESTED_THRESHOLD_CHARS, type LowSearchBudget } from './search-budget.ts'
 import type { MemoryStore } from '../store.ts'
 import type { HealthRecommendationKind } from '../contract-codes.ts'
 import type { TypeRegistry } from '../type-registry.ts'
@@ -46,7 +47,7 @@ export interface HealthToolDeps {
   /** 触发阈值（由 index.ts 从 sensitivity 预设解析后注入）。 */
   thresholds: HealthThresholds
   /** 当前会话的 workspace（默认口径"当前项目"的来源）；带裁剪服务读取入口时报告检索输出上限是否偏低。 */
-  host: ContextHost<{ workspacePath: string | undefined }> & Partial<PrunerSource>
+  host: ContextHost<{ workspacePath: string | undefined }> & Partial<ToolResultLimit>
   /** 配置里检索输出上限的原值（每次现读），和 memory_search 同一个 getter；没传按默认 7500。 */
   outputBudget?: () => number
   now?: () => number
@@ -210,7 +211,7 @@ export function renderHealthResult(result: HealthToolResult): string {
  * 默认口径=当前 workspace（占比分母是本项目规模，不被跨项目聚合稀释）；
  * scope='all' 输出各 workspace 分数表 + 全局（零成本，无需用户确认）。
  */
-export async function executeHealth(rawArgs: HealthArgs, deps: HealthToolDeps, exec: ToolRunContext): Promise<HealthToolResult> {
+export async function executeHealth(rawArgs: HealthArgs, deps: HealthToolDeps, exec: CallHandle): Promise<HealthToolResult> {
   const args = rawArgs
   const now = deps.now?.() ?? Date.now()
   const th = deps.thresholds

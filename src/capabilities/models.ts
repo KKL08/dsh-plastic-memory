@@ -1,3 +1,5 @@
+import type { CallHandle } from './call.ts'
+
 /** 语义层的 LLM 抽象：纯逻辑只依赖这个接口，真机接线在 index.ts。 */
 export interface SemanticLlm {
   /** 解析出的模型名（「让模型改」写在界面上）；宿主接线总会带上，测试桩可以不给。 */
@@ -27,4 +29,16 @@ export interface HostModelCatalog {
   listProviders(): ReadonlyArray<{ id: string; name: string }>
   listModels(provider: string): Promise<ReadonlyArray<{ id: string; name: string }>>
   resolveModelInfo(provider: string, model: string): Promise<{ reasoning?: { efforts: ReadonlyArray<{ id: string; name: string }>; defaultEffort?: string } }>
+}
+
+/** 模型来源：给一次模型调用找到该用的模型。每次现读，拿不到为 null 或 undefined，不抛错。 */
+export interface ModelSource {
+  /** 触发调用的会话所用的模型；拿不到为 null，不改用默认模型。 */
+  llmOf(call: CallHandle): SemanticLlm | null
+  /** 无会话时（自动体检）用宿主的默认模型选择，每次现读。 */
+  defaultLlm(): SemanticLlm | null
+  /** 无会话时按一份模型选择（提供方、模型、可选的推理强度）调用；宿主没有 llm 服务、路由不全为 null。 */
+  llmForRoute(route: Pick<HostModelRoute, 'provider' | 'model' | 'reasoningEffort'>): SemanticLlm | null
+  /** 宿主 llm 服务里列提供方、列模型的部分，每次现取；宿主没有、或服务缺这几个方法时为 undefined。 */
+  modelCatalog(): HostModelCatalog | undefined
 }

@@ -7,7 +7,7 @@ import {
   DialogueStoreUnavailable, type DialogueCoverage, type DialogueRecordStore, type DialogueStoreState, type DialogueVersions,
 } from '../storage/dialogue-records.ts'
 import type { MemoryLogger } from '../storage/table.ts'
-import type { HostSession, HostSessionEntry } from './host-session.ts'
+import type { HostSessionEntry, SessionLogs } from '../capabilities/session-logs.ts'
 
 /**
  * 对话记录库的追赶编排：把宿主会话日志里的消息收进库。
@@ -88,7 +88,7 @@ export interface SessionCoverage {
 
 export interface DialogueCatchupDeps {
   store: DialogueRecordStore
-  host: Pick<HostSession, 'readSessionLog' | 'listSessions'> & Partial<Pick<HostSession, 'sessionLogSizes'>>
+  host: Pick<SessionLogs, 'readSessionLog' | 'listSessions'> & Partial<Pick<SessionLogs, 'sessionLogSizes'>>
   noReview: { isMarkedNoReview(sessionId: string): Promise<boolean>; sessionIds(): Promise<Set<string>> }
   tokenizer(): Promise<DialogueTokenizer>
   /** 会话的工作目录属于哪个项目；没有工作目录或解析不出为 undefined。 */

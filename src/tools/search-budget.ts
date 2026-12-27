@@ -1,4 +1,5 @@
-import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { CallHandle } from '../capabilities/call.ts'
+import type { ToolResultLimit } from '../capabilities/tool-result-limit.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { formatIndexLine } from '../index-line.ts'
 import { DIALOGUE_AS_DATA_NOTE, DIALOGUE_QUOTE_TAG, memoryQuoteStatus } from '../search/dialogue-format.ts'
@@ -135,7 +136,7 @@ export function thresholdRaiseWarner(log: { warn(message: string): void }): (rea
  * 宿主没给读取入口（纯逻辑测试）时为 undefined，不限长度。
  */
 export function prepareSearchBudget(
-  host: Partial<PrunerSource>, exec: ToolRunContext, configured: unknown, onRaiseFailed?: (reason: string) => void,
+  host: Partial<ToolResultLimit>, exec: CallHandle, configured: unknown, onRaiseFailed?: (reason: string) => void,
 ): { raise: ThresholdRaise; budget: SearchBudget } | undefined {
   if (host.toolResultPrunerOf === undefined) return undefined
   const read = () => host.toolResultPrunerOf!(exec)
@@ -172,11 +173,6 @@ function codePointLength(text: string): number {
 function clipped(text: string, max: number): string {
   const points = Array.from(text)
   return points.length > max ? `${points.slice(0, max).join('')}…` : text
-}
-
-/** 宿主会话里读裁剪服务的入口：返回这次工具调用所在 agent 用的那个服务，没有时 undefined；可能抛错。 */
-export interface PrunerSource {
-  toolResultPrunerOf(exec: ToolRunContext): unknown
 }
 
 /** 一条命中正文的形态：全文、节选、说明句（全文已在上下文里）、只给头行。 */

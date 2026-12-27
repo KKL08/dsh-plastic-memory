@@ -2,7 +2,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { FIND_HIT_CAP, MESSAGE_REF_TEXT_CAP, TEXT_CAP, WINDOW_CAP, executeSource, renderSourceResult, type SourceToolDeps, type SourceResult } from './source.ts'
 import { toToolOutput } from './output.ts'
-import type { ContextHost } from './host-session.ts'
+import type { ContextHost } from '../capabilities/caller-identity.ts'
 
 export interface SourceToolBindingDeps extends SourceToolDeps {
   host: SourceToolDeps['host'] & ContextHost<Parameters<typeof executeSource>[1]>

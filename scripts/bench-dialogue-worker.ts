@@ -21,6 +21,7 @@ import { MemoryStore } from '../src/store.ts'
 import { buildTypeRegistry } from '../src/type-registry.ts'
 import { InMemoryKvTable, InMemoryBatchKvTable } from '../tests/helpers/in-memory-kv.ts'
 import { record } from '../tests/helpers/record.ts'
+import { readsOf } from '../tests/helpers/session-reads.ts'
 import { syntheticSessionLog, shapedSessionLog, pressureLayout, pressureTargetOf, FOCUS_LIVE_SESSIONS, FOCUS_NEW_TURNS, FOREGROUND_INTERVAL_MS, BENCH_SKIPPED,
   SHAPED_QUERIES, PHASE_METHODS, BENCH_PRUNER_THRESHOLD_CHARS, type DialogueBenchCorpus } from './bench-dialogue.ts'
 
@@ -115,7 +116,7 @@ async function run(job: Job) {
     if (job.mode === 'rebuild' || job.mode === 'measure') tokenizer = { ...tokenizer, tokenizerVersion: tokenizer.tokenizerVersion + 1 }
     let readMs = 0, readMax = 0, reads = 0
     const live = job.mode === 'huge' ? 0 : Math.min(job.count, FOCUS_LIVE_SESSIONS)
-    const context = { workspacePath: job.root, session: { id: 's0', lastSeq: 0, handle: { surface: { nodes: [] } } } }
+    const context = { workspacePath: job.root, session: { id: 's0', lastSeq: 0, ...readsOf({ surface: { nodes: [] } }) } }
     const current = { sessionId: 's0', cwd: job.root, isSubagent: false }
     const host = {
       contextOf: async () => context,
@@ -284,7 +285,7 @@ async function run(job: Job) {
           const handle = handles.pop()!
           const result = await executeSearch({ query: 'alpha beta', source: 'dialogue' }, { signal: new AbortController().signal } as ToolRunContext,
             { store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), tokenizer: { log }, dialogue, searchSource: () => 'both', fullTextLedger: ledger,
-              host: { ...host, contextOf: async () => ({ ...context, session: { ...context.session, handle } }) } })
+              host: { ...host, contextOf: async () => ({ ...context, session: { ...context.session, ...readsOf(handle) } }) } })
           // 只查原话时，原话一路降级会交回降级说明而不是原话；只有这种轮记为降级，成功的检索都核对形态
           if (result.pathNote !== undefined) {
             values.ledgerDegraded = Number(values.ledgerDegraded) + 1

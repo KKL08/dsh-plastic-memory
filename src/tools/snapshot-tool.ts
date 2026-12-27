@@ -3,7 +3,7 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { executeSnapshotTool, type SnapshotToolDeps, type SnapshotToolResult } from './snapshot.ts'
 import { toToolOutput } from './output.ts'
 import { ALLOW_CROSS_WORKSPACE_PARAM, type GovernanceContext } from './workspace-gate.ts'
-import type { ContextHost } from './host-session.ts'
+import type { ContextHost } from '../capabilities/caller-identity.ts'
 
 export interface SnapshotToolBindingDeps extends SnapshotToolDeps {
   host: ContextHost<GovernanceContext>

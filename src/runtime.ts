@@ -15,6 +15,7 @@ import type { OverflowLevel, SearchSource } from './contract-codes.ts'
 import { relaxedCap, type FrozenSnapshot, type SnapshotOrigin } from './base/shapes.ts'
 import { ledgerLabel, scopeOfLedger, scopeKey, scopeOfMemory, sameScope, scopeAt, type Scope } from './scope.ts'
 import type { RecentChangeLog, RecentChangeRow } from './storage/recent-changes.ts'
+import type { CallerIdentity } from './capabilities/caller-identity.ts'
 import { formatChangeNotice, NOTICE_ITEM_LIMIT, type ChangeNotice, type ChangeNoticeItem } from './snapshot-message.ts'
 
 /** 每次冻结最多清这么多条过期的改前快照：平时过期的没几条，积了很多时分几次清完，不让一次冻结等太久。 */
@@ -84,14 +85,13 @@ function overflowSummary(level: OverflowLevel, usage: SnapshotUsage, budget: num
     : `带入记忆约 ${usage.usedTokens} token，已用到上限 ${budget} 的 95%${usage.omittedCount > 0 ? `，${usage.omittedCount} 条没带入` : ''}`
 }
 
-/** 快照缓存读宿主会话要的三样（记忆层不引用执行器层的 HostSession，它结构上满足这里）。 */
-export interface SnapshotHost {
+/**
+ * 快照缓存读宿主会话要的三样。hasEarlierTurns 在本实例第一次冻结某会话时问一次（已有更早的轮，来历记为重新带入）；
+ * ownSessionIdOf 每次构建现问（注入带上持久型子会话自己创建的待确认记录）。
+ */
+export interface SnapshotHost extends Pick<CallerIdentity, 'hasEarlierTurns' | 'ownSessionIdOf'> {
   /** 会话所属项目：未解析的会话自愈时问一次。 */
   workspaceOf(session: object): Promise<string | undefined>
-  /** 本实例第一次冻结某会话时问一次：会话是否已有更早的轮（是则来历记为重新带入）。 */
-  hasEarlierTurns(session: object): boolean
-  /** 持久型子会话自己的会话 id（注入带上它创建的待确认记录），主会话、一次性子会话回 undefined。每次构建现问。 */
-  ownSessionIdOf(session: object): string | undefined
 }
 
 /** 冻结点疏化同一个范围的最短间隔。 */
