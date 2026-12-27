@@ -278,7 +278,7 @@ export function pendingCommands(context: CommandContext) {
 
   /**
    * 裁决一条体检挂的待处理项（冲突直接选、采纳建议 adopt；四种新发现按种类能用的裁决，服务端核对）。as-versions 带 current（留作当前的那条）。
-   * 结果同一种形状：败方含高危密钥已物理删除时 isHardDeleted，结论没记下时 isUnrecorded，
+   * 结果同一种形状：败方含高危密钥已物理删除时 isHardDeleted（有没处理到的地方时另带 isPartial），结论没记下时 isUnrecorded，
    * 记了快照的带 snapshotId 供撤销。
    */
   const resolveConflict = async (
@@ -299,7 +299,7 @@ export function pendingCommands(context: CommandContext) {
       return fail(cmd, r.code ?? 'failed', r.message)
     }
     if (r.kind === 'resolved' && r.isUnrecorded) return { ok: true, cmd, decisionId, isUnrecorded: true }
-    if (r.kind === 'resolved' && r.isHardDeleted) return { ok: true, cmd, decisionId, isHardDeleted: true }
+    if (r.kind === 'resolved' && r.isHardDeleted) return { ok: true, cmd, decisionId, isHardDeleted: true, ...(r.isPartial ? { isPartial: true as const } : {}) }
     const snapshotId = (await settledEntry(decisionId))?.settled?.snapshotId
     return { ok: true, cmd, decisionId, ...(snapshotId !== undefined ? { snapshotId } : {}) }
   }

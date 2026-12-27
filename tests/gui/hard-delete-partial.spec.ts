@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { copyFile, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { conflictFingerprint } from '../../src/governance/decisions.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
 import type { Scope } from '../../src/scope.ts'
 import { SNAPSHOTS_DIR, STATE_DIR } from '../../src/storage/paths.ts'
-import { NOW, OTHER_WS, env, ok, root } from '../helpers/gui-command-env.ts'
+import { NOW, OTHER_WS, env, ok, root, seedPair } from '../helpers/gui-command-env.ts'
 import { breakDirectory, clearReadFaults, corruptFile, failRead, type ReadFault } from '../helpers/read-faults.ts'
 import { record } from '../helpers/record.ts'
 import { FAKE_SECRET } from '../helpers/secrets.ts'
@@ -93,4 +94,33 @@ it('最近删除里的一条彻底删除时，快照目录是断掉的链接：�
   expect(isLeft).toBe(false)
   expect(result).toMatchObject({ memoryIds: ['mem_a'], isPartial: true })
   expect((await e.snapshots.list()).flatMap(s => s.data.map(r => r.content))).toEqual(['原文'])
+})
+
+describe('处理冲突时删掉含密钥的一方', () => {
+  /** 留下 mem_a、彻底删除含密钥的 mem_b；mem_b 拍过一份快照。 */
+  async function resolved(broken?: (e: Env) => Promise<ReadFault>) {
+    const e = env()
+    await seedPair(e)
+    await e.store.put({ ...(await e.store.get('mem_b', GLOBAL))!, content: FAKE_SECRET.sk }, GLOBAL)
+    const pair = [(await e.store.get('mem_a', GLOBAL))!, (await e.store.get('mem_b', GLOBAL))!]
+    await e.snapshots.capture({ operation: 'manual', description: '拍过的', records: [pair[1]!] }, NOW - 1)
+    const { entry } = await e.decisions.upsert({ memoryIds: ['mem_a', 'mem_b'], summary: '包管理器矛盾', workspaces: ['global', 'global'], fingerprint: conflictFingerprint(pair) }, 2)
+    const fault = await broken?.(e)
+    const result = ok(await e.run({ cmd: 'resolve', decisionId: entry.id, verdict: 'keep-left' }))
+    expect(await e.store.get('mem_b', GLOBAL)).toBeUndefined()
+    await fault?.restore()
+    return { e, result }
+  }
+
+  it('都处理到了：不带「只做成一部分」', async () => {
+    const { result } = await resolved()
+    expect(result.isHardDeleted).toBe(true)
+    expect(result).not.toHaveProperty('isPartial')
+  })
+
+  it('一份快照读不出：记忆删掉了，报只做成一部分', async () => {
+    const { e, result } = await resolved(breakSnapshot)
+    expect(result).toMatchObject({ isHardDeleted: true, isPartial: true })
+    expect((await e.snapshots.list()).flatMap(s => s.data.map(r => r.content))).toContain(FAKE_SECRET.sk)
+  })
 })
