@@ -95,7 +95,7 @@ export type Outcome =
   /** 记忆梦境的稿忽略了：没有撤销。 */
   | { kind: 'draft-dismissed' }
   /** 工作区换用了以前留下的记忆：没有撤销。 */
-  | { kind: 'switched' }
+  | { kind: 'switched'; projectKey: string }
 
 /** 只完成了一部分的结果：融合、改写、整理所选各自的部分完成标记。 */
 export function isPartialOutcome(outcome: Outcome): boolean {

@@ -410,7 +410,14 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
         <GlobalDefaultCard item={item} {...props} onEdit={(memoryId) => { nav.update({ view: 'library', scope: { kind: 'global' }, memoryId }) }} />
       )
       case 'dreams-draft': return <DreamDraftCard item={item} {...props} />
-      case 'project-switch': return <ProjectSwitchCard item={item} session={session} now={now} onDone={onDone} onRefused={onRefused} />
+      case 'project-switch': {
+        // 在工作区自己的项目页切换：这一页的项目被换下来了，跟到换上的那份，免得停在一份没有工作区在用的记忆上
+        const follow = (outcome: Outcome) => {
+          onDone(outcome)
+          if (outcome.kind === 'switched' && scope.kind === 'workspace') nav.update({ scope: { kind: 'workspace', workspacePath: outcome.projectKey }, memoryId: undefined })
+        }
+        return <ProjectSwitchCard item={item} session={session} now={now} onDone={follow} onRefused={onRefused} />
+      }
     }
   }
 

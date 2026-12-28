@@ -4,7 +4,11 @@ import { GUI_VIEW_VERSION, type ProjectSwitchItem } from '../../src/gui/contract
 import type { FakeGatewayInit } from '../gateway.fake.ts'
 import { deferred } from '../test-utils.tsx'
 import { healthView, pendingView, projectSwitch } from '../test-views.ts'
-import { cardOfTitle, click, setup } from './test-pending.tsx'
+import { ALL_SCOPE, createNavStore } from '../nav.ts'
+import { NOW, renderInShell } from '../test-utils.tsx'
+import { createFakeGateway } from '../gateway.fake.ts'
+import { PendingTab } from './PendingTab.tsx'
+import { cardOfTitle, click, config, SESSION, setup } from './test-pending.tsx'
 
 // 工作区的切换卡：它的文件夹以前留下过记忆，问要不要换用。候选怎么列、点切换和叉各发什么、处理完留下什么。
 
@@ -71,6 +75,28 @@ describe('工作区的切换卡', () => {
     act(() => { gateway.setView('pending', pendingView()) })
     expect(result(ONE).querySelector('.pm-result-main')).toHaveTextContent(new RegExp(`^${text}$`))
     expect(within(result(ONE)).queryByRole('button')).toBeNull()
+  })
+
+  it('在工作区自己的项目页点切换：页面跟到换上的那份，不停在换下来的那份上；点叉不动', async () => {
+    const open = (nav = createNavStore({ view: 'todo', scope: { kind: 'workspace', workspacePath: '/w/app' } })) => {
+      const gateway = createFakeGateway({ session: SESSION, config, views: { pending: pendingView({ extraItems: [projectSwitch()] }), health: healthView() } })
+      const { unmount } = renderInShell(<PendingTab nav={nav} session={SESSION} scope={nav.get().scope!} workspacePath="/w/app" now={NOW} />, gateway)
+      return { nav, unmount }
+    }
+    const switched = open()
+    await click('切换', cardOfTitle(ONE))
+    expect(switched.nav.get().scope).toEqual({ kind: 'workspace', workspacePath: '/w/app#0c1d2e3f' })
+    switched.unmount()
+    const dismissed = open()
+    await click('不再提醒', cardOfTitle(ONE))
+    expect(dismissed.nav.get().scope).toEqual({ kind: 'workspace', workspacePath: '/w/app' })
+  })
+
+  it('在总览点切换：留在总览', async () => {
+    const nav = createNavStore({ view: 'todo', scope: ALL_SCOPE })
+    setup([], { views: { pending: pendingView({ extraItems: [projectSwitch()] }), health: healthView() } }, nav)
+    await click('切换', cardOfTitle(ONE))
+    expect(nav.get().scope).toEqual(ALL_SCOPE)
   })
 
   it('右上角的叉叫「不再提醒」：发 dismiss-project-switch，收成「不再提醒」的结果行，没有撤销', async () => {

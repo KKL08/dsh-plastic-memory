@@ -36,7 +36,7 @@ export function ProjectSwitchCard({ item, session, now, onDone, onRefused }: {
   const t = useT()
   const [picked, setPicked] = useState<string>()
   const action = useCardAction(session, {
-    onOk: (_result, command) => { onDone({ kind: command.cmd === 'switch-project' ? 'switched' : 'dismissed' }) },
+    onOk: (_result, command) => { onDone(command.cmd === 'switch-project' ? { kind: 'switched', projectKey: command.projectKey } : { kind: 'dismissed' }) },
     onHandledElsewhere: onRefused,
   })
   const { workspaceId, candidates, memoryCount } = item
