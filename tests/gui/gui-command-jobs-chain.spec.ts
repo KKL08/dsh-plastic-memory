@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createHostGateway } from '../../client/gateway-dsh.ts'
-import type { HostContext, RemoteResult, SessionListState } from '../../client/host.ts'
+import { createHostGateway } from '../../client/hosts/dsh/gateway-dsh.ts'
+import type { HostContext, RemoteResult, SessionListState } from '../../client/hosts/dsh/host.ts'
 import type { DreamsRunner } from '../../src/gui/commands.ts'
 import { MEMORY_COMMAND_NAME, type MemoryCommand } from '../../src/gui/contract.ts'
 import { createMemoryRpcHandler } from '../../src/gui/rpc.ts'

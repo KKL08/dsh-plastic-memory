@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { commandLine } from '../../../client/chat/command-summary.ts'
+import { commandLine } from '../../../client/hosts/dsh/chat/command-summary.ts'
 import { zh } from '../../../client/locales.ts'
 import type { MemoryCommandResult } from '../../../src/gui/contract.ts'
 

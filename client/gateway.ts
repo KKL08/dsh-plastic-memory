@@ -1,6 +1,6 @@
 /**
  * 网关：组件与宿主之间唯一的边。组件只认 MemoryGateway 接口（借哪个会话、订阅视图、执行命令），
- * DSH 的实现在 gateway-dsh.ts，内存假实现在 gateway.fake.ts（测试唯一的 mock 边界）。
+ * DSH 的实现在 hosts/dsh/gateway-dsh.ts，内存假实现在 gateway.fake.ts（测试唯一的 mock 边界）。
  * 这个文件不 import 任何一份实现。
  */
 import { createContext, useContext } from 'react'

@@ -5,7 +5,7 @@ import type {
 } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
-import { openMemoryPage } from '../host-nav.ts'
+import { openMemoryPage } from '../hosts/dsh/nav.ts'
 import { createNavStore, type NavTarget } from '../nav.ts'
 import { slotCss } from '../styles.ts'
 import { memory, NOW, renderInShell } from '../test-utils.tsx'

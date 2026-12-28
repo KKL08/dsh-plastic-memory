@@ -6,7 +6,7 @@ import type {
 } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
-import { openMemoryPage } from '../host-nav.ts'
+import { openMemoryPage } from '../hosts/dsh/nav.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
 import { createNavStore, type PageScope } from '../nav.ts'

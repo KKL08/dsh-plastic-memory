@@ -15,7 +15,7 @@ import { record } from '../helpers/record.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { writeTopicIndex } from '../helpers/topic-fixture.ts'
-import { toolSummary } from '../../client/chat/tool-summary.ts'
+import { toolSummary } from '../../client/hosts/dsh/chat/tool-summary.ts'
 
 // 主题相关的输出按预算收尾：可省的说明（主题目录、逐词命中计数、匹配的主题）按顺序省；按主题浏览截行翻页、缩短行；零条结果缩短说明。
 

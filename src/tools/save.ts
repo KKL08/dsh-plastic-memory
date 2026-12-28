@@ -74,7 +74,7 @@ const QUIET_NOTE = '界面已向用户展示这次保存。'
 
 /**
  * 把管线结果渲染成给模型看的一段文本，按当前时刻说明是否已生效。开头的「已保存记忆 <id>（<类型>，<作用域>）」「已更新记忆 <id>（<名称>）」
- * 是对话卡解析的格式（client/chat/tool-summary.ts），改了要同步那边；更新带名称，是因为只传 edits 的参数里没有名称。
+ * 是对话卡解析的格式（client/hosts/dsh/chat/tool-summary.ts），改了要同步那边；更新带名称，是因为只传 edits 的参数里没有名称。
  */
 /** 摘要嵌进句子里：去掉摘要自带的句末句号，免得拼出「。。」 */
 const summaryClause = (summary: string): string => summary.replace(/[。.]$/u, '')

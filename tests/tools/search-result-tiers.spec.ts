@@ -9,7 +9,7 @@ import {
   IN_SNAPSHOT_NOTE, WINDOW_MAX_CHARS, WINDOW_TARGET_CHARS, type SearchArgs, type SearchHit, type SearchToolDeps,
 } from '../../src/tools/search.ts'
 import { createSearchTool } from '../../src/tools/search-tool.ts'
-import { countSearchHits } from '../../client/chat/tool-summary.ts'
+import { countSearchHits } from '../../client/hosts/dsh/chat/tool-summary.ts'
 import { SnapshotCache } from '../../src/runtime.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'

@@ -124,12 +124,8 @@ const CLIENT_ALLOWED_SRC = new Set(['src/gui/contract'])
 
 // 界面分两半：壳是挂到 DSH 上的那一半（网关实现、挂载入口、只有 DSH 才有的插槽），其余是内核，换宿主时照用。
 // 内核的产品文件不引壳；内核的测试搭环境时可以引。
-/** 壳的文件：以斜杠结尾的是整个目录，其余是不带扩展名的模块路径。 */
-const CLIENT_SHELL = [
-  'client/chat/', 'client/composer/', 'client/settings/', 'client/sidebar/',
-  'client/index', 'client/host', 'client/gateway-dsh', 'client/NavIcon',
-  'client/host-nav', 'client/host-session-pick', 'client/host-styles', 'client/host-translate',
-]
+/** 壳的文件：以斜杠结尾的是整个目录，其余是不带扩展名的模块路径。client/index 只转出壳的入口，也算壳。 */
+const CLIENT_SHELL = ['client/hosts/dsh/', 'client/index']
 const isInShellEntry = (mod: string, entry: string) => entry.endsWith('/') ? mod.startsWith(entry) : mod === entry
 const isShell = (mod: string) => CLIENT_SHELL.some(entry => isInShellEntry(mod, entry))
 /** 测试和只给测试用的辅助文件（*.spec、*.fake、test-*）。 */
@@ -289,12 +285,12 @@ describe('import 方向：GUI 两条边', () => {
     expect(violations).toEqual([])
   })
 
-  it('界面里只有入口 client/index.tsx 引网关的 DSH 实现，别的产品代码只认 client/gateway 的接口', () => {
+  it('界面里只有入口 client/hosts/dsh/index.tsx 引网关的 DSH 实现，别的产品代码只认 client/gateway 的接口', () => {
     const importers = clientEdges
       .filter(e => !/\.spec\.tsx?$/.test(e.from) && e.from !== 'client/test-utils.tsx')
-      .filter(e => resolveRelative(e.from, e.spec)?.replace(/\.tsx?$/, '') === 'client/gateway-dsh')
+      .filter(e => resolveRelative(e.from, e.spec)?.replace(/\.tsx?$/, '') === 'client/hosts/dsh/gateway-dsh')
       .map(e => e.from)
-    expect(importers).toEqual(['client/index.tsx'])
+    expect(importers).toEqual(['client/hosts/dsh/index.tsx'])
   })
 })
 
@@ -334,14 +330,16 @@ describe('界面内核不引壳', () => {
   it('引目录里的、引根下单个文件的、只引类型的都会报；壳引壳、壳引内核、内核的测试引壳不报', () => {
     const edge = (from: string, spec: string, isTypeOnly = false): ImportEdge => ({ from, spec, isTypeOnly })
     expect(kernelToShell([
-      edge('client/locales.ts', './settings/config.ts'),
-      edge('client/library/timeline.tsx', '../host.ts', true),
-      edge('client/chat/index.tsx', '../host.ts', true),
-      edge('client/index.tsx', './gateway.ts'),
-      edge('client/library/LibraryTab.spec.tsx', '../host.ts', true),
-      edge('client/test-utils.tsx', './gateway-dsh.ts'),
+      edge('client/locales.ts', './hosts/dsh/settings/config.ts'),
+      edge('client/library/timeline.tsx', '../hosts/dsh/host.ts', true),
+      edge('client/hosts/dsh/chat/index.tsx', '../host.ts', true),
+      edge('client/index.tsx', './hosts/dsh/index.tsx'),
+      edge('client/hosts/dsh/index.tsx', '../../gateway.ts'),
+      edge('client/library/LibraryTab.spec.tsx', '../hosts/dsh/host.ts', true),
+      edge('client/test-utils.tsx', './hosts/dsh/gateway-dsh.ts'),
       edge('client/gateway.ts', './session-pick.ts'),
-    ])).toEqual(['client/locales.ts → client/settings/config', 'client/library/timeline.tsx → client/host'])
+      edge('client/gateway.ts', './index.tsx'),
+    ])).toEqual(['client/locales.ts → client/hosts/dsh/settings/config', 'client/library/timeline.tsx → client/hosts/dsh/host', 'client/gateway.ts → client/index'])
   })
 
   it('壳的清单没有失效条目', () => {

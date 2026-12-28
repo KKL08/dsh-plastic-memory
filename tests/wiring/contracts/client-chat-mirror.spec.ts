@@ -2,7 +2,7 @@
 // 所以客户端按 renderSaveResult / renderSearchResult / forget 的 message 格式解析。
 // 这里把渲染器和解析器对着跑一遍，改任一侧格式都会在这里失败。
 import { describe, expect, it } from 'vitest'
-import { parseSaveResult, countSearchHits, isGlobalConfirmPending, toolSummary } from '../../../client/chat/tool-summary.ts'
+import { parseSaveResult, countSearchHits, isGlobalConfirmPending, toolSummary } from '../../../client/hosts/dsh/chat/tool-summary.ts'
 import { renderSaveResult } from '../../../src/tools/save.ts'
 import { globalUpdateGuide } from '../../../src/pipeline.ts'
 import { renderSearchResult } from '../../../src/tools/search.ts'

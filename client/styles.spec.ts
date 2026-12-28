@@ -1,8 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { memoryToolRowCss } from './chat/MemoryToolRow.tsx'
-import { HOST_SLOT_STYLES } from './host-styles.ts'
+import { memoryToolRowCss } from './hosts/dsh/chat/MemoryToolRow.tsx'
+import { HOST_SLOT_STYLES } from './hosts/dsh/styles.ts'
 import { SLOT_STYLES as PAGE_SLOT_STYLES } from './styles.ts'
 import { PM_STYLES } from './ui/PanelShell.tsx'
 
@@ -114,7 +114,7 @@ describe('样式撞名', () => {
   })
 
   it('只有插槽外壳和记忆工具行（命令行共用）自己插 <style>，别的组件的样式都走登记表', () => {
-    expect(filesInjectingStyle(import.meta.dirname).map(file => file.replaceAll('\\', '/')).sort()).toEqual(['chat/MemoryToolRow.tsx', 'ui/PanelShell.tsx'])
+    expect(filesInjectingStyle(import.meta.dirname).map(file => file.replaceAll('\\', '/')).sort()).toEqual(['hosts/dsh/chat/MemoryToolRow.tsx', 'ui/PanelShell.tsx'])
   })
 
   it('各插槽根不再重复带公共样式', () => {
