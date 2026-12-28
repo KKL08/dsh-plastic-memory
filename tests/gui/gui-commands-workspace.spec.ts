@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +8,7 @@ import { createDshWorkspaces } from '../../src/hosts/dsh/workspaces.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
 import { workspaceDirName } from '../../src/storage/paths.ts'
 import { env, err, memoryTree, ok, root, seedPair, type EnvOpts } from '../helpers/gui-command-env.ts'
+import { breakDirectory } from '../helpers/read-faults.ts'
 import { record } from '../helpers/record.ts'
 import { loadRelease022PendingContract } from '../helpers/release-022.ts'
 import { fakeWorkspaceHost, type FakeWorkspaceHost } from '../helpers/workspace-host.ts'
@@ -110,6 +112,19 @@ describe('切换', () => {
     expect(await bindingFiles()).toEqual(before)
   })
 
+  it('别的工作区的对照读不出，它可能正用着这份：不出卡、清单不列，命令拒绝，对照不变', async () => {
+    const w = world()
+    const { id } = await rebuilt(w)
+    const other = w.host.createWorkspace(B)
+    await w.sidecar.workspaceBindings.update(other, () => ({ id: other, projectKey: A, mainFolder: B, usage: [], sessions: [], updatedAt: 1 }))
+    await writeFile(join(root, '.state', 'workspace-bindings', `${createHash('sha1').update(other).digest('hex')}.json`), '{"id":')
+    const before = await bindingFiles()
+    expect(await cards(w)).toEqual([])
+    expect(ok(await w.run({ cmd: 'list-unlinked-projects' })).unlinkedProjects).toEqual([])
+    expect(err(await w.switchTo(id, A))).toMatchObject({ code: 'failed', detail: '有工作区的记录读不出，没有切换' })
+    expect(await bindingFiles()).toEqual(before)
+  })
+
   it('刚登记、还没建对照的工作区会用这份记忆：也算在用', async () => {
     const w = world()
     await w.remember(A)
@@ -127,6 +142,18 @@ describe('切换', () => {
     expect(await w.keyOf(used.id)).toBe(C)
     ok(await w.switchTo(empty.id, A))
     expect(await w.keyOf(empty.id)).toBe(A)
+  })
+
+  it('搬过文件夹的工作区换用了新文件夹留下的那份：原来那份不在这个文件夹上、现在这份又有记忆，换不回去', async () => {
+    const w = world()
+    const { id } = await w.open(A)
+    await w.remember(A)
+    await w.remember(B)
+    await w.move(id, B)
+    ok(await w.switchTo(id, B))
+    expect(err(await w.switchTo(id, A)).code).toBe('stale')
+    expect(await w.keyOf(id)).toBe(B)
+    expect(ok(await w.run({ cmd: 'list-unlinked-projects' })).unlinkedProjects).toEqual([{ projectKey: A, memoryCount: 1, workspaces: [] }])
   })
 
   it('别的文件夹上的工作区，自己的记忆文件读不出：不当成还没有记忆，清单不列它，命令拒绝', async () => {
@@ -416,6 +443,20 @@ describe('弹框的清单', () => {
     ]))
     ok(await w.switchTo(id, A))
     expect((await unlinked(w))!.map(p => p.projectKey).sort()).toEqual([key, '/work/gone'].sort())
+  })
+
+  it('工作区自己的项目目录核实不了：不当成还没有记忆，不列它', async () => {
+    const w = world()
+    await w.remember(A)
+    const used = await w.open(B)
+    await w.remember(used.key)
+    expect((await unlinked(w))![0]!.workspaces).toEqual([])
+    const fault = await breakDirectory(join(root, workspaceDirName(B)))
+    try {
+      expect(await unlinked(w)).toEqual([{ projectKey: A, memoryCount: 1, workspaces: [] }])
+    } finally {
+      await fault.restore()
+    }
   })
 
   it('工作区的标题是空的：写它的文件夹名', async () => {

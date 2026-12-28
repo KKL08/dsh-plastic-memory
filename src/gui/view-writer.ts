@@ -54,7 +54,7 @@ export interface ViewSourceDeps {
   /** 项目是不是真的删掉了：按它清体检记录和自动体检设置。缺省不看工作区对照。 */
   isProjectGone?: ProjectGoneCheck
   /** 工作区各用哪份项目记忆：待处理按它出工作区卡，项目名按它取工作区的标题；缺省不出卡、写文件夹名。 */
-  workspaceProjects?: Pick<WorkspaceProjects, 'list' | 'isFromFolder'>
+  workspaceProjects?: Pick<WorkspaceProjects, 'listChecked' | 'isFromFolder'>
   registry: TypeRegistry
   memoryRoot: string
   now?: () => number
@@ -188,13 +188,17 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
   const restoredRuns = new Set([...(await deps.dreamSnapshots?.runChains() ?? [])].flatMap(([runId, c]) => (c.restoredAt !== undefined ? [runId] : [])))
   // 列工作区要问宿主：出错只记日志，这一次不出工作区卡、项目名写文件夹名，不挡视图写出
   let workspaces: WorkspaceProject[] | undefined
+  // 有对照读不出时说不准哪份没人在用：这次不出切换卡，项目名照列得出的写
+  let isListComplete = false
   try {
-    workspaces = await deps.workspaceProjects?.list()
+    const listed = await deps.workspaceProjects?.listChecked()
+    workspaces = listed?.workspaces
+    isListComplete = listed?.isComplete ?? false
   } catch (err) {
     log.warn('[plastic-memory] 列不出宿主的工作区，这次的视图不带工作区卡和工作区标题', err)
   }
   const memories = new Map(listing.entries.map(({ workspacePath }) => [workspacePath, liveMemories(workspacePath, data.copiesIn(ws(workspacePath)).own.values())]))
-  const projectSwitches = deps.workspaceProjects === undefined || workspaces === undefined ? [] : projectSwitchOffers(deps.workspaceProjects, workspaces, memories)
+  const projectSwitches = deps.workspaceProjects === undefined || workspaces === undefined || !isListComplete ? [] : projectSwitchOffers(deps.workspaceProjects, workspaces, memories)
   const views = buildGlobalViews({
     now, memoryRoot: deps.memoryRoot, registry: deps.registry, data, readScopes, healthScopes, open, settled,
     listingNotes: notes,

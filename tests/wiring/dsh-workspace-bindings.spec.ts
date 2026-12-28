@@ -307,17 +307,28 @@ describe('给界面用的：各工作区用哪份、切换、不再提醒', () =
     w.host.moveMainDirectory(moved.id, C)
     const fresh = w.host.createWorkspace('/work/d', '新的')
     expect(await writesDuring(async () => {
-      expect(await w.bindings.list()).toEqual([
-        { workspaceId: fresh, title: '新的', projectKey: '/work/d', isBound: false },
-        { workspaceId: moved.id, title: 'b', folder: C, projectKey: B, isBound: true, isSwitchOffered: false },
-        { workspaceId: asking.id, title: 'a', folder: A, projectKey: forked(A, asking.id), isBound: true, isSwitchOffered: true },
-      ])
+      expect(await w.bindings.listChecked()).toEqual({
+        isComplete: true,
+        workspaces: [
+          { workspaceId: fresh, title: '新的', projectKey: '/work/d', isBound: false },
+          { workspaceId: moved.id, title: 'b', folder: C, projectKey: B, isBound: true, isSwitchOffered: false },
+          { workspaceId: asking.id, title: 'a', folder: A, projectKey: forked(A, asking.id), isBound: true, isSwitchOffered: true },
+        ],
+      })
     })).toEqual([])
   })
 
+  it('有工作区的对照读不出：照列，它按没有对照现算一个键，整份标成没读全', async () => {
+    const w = world()
+    const moved = await w.open(A)
+    w.host.moveMainDirectory(moved.id, B)
+    await writeFile(fileOf(moved.id), '{"id":')
+    expect(await w.bindings.listChecked()).toEqual({ isComplete: false, workspaces: [{ workspaceId: moved.id, title: 'a', projectKey: B, isBound: false }] })
+  })
+
   it('旧宿主、没挂登记表：没有答案；登记表是空的就是空清单', async () => {
-    for (const shape of ['legacy', 'unmounted'] as const) expect(await world(fakeWorkspaceHost(shape)).bindings.list()).toBeUndefined()
-    expect(await world().bindings.list()).toEqual([])
+    for (const shape of ['legacy', 'unmounted'] as const) expect(await world(fakeWorkspaceHost(shape)).bindings.listChecked()).toBeUndefined()
+    expect(await world().bindings.listChecked()).toEqual({ workspaces: [], isComplete: true })
   })
 
   it('键和文件夹对得上：就是这个路径，或在它上面另起的；名字里碰巧带 # 的不算', () => {

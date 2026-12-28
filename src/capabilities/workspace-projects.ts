@@ -18,8 +18,11 @@ export type WorkspaceProject = { workspaceId: string; title: string } & (
 
 /** 工作区和项目记忆的对应：看各工作区在用哪份，用户点头时换一份。只改对应关系，不搬、不删记忆。 */
 export interface WorkspaceProjects {
-  /** 宿主登记着的全部工作区，每次现查。宿主不按工作区分项目记忆时为 undefined，这时另两个写方法也不能用。列不出工作区时抛错。 */
-  list(): Promise<WorkspaceProject[] | undefined>
+  /**
+   * 宿主登记着的全部工作区，每次现查。宿主不按工作区分项目记忆时为 undefined，这时另两个写方法也不能用。列不出工作区时抛错。
+   * isComplete 为 false：有工作区的对照读不出，它在用哪份项目说不准，不能据此判断一份项目有没有工作区在用。
+   */
+  listChecked(): Promise<{ workspaces: WorkspaceProject[]; isComplete: boolean } | undefined>
   /** 这个项目是不是在这个文件夹上建的。 */
   isFromFolder(projectKey: string, folder: string): boolean
   /** 让这个工作区改用这个项目，并记成问过了。能不能换由调用方先核对；没有对照的不动。 */

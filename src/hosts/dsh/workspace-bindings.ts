@@ -1,5 +1,5 @@
 import type { WorkspaceBinding } from '../../base/shapes.ts'
-import type { WorkspaceProjects } from '../../capabilities/workspace-projects.ts'
+import type { WorkspaceProject, WorkspaceProjects } from '../../capabilities/workspace-projects.ts'
 import type { RootLock } from '../../root-lock.ts'
 import { folderPresence } from '../../storage/project-folder.ts'
 import type { RootLockTimers } from '../../storage/root-lock.ts'
@@ -215,17 +215,19 @@ export function createWorkspaceBindings({ workspaces, registryManifest, table, s
       const isBound = (await table.list()).some(([, row]) => row.projectKey === projectKey)
       return !isBound && await folderPresence(projectKey) === 'present' ? projectKey : undefined
     },
-    async list() {
+    async listChecked() {
       if (!workspaces.tracksSessions()) return undefined
       const registered = workspaces.list()
       if (registered === undefined) return undefined
-      const rows = (await table.list()).map(([, row]) => row)
-      return registered.map(({ id, title, mainDirectory }) => {
+      const { entries, isComplete } = await table.listChecked()
+      const rows = entries.map(([, row]) => row)
+      const listed = registered.map(({ id, title, mainDirectory }): WorkspaceProject => {
         const bound = rows.find(row => row.id === id)
         return bound === undefined
           ? { workspaceId: id, title, isBound: false, projectKey: mainDirectory === undefined ? undefined : chooseKey(id, mainDirectory, rows, registered).projectKey }
           : { workspaceId: id, title, isBound: true, folder: mainDirectory ?? bound.mainFolder, projectKey: bound.projectKey, isSwitchOffered: bound.reconnect?.status === 'pending' }
       })
+      return { workspaces: listed, isComplete }
     },
     isFromFolder: (projectKey, folder) => projectKey === folder || isForkedFrom(folder, projectKey),
     async switchProject(workspaceId, projectKey) {

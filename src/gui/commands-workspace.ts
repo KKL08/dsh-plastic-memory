@@ -15,6 +15,7 @@ export function workspaceCommands({ deps: { workspaceProjects: projects, store, 
     async switchProject({ workspaceId, projectKey }: CommandOf<'switch-project'>): Promise<MemoryCommandResult> {
       const replaced = projects === undefined ? 'unsupported' : await switchProject({ projects, store }, workspaceId, projectKey)
       if (replaced === 'unsupported') return fail(cmd, 'failed', UNSUPPORTED)
+      if (replaced === 'unverified') return fail(cmd, 'failed', '有工作区的记录读不出，没有切换')
       if (replaced === 'stale') return fail(cmd, 'stale', '这份记忆或这个工作区刚变过，没有切换')
       if (!replaced.isStillUsed) onProjectReplaced?.(replaced.projectKey, projectKey)
       return { ok: true, cmd }

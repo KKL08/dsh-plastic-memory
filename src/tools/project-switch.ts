@@ -64,11 +64,15 @@ export interface ProjectSwitchDeps {
 
 /** 没有工作区在用的项目，和每一份能换给哪些工作区。宿主不按工作区分记忆时为空。 */
 export async function listUnlinkedProjects({ projects, store }: ProjectSwitchDeps) {
-  const workspaces = await projects.list()
-  if (workspaces === undefined) return []
+  const listed = await projects.listChecked()
+  // 有对照读不出时说不准哪份没人在用：这次一份都不列
+  if (listed === undefined || !listed.isComplete) return []
+  const { workspaces } = listed
   const memories = new Map<string, MemoryRecord[]>()
-  const unreadable = new Set<string>()
-  for (const { workspacePath } of (await store.listWorkspaceDirs()).entries) {
+  const dirs = await store.listWorkspaceDirs()
+  // 目录核实不了的项目没读过，不能当成没有记忆
+  const unreadable = new Set(dirs.unverifiedProjects?.map(p => p.workspacePath))
+  for (const { workspacePath } of dirs.entries) {
     const read = await readMemories(store, workspacePath)
     memories.set(workspacePath, read.memories)
     if (!read.isComplete) unreadable.add(workspacePath)
@@ -93,9 +97,12 @@ export type ProjectSwitchOutcome = 'done' | 'stale' | 'unsupported'
 export interface ReplacedProject { projectKey: string; isStillUsed: boolean }
 
 /** 让一个工作区改用一份没人在用的项目记忆，换成了给出换下来的那份。要在写入段里调：核对和写对照之间不能插进别的写入。 */
-export async function switchProject({ projects, store }: ProjectSwitchDeps, workspaceId: string, projectKey: string): Promise<ReplacedProject | Exclude<ProjectSwitchOutcome, 'done'>> {
-  const workspaces = await projects.list()
-  if (workspaces === undefined) return 'unsupported'
+export async function switchProject({ projects, store }: ProjectSwitchDeps, workspaceId: string, projectKey: string): Promise<ReplacedProject | Exclude<ProjectSwitchOutcome, 'done'> | 'unverified'> {
+  const listed = await projects.listChecked()
+  if (listed === undefined) return 'unsupported'
+  // 有对照读不出：这份项目可能正被那个工作区用着，不换
+  if (!listed.isComplete) return 'unverified'
+  const { workspaces } = listed
   const workspace = workspaces.find(w => w.workspaceId === workspaceId)
   if (workspace?.isBound !== true) return 'stale'
   const isAvailable = !workspaces.some(w => w.projectKey === projectKey) && (await readMemories(store, projectKey)).memories.length > 0
@@ -108,9 +115,9 @@ export async function switchProject({ projects, store }: ProjectSwitchDeps, work
 
 /** 用户叉掉了「要不要换」，以后不再问。要在写入段里调。 */
 export async function declineProjectSwitch(projects: WorkspaceProjects, workspaceId: string): Promise<ProjectSwitchOutcome> {
-  const workspaces = await projects.list()
-  if (workspaces === undefined) return 'unsupported'
-  const workspace = workspaces.find(w => w.workspaceId === workspaceId)
+  const listed = await projects.listChecked()
+  if (listed === undefined) return 'unsupported'
+  const workspace = listed.workspaces.find(w => w.workspaceId === workspaceId)
   if (workspace?.isBound !== true || !workspace.isSwitchOffered) return 'stale'
   await projects.declineSwitch(workspaceId)
   return 'done'
