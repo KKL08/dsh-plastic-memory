@@ -1,4 +1,4 @@
-import { chmod, copyFile, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AdviceIgnoreStore, adviceFingerprint } from '../../src/governance/advice-ignores.ts'
@@ -201,6 +201,23 @@ describe('全库计分和单查同一个范围，结论一样', () => {
     expect(all.records.map(r => r.id).sort()).toEqual(['mem_x', 'mem_y'])
     expect(data.directoryNotes.filter(n => n.code === 'duplicate-id').map(n => n.text.includes('mem_x'))).toEqual([true])
   })
+})
+
+it('同一个项目有两个目录、各有一份同 id：标准目录那份删了、另一份还在用，已删的那份不单列进最近删除', async () => {
+  const e = await env()
+  await e.store.create(inWs('mem_x', P, { content: '改名目录里的' }))
+  const [standard, renamed, away] = [dirOf(e, P), join(e.memoryRoot, 'my-project'), join(e.root, 'away')]
+  await rename(standard, renamed)
+  // 改名目录一时不在，这期间又存了一份同 id 的，落在另建的标准目录里
+  await rename(renamed, away)
+  await e.store.create(inWs('mem_x', P, { content: '标准目录里的' }))
+  await rename(away, renamed)
+  await e.store.softDelete({ id: 'mem_x', workspacePath: P }, { at: AT_P })
+
+  const data = await prereadScopes(e.deps, [AT_P], P)
+  expect([...data.byId.values()].map(r => [r.id, r.status])).toEqual([['mem_x', 'active']])
+  // 按项目彻底删除、恢复定位到的都是在用的那份：单列出来的已删行点了会删错
+  expect(data.shadowedDeleted).toEqual([])
 })
 
 /** memory_health 的依赖：会话在 ws（缺省没有当前项目）。 */
