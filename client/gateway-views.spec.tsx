@@ -52,6 +52,7 @@ describe('视图清单', () => {
     ['projects', 'projects.json', true],
     ['session', 'session-s1.json', false],
     ['workspaces', 'workspaces.json', false],
+    ['sessionWorkspaces', 'session-workspaces.json', false],
   ]
 
   it('列全了每份视图', () => {

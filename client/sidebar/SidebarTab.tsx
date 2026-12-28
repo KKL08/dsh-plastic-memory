@@ -30,7 +30,7 @@ import {
   CONFLICT_ACTION_VERDICTS, isAwaitingDecision, sameScope, scopeOfMemory, verdictOfAction,
   type MemoryCard as MemoryCardData, type MemoryCommand, type ModelChange, type Scope, type SnapshotOrigin, type Suggestion,
 } from '../../src/gui/contract.ts'
-import { useGateway, type BorrowedSession } from '../gateway.ts'
+import { useGateway, useSessionWorkspace, type BorrowedSession } from '../gateway.ts'
 import { samePath } from '../session-pick.ts'
 import { formatNumber, useT } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
@@ -81,7 +81,7 @@ const DEPTH_LABEL: Record<GroupDepth, LocaleKey> = {
 export interface SidebarTabProps {
   /** tab 所在的会话。 */
   sessionId: string
-  /** 该会话的工作目录；会话视图带了 workspacePath 时以视图为准。 */
+  /** 该会话的工作目录；属于哪个项目以会话视图带的为准，没有会话视图时按服务端记下的归属认。 */
   workspacePath?: string | undefined
   /** 跳到记忆页（经导航 store）。 */
   openPage: (target: NavTarget) => void
@@ -98,8 +98,9 @@ function inWorkspace(item: TodoItem, ws: string): boolean {
 export function SidebarTab({ sessionId, workspacePath: cwd, openPage }: SidebarTabProps) {
   const t = useT()
   const gateway = useGateway()
-  const session = useMemo<BorrowedSession>(() => ({ kind: 'ready', sessionId, cwd }), [sessionId, cwd])
+  const session = useMemo<BorrowedSession & { kind: 'ready' }>(() => ({ kind: 'ready', sessionId, cwd }), [sessionId, cwd])
   const sessionView = gateway.useView(session, 'session')
+  const attributed = useSessionWorkspace(session)
   const library = gateway.useView(session, 'library')
   const pending = gateway.useView(session, 'pending')
   const health = gateway.useView(session, 'health')
@@ -205,7 +206,7 @@ export function SidebarTab({ sessionId, workspacePath: cwd, openPage }: SidebarT
   if (library.status !== 'ready') return <div className="pm-side"><ViewMessage state={library} idle={t('view.loading')} className="pm-side-hint" /></div>
 
   const snapshot = sessionView.status === 'ready' ? sessionView.data : undefined
-  const ws = snapshot?.workspacePath ?? cwd
+  const ws = snapshot?.workspacePath ?? attributed
   const { byId, globalCount, projectCount } = sessionCards(library.data, ws)
   // 撤销回来的那条视图里重新有了：以视图为准，不再按留下的卡画
   const settled = [...removed].filter(([id, entry]) => entry.isRestored === true && byId.has(id)).map(([id]) => id)

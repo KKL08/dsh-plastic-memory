@@ -184,7 +184,7 @@ function directOfAdopted(adopted: ResolveVerdict | undefined): ResolveVerdict | 
 /** 记忆在别的项目里（相对借来的会话所在项目）时返回项目路径。 */
 function otherProject(memory: MemoryCardData | null, session: BorrowedSession): string | undefined {
   if (memory?.workspacePath === undefined) return undefined
-  return session.kind === 'ready' && belongsTo(session.cwd, memory.workspacePath, session.workspaces ?? {}) ? undefined : memory.workspacePath
+  return session.kind === 'ready' && belongsTo(session, memory.workspacePath) ? undefined : memory.workspacePath
 }
 
 /** 记忆卡上的作用域：在别的项目里写项目名，在本项目里照常写「本项目」。 */

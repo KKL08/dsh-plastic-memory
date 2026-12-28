@@ -5,13 +5,13 @@
  */
 import { createContext, useContext } from 'react'
 import {
-  GUI_CHECKUP_VIEW_FILE, GUI_PROJECTS_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_COMMAND_NAME, sessionViewFile,
-  checkupViewSchema, deletedViewSchema, healthViewSchema, libraryViewSchema, pendingViewSchema, projectsViewSchema, sessionViewSchema, workspaceMapViewSchema,
+  GUI_CHECKUP_VIEW_FILE, GUI_PROJECTS_VIEW_FILE, GUI_SESSION_WORKSPACE_MAP_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_COMMAND_NAME, sessionViewFile,
+  checkupViewSchema, deletedViewSchema, healthViewSchema, libraryViewSchema, pendingViewSchema, projectsViewSchema, sessionViewSchema, sessionWorkspaceMapViewSchema, workspaceMapViewSchema,
   type MemoryCommand, type MemoryCommandResult, type ProjectName,
 } from '../src/gui/contract.ts'
 import type { HostCredentialState, RootStandardProps } from './host.ts'
 import type { Deletions } from './deletions.ts'
-import type { BorrowedSession, WorkspaceMap } from './session-pick.ts'
+import { workspaceOf, type BorrowedSession, type WorkspaceMap } from './session-pick.ts'
 import type { PluginConfig } from './settings/config.ts'
 
 export type { BorrowedSession, Deletions, HostCredentialState, PluginConfig, WorkspaceMap }
@@ -111,6 +111,14 @@ export function useGateway(): MemoryGateway {
   return gateway
 }
 
+/** hook：这场对话属于哪个项目，按服务端记下的归属对照认（见 workspaceOf）；对照读不到时按目录判断。 */
+export function useSessionWorkspace(session: BorrowedSession & { kind: 'ready' }): string | undefined {
+  const gateway = useGateway()
+  const workspaces = viewData(gateway.useView(session, 'workspaces'))?.cwds
+  const sessionWorkspaces = viewData(gateway.useView(session, 'sessionWorkspaces'))?.sessions
+  return workspaceOf({ ...session, workspaces, sessionWorkspaces })
+}
+
 /** 带着没保存的 key 的命令遇到插件通道不通时的错误码（客户端自己给的）：什么都没发出去。 */
 export const OWN_CHANNEL_ONLY = 'client/own-channel-only'
 
@@ -152,6 +160,8 @@ export const VIEWS = {
   session: { schema: sessionViewSchema, file: sessionViewFile, isRewritable: false },
   /** 会话归属对照（原始 cwd → 服务端解析出的项目）：解析会话归属时才写。 */
   workspaces: { schema: workspaceMapViewSchema, file: () => GUI_WORKSPACE_MAP_FILE, isRewritable: false },
+  /** 按对话 id 的归属对照（对话 id → 项目）：和上一份同时写。 */
+  sessionWorkspaces: { schema: sessionWorkspaceMapViewSchema, file: () => GUI_SESSION_WORKSPACE_MAP_FILE, isRewritable: false },
 } as const satisfies Record<string, ViewEntry>
 
 /**

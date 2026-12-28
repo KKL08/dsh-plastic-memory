@@ -12,7 +12,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import {
   MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, encodeMemoryCommand,
   memoryCommandResultSchema, isViewRewrittenAfterFailure,
-  type DeletedView, type LibraryView, type MemoryCommandResult, type WorkspaceMapView,
+  type DeletedView, type LibraryView, type MemoryCommandResult,
 } from '../src/gui/contract.ts'
 import type {
   CommandExecution, ConfigForm, ConfigFormSnapshot, HostContext, HostCredentialState, RemoteResult,
@@ -24,7 +24,7 @@ import {
   type ViewMap, type ViewName, type ViewState,
 } from './gateway.ts'
 import { NS, type LocaleKey } from './locales.ts'
-import { pickSession, selectedSessionId, workspaceOf, type BorrowedSession, type WorkspaceMap } from './session-pick.ts'
+import { pickSession, selectedSessionId, workspaceOf, type AttributionMaps, type BorrowedSession } from './session-pick.ts'
 import { configuredRoot, ENTRY_ID, toPluginConfig } from './settings/config.ts'
 
 // —— 纯函数（宿主实现用，单测直接测） ——
@@ -71,8 +71,6 @@ export function fileAddress(sessionId: string, path: string): string {
 }
 
 // —— 宿主实现 ——
-
-const NO_MAP: WorkspaceMap = Object.freeze({})
 
 export const MEMORY_ROOT_KEY = 'dsh-plastic-memory.gui.memoryRoot'
 /** 缓存 memoryRoot 时配置里写的 memoryRoot（原样，空 = 默认位置）。 */
@@ -485,6 +483,13 @@ export function createHostGateway(ctx: HostContext): BindGateway {
     void result.then((view) => { if (view.status === 'error' && viewReads.get(path) === entry) viewReads.delete(path) })
     return result
   }
+  /** 按对话 id 的归属对照读不出、解析不了时改按目录认，界面上不提示，只在这里留一条日志；同一个原因不重复记。 */
+  let loggedMapError: string | undefined
+  const logMapError = (message: string) => {
+    if (message === loggedMapError) return
+    loggedMapError = message
+    console.warn('[plastic-memory] 按对话 id 的归属对照读不出，改按目录判断对话属于哪个项目：', message)
+  }
   // configForms 是可选服务：就位时记下，离开时清掉（根上下文没 inject 它，不能直接读）。
   // 服务可能在组件读过之后才到、或运行中换新的：每次变动递增版本号，读配置的 hook 订阅它，重新绑定新表单
   let configForms: ConfigFormsService | undefined
@@ -596,12 +601,17 @@ export function createHostGateway(ctx: HostContext): BindGateway {
         return () => { live = false }
       }, [sessionId, path, trigger, key, name])
 
+      const statError = stat.status === 'failed' && !isMissing ? `${stat.failure?.code}: ${stat.failure?.message}` : undefined
+      const readError = read?.key === key && read.view.status === 'error' ? read.view.message : undefined
+      const mapError = name === 'sessionWorkspaces' ? statError ?? readError : undefined
+      useEffect(() => { if (mapError !== undefined) logMapError(mapError) }, [mapError])
+
       if (sessionId === undefined) return { status: 'idle' }
       if (rootState.error !== undefined) return { status: 'error', message: rootState.error }
       // 根还没问到：还在读（不看空地址的资源状态）
       if (path === undefined) return { status: 'loading' }
       if (stat.status === 'failed') {
-        if (!isMissing) return { status: 'error', message: `${stat.failure?.code}: ${stat.failure?.message}` }
+        if (statError !== undefined) return { status: 'error', message: statError }
         // 只认这次刷新触发的读：文件删掉后不拿旧内容顶上
         return read !== undefined && read.key === key && read.trigger === trigger ? read.view : { status: 'missing' }
       }
@@ -621,8 +631,16 @@ export function createHostGateway(ctx: HostContext): BindGateway {
       return useViewState(session, name, true)
     }
 
-    /** 归属对照。对照文件由服务端在解析会话归属时写出；读不到时调用方按路径判断。 */
-    const useWorkspaceMap = (): ViewState<WorkspaceMapView> => useSharedView('workspaces')
+    /** 两份归属对照，由服务端在解析会话归属时写出；没读到的不带，判断时按路径。isLoading：认 sessionId 这场对话要用的还在读。 */
+    function useAttributionMaps(sessionId?: string): { maps: AttributionMaps; isLoading: boolean } {
+      const byCwd = useSharedView('workspaces')
+      const bySession = useSharedView('sessionWorkspaces')
+      const workspaces = viewData(byCwd)?.cwds
+      const sessionWorkspaces = viewData(bySession)?.sessions
+      const maps = useMemo(() => ({ workspaces, sessionWorkspaces }), [workspaces, sessionWorkspaces])
+      const isKnown = sessionId !== undefined && sessionWorkspaces?.[sessionId] !== undefined
+      return { maps, isLoading: bySession.status === 'loading' || (!isKnown && byCwd.status === 'loading') }
+    }
 
     return {
       execute,
@@ -685,21 +703,19 @@ export function createHostGateway(ctx: HostContext): BindGateway {
       },
       useSession(workspacePath) {
         const list = useSessions(s => s)
-        const mapState = useWorkspaceMap()
-        const map = mapState.status === 'ready' ? mapState.data.cwds : NO_MAP
-        const picked = pickSession(list, workspacePath, map)
+        const { maps } = useAttributionMaps()
+        const picked = pickSession(list, workspacePath, maps)
         // 选择结果每次是新对象，按身份字段稳定下来，避免下游 effect 每次渲染都重跑
         const sessionId = picked.kind === 'ready' ? picked.sessionId : undefined
         const cwd = picked.kind === 'ready' ? picked.cwd : undefined
-        return useMemo(() => picked.kind === 'ready' ? { ...picked, workspaces: map } : picked, [sessionId, cwd, map])
+        return useMemo(() => picked.kind === 'ready' ? { ...picked, ...maps } : picked, [sessionId, cwd, maps])
       },
       useCurrentWorkspace() {
         const id = useSessions(selectedSessionId)
         const cwd = useSessions(s => id === undefined ? undefined : s.byId[id]?.cwd)
-        const mapState = useWorkspaceMap()
-        const isLoading = id !== undefined && mapState.status === 'loading'
-        const map = mapState.status === 'ready' ? mapState.data.cwds : NO_MAP
-        const workspacePath = id === undefined ? undefined : workspaceOf(cwd, map)
+        const attribution = useAttributionMaps(id)
+        const isLoading = id !== undefined && attribution.isLoading
+        const workspacePath = id === undefined ? undefined : workspaceOf({ sessionId: id, cwd, ...attribution.maps })
         return useMemo<CurrentWorkspace>(() => isLoading ? { status: 'loading' } : { status: 'ready', workspacePath }, [isLoading, workspacePath])
       },
       useView(session, name) {

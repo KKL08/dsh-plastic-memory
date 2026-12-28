@@ -89,6 +89,34 @@ async function remove(trash: HTMLElement) {
   await act(async () => { fireEvent.click(within(row).getByRole('button', { name: '删除' })) })
 }
 
+describe('没有会话视图时认这场对话的项目', () => {
+  const FORK = '/w/app#0a1b2c3d'
+  const forked = memory({ id: 'f1', type: 'project', content: '新工作区里记的。', workspacePath: FORK })
+  const both = libraryView({ layers: [
+    { layer: { kind: 'global' }, items: [] },
+    { layer: { kind: 'workspace', workspacePath: WS }, items: [pref, proj] },
+    { layer: { kind: 'workspace', workspacePath: FORK }, items: [forked] },
+  ] })
+  const maps = {
+    workspaces: { version: GUI_VIEW_VERSION, cwds: { [WS]: FORK, '/link/app': WS } },
+    sessionWorkspaces: { version: GUI_VIEW_VERSION, sessions: { s1: WS, s2: FORK } },
+  } as const
+
+  it.each([['s1', WS], ['s2', FORK]])('目录相同的两场对话各显示各的：%s 去记忆页看的是 %s', (sessionId, workspacePath) => {
+    const openPage = vi.fn()
+    renderInShell(<SidebarTab sessionId={sessionId} workspacePath={WS} openPage={openPage} />, createFakeGateway({ views: { health: health(), library: both, pending: pending(), ...maps } }))
+    fireEvent.click(screen.getByRole('button', { name: '在记忆页查看 ›' }))
+    expect(openPage).toHaveBeenCalledWith({ view: 'library', scope: { kind: 'workspace', workspacePath }, fromChat: true })
+  })
+
+  it('服务端没认过这场对话：按目录对照认，软链接的目录也落到项目上', () => {
+    const openPage = vi.fn()
+    renderInShell(<SidebarTab sessionId="s3" workspacePath="/link/app" openPage={openPage} />, createFakeGateway({ views: { health: health(), library: both, pending: pending(), ...maps } }))
+    fireEvent.click(screen.getByRole('button', { name: '在记忆页查看 ›' }))
+    expect(openPage).toHaveBeenCalledWith({ view: 'library', scope: { kind: 'workspace', workspacePath: WS }, fromChat: true })
+  })
+})
+
 describe('SidebarTab 四种状态', () => {
   it('无记忆：首次空状态，说明记忆从哪来', () => {
     setup({ library: library(), session: snapshot({ injectedIds: [], tokens: { workspace: 0, global: 0, fixed: 0 }, usedTokens: 0 }), pending: pending() })
