@@ -1,26 +1,23 @@
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
-import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { fakeExec } from '../helpers/exec.ts'
 import { hostSession } from '../helpers/host-session.ts'
 import { apply, Config } from '../../src/index.ts'
-import { SidecarStore, STATE_DIR, RECALL_STATS_FILE } from '../../src/storage/sidecar.ts'
-import { KV_IMPORT_MARKER } from '../../src/storage/legacy-kv-import.ts'
-import { kvImportMarkerSchema } from '../../src/storage/schema.ts'
+import { SidecarStore, STATE_DIR } from '../../src/storage/sidecar.ts'
 import { WORKSPACE_MARKER, workspaceDirName } from '../../src/storage/paths.ts'
 import { FileTable } from '../../src/storage/file-table.ts'
 import { indexedIds, isIndexPath } from '../helpers/topic-index.ts'
 import { encodeRecord } from '../../src/storage/frontmatter.ts'
 import { record } from '../helpers/record.ts'
-import { type MemorySnapshot, type PendingDecision } from '../../src/governance/schema.ts'
 import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
 import { createRootLock } from '../../src/storage/root-lock.ts'
 import { encodeMemoryCommand } from '../../src/gui/contract.ts'
 import { fireUntilSettled, manualTimers } from '../helpers/manual-timers.ts'
 import { openUserTurn } from '../helpers/session-log.ts'
 import { fsTrace } from '../helpers/fs-trace.ts'
-import { registerPluginCleanup, HostKvTable, mockCtx, makeTmpRoot, sidecarAt } from '../helpers/plugin-host.ts'
+import { registerPluginCleanup, mockCtx, makeTmpRoot, sidecarAt } from '../helpers/plugin-host.ts'
 
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/fs-trace.ts')).tracePromises(await importOriginal()))
 vi.mock('node:fs', async importOriginal => (await import('../helpers/fs-trace.ts')).traceFs(await importOriginal()))
@@ -28,10 +25,9 @@ vi.mock('node:fs', async importOriginal => (await import('../helpers/fs-trace.ts
 registerPluginCleanup()
 
 /**
- * 侧表落文件与旧 KV 导入：storageDomain 退出必需注入，只在首次侧表访问时
- * 经 ctx.get 探测、惰性打开旧域导入 snapshots 与 pending；apply 期间 .state/ 不出现。
+ * 侧表落文件：apply 期间 .state/ 不出现。
  */
-describe('侧表与旧 KV 导入接线', () => {
+describe('侧表接线', () => {
   type ToolDef = { name: string; execute(args: unknown, exec: unknown): Promise<unknown> }
   function withTools(base: ReturnType<typeof mockCtx>) {
     const defs = new Map<string, ToolDef>()
@@ -42,93 +38,12 @@ describe('侧表与旧 KV 导入接线', () => {
     }
     return { ctx, defs }
   }
-  // 含一条 global 记忆：list 只列含可见记录的快照
-  const snap = (id: string): MemorySnapshot => {
-    const r = record({ id: `mem_${id}` })
-    return { id, createdAt: Date.now(), operation: 'manual', description: id, memoryIds: [r.id], data: [r] }
-  }
-  const pd = (id: string): PendingDecision => ({ id, memoryIds: ['mem_a', 'mem_b'], summary: id, firstSeenAt: 1 })
-  async function readMarker(memoryRoot: string) {
-    return kvImportMarkerSchema.parse(JSON.parse(await readFile(join(memoryRoot, STATE_DIR, KV_IMPORT_MARKER), 'utf8')))
-  }
-
-  it('加载期零侧表 I/O：apply 返回时 .state/ 不存在，旧域没被打开（即使已有记忆文件）', async () => {
+  it('加载期零侧表 I/O：apply 返回时 .state/ 不存在（即使已有记忆文件）', async () => {
     const memoryRoot = await makeTmpRoot()
     await mkdir(join(memoryRoot, 'global'), { recursive: true })
     await writeFile(join(memoryRoot, 'global', 'a.md'), encodeRecord(record({ id: 'mem_a' }), {}), 'utf8')
-    const base = mockCtx({ storageDomain: true })
-    await apply(withTools(base).ctx as never, new Config({ memoryRoot } as never))
+    await apply(withTools(mockCtx()).ctx as never, new Config({ memoryRoot } as never))
     await expect(stat(join(memoryRoot, STATE_DIR))).rejects.toMatchObject({ code: 'ENOENT' })
-    expect(base.domain.opens).toBe(0)
-  })
-
-  it('有 storageDomain：首次侧表访问时导入 snapshots 与 pending（不导 recall_stats / scan_cache），写 kv 标记、删掉旧行并关域', async () => {
-    const memoryRoot = await makeTmpRoot()
-    const base = mockCtx({ storageDomain: true })
-    const kv = (name: string) => { const t = new HostKvTable(); base.tables.set(name, t); return t }
-    await kv('snapshots').put('snap_old', snap('snap_old'))
-    await kv('pending_decisions').put('pd_old', pd('pd_old'))
-    await kv('recall_stats').put('mem_a', { id: 'mem_a', recallCount: 3, lastRecalledAt: 1 })
-    await kv('scan_cache').put('cache_all', { id: 'cache_all', scannedAt: 1, scope: 'all', findings: [] })
-    const { ctx, defs } = withTools(base)
-    await apply(ctx as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
-
-    const out = await defs.get('memory_snapshot')!.execute({ action: 'list' }, fakeExec()) as { snapshots: Array<{ id: string }> }
-    expect(out.snapshots.map(s => s.id)).toEqual(['snap_old'])
-    const state = join(memoryRoot, STATE_DIR)
-    expect(await readdir(join(state, 'snapshots'))).toEqual(['snap_old.json'])
-    expect(await readdir(join(state, 'pending'))).toEqual(['pd_old.json'])
-    await expect(stat(join(state, 'scan-cache'))).rejects.toMatchObject({ code: 'ENOENT' })
-    await expect(stat(join(state, RECALL_STATS_FILE))).rejects.toMatchObject({ code: 'ENOENT' })
-    expect(await readMarker(memoryRoot)).toMatchObject({ version: 1, source: 'kv', counts: { snapshots: 1, pending: 1 } })
-    // 读一次、删一次，各自开关域
-    expect(base.domain).toEqual({ opens: 2, closes: 2 })
-    // 导入的两张表清空，不再留副本；另两张表不碰
-    expect([...base.tables.get('snapshots')!.keys()]).toEqual([])
-    expect([...base.tables.get('pending_decisions')!.keys()]).toEqual([])
-    expect([...base.tables.get('recall_stats')!.keys()]).toEqual(['mem_a'])
-    expect([...base.tables.get('scan_cache')!.keys()]).toEqual(['cache_all'])
-  })
-
-  it('标记已存在：不再打开旧域', async () => {
-    const memoryRoot = await makeTmpRoot()
-    await sidecarAt(memoryRoot).snapshots.list() // 无旧 KV 的实例先写下 none 标记
-    const base = mockCtx({ storageDomain: true })
-    base.tables.set('snapshots', new HostKvTable())
-    await base.tables.get('snapshots')!.put('snap_old', snap('snap_old'))
-    const { ctx, defs } = withTools(base)
-    await apply(ctx as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
-    const out = await defs.get('memory_snapshot')!.execute({ action: 'list' }, fakeExec()) as { snapshots: unknown[] }
-    expect(out.snapshots).toEqual([])
-    expect(base.domain.opens).toBe(0)
-  })
-
-  it('storageDomain 缺席：照常挂载工具，侧表照常可用；不写标记、本进程只探测一次（服务可能只是暂时没挂上，下次启动再探）', async () => {
-    const memoryRoot = await makeTmpRoot()
-    const base = mockCtx()
-    let probes = 0
-    const get = base.get
-    const { ctx, defs } = withTools({ ...base, get: (name: string) => { if (name === 'storageDomain') probes++; return get(name) } })
-    await apply(ctx as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
-    expect([...defs.keys()].sort()).toEqual([
-      'memory_confirm', 'memory_forget', 'memory_health', 'memory_promote', 'memory_save',
-      'memory_scan', 'memory_search', 'memory_snapshot', 'memory_source',
-    ])
-    await defs.get('memory_snapshot')!.execute({ action: 'create' }, fakeExec())
-    await defs.get('memory_snapshot')!.execute({ action: 'list' }, fakeExec())
-    expect(probes).toBe(1)
-    await expect(stat(join(memoryRoot, STATE_DIR, KV_IMPORT_MARKER))).rejects.toMatchObject({ code: 'ENOENT' })
-    expect((await sidecarAt(memoryRoot).snapshots.list())).toHaveLength(1)
-  })
-
-  it('storageDomain 在但两张表都空：写 source: none 的标记，只开关一次域', async () => {
-    const memoryRoot = await makeTmpRoot()
-    const base = mockCtx({ storageDomain: true })
-    const { ctx, defs } = withTools(base)
-    await apply(ctx as never, new Config({ memoryRoot, governance: { toolLoading: 'eager' } } as never))
-    await defs.get('memory_snapshot')!.execute({ action: 'list' }, fakeExec())
-    expect(await readMarker(memoryRoot)).toMatchObject({ source: 'none', counts: { snapshots: 0, pending: 0 } })
-    expect(base.domain).toEqual({ opens: 1, closes: 1 })
   })
 
   it('memory_search 命中只写 .state/recall-stats.json', async () => {

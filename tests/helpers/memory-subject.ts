@@ -192,8 +192,6 @@ async function seedMemories(w: MemoryWorld, seed: Seed): Promise<void> {
   ]
   for (const r of records) await w.store.create(r)
   if (seed.copy !== undefined) await w.store.create({ ...records[seed.copy === 'a' ? 0 : 1]!, scope: 'global', workspacePath: undefined })
-  // 旧 KV 导入在第一次碰账本、快照表时做，挪到播种里
-  await w.snapshots.list()
   if (seed.isSnapshotted === true) await w.snapshots.capture({ operation: 'manual', description: SEED_SNAPSHOT, records }, NOW)
   if (seed.conflict !== undefined) {
     const { entry } = await w.decisions.upsert({ memoryIds: [IDS.a, IDS.b], summary: '两条矛盾', workspaces: records.map(r => r.workspacePath ?? 'global'), fingerprint: 'fp-ab' }, NOW)

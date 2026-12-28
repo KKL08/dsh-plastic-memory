@@ -176,11 +176,10 @@ describe('apply', () => {
     expect(out.hits.map(h => h.id)).toEqual(['mem_good'])
   })
 
-  it('加载期零磁盘 I/O：带齐 commands、计时、旧 KV 域时，apply 及其随后排进队列的工作都不读、不列、不写文件；第一次工具调用才碰磁盘', async () => {
+  it('加载期零磁盘 I/O：带齐 commands、计时时，apply 及其随后排进队列的工作都不读、不列、不写文件；第一次工具调用才碰磁盘', async () => {
     type ToolDef = { name: string; execute(args: unknown, exec: unknown): Promise<unknown> }
     const defs = new Map<string, ToolDef>()
     const base = mockCtx({
-      storageDomain: true,
       commands: { register: () => () => {} },
       timer: { timeout: () => () => {}, interval: () => () => {} },
     })
@@ -212,7 +211,7 @@ describe('apply', () => {
     expect(fsTrace.calls.some(c => c.includes(memoryRoot))).toBe(true)
   })
 
-  it('注册列表只要求 tools：不要求 storageDomain，快照走自己的消息、不要求 systemPrompt', () => {
+  it('注册列表只要求 tools：快照走自己的消息、不要求 systemPrompt', () => {
     expect(inject).toEqual(['tools'])
   })
 })

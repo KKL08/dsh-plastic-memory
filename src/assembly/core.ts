@@ -34,7 +34,6 @@ import { CheckupCache, readExceptionRows } from '../storage/checkup-cache.ts'
 import { DerivedIndex } from '../storage/derived-index.ts'
 import { DialogueRecordStore } from '../storage/dialogue-records.ts'
 import { FileTable } from '../storage/file-table.ts'
-import type { LegacyKvTables } from '../storage/legacy-kv-import.ts'
 import { NoReviewList } from '../storage/no-review.ts'
 import { OpJournal } from '../storage/op-journal.ts'
 import { createProjectGoneCheck } from '../storage/project-folder.ts'
@@ -88,8 +87,6 @@ export interface CoreCapabilities {
   resolveCredential(ref: string): Promise<string | undefined>
   /** 加载宿主的指令文件包，用到时才调；加载不了就抛错，垂直冲突检测跳过，体检打 baseline-missing。 */
   loadInstructions(): Promise<InstructionsModule>
-  /** 打开旧 KV，做一次性导入；没有旧 KV 的宿主不给。什么时候调、返回 undefined 的含义见 SidecarStoreOptions。 */
-  openLegacyKv?: () => Promise<LegacyKvTables | undefined>
   /** 现取按会话读一条事件的函数；宿主此刻没有为 null。 */
   getReadEvent(): ReadEventFn | null
   /** 宿主的全文搜索和原话走哪条路的判定；没有这组能力的宿主不给，原话一直用自建的索引。 */
@@ -162,7 +159,6 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
     root: memoryRoot,
     lock: rootLock,
     schemas: { snapshots: memorySnapshotSchema, pending: pendingDecisionSchema, scanCache: scanCacheSchema, adviceIgnores: adviceIgnoreSchema },
-    openLegacyKv: capabilities.openLegacyKv,
     log,
   })
   // 落盘数据里记忆根下的路径怎么写：操作日志、派生索引、搁置表同一份

@@ -14,16 +14,6 @@ import { ViewWriter } from '../../src/gui/view-writer.ts'
 import { removeTree } from './remove-tree.ts'
 import { fsTrace } from './fs-trace.ts'
 
-/** 宿主 storageDomain 表的替身（@deepseek-ai/dsh-storage-domain KvTable 的形状）：读同步、写异步。 */
-export class HostKvTable<T = unknown> {
-  private map = new Map<string, T>()
-  get(key: string) { return this.map.get(key) }
-  entries() { return this.map.entries() }
-  keys() { return this.map.keys() }
-  async put(key: string, value: T) { this.map.set(key, value) }
-  async delete(key: string) { return this.map.delete(key) }
-}
-
 /** 放一条全局记忆：语义检查只在层里有记忆时才调用模型。 */
 export async function seedMemory(memoryRoot: string): Promise<string> {
   await mkdir(join(memoryRoot, 'global'), { recursive: true })
@@ -48,7 +38,7 @@ const liveCtxs: Array<() => Promise<void>> = []
  * effect 和 inject 回调返回的 disposer 都记下来，dispose() 仿插件卸载逆序逐个 await。
  */
 export function mockCtx(opts: {
-  storageDomain?: boolean; commands?: { register(def: unknown): () => void }
+  commands?: { register(def: unknown): () => void }
   /** 宿主计时服务（ctx.inject([服务名], …) 的 child 上的 timeout / interval）；缺省服务缺席。 */
   timer?: { timeout(callback: () => void, delayMs: number): () => void; interval(callback: () => void, delayMs: number): () => void }
   /** 计时服务注册的名字：0.4.0 起的宿主是 std:timer，之前是 timer（缺省）。 */
@@ -80,29 +70,12 @@ export function mockCtx(opts: {
       ]
     },
   }
-  // 旧宿主 KV 域（opts.storageDomain=true 时经 ctx.get('storageDomain') 给出，缺省服务缺席）。
-  // 按表名复用同一张表：用例可以在 apply() 前预置；domainOpens / domainCloses 计数证明域开没开、关没关。
-  const tables = new Map<string, HostKvTable>()
-  const domain = { opens: 0, closes: 0 }
-  const storageDomain = {
-    open: async () => {
-      domain.opens++
-      return {
-        table: (name: string) => {
-          let table = tables.get(name)
-          if (!table) tables.set(name, table = new HostKvTable())
-          return table
-        },
-        global: {}, name: 'plastic_memory', close: async () => { domain.closes++ },
-      }
-    },
-  }
   const disposers: Array<() => unknown> = []
   const dispose = async () => { for (const d of disposers.splice(0).reverse()) await d() }
   const collect = (dispose: unknown) => { if (typeof dispose === 'function') disposers.push(dispose as () => unknown) }
   liveCtxs.push(dispose)
   return {
-    registered, listeners, listenerOptions, llmRequests, llmScript, tables, domain,
+    registered, listeners, listenerOptions, llmRequests, llmScript,
     tools: { register: (def: { name: string }) => { registered.push(def.name); return () => { registered.splice(registered.indexOf(def.name), 1) } } },
     on: (event: string, fn: (...args: unknown[]) => unknown, options?: unknown) => {
       listeners.set(event, fn)
@@ -110,16 +83,14 @@ export function mockCtx(opts: {
       return () => {}
     },
     effect: (fn: () => unknown) => { collect(fn()) },
-    // 按服务名分发：'llm' 给上面的假 llm，'storageDomain'
-    // 按 opts.storageDomain 给旧 KV 域；其余（如 resolveWorkspacePath 的 workspaceRegistry）一律
+    // 按服务名分发：'llm' 给上面的假 llm，其余（如 resolveWorkspacePath 的 workspaceRegistry）一律
     // undefined，判为服务缺席——这里不模拟 cordis proxy 对未知服务名的抛错行为。
     get: (name: string) => (name === 'llm' ? llm
-      : name === 'storageDomain' && opts.storageDomain === true ? storageDomain
-        : name === 'agentDefaultModel' ? opts.agentDefaultModel
-          : name === 'sessionQuery' ? opts.sessionQuery ?? { readSession: readUserTurn }
-            : name === 'sessionProjections' ? userTurnProjections
-              : name === 'agents' ? opts.agents
-                : undefined),
+      : name === 'agentDefaultModel' ? opts.agentDefaultModel
+        : name === 'sessionQuery' ? opts.sessionQuery ?? { readSession: readUserTurn }
+          : name === 'sessionProjections' ? userTurnProjections
+            : name === 'agents' ? opts.agents
+              : undefined),
     // 按依赖名分发，像 cordis 一样只在依赖的服务都在时才回调
     inject: (deps: string[], callback: (child: Record<string, unknown>) => unknown) => {
       if (deps.includes('commands') && opts.commands !== undefined) collect(callback({ commands: opts.commands }))

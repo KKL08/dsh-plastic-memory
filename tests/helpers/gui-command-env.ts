@@ -10,7 +10,6 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
 import type { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
-import type { LegacyKvTables } from '../../src/storage/legacy-kv-import.ts'
 import { createAgentsMdWriter } from '../../src/storage/agents-md.ts'
 import { DREAM_SNAPSHOTS_DIR, STATE_DIR, localStateDir } from '../../src/storage/paths.ts'
 import { DreamSnapshots } from '../../src/governance/dream-snapshots.ts'
@@ -81,8 +80,6 @@ interface EnvOpts {
   heartbeat?: (callback: () => void, delayMs: number) => () => void
   /** Memory table; defaults to a real temporary file table. */
   table?: MemoryTable
-  /** Optional legacy side-table import source. */
-  openLegacyKv?: () => Promise<LegacyKvTables | undefined>
   /** Optional host event reader. */
   readEvent?: ReadEventFn
   /** Enable suggestion generation after scanning. */
@@ -125,10 +122,7 @@ interface EnvOpts {
 function env(opts: EnvOpts = {}) {
   const clock = { now: opts.now ?? NOW }
   // 侧表也用这个时钟：认领的时间和是否残留按它算
-  const sidecar = new SidecarStore({
-    root, schemas: sidecarSchemas, now: () => clock.now,
-    ...(opts.openLegacyKv !== undefined ? { openLegacyKv: opts.openLegacyKv } : {}),
-  })
+  const sidecar = new SidecarStore({ root, schemas: sidecarSchemas, now: () => clock.now })
   // 表和命令用同一个时钟：软删记的时刻和最近删除的保留期清扫才对得上
   const { store, decisions, snapshots, checkups, autoCheckups, holds } = createPluginEnv(sidecar, { root, stats: sidecar.recallStats, now: () => clock.now }, { table: opts.table, pending: opts.wrapPending?.(sidecar.pending) })
   const cache = sidecar.scanCache
@@ -202,7 +196,6 @@ function env(opts: EnvOpts = {}) {
     resolveCheckupLlm: opts.resolveCheckupLlm ?? (async () => opts.checkupLlm ?? { llm: opts.llm ?? null, isSelected: false, fellBack: false }),
     ...(opts.governanceEnabled !== undefined ? { isGovernanceEnabled: () => opts.governanceEnabled! } : {}),
     ...(opts.readEvent !== undefined ? { getReadEvent: () => opts.readEvent! } : {}),
-    isLegacyImportSettled: () => sidecar.isLegacyImportSettled(),
     ...(suggestions !== undefined ? { suggestions } : {}),
     ...(opts.dialogueRecords !== undefined ? { dialogueRecords: opts.dialogueRecords } : {}),
     ...(opts.semantic !== undefined ? { semantic: opts.semantic(store) } : {}),

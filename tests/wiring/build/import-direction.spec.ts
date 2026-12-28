@@ -5,7 +5,7 @@ import { posix } from 'node:path'
 import ts from 'typescript'
 import { zh as clientZh } from '../../../client/locales.ts'
 
-// 依赖方向守门：叶子 ← storage ← 记忆层 ← governance ← tools 执行器（含工具定义、核心装配）← GUI 层（gui/*）← tools 绑定层 ← 接线层（index.ts、domain-spec、宿主会话适配器、hosts/dsh/*）。
+// 依赖方向守门：叶子 ← storage ← 记忆层 ← governance ← tools 执行器（含工具定义、核心装配）← GUI 层（gui/*）← tools 绑定层 ← 接线层（index.ts、宿主会话适配器、hosts/dsh/*）。
 // 每层只能 import 本层及更低层（GUI 层可 import 执行器、不 import 绑定层，执行器不 import GUI 层）；框架包（@deepseek-ai/*）的运行时 import 只许绑定层与接线层
 // （见 ENTRY_MODULES 与 hosts/dsh/*）碰；执行器层及以下连类型也不引，登记的例外除外。
 // 静态读文件 + 正则扫描，不执行源码。
@@ -29,8 +29,8 @@ const MEMORY_MODULES = new Set([
   'vector/embedding', 'vector/lifecycle',
   'topic-members', 'search/topic-context', 'history-thinning', 'nearest-id',
 ])
-// 接线层：index.ts、交给 ctx.storageDomain.open 的域定义、宿主会话适配器和它读会话对象的函数
-const ENTRY_MODULES = new Set(['index', 'domain-spec', 'cordis-host-session', 'cordis-session-reads'])
+// 接线层：index.ts、宿主会话适配器和它读会话对象的函数
+const ENTRY_MODULES = new Set(['index', 'cordis-host-session', 'cordis-session-reads'])
 
 const FRAMEWORK_PREFIX = '@deepseek-ai/'
 

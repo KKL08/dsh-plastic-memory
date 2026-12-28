@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { chmod, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { STATE_CHANGE_VERSION, type HistoryLayer, type HistoryVersion } from '../../src/storage/history.ts'
-import type { LegacyKvTables } from '../../src/storage/legacy-kv-import.ts'
 import { encodeRecord } from '../../src/storage/frontmatter.ts'
 import { ARCHIVE_DIR, GLOBAL_DIR, STATE_DIR, WORKSPACE_MARKER, workspaceDirName } from '../../src/storage/paths.ts'
 import { REDACTED_PLACEHOLDER } from '../../src/governance/schema.ts'
@@ -217,25 +216,33 @@ describe('forget 遇到含密钥的记忆', () => {
   })
 })
 
-describe('彻底删除与旧 KV 导入', () => {
-  const oldSnapshot = { id: 'snap_old', createdAt: 1, operation: 'manual' as const, description: '旧快照', memoryIds: [], data: [] }
-  it.each([
-    ['旧 KV 服务暂缺、还没导入', async (): Promise<LegacyKvTables | undefined> => undefined],
-    ['导入了但旧行还没删掉', async (): Promise<LegacyKvTables | undefined> => ({ snapshots: [['snap_old', oldSnapshot]], pending: [], discard: async () => { throw new Error('宿主忙') } })],
-  ])('%s：彻底删除回 failed、说明旧数据迁移还没收尾，在用的密钥条目和最近删除里的都不动', async (_label, openLegacyKv) => {
-    const e = env({ openLegacyKv })
-    await e.store.create(record({ id: 'mem_s', content: `token ${FAKE_SECRET.sk}` }))
-    await e.store.create(record({ id: 'mem_gone', name: '已删' }))
-    ok(await e.run({ cmd: 'forget', memoryId: 'mem_gone' }))
-    const snapshots = await e.snapshots.list()
-    for (const memoryId of ['mem_s', 'mem_gone']) {
-      const r = err(await e.run({ cmd: 'hard-delete', memoryId }))
-      expect([r.code, r.detail]).toEqual(['failed', expect.stringContaining('旧数据迁移还没收尾')])
-      expect(r.detail).not.toContain('带回来')
+describe('记忆根里留着早先版本的数据导入标记', () => {
+  it('标记写着旧行还没清：侧表照常读写，在用的和最近删除里的都能彻底删除，标记文件原样不动', async () => {
+    const stateDir = join(root, STATE_DIR)
+    const marker = join(stateDir, 'kv-import.json')
+    const content = JSON.stringify({ version: 1, importedAt: 1, source: 'kv', counts: { snapshots: 1, pending: 1 }, discarded: false })
+    await mkdir(stateDir, { recursive: true })
+    await writeFile(marker, content, 'utf8')
+    const e = env()
+
+    const entry = await seedPair(e)
+    expect((await e.decisions.list()).map(d => d.id)).toEqual([entry.id])
+    const snapshot = await e.snapshots.capture({ operation: 'manual', description: '一份', records: [(await e.store.get('mem_a'))!] }, NOW)
+    expect((await e.snapshots.list()).map(s => s.id)).toEqual([snapshot.id])
+    await e.cache.put('cache_all', { id: 'cache_all', scannedAt: 1, scope: 'all', findings: [] })
+    expect(await e.cache.get('cache_all')).toMatchObject({ scannedAt: 1 })
+    expect(await e.cache.delete('cache_all')).toBe(true)
+
+    await e.store.create(record({ id: 'mem_s', name: '含密钥', content: `token ${FAKE_SECRET.sk}` }))
+    ok(await e.run({ cmd: 'forget', memoryId: 'mem_a' }))
+    for (const memoryId of ['mem_s', 'mem_a']) {
+      ok(await e.run({ cmd: 'hard-delete', memoryId }))
+      expect(await e.store.get(memoryId)).toBeUndefined()
     }
-    expect((await e.store.get('mem_s'))!.status).toBe('active')
-    expect((await e.store.get('mem_gone'))!.status).toBe('deleted')
-    expect(await e.snapshots.list()).toEqual(snapshots)
+    expect(await e.decisions.list()).toEqual([])
+
+    expect(await readFile(marker, 'utf8')).toBe(content)
+    expect((await readdir(stateDir)).filter(name => name.startsWith('kv-import'))).toEqual(['kv-import.json'])
   })
 })
 

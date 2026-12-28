@@ -98,8 +98,6 @@ export interface MemoryCommandDeps {
   incremental?: Pick<ScanCoreDeps, 'checkupCache' | 'vectors' | 'tokenCap' | 'sources' | 'isRelatedRecheckEnabled' | 'isProjectGone'>
   /** 体检开关（用时读配置）；关闭时治理类子命令返回 governance-disabled。缺省视为开启。 */
   isGovernanceEnabled?: () => boolean
-  /** 旧 KV 导入是否已结清（导完且旧行已删）；缺省视为已结清。没结清时彻底删除回 failed：续传会把旧快照里的明文放回来。 */
-  isLegacyImportSettled?: () => Promise<boolean>
   /** 宿主的读事件服务（用时探测，同 memory_source）：生成处理建议时回查两条记忆的出处。缺省或返回 null 时不带出处。 */
   getReadEvent?: () => ReadEventFn | null
   /** 记忆梦境的侧表：撤销梦境的合并组时记下撤销过的结论。缺省不记。 */

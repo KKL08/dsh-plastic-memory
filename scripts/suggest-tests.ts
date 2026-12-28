@@ -14,7 +14,6 @@ export const relations: [test: string, reason: string, paths: string[]][] = [
   ['tests/wiring/harness/host-isolation.spec.ts', '扫描测试和脚本里的宿主凭据用法', ['scripts/', 'tests/']],
   ['tests/wiring/harness/home-guard.spec.ts', '另起进程加载插件入口', ['src/index.ts', 'src/hosts/dsh/apply.ts']],
   ['tests/wiring/harness/test-isolation.spec.ts', '按名字拼出要检查的测试', ['tests/storage/state-change-recovery.spec.ts', 'tests/storage/op-recovery-edges.spec.ts']],
-  ['tests/wiring/beta5-upgrade.spec.ts', '读取旧版夹具目录', ['tests/fixtures/beta5-upgrade/']],
 ]
 
 /** 同时查仓库路径和相对引用。注释里提到的文件也算，子进程只追一跳。 */

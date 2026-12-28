@@ -36,7 +36,6 @@ it('文档、子进程依赖和拼接出来的路径都能找到直接使用它�
     ['wiring/harness/host-isolation', ['scripts/suggest-tests.ts']],
     ['wiring/harness/home-guard', ['src/index.ts']],
     ['wiring/harness/test-isolation', ['tests/storage/op-recovery-edges.spec.ts']],
-    ['wiring/beta5-upgrade', ['tests/fixtures/beta5-upgrade/kv.json']],
     ['wiring/build/client-factory', ['client/nav.ts', 'src/scope.ts', 'scripts/build-client.ts']],
     ['governance/instruction-rule-blocks', ['tests/fixtures/split-rules-before.json']],
   ]
