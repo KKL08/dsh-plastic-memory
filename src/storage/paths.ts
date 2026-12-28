@@ -18,18 +18,11 @@ export const ARCHIVE_DIR = '.archive'
 
 /**
  * 环境变量指的目录，按宿主解析 DSH_HOME 的规则：没设或空白用 fallback，开头的 ~ 展开成家目录，再转成绝对路径。
- * 记忆根和本机状态目录不走这里：它们直接用 DSH_HOME 的原文，改了会让这样设的用户换一个记忆根。
  */
 export function resolveEnvDir(raw: string | undefined, fallback: string): string {
   const path = raw === undefined || raw.trim() === '' ? fallback : raw
   if (path === '~') return homedir()
   return resolve(/^~[/\\]/.test(path) ? join(homedir(), path.slice(2)) : path)
-}
-
-export function resolveMemoryRoot(configured: string): string {
-  if (configured) return configured
-  const dshHome = process.env.DSH_HOME
-  return join(dshHome ?? join(homedir(), '.dsh'), 'memories')
 }
 
 /** 指定用户目录的环境变量，指的是里层 `plastic-memory/` 这个目录本身。 */
@@ -105,24 +98,16 @@ export function pathDigest(path: string): string {
   return createHash('sha256').update(resolve(path)).digest('hex').slice(0, 16)
 }
 
-/**
- * 本机状态目录：只和这台机器有关、不随记忆根同步的库（操作日志、派生索引）住这里，在记忆根之外。
- * 按记忆根的绝对路径分目录，目录名是路径的摘要：换一个记忆根就是另一份。
- */
-export function localStateDir(memoryRoot: string): string {
-  return join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'plastic-memory', pathDigest(memoryRoot))
-}
-
-/** 操作日志库的文件名（在 localStateDir 下）。 */
+/** 操作日志库的文件名（在本机状态目录下）。 */
 export const OP_JOURNAL_FILE = 'op-journal.sqlite'
 
-/** 派生索引库的文件名（在 localStateDir 下）。 */
+/** 派生索引库的文件名（在本机状态目录下）。 */
 export const DERIVED_INDEX_FILE = 'derived-index.sqlite'
 
-/** 体检结果库的文件名（在 localStateDir 下）：增量体检按批存下的结论，和派生索引库分开。 */
+/** 体检结果库的文件名（在本机状态目录下）：增量体检按批存下的结论，和派生索引库分开。 */
 export const CHECKUP_CACHE_FILE = 'checkup-cache.sqlite'
 
-/** 对话记录库的文件名（在 localStateDir 下）。 */
+/** 对话记录库的文件名（在本机状态目录下）。 */
 export const DIALOGUE_RECORDS_FILE = 'dialogue-records.sqlite'
 
 /** APFS 等大小写不敏感文件系统上，memory.md 会与索引 MEMORY.md 相互覆盖——文件命名处必须避让。 */

@@ -71,7 +71,7 @@ stateSince: 2026-10-01T08:01:00.000Z
 lastChange:
   kind: correct
   at: 2026-10-01T08:03:00.000Z
-  op: op_mup8yh404hhvyvnf
+  op: op_mup8yh409qkwn2dj
   by: main
 versionOf: mem_m8yzrxmup8vwio
 versionStartedAt: 2026-10-01T08:01:00.000Z
@@ -80,9 +80,9 @@ versionKind: state-change
 versionReason: 换了部署方式
 versionSessionId: A
 versionWrites:
-  - op: op_mup911pc2h9u6dpu
+  - op: op_mup911pc7qcuukfy
     at: 2026-10-01T08:05:00.000Z
-    snapshot: snap_mup911pc7qcuuk
+    snapshot: snap_mup911pcczfvir
     reason: 换了部署方式
 ---
 
@@ -125,10 +125,10 @@ stateSince: 2026-10-01T08:05:00.000Z
 lastChange:
   kind: state-change
   at: 2026-10-01T08:05:00.000Z
-  op: op_mup911pc2h9u6dpu
+  op: op_mup911pc7qcuukfy
   by: main
   reason: 换了部署方式
-lastWriteOp: op_mup911pc2h9u6dpu
+lastWriteOp: op_mup911pc7qcuukfy
 changeTrail:
   - at: 2026-10-01T08:05:00.000Z
     kind: state-change

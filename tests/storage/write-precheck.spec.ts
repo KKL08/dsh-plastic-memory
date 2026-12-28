@@ -136,11 +136,6 @@ describe('写入段进入前：格式版本', () => {
     await refusal(mine.write())
     expect(isLockHeld()).toBe(false)
   })
-
-  it('不排队的入口（旧 KV 导入用）不做这个检查', async () => {
-    await writeFormat(JSON.stringify({ version: 1, read: 1, write: 2 }))
-    await expect(newSection().lock.runUnqueued(async () => '照常')).resolves.toBe('照常')
-  })
 })
 
 describe('写入段进入前：别的程序也在写、这次没拿到写锁', () => {
@@ -250,33 +245,6 @@ describe('写入段进入前：别的程序也在写、这次没拿到写锁', (
     await write()
     expect(ran).toEqual(['钩子', '正文'])
     expect(warnings).toEqual([])
-  })
-
-  it.each([
-    ['被拒一次之后，旧 KV 导入才开始', async (refuse: () => Promise<void>, startImport: () => Promise<void>) => { await refuse(); await startImport() }],
-    ['旧 KV 导入开始之后被拒一次', async (refuse: () => Promise<void>, startImport: () => Promise<void>) => { await startImport(); await refuse() }],
-  ])('%s、正拿着没上锁的获取：锁好了再写仍被拒，导入做完才重新拿锁', async (_case, prepare) => {
-    await registerHost('another-host')
-    await breakLock()
-    const { lock, ran, write } = newSection()
-    const refuse = async () => { expect(await refusal(write())).toBeInstanceOf(RootLockUnavailableError) }
-    const importing = gate()
-    let imported: Promise<void> | undefined
-    await prepare(refuse, async () => {
-      const entered = gate()
-      imported = lock.runUnqueued(async () => { entered.open(); await importing.opened })
-      await entered.opened
-    })
-    await repairLock()
-    await refuse()
-    expect(lock.isExclusive()).toBe(false)
-    await refuse()
-    expect(ran).toEqual([])
-    importing.open()
-    await imported
-    let held: boolean | undefined
-    await lock.run(async () => { held = isLockHeld() })
-    expect(held).toBe(true)
   })
 
   it('锁坏了的每个顶层段只读一次宿主目录，段内再进不读', async () => {

@@ -1,4 +1,4 @@
-import { createCordisHostSession } from '../../src/cordis-host-session.ts'
+import { createCordisHostSession } from '../../src/hosts/dsh/cordis-host-session.ts'
 import { attributionBy } from '../helpers/attribution.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { executeSource, locateSource, renderSourceResult, renderSessionHead, SOURCE_AS_DATA_NOTE } from '../../src/tools/source.ts'

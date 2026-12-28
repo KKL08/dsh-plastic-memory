@@ -177,9 +177,6 @@ export function memoryCommands(context: CommandContext, afterSection: AfterSecti
         return problem.reason === 'unidentified' ? await notFoundOrMoved(failed, isMissingInLayer) : failed
       }
       if (isHardDelete) {
-        if (deps.isLegacyImportSettled !== undefined && !(await deps.isLegacyImportSettled())) {
-          return fail(cmd, 'failed', '旧数据迁移还没收尾（升级前的快照没导完，或宿主里的旧副本还没清掉），彻底删除暂不可用，下次启动会再试。未做任何改动')
-        }
         const found = await locateToDelete(command.memoryId, command.layer)
         const rec = found.value
         if (!rec) return await notDeleted(unreadableTarget(command.memoryId, found, command.layer !== undefined), notFound(command.memoryId), true)

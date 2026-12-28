@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { RootLockTimeoutError } from '../errors.ts'
-import type { RootLock, SectionLock } from '../root-lock.ts'
+import type { RootLock } from '../root-lock.ts'
 
 /** 一个写入段：在跑的这段时间 isActive 为真；段内的再进排在它自己的 tail 上。parent 是它所在的外层段（顶层段没有）。 */
 interface Section {
@@ -20,12 +20,12 @@ interface Section {
  *   这一段已经不在跑了，算在还在跑的最近一层外层段里；外层也都走完了，就按新来的排总队。
  * - 顶层的段进入前先做检查（precheck，由建锁的地方给）。它抛错时进入钩子和 fn 都不跑，锁照常放，错原样抛给调用方；
  *   不能做成进入钩子：钩子的错不往外抛。
- * - 段里等一个段外发起、又要进写入段的操作会互相等。会被段内等待的初始化屏障走 runUnqueued，不排队。
+ * - 段里等一个段外发起、又要进写入段的操作会互相等。
  * - 没有关闭状态，插件卸载时也照常放行。卸载收尾靠这一点：体检放认领（侧表 claimRefreshable 的 release）、自动体检和梦境
  *   等在跑的运行收尾时的记账，都要进写入段拿锁。将来要加关闭，必须排在这些收尾都走完之后；关早了，认领放不掉，
  *   只能等它按残留超时（体检认领是 60 秒）。
  */
-export class WriteSection implements SectionLock {
+export class WriteSection implements RootLock {
   private readonly current = new AsyncLocalStorage<Section>()
   private readonly top: Section = { isActive: true, tail: Promise.resolve() }
   private readonly crossProcess: RootLock
@@ -109,10 +109,5 @@ export class WriteSection implements SectionLock {
         // 补做失败留给下一次：行还在
       }
     }
-  }
-
-  /** 只拿跨进程锁、不排进程内的队，也不做进入前的检查：给会被段内等待的初始化屏障用（侧表的旧 KV 导入）。可以和在跑的段同时执行。 */
-  runUnqueued<T>(fn: () => Promise<T>): Promise<T> {
-    return this.crossProcess.run(fn)
   }
 }

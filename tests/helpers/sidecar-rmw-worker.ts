@@ -23,7 +23,7 @@ import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
 import { executeConfirm } from '../../src/tools/confirm.ts'
 import { goneCopies } from '../../src/tools/workspace-gate.ts'
 import { RecordNotFoundError } from '../../src/errors.ts'
-import type { SectionLock } from '../../src/root-lock.ts'
+import type { RootLock } from '../../src/root-lock.ts'
 import { barrierLock } from './lock-barrier.ts'
 import { noInstructions } from './instructions.ts'
 
@@ -36,8 +36,8 @@ let pauseAt = 0
 let runs = 0
 const raw = createRootLock({ root, log })
 const barrier = barrierLock(raw, { dir: signalDir, name: tag, pause: n => n === pauseAt })
-// 屏障按 run 的调用次数编号，这里同步数一遍，arm / peek 才知道下一次是第几次。导入走不排队入口，不进屏障、不计数
-const lock: SectionLock = { run: fn => { runs++; return barrier.run(fn) }, runUnqueued: fn => raw.runUnqueued(fn) }
+// 屏障按 run 的调用次数编号，这里同步数一遍，arm / peek 才知道下一次是第几次
+const lock: RootLock = { run: fn => { runs++; return barrier.run(fn) } }
 
 const sidecar = new SidecarStore({
   root, lock, log, schemas: sidecarSchemas,
@@ -85,7 +85,5 @@ async function handle(line: string): Promise<string> {
   }
 }
 
-// 先过侧表的旧 KV 导入屏障（第一次访问侧表），之后的 run 序号只数命令里的
-await sidecar.snapshots.list()
 createInterface({ input: process.stdin }).on('line', line => { void handle(line).then(say) })
 say('ready')

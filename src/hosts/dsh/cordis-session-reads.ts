@@ -1,5 +1,5 @@
 import type { Session } from '@deepseek-ai/dsh-session'
-import type { SaveDelegation } from './capabilities/call.ts'
+import type { SaveDelegation } from '../../capabilities/call.ts'
 
 /**
  * 宿主投影注册表里插件用到的读法：按键读状态。宿主 0.2.2 起这个读法的状态类型是 unknown（0.2.1 按键表给具体类型），

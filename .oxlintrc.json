@@ -13,7 +13,7 @@
       "patterns": [{
         "group": ["@deepseek-ai/*"],
         "allowTypeImports": true,
-        "message": "纯逻辑层只能 import type 框架包；运行时依赖只在绑定层（src/tools/*-tool.ts、src/domain-spec.ts、src/hosts/dsh/**）"
+        "message": "纯逻辑层只能 import type 框架包；运行时依赖只在绑定层（src/tools/*-tool.ts、src/hosts/dsh/**）"
       }]
     }]
   },
@@ -27,7 +27,7 @@
   ],
   "overrides": [
     {
-      "files": ["src/tools/*-tool.ts", "src/domain-spec.ts", "src/hosts/dsh/**", "client/**", "tests/**", "scripts/**"],
+      "files": ["src/tools/*-tool.ts", "src/hosts/dsh/**", "client/**", "tests/**", "scripts/**"],
       "rules": { "no-restricted-imports": "off" }
     },
     {

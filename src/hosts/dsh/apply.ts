@@ -2,11 +2,8 @@ import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import { assembleCore } from '../../assembly/core.ts'
-import { memoryDomainSpec } from '../../domain-spec.ts'
-import type { LegacyKvTables } from '../../storage/legacy-kv-import.ts'
-import { localStateDir as localStateDirOf } from '../../storage/paths.ts'
 import { assertFormatSupported } from '../../storage/root-contract.ts'
-import { defaultDshDataDir } from './data-dir.ts'
+import { agentsMdPath, defaultDshDataDir, localStateDir as localStateDirOf } from './data-dir.ts'
 import { VectorBackfill } from '../../vector/backfill.ts'
 import { createSemanticSettings } from '../../gui/semantic-settings.ts'
 import { CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_BACKGROUND_INTERVAL_MS } from '../../tools/dialogue-catchup.ts'
@@ -20,13 +17,12 @@ import { scanDefinition } from '../../tool-defs/scan.ts'
 import { healthDefinition } from '../../tool-defs/health.ts'
 import { promoteDefinition } from '../../tool-defs/promote.ts'
 import { AgentToolLoads, createLoadToolsTool } from '../../tools/load-tools-tool.ts'
-import { agentsMdPath } from '../../storage/agents-md.ts'
 import { snapshotDefinition } from '../../tool-defs/snapshot.ts'
 import { sourceDefinition } from '../../tool-defs/source.ts'
 import { toRegistrableTool } from '../../tools/dsh-tool.ts'
 import type { WriteGateDeps } from '../../tool-defs/subagent-gate.ts'
 import { UNKNOWN_SESSION_ID } from '../../tools/host-session.ts'
-import { createCordisHostSession, DSH_USES_GLOBAL, factsOf } from '../../cordis-host-session.ts'
+import { createCordisHostSession, DSH_USES_GLOBAL, factsOf } from './cordis-host-session.ts'
 import { createDshAttributor, createProjectLookup } from './attribution.ts'
 import { RegistryManifest } from './registry-manifest.ts'
 import { fixedRoots, locateRoots } from './relocation.ts'
@@ -40,7 +36,7 @@ import { createDshWorkspaces } from './workspaces.ts'
 import type { Config } from './config.ts'
 import type { ProjectAttribution, ProjectAttributor, SessionFacts } from '../../capabilities/project-attribution.ts'
 import type { ReadEventFn } from '../../tools/source.ts'
-import { changeNoticeMessageBody, lastVisibleSnapshot, shouldSendSnapshot, snapshotMessageBody } from '../../snapshot-message.ts'
+import { changeNoticeMessageBody, lastVisibleSnapshot, shouldSendSnapshot, snapshotMessageBody, type CHANGE_NOTICE_KIND } from '../../snapshot-message.ts'
 import { createBackgroundLlmResolver } from '../../governance/background-llm.ts'
 import { isKnownTier } from '../../governance/dreams-tiers.ts'
 import { isKnownMaxDrillDowns } from '../../governance/drill-down.ts'
@@ -49,8 +45,7 @@ import { countUnreviewed, type SessionReviewDeps } from '../../tools/dreams-revi
 import { DreamsScheduler } from '../../tools/dreams-scheduler.ts'
 import { ActivityBoard } from '../../governance/session-activity.ts'
 import { genId } from '../../governance/schema.ts'
-import type { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
-import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, type ContextFormed, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { createMemoryCommand, type MemoryCommandDefinition } from '../../gui/commands.ts'
 import { MEMORY_RPC_CHANNEL } from '../../gui/contract.ts'
 import { createMemoryRpcHandler, type MemoryRpcHandler } from '../../gui/rpc.ts'
@@ -64,6 +59,20 @@ import type { SessionView } from '../../gui/contract.ts'
 
 export const name = 'dsh-plastic-memory'
 export const inject = ['tools']
+
+declare module '@deepseek-ai/dsh-llm/types' {
+  interface MessageSourceMap {
+    /**
+     * 本插件的消息，两种形态：
+     *  - snapshot：长期记忆快照，同一来源的新快照取代旧的；唯一一节的正文就是快照文本。
+     *  - notice：变化通知（插件字段 notice 为 change），summary 是宿主限 120 字的一句概括。快照比对不认它。
+     */
+    'plastic-memory': { kind: 'plastic-memory' } & (
+      | Extract<ContextFormed, { form: 'snapshot' }>
+      | (Extract<ContextFormed, { form: 'notice' }> & { notice: typeof CHANGE_NOTICE_KIND })
+    )
+  }
+}
 
 /** session/created 回调里用得到的最小 session 结构（真实类型是 dsh-session 的 Session）。 */
 type SessionLike = object & { header?: { id?: string; cwd?: string; delegationDepth?: number; parentSession?: string } }
@@ -148,7 +157,6 @@ export async function apply(ctx: Context, config: Config) {
       },
       // 用到时才加载，解析到宿主那份
       loadInstructions: () => import('@deepseek-ai/dsh-agent-instructions'),
-      openLegacyKv: () => openLegacyKv(ctx),
       getReadEvent,
       hostSearch: { search: createDshSessionSearch(ctx), routing: createDshDialogueRouting(ctx) },
     },
@@ -262,8 +270,8 @@ export async function apply(ctx: Context, config: Config) {
   syncGovernanceTools()
 
   // GUI（浏览器半侧）的动作通道：/memory 命令随 commands 服务注册，服务撤下时一并停写视图。
-  // 首次视图写入推迟到第一个 session/created（见下方）：apply 期间读账本会触发旧 KV 导入探测，
-  // 那时 storageDomain 未必挂上；而没有任何会话时浏览器半侧也读不到视图，早写没有意义。
+  // 首次视图写入推迟到第一个 session/created（见下方）：加载期不读取侧表、不写视图，
+  // 而没有任何会话时浏览器半侧也读不到视图，早写没有意义。
   // 体检视图与自动体检调度共用的读法：设置表、完成记录、目录清单，不读记忆文件
   const checkupSource = { dreams, dreamsConfig: () => dreamsConfig().config, isRestoreSnapshotsOn: () => config.brewingDreams.restoreSnapshots.get(), store, checkups, autoCheckups, selections, cache: scanCache, isGovernanceEnabled: () => config.governance.enabled.get() }
   // 体检之后的后续段：给冲突逐条生成处理建议。手动体检、自动体检共用一份，进程内的「正在生成」标记随待处理视图写出
@@ -326,7 +334,6 @@ export async function apply(ctx: Context, config: Config) {
       suggestions: checkupSuggestions, signal: unload.signal,
       host, log: ctx.logger,
       isGovernanceEnabled: () => config.governance.enabled.get(),
-      isLegacyImportSettled: () => sidecar.isLegacyImportSettled(),
       getReadEvent,
       maxTopics: () => config.index.maxTopics.get(),
       dreamsSwitches: dreams, dreamSnapshots,
@@ -543,7 +550,7 @@ export async function apply(ctx: Context, config: Config) {
     // 所以这次认不出来也不用管
     host.prewarm(session).catch(() => {})
     host.remember(session.header)
-    // 第一个会话出现时写一遍全局视图（不 await）：浏览器半侧首次打开记忆页要有内容；此时宿主已挂好 storageDomain。
+    // 第一个会话出现时写一遍全局视图（不 await）：浏览器半侧首次打开记忆页要有内容。
     if (startupViewsPending && views) {
       startupViewsPending = false
       void views.request()
@@ -618,41 +625,6 @@ export async function apply(ctx: Context, config: Config) {
     if (signal.aborted) return
     for (const message of await snapshotMessages(session)) appendSnapshot(session, message)
   })
-}
-
-/**
- * 旧 KV 的快照与待决账本，首次访问侧表时导入一次。storageDomain 不是必需注入：经 ctx.get 探测，且推迟到导入真正发生时——
- * apply 期间宿主的 storageDomain 未必已挂上。探测落空返回 undefined：不写标记，本进程不再探，下次启动重探。
- */
-async function openLegacyKv(ctx: Context): Promise<LegacyKvTables | undefined> {
-  let facility: DomainFacility | undefined
-  try {
-    facility = ctx.get('storageDomain') as DomainFacility | undefined
-  } catch {
-    return undefined // ctx.get 按 cordis 现契约不抛；防御宿主行为变化，按服务缺席处理
-  }
-  if (facility === undefined) return undefined
-  const domain = await facility.open(memoryDomainSpec)
-  try {
-    return {
-      snapshots: [...domain.table('snapshots').entries()],
-      pending: [...domain.table('pending_decisions').entries()],
-      // 导入完成后重新打开域，删掉这两张表的全部行
-      discard: async () => {
-        const again = await facility.open(memoryDomainSpec)
-        try {
-          for (const name of ['snapshots', 'pending_decisions'] as const) {
-            const table = again.table(name)
-            for (const key of [...table.keys()]) await table.delete(key)
-          }
-        } finally {
-          await again.close()
-        }
-      },
-    }
-  } finally {
-    await domain.close()
-  }
 }
 
 /**

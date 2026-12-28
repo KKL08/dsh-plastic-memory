@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { memoryRelativePath, resolveMemoryRoot, slugifyName, workspaceDirName } from '../../src/storage/paths.ts'
+import { memoryRelativePath, slugifyName, workspaceDirName } from '../../src/storage/paths.ts'
+import { resolveMemoryRoot } from '../../src/hosts/dsh/data-dir.ts'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { createCordisHostSession, type CordisHostSession } from '../../src/cordis-host-session.ts'
+import { createCordisHostSession, type CordisHostSession } from '../../src/hosts/dsh/cordis-host-session.ts'
 import { attributionBy } from '../helpers/attribution.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { hostSession } from '../helpers/host-session.ts'

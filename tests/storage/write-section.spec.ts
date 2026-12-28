@@ -7,7 +7,6 @@ import type { RootLock } from '../../src/root-lock.ts'
 import { createRootLock } from '../../src/storage/root-lock.ts'
 import { WriteSection } from '../../src/storage/write-section.ts'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
-import type { LegacyKvTables } from '../../src/storage/legacy-kv-import.ts'
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 import { FileTable } from '../../src/storage/file-table.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
@@ -201,26 +200,6 @@ describe('写入段', () => {
     await Promise.all([section.run(async () => {}), section.run(async () => {}), section.run(async () => {})])
     expect(events).toEqual(['拿锁', '放锁', '拿锁', '放锁', '拿锁', '放锁'])
   })
-
-  it('不排队的执行（侧表的初始化屏障用）：段内等一个段外发起的它，不会互相等', async () => {
-    const { lock } = recordingLock()
-    const section = new WriteSection(lock)
-    const g = gate()
-    let unqueued: Promise<string> | undefined
-    const held = section.run(async () => {
-      await g.opened
-      return unqueued!
-    })
-    unqueued = section.runUnqueued(async () => '屏障完成')
-    g.open()
-    await expect(held).resolves.toBe('屏障完成')
-  })
-
-  it('不排队的执行在段内发起：照样直接跑', async () => {
-    const { lock } = recordingLock()
-    const section = new WriteSection(lock)
-    await expect(section.run(() => section.runUnqueued(async () => 1))).resolves.toBe(1)
-  })
 })
 
 describe('写入段 × 真实的记忆根写锁', () => {
@@ -243,27 +222,6 @@ describe('写入段 × 真实的记忆根写锁', () => {
     g.open()
     await Promise.all([first, second])
     expect(order).toEqual(['甲进', '甲出', '乙进'])
-  })
-
-  it('旧 KV 导入在段外先被触发、段内又等它：不互相等，导入完成，两边都拿到导进来的条目', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pm-section-'))
-    roots.push(root)
-    const lock = createRootLock({ root, log: quiet })
-    const legacy: LegacyKvTables = {
-      snapshots: [['snap_a', { id: 'snap_a', createdAt: 1, operation: 'manual', description: 'snap_a', memoryIds: [], data: [] }]],
-      pending: [['pd_a', { id: 'pd_a', memoryIds: ['mem_a', 'mem_b'], summary: 'pd_a', firstSeenAt: 1 }]],
-      discard: async () => {},
-    }
-    const sidecar = new SidecarStore({ root, schemas: sidecarSchemas, lock, log: quiet, openLegacyKv: async () => legacy })
-    const g = gate()
-    // 一段先进写入段，在段里等闸门；随后段外的读取触发导入（memoize），再放开闸门让段里也去读
-    const held = lock.run(async () => { await g.opened; return sidecar.pending.list() })
-    const outside = sidecar.snapshots.list()
-    await settle(20)
-    g.open()
-    const timedOut = new Promise<'超时'>(resolve => { setTimeout(() => resolve('超时'), 3_000).unref() })
-    const done = Promise.all([held, outside]).then(([pending, snapshots]) => ({ pending: pending.map(([k]) => k), snapshots: snapshots.map(([k]) => k) }))
-    await expect(Promise.race([done, timedOut])).resolves.toEqual({ pending: ['pd_a'], snapshots: ['snap_a'] })
   })
 
   it('保存里调核对（保存整段在写入段里，快照、写文件的锁内复核、记账本都是段内再进）与别的写入交错：都走得完，一次不丢', async () => {

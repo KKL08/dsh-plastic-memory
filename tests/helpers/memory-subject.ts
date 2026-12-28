@@ -40,7 +40,7 @@ import { MEMORY_COMMAND_NAME, encodeMemoryCommand, type MemoryCommand } from '..
 import type { MemoryRecord } from '../../src/record-schema.ts'
 import type { MemoryLogger } from '../../src/storage/table.ts'
 import { createRootLock } from '../../src/storage/root-lock.ts'
-import type { SectionLock } from '../../src/root-lock.ts'
+import type { RootLock } from '../../src/root-lock.ts'
 import { scopeKey, scopeOfMemory } from '../../src/scope.ts'
 import { record, candidate } from './record.ts'
 import { NOW } from './clock.ts'
@@ -114,7 +114,7 @@ export interface MemoryWorld {
   decisionId?: string
 }
 
-const newSidecar = (root: string, lock: SectionLock) => new SidecarStore({
+const newSidecar = (root: string, lock: RootLock) => new SidecarStore({
   root,
   lock,
   schemas: sidecarSchemas,
@@ -192,8 +192,6 @@ async function seedMemories(w: MemoryWorld, seed: Seed): Promise<void> {
   ]
   for (const r of records) await w.store.create(r)
   if (seed.copy !== undefined) await w.store.create({ ...records[seed.copy === 'a' ? 0 : 1]!, scope: 'global', workspacePath: undefined })
-  // 旧 KV 导入在第一次碰账本、快照表时做，挪到播种里
-  await w.snapshots.list()
   if (seed.isSnapshotted === true) await w.snapshots.capture({ operation: 'manual', description: SEED_SNAPSHOT, records }, NOW)
   if (seed.conflict !== undefined) {
     const { entry } = await w.decisions.upsert({ memoryIds: [IDS.a, IDS.b], summary: '两条矛盾', workspaces: records.map(r => r.workspacePath ?? 'global'), fingerprint: 'fp-ab' }, NOW)

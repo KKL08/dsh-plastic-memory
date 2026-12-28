@@ -4,7 +4,7 @@ import { renameFile } from '../rename-file.ts'
 
 /**
  * `.state/` 下文件的共用写法：tmp + rename 原子写、排他创建、锁文件（持有者、残留判定、清残留）。
- * 侧表（sidecar.ts）的条目与认领、旧 KV 导入（legacy-kv-import.ts）的锁与续传都用这一套。
+ * 侧表（sidecar.ts）的条目与认领都用这一套。
  */
 
 /** 能直接当文件名的键（genId 产出的 snap_ / pd_ id 都满足）；其余一律不落盘，防路径穿越。 */

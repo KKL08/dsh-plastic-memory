@@ -6,8 +6,10 @@
 # manifest must be a file in the tarball (a wildcard target must match at
 # least one) and must not be TypeScript source (.d.ts declarations are
 # fine): pnpm rewrites them from publishConfig at pack time, npm does not.
-# Run after `pnpm build`. Exits 1 on an unexpected or missing file or a bad
-# entry point.
+# The packages its server files import must match the dependencies its
+# manifest declares (check-pack-imports.ts, needs the dev dependencies).
+# Run after `pnpm build`. Exits 1 on an unexpected or missing file, a bad
+# entry point or a dependency mismatch.
 #
 # Usage: scripts/check-pack-whitelist.sh [out-dir]
 # With out-dir the tarball is kept there; otherwise it is deleted.
@@ -24,7 +26,7 @@ tar -tzf "$tgz" | sed 's#^package/##' | sort >"$work/files"
 cat "$work/files"
 echo "tarball: $(basename "$tgz"), $(wc -l <"$work/files" | tr -d ' ') files"
 
-if grep -E '^(src|tests|client|docs|e2e)/' "$work/files"; then echo 'unexpected files in the package'; exit 1; fi
+if grep -E '^(src|tests|client|docs|e2e|scripts|packages|guide|bench)/|(^|/)\.[^/]+/' "$work/files"; then echo 'unexpected files in the package'; exit 1; fi
 for f in lib/index.js lib/client.js lib/hosts/dsh/{apply,config}.js lib/assembly/core.js lib/tool-defs/{confirm,forget,health,promote,save,scan,search,snapshot,source,subagent-gate,tool-definition}.js locale/en.json locale/zh.json locale/detail.en.md locale/detail.zh.md assets/icon.svg cordis.patch.yml README.md README.en.md THIRD_PARTY_NOTICES.md LICENSE; do
   grep -qxF "$f" "$work/files" || { echo "missing from the package: $f"; exit 1; }
 done
@@ -55,3 +57,6 @@ for (const [key, target] of entries) {
 }
 if (bad) process.exit(1)
 EOF
+
+tar -xzf "$tgz" -C "$work"
+node "$(dirname "${BASH_SOURCE[0]}")/check-pack-imports.ts" "$work/package"

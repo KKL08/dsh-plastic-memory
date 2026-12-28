@@ -1,5 +1,5 @@
 import type { ProjectAttribution, ProjectAttributor, SessionFacts } from '../../capabilities/project-attribution.ts'
-import { delegationDepthOf, type DelegationHeader } from '../../cordis-session-reads.ts'
+import { delegationDepthOf, type DelegationHeader } from './cordis-session-reads.ts'
 import type { WorkspaceBindingTable } from '../../storage/sidecar.ts'
 import type { MemoryLogger } from '../../store.ts'
 import type { KnownWorkspace, WorkspaceBindings } from './workspace-bindings.ts'

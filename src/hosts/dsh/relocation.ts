@@ -1,10 +1,10 @@
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { legacyMemoryRoot, localStateDir, pathDigest, resolveMemoryRoot, userDir, userMemoryRoot } from '../../storage/paths.ts'
+import { legacyMemoryRoot, pathDigest, userDir, userMemoryRoot } from '../../storage/paths.ts'
 import type { RootPair } from '../../storage/relocation-marker.ts'
 import { hasUserContent } from '../../storage/root-content.ts'
 import { assertFormatSupported } from '../../storage/root-contract.ts'
 import type { MemoryLogger } from '../../storage/table.ts'
-import { defaultDshDataDir } from './data-dir.ts'
+import { defaultDshDataDir, localStateDir, resolveMemoryRoot } from './data-dir.ts'
 import { interruptedMarker, isInterrupted, isUsable, linksTo, moveLegacyRoot, placeOf, resumeMove, type RelocationPlaces } from './root-move.ts'
 
 /**

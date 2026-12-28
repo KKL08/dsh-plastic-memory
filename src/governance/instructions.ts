@@ -3,7 +3,6 @@ import { createReadStream } from 'node:fs'
 import { lstat } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { homedir } from 'node:os'
-import type { loadBaselineInstructions, discoverBaselineInstructionFiles } from '@deepseek-ai/dsh-agent-instructions'
 import { injectionText } from '../index-line.ts'
 import { maskSecrets } from '../secrets.ts'
 import { ruleMatchText, splitRules, type InstructionRule } from './instruction-rules.ts'
@@ -22,10 +21,19 @@ import { baselineBasisOf, type BaselineBasis } from './decisions.ts'
 /** 每条指令文件链的上限（字节）：宿主各 preset 的默认值。运行时没有公开接口读 preset 的配置，固定用它。 */
 export const INSTRUCTION_MAX_BYTES = 65_536
 
-/** 宿主指令文件的发现与渲染接口。 */
+/** 发现指令文件时给宿主的参数。三个可选项不给时按宿主的默认规则找。 */
+export interface InstructionDiscoverOptions {
+  cwd: string
+  projectRootMarkers?: string[]
+  instructionFileCandidates?: string[]
+  localInstructionFileCandidates?: string[]
+}
+
+/** 宿主指令文件的发现与渲染接口，只写这里用到的部分；宿主的函数对不对得上，由接线处的类型检查保证。 */
 export interface InstructionsModule {
-  loadBaselineInstructions: typeof loadBaselineInstructions
-  discoverBaselineInstructionFiles: typeof discoverBaselineInstructionFiles
+  loadBaselineInstructions: (options: InstructionDiscoverOptions & { maxBytes: number }) =>
+    Promise<{ text: string; omitted: { displayPath: string }[]; truncated: { displayPath: string }[] } | undefined>
+  discoverBaselineInstructionFiles: (options: InstructionDiscoverOptions) => Promise<{ absolutePath: string; displayPath: string }[]>
 }
 
 /**

@@ -32,14 +32,13 @@ import { currentRuleDigests, evidenceOf, hitResults, ruleKey, rulesToCarry, type
 import { compatRules, hasMissedRules, prepareRoundRules, rulePrompt, type BatchRules } from '../governance/rule-routing.ts'
 import type { CheckupCache, RuleExceptionRow } from '../storage/checkup-cache.ts'
 import { exceptionRows, exceptionSourceOf, ruleState } from '../governance/rule-exceptions.ts'
-import { isModelUnavailableCode } from '../governance/host-llm.ts'
 import {
   cacheInstructions, isFileClearable, isFileGone, isRuleReadComplete, isRuleVerifiable, sourceOf, type InstructionFiles, type ReadInstructions,
 } from '../governance/instructions.ts'
 import type { ContextHost } from '../capabilities/caller-identity.ts'
 import type { ModelSource } from '../capabilities/models.ts'
 import type { ProjectAttributor } from '../capabilities/project-attribution.ts'
-import { checkupKey, isCoverageClear, isFullyCovered, uncheckedCount, type CheckupCause, type CheckupCoverage } from '../base/shapes.ts'
+import { checkupKey, isCoverageClear, isFullyCovered, isModelUnavailableCode, uncheckedCount, type CheckupCause, type CheckupCoverage } from '../base/shapes.ts'
 import { copyAt, scoreScope, scopeView, validateScopePaths, crossScopeConflicts, checkupRowBase, coverageText, ignoredNote, findingFingerprints, GLOBAL_CACHE_KEY, TIER_LABEL } from '../governance/scope-health.ts'
 import { applyIgnores, type AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import { dropMisreportedSecrets, type PendingHoldStore } from '../governance/pending-holds.ts'

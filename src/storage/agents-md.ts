@@ -1,6 +1,5 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import type { RootLock } from '../root-lock.ts'
 import { renameFile } from '../rename-file.ts'
 import { WriteSection } from './write-section.ts'
@@ -11,12 +10,6 @@ import { WriteSection } from './write-section.ts'
  */
 const BLOCK_START = '<!-- dsh-memory:start -->'
 const BLOCK_END = '<!-- dsh-memory:end -->'
-
-/** 独立解析 $DSH_HOME（与 paths.ts 的 resolveMemoryRoot 同源），不从 memoryRoot 反推：
- *  memoryRoot 可自定义配置到别处，反推会把内容写进 dsh 永不读取的 AGENTS.md。 */
-export function agentsMdPath(): string {
-  return join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'AGENTS.md')
-}
 
 export interface AgentsMdWriter {
   /** 往 dsh-memory 区块追加一行（幂等：同内容不重复）。区块外内容不变；无区块则在末尾创建。 */

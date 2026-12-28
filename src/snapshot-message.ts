@@ -1,6 +1,5 @@
 import { maskSecretSurface } from './secrets.ts'
 import { injectionText } from './index-line.ts'
-import type { ContextFormed, Message, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { MemoryRecord } from './record-schema.ts'
 
 /** 快照消息的来源 kind，也是 sections 里唯一一节的名字。 */
@@ -9,19 +8,17 @@ export const SNAPSHOT_SOURCE_KIND = 'plastic-memory'
 /** 插件自有的 notice 形态消息用插件字段 notice 区分用途；change 是长期记忆的变化通知。 */
 export const CHANGE_NOTICE_KIND = 'change'
 
-declare module '@deepseek-ai/dsh-llm/types' {
-  interface MessageSourceMap {
-    /**
-     * 本插件的消息，两种形态：
-     *  - snapshot：长期记忆快照，同一来源的新快照取代旧的；唯一一节的正文就是快照文本。
-     *  - notice：变化通知（插件字段 notice 为 change），summary 是宿主限 120 字的一句概括。快照比对不认它。
-     */
-    'plastic-memory': { kind: 'plastic-memory' } & (
-      | Extract<ContextFormed, { form: 'snapshot' }>
-      | (Extract<ContextFormed, { form: 'notice' }> & { notice: typeof CHANGE_NOTICE_KIND })
-    )
-  }
+/** 本插件发的消息里给模型看的正文和来源，接线把它交给宿主建消息。source 的两种形态按 form 区分。 */
+export interface InjectedMessageBody {
+  content: { type: 'text'; text: string }[]
+  source: { kind: typeof SNAPSHOT_SOURCE_KIND } & (
+    | { form: 'snapshot'; sections: { name: string; text: string }[] }
+    | { form: 'notice'; summary: string; notice: typeof CHANGE_NOTICE_KIND }
+  )
 }
+
+/** 读快照时只看消息的来源；来源可能是别的插件写的，形状不保证。 */
+export interface SourcedMessage { readonly source: unknown }
 
 /** 快照消息开头的取代句：对话里可能留着更早的快照（压缩没覆盖到的、上一轮发的），告诉模型以最新这份为准。 */
 export const SNAPSHOT_SUPERSEDE_NOTE = '本快照取代更早的长期记忆快照。'
@@ -30,7 +27,7 @@ export const SNAPSHOT_SUPERSEDE_NOTE = '本快照取代更早的长期记忆快�
 export const SNAPSHOT_MESSAGE_PREFIX = `${SNAPSHOT_SUPERSEDE_NOTE}\n\n`
 
 /** 快照消息的 content 与 source（交给 createUserMessage）。content 给模型看，sections 存原文，比对只读 sections。 */
-export function snapshotMessageBody(text: string): Pick<UserMessage, 'content' | 'source'> {
+export function snapshotMessageBody(text: string): InjectedMessageBody {
   return {
     content: [{ type: 'text', text: `${SNAPSHOT_MESSAGE_PREFIX}${text}` }],
     source: { kind: SNAPSHOT_SOURCE_KIND, form: 'snapshot', sections: [{ name: SNAPSHOT_SOURCE_KIND, text }] },
@@ -38,7 +35,7 @@ export function snapshotMessageBody(text: string): Pick<UserMessage, 'content' |
 }
 
 /** 本插件快照消息里的快照文本；别的消息、或 sections 不成形（日志被手改、旧版本写的）回 undefined。 */
-export function snapshotTextOf(message: Pick<Message, 'source'>): string | undefined {
+export function snapshotTextOf(message: SourcedMessage): string | undefined {
   const source = message.source as { kind?: unknown; form?: unknown; sections?: unknown }
   if (source.kind !== SNAPSHOT_SOURCE_KIND || source.form !== 'snapshot' || !Array.isArray(source.sections)) return undefined
   const text: unknown = (source.sections[0] as { text?: unknown } | undefined)?.text
@@ -46,7 +43,7 @@ export function snapshotTextOf(message: Pick<Message, 'source'>): string | undef
 }
 
 /** 模型眼下能看到的最后一份快照（从尾部往前找）；没有回 undefined。 */
-export function lastVisibleSnapshot(messages: readonly Pick<Message, 'source'>[]): string | undefined {
+export function lastVisibleSnapshot(messages: readonly SourcedMessage[]): string | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const text = snapshotTextOf(messages[i]!)
     if (text !== undefined) return text
@@ -121,7 +118,7 @@ export function formatChangeNotice(items: readonly ChangeNoticeItem[], opts: { m
 }
 
 /** 变化通知消息的 content 与 source（交给 createUserMessage）：notice 形态，插件字段 notice 为 change，正文不加前缀。 */
-export function changeNoticeMessageBody(notice: ChangeNotice): Pick<UserMessage, 'content' | 'source'> {
+export function changeNoticeMessageBody(notice: ChangeNotice): InjectedMessageBody {
   return {
     content: [{ type: 'text', text: notice.text }],
     source: { kind: SNAPSHOT_SOURCE_KIND, form: 'notice', summary: notice.summary, notice: CHANGE_NOTICE_KIND },

@@ -1,6 +1,6 @@
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
-import type { HostModelRoute, SemanticLlm } from '../capabilities/models.ts'
-import { reportedTokens } from './semantic-scan.ts'
+import type { HostModelRoute, SemanticLlm } from '../../capabilities/models.ts'
+import { reportedTokens } from '../../governance/semantic-scan.ts'
 
 /** 宿主 llm 服务的结构子集（ctx.get('llm')）。 */
 export interface HostLlmService {
@@ -8,8 +8,6 @@ export interface HostLlmService {
 }
 
 export type { HostModelRoute }
-
-export { MODEL_UNAVAILABLE_HOST_CODES, isModelUnavailableCode } from '../base/shapes.ts'
 
 /**
  * 宿主 llm 服务 → 语义层用的模型调用。provider、model 由调用方解析好（借用会话的模型，或无会话时宿主的默认模型），

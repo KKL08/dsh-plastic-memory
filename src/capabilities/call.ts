@@ -34,8 +34,6 @@ export interface CallContext {
     turnStartSeq: number | undefined
     /** 宿主 session 对象本身，只当分会话的键：检索按它找本会话的冻结快照、做召回去重。没有会话时不带。 */
     handle?: object
-    /** 会话原始的工作目录，没解析成项目；没有会话时不带。 */
-    cwd?: string
     /**
      * 当前仍在模型上下文里的消息序号，调用时现读；读不出来为 undefined。没有会话时不带这个函数。
      * 给出的可能就是宿主正在用的那份清单，要留到之后用的自己复制。

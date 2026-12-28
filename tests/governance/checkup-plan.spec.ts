@@ -6,7 +6,7 @@ import { SCAN_CONTENT_FIELDS, scanContentFingerprint, scanFingerprint, scanLineF
 import { buildSemanticPrompt, semanticMemoryLine, SEMANTIC_PROMPT_VERSION } from '../../src/governance/semantic-scan.ts'
 import { SOURCE_CHECK_SYSTEM_PROMPT } from '../../src/tools/finding-sources.ts'
 import { batchKey, batchMembers, checkContext, crossWsRows, instructionState, type InstructionState } from '../../src/governance/checkup-plan.ts'
-import { hostSemanticLlm } from '../../src/governance/host-llm.ts'
+import { hostSemanticLlm } from '../../src/hosts/dsh/host-llm.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
 import { record } from '../helpers/record.ts'
 

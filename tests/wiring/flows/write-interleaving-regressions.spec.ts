@@ -16,7 +16,7 @@ const PROJ = workspaceDirName(W)
  * 或者窗口在拿锁之前，可调度只能停在文件调用上，停下的那次调用已在写入段里、占着段，另一个操作进不来。
  */
 function withoutLock(subject: Subject<MemoryWorld, MemOp>): Subject<MemoryWorld, MemOp> {
-  return { ...subject, lock: () => ({ run: fn => fn(), runUnqueued: fn => fn() }) }
+  return { ...subject, lock: () => ({ run: fn => fn() }) }
 }
 
 /** 调度报告里第一个满足条件的调用的位置：op 号操作发出、调用（不含操作名）是 call 或满足 call。 */

@@ -13,8 +13,7 @@ import { workspaceBindingSchema, type WorkspaceBinding } from '../base/shapes.ts
 import type { ClaimHolder } from '../contract-codes.ts'
 import { PENDING_DIR, SNAPSHOTS_DIR, STATE_DIR } from './paths.ts'
 import { SAFE_KEY_RE, atomicWrite, breakStaleLock, createExclusive, describeError, errnoCode, isStaleLock, lockOwner } from './state-files.ts'
-import { LegacyKvImport, type LegacyKvTables } from './legacy-kv-import.ts'
-import type { RootLock, SectionLock } from '../root-lock.ts'
+import type { RootLock } from '../root-lock.ts'
 import { defaultRootLock } from './root-lock.ts'
 
 /** 目录项在不在（不跟随链接，悬空链接也算在）；查不出的也当在。 */
@@ -47,15 +46,10 @@ const hasEntryIn = async (dir: string, path: string): Promise<boolean> =>
  *   .state/recall-stats.json        整张表一个文件 { [id]: RecallStats }
  *
  * 写都是 tmp + rename 原子写，进程内经一条 Promise 链串行，轮到了再拿记忆根写锁（排队期间不占写锁）；读不加锁。
- * 旧 KV 导入另用锁文件跨进程串行，裁决用条目旁的认领文件跨进程互斥（同一条待决项同时只许一次裁决），
+ * 裁决用条目旁的认领文件跨进程互斥（同一条待决项同时只许一次裁决），
  * 体检同样按范围认领（同一个范围同时只体检一次）。认领的快速路径不进写入段：排他创建、发现被占都不拿写锁，只有清残留、刷新、释放各自进写锁。
  * 读碰到坏文件跳过并记日志，不抛；读改写碰到一时读不出的文件抛错、不覆盖（见 kv-table.ts）。快照、账本、扫描缓存、建议忽略表的条目 schema 由接线层注入（storage 不 import governance）；
  * 体检记录表、自动体检设置表、模型选择表、搁置表的 schema 是存储层自己的（storage/schema.ts），不经注入。
- *
- * 导入屏障：snapshots / pending / scan-cache 的每个读写方法先 await 一次旧 KV 导入（legacy-kv-import.ts）。
- * 召回统计不过屏障——导入不碰它，而 FileTable 加载时就要逐条读它，过屏障会把导入拖进 apply。建议忽略表、体检记录表、自动体检设置表、模型选择表是旧 KV 之后才有的，
- * 导入同样不碰它们，也不过屏障。
- * 0.3.0 删除导入：删掉 legacy-kv-import.ts，这里的 openLegacyKv、legacy 与屏障一并去掉。
  */
 
 export { STATE_DIR }
@@ -79,25 +73,18 @@ export interface SidecarOptions<S, P, C, I> {
   /** memoryRoot；侧表住其下 `.state/` */
   root: string
   schemas: { snapshots: ZodType<S>; pending: ZodType<P>; scanCache: ZodType<C>; adviceIgnores: ZodType<I> }
-  /** 惰性读取旧宿主 KV（打开域、取两张表、关域）。只在标记缺失或旧行待清理时、持跨进程锁调用，
-   *  每个实例（进程）至多一次。
-   *  缺省 = 没有旧 KV 可导，写 source: none 的标记；返回 undefined = 宿主此刻没有 storageDomain（可能只是
-   *  暂时没挂上），不写标记，下个实例再探；两张表都空同样写 source: none。 */
-  openLegacyKv?: () => Promise<LegacyKvTables | undefined>
   log?: MemoryLogger
   now?: () => number
   /** 记忆根写锁。接线层注入插件实例的那一把；缺省用同一进程同一记忆根共用的那把（root-lock.ts）。 */
-  lock?: SectionLock
+  lock?: RootLock
 }
 
 type Locked = <R>(fn: () => Promise<R>) => Promise<R>
 
 interface TableEnv {
   locked: Locked
-  /** 记忆根写锁本身（写入段）：认领的清残留、刷新、释放直接用它，不经导入屏障 */
+  /** 记忆根写锁本身（写入段）：认领的清残留、刷新、释放直接用它 */
   lock: RootLock
-  /** 导入屏障；召回统计表不用 */
-  ready: () => Promise<void>
   log: MemoryLogger
   now: () => number
 }
@@ -147,13 +134,11 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
   }
 
   async get(key: string): Promise<T | undefined> {
-    await this.env.ready()
     const path = this.pathOf(key)
     return path === undefined ? undefined : (await this.read(path)).value
   }
 
   async getChecked(key: string): Promise<CheckedGet<T>> {
-    await this.env.ready()
     const path = this.pathOf(key)
     if (path === undefined) return { value: undefined, isReadable: true } as CheckedGet<T>
     const { value, reason } = await this.read(path)
@@ -164,7 +149,6 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
 
   /** 文件签名：写入都是换文件（原子改名），换过 inode 就变；同一文件被就地改写看大小和时间。文件不在或 stat 不了为 undefined。 */
   async revision(key: string): Promise<string | undefined> {
-    await this.env.ready()
     const path = this.pathOf(key)
     if (path === undefined) return undefined
     try {
@@ -180,7 +164,6 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
   }
 
   async listChecked(): Promise<CheckedList<T>> {
-    await this.env.ready()
     const entries: Array<[string, T]> = []
     const unread: string[] = []
     let names: string[]
@@ -211,7 +194,6 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
     if (value.id !== key) throw new Error(`侧表键必须等于值的 id：key=${key} id=${value.id}`)
     const path = this.pathOf(key)
     if (path === undefined) throw new Error(`侧表键不能当文件名：${key}`)
-    await this.env.ready()
     await this.env.locked(async () => {
       await mkdir(this.dir, { recursive: true })
       await atomicWrite(path, JSON.stringify(value))
@@ -220,7 +202,6 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
 
   async delete(key: string): Promise<boolean> {
     const path = this.pathOf(key)
-    await this.env.ready()
     if (path === undefined) return false
     return this.env.locked(async () => {
       try {
@@ -237,7 +218,6 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
    *  写锁不可用时只在本实例内成立，跨进程退回单条 LWW（重读到删除之间别的进程写入的会被删）。 */
   async deleteIf(key: string, isStill: (current: T) => boolean): Promise<boolean> {
     const path = this.pathOf(key)
-    await this.env.ready()
     if (path === undefined) return false
     return this.env.locked(async () => {
       const { value: cur } = await this.read(path)
@@ -257,7 +237,6 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
   async update(key: string, fn: (current: T | undefined) => T | undefined): Promise<boolean> {
     const path = this.pathOf(key)
     if (path === undefined) throw new Error(`侧表键不能当文件名：${key}`)
-    await this.env.ready()
     return this.env.locked(async () => {
       const { value: current, reason } = await this.read(path)
       if ((reason === 'read-failed' || (reason === 'corrupt' && this.keepsUnreadable)) && await hasEntryIn(this.dir, path)) throw new UnreadableEntryError(path)
@@ -280,7 +259,6 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
   async claimRefreshable(key: string, by?: ClaimHolder): Promise<RefreshableClaim | undefined> {
     const path = this.claimPathOf(key)
     if (path === undefined) return { refresh: async () => true, release: async () => {} }
-    await this.env.ready()
     await mkdir(this.dir, { recursive: true })
     const id = Math.random().toString(36).slice(2)
     const claimText = () => JSON.stringify({ pid: process.pid, at: this.env.now(), id, by })
@@ -545,9 +523,8 @@ export class SidecarStore<S extends { id: string }, P extends { id: string }, C 
   private readonly stateDir: string
   private readonly opts: SidecarOptions<S, P, C, I>
   private readonly log: MemoryLogger
-  /** 记忆根写锁：侧表写、导入都在锁内；接线层把同一把也注入文件表与待决账本 */
-  readonly lock: SectionLock
-  private readonly legacy: LegacyKvImport<S, P>
+  /** 记忆根写锁：侧表写都在锁内；接线层把同一把也注入文件表与待决账本 */
+  readonly lock: RootLock
 
   /** 构造不做 I/O：目录按需在首次写入时建。 */
   constructor(opts: SidecarOptions<S, P, C, I>) {
@@ -558,35 +535,22 @@ export class SidecarStore<S extends { id: string }, P extends { id: string }, C 
     const lock = this.lock
     // 写入段：进程内一段一段来，轮到了再拿写锁
     const locked: Locked = fn => lock.run(fn)
-    // 导入是侧表读写前的屏障，会在写入段里被等：排进写入段的队就和等它的段互相等，所以只拿跨进程那一层
-    const unqueued: Locked = fn => lock.runUnqueued(fn)
-    const now = () => this.now()
-    this.legacy = new LegacyKvImport({
-      stateDir: this.stateDir, dirs: { snapshots: SNAPSHOTS_DIR, pending: PENDING_DIR },
-      schemas: { snapshots: opts.schemas.snapshots, pending: opts.schemas.pending }, openLegacyKv: opts.openLegacyKv, locked: unqueued, log: this.log, now,
-    })
-    const gated: TableEnv = { locked, lock, ready: () => this.legacy.ensureImported(), log: this.log, now }
-    const ungated: TableEnv = { locked, lock, ready: async () => {}, log: this.log, now }
+    const env: TableEnv = { locked, lock, log: this.log, now: () => this.now() }
     const safeKey = (key: string) => (SAFE_KEY_RE.test(key) ? key : undefined)
     const sha1 = (key: string) => createHash('sha1').update(key).digest('hex')
-    this.snapshots = new EntryFileTable(join(this.stateDir, SNAPSHOTS_DIR), safeKey, opts.schemas.snapshots, gated)
-    this.pending = new EntryFileTable(join(this.stateDir, PENDING_DIR), safeKey, opts.schemas.pending, gated)
-    this.scanCache = new EntryFileTable(join(this.stateDir, SCAN_CACHE_DIR), sha1, opts.schemas.scanCache, gated)
-    this.recallStats = new MapFileTable(join(this.stateDir, RECALL_STATS_FILE), recallStatsSchema, ungated)
-    this.adviceIgnores = new EntryFileTable(join(this.stateDir, ADVICE_IGNORES_DIR), sha1, opts.schemas.adviceIgnores, ungated)
-    this.checkups = new EntryFileTable(join(this.stateDir, CHECKUPS_DIR), sha1, checkupRecordSchema, ungated)
-    this.autoCheckups = new EntryFileTable(join(this.stateDir, AUTO_CHECKUPS_DIR), sha1, autoCheckupSettingSchema, ungated)
-    this.modelSelections = new EntryFileTable(join(this.stateDir, MODEL_SELECTIONS_DIR), sha1, modelSelectionRowSchema, ungated)
-    this.dreams = new EntryFileTable(join(this.stateDir, DREAMS_DIR), sha1, dreamsRecordSchema, ungated, { keepsUnreadable: true })
-    this.dreamMarks = new EntryFileTable(join(this.stateDir, DREAM_MARKS_DIR), sha1, dreamMarksSchema, ungated)
-    this.workspaceBindings = workspaceBindings(new EntryFileTable(join(this.stateDir, WORKSPACE_BINDINGS_DIR), sha1, workspaceBindingSchema, ungated, { keepsUnreadable: true }))
-    this.activity = new EntryFileTable(join(this.stateDir, ACTIVITY_DIR), sha1, activityEntrySchema, ungated)
-    this.pendingHolds = new EntryFileTable(join(this.stateDir, PENDING_HOLDS_DIR), sha1, pendingHoldSchema, ungated)
-  }
-
-  /** 旧 KV 导入是否已结清（导完且旧行已删）；彻底删除据此拦（续传会把旧快照里的明文放回来）。 */
-  isLegacyImportSettled(): Promise<boolean> {
-    return this.legacy.isImportSettled()
+    this.snapshots = new EntryFileTable(join(this.stateDir, SNAPSHOTS_DIR), safeKey, opts.schemas.snapshots, env)
+    this.pending = new EntryFileTable(join(this.stateDir, PENDING_DIR), safeKey, opts.schemas.pending, env)
+    this.scanCache = new EntryFileTable(join(this.stateDir, SCAN_CACHE_DIR), sha1, opts.schemas.scanCache, env)
+    this.recallStats = new MapFileTable(join(this.stateDir, RECALL_STATS_FILE), recallStatsSchema, env)
+    this.adviceIgnores = new EntryFileTable(join(this.stateDir, ADVICE_IGNORES_DIR), sha1, opts.schemas.adviceIgnores, env)
+    this.checkups = new EntryFileTable(join(this.stateDir, CHECKUPS_DIR), sha1, checkupRecordSchema, env)
+    this.autoCheckups = new EntryFileTable(join(this.stateDir, AUTO_CHECKUPS_DIR), sha1, autoCheckupSettingSchema, env)
+    this.modelSelections = new EntryFileTable(join(this.stateDir, MODEL_SELECTIONS_DIR), sha1, modelSelectionRowSchema, env)
+    this.dreams = new EntryFileTable(join(this.stateDir, DREAMS_DIR), sha1, dreamsRecordSchema, env, { keepsUnreadable: true })
+    this.dreamMarks = new EntryFileTable(join(this.stateDir, DREAM_MARKS_DIR), sha1, dreamMarksSchema, env)
+    this.workspaceBindings = workspaceBindings(new EntryFileTable(join(this.stateDir, WORKSPACE_BINDINGS_DIR), sha1, workspaceBindingSchema, env, { keepsUnreadable: true }))
+    this.activity = new EntryFileTable(join(this.stateDir, ACTIVITY_DIR), sha1, activityEntrySchema, env)
+    this.pendingHolds = new EntryFileTable(join(this.stateDir, PENDING_HOLDS_DIR), sha1, pendingHoldSchema, env)
   }
 
   private now(): number {
