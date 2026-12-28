@@ -385,7 +385,7 @@ describe('概览卡：进行中', () => {
     open(APP, { respond: () => run.promise })
     expect(live()).toHaveAttribute('aria-live', 'polite')
     fireEvent.click(screen.getByRole('button', { name: /立即体检/ }))
-    expect(live()).toHaveTextContent(/^正在体检 app 的记忆可以先做别的，做完在这里写结果。$/)
+    expect(live()).toHaveTextContent(/^正在体检「app」的记忆可以先做别的，做完在这里写结果。$/)
     await act(async () => { run.resolve({ ok: true, cmd: 'scan' }) })
     expect(live()).not.toHaveTextContent('正在体检')
   })
@@ -398,7 +398,7 @@ describe('概览卡：进行中', () => {
     expect(cardTitle()).toHaveTextContent(/^最近一次体检/)
     expect(lines()[0]).toBe('正在体检全局记忆')
     act(() => { gateway.setView('checkups', checkups({ scopes: { '/w/app': { isInProgress: true } } })) })
-    expect(lines()[0]).toBe('正在体检 app 的记忆')
+    expect(lines()[0]).toBe('正在体检「app」的记忆')
   })
 
   it('范围被记忆梦境占着（视图里进行中、梦境正在运行）：写「记忆梦境正在运行」，不写正在体检', () => {
@@ -511,7 +511,7 @@ describe('概览卡：体检完成', () => {
     fireEvent.click(tab(/记忆体检/))
     pick('全局记忆')
     pick('app')
-    expect(live()).toHaveTextContent('正在体检 app 的记忆')
+    expect(live()).toHaveTextContent('正在体检「app」的记忆')
     cleanup()
     open({ view: 'todo', scope: APP }, { views: { ...withLast, health: health({ governanceEnabled: false }), checkups: checkups({ governanceEnabled: false, scopes: { '/w/app': { lastResult: last } } }) } })
     pick('全局记忆')
@@ -930,7 +930,7 @@ describe('手动体检什么都没执行（真网关，只假宿主的传输）'
 
   it('等结果时视图说这个范围还在体检、页面取不回结果：运行中和结果不明都写；视图不再说在体检后，结果不明那行还在', async () => {
     const page = await busyWhileClaiming({ ok: false, cmd: 'await-job', code: 'job-gone' })
-    expect(cardTitle()).toHaveTextContent(/^正在体检 app 的记忆$/)
+    expect(cardTitle()).toHaveTextContent(/^正在体检「app」的记忆$/)
     expect(lines()).toEqual([RUNNING, UNKNOWN])
     await page.viewDone()
     expect(cardTitle()).toHaveTextContent(/^体检完成$/)
@@ -939,7 +939,7 @@ describe('手动体检什么都没执行（真网关，只假宿主的传输）'
 
   it('等结果时视图说还在体检、原命令回的是别的失败：仍只写运行中，视图不再说在体检后才写失败', async () => {
     const page = await busyWhileClaiming({ ok: true, cmd: 'await-job', result: { ok: false, cmd: 'scan', code: 'failed', detail: '磁盘满了' } })
-    expect(cardTitle()).toHaveTextContent(/^正在体检 app 的记忆$/)
+    expect(cardTitle()).toHaveTextContent(/^正在体检「app」的记忆$/)
     expect(lines()).toEqual([RUNNING])
     await page.viewDone()
     expect(cardTitle()).toHaveTextContent(/^体检没做完$/)

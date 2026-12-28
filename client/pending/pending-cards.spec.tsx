@@ -196,7 +196,7 @@ describe('待处理：右上角的叉', () => {
   it('跨项目重复的「暂不处理」发 resolve dismiss；「直接处理」里没有「留在各自项目」', async () => {
     const { commands } = setup([cross])
     openOther(rowOfTitle('几个项目各记了同一件事'))
-    expect(directLabels()).toEqual(['提升 app 里的这条'])
+    expect(directLabels()).toEqual(['提升「app」里的这条'])
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
     await act(async () => { fireEvent.click(within(rowOfTitle('几个项目各记了同一件事')).getByRole('button', { name: '暂不处理' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-x', verdict: 'dismiss' }])
@@ -425,8 +425,8 @@ describe('待处理：建议块只写做什么，采纳后的后果写在卡底�
     ['提升候选', promote, '提升为全局。', '所有项目都会带入它，可以撤销。', {}],
     ['提升候选（目标是 AGENTS.md）', promote, '写进 AGENTS.md。', '之后由你自己维护，插件不再体检它，有效期也不再生效。', { config: { ...config, globalPromoteTarget: 'agents-md' } }],
     ['放错层（该放全局）', advice('misplaced', 'mu'), '提升为全局。', '所有项目都会带入它，可以撤销。', {}],
-    ['放错层（只和一个项目有关）', advice('misplaced', 'md', { scope: 'global', workspacePath: undefined, filePath: '/m/global/md.md' }), '移到 app。', '以后只在这个项目里带入，可以撤销。', {}],
-    ['跨项目重复', cross, '把 blog 里的「commit-style」提升为全局。', '所有项目都会带入它，可以撤销。各项目里的另外几条不动。', {}],
+    ['放错层（只和一个项目有关）', advice('misplaced', 'md', { scope: 'global', workspacePath: undefined, filePath: '/m/global/md.md' }), '移到「app」。', '以后只在这个项目里带入，可以撤销。', {}],
+    ['跨项目重复', cross, '把「blog」里的「commit-style」提升为全局。', '所有项目都会带入它，可以撤销。各项目里的另外几条不动。', {}],
     ['跨项目重复（没有建议提升哪条）', crossNoPlan, '选一个项目里的这条提升为全局。', '所有项目都会带入它，可以撤销。', {}],
     ['漏记的变化', missed, '用「port-8200」替换「port-8100」。', '「port-8100」进「最近删除」，不再带入对话，可以撤销；它里面没有密钥或像密钥的内容时，会留作「port-8200」的历史版本。', {}],
     ['漏记的变化（没判断哪条是现在的）', missedNoPlan, '选出哪条是现在的状态。', '另一条进「最近删除」，不再带入对话，可以撤销；它里面没有密钥或像密钥的内容时，会留作现在那条的历史版本。', {}],

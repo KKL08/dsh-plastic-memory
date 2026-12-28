@@ -227,7 +227,7 @@ describe('跨项目重复', () => {
     expect(within(card).getAllByText('建议提升这条')).toHaveLength(1)
     expect(rowLabels(card)).toEqual(['其他处理', '按建议处理'])
     openOther(card)
-    expect(directLabels()).toEqual(['提升 app 里的这条'])
+    expect(directLabels()).toEqual(['提升「app」里的这条'])
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
     for (const label of VERDICT_LABELS) expect(within(card).queryByRole('button', { name: label })).toBeNull()
   })
@@ -238,7 +238,7 @@ describe('跨项目重复', () => {
     expect(first.commands()).toEqual([{ cmd: 'promote-memory', memoryId: 'y', layer: { kind: 'workspace', workspacePath: '/w/blog' } }])
     first.unmount()
     const { commands } = setup([cross], { respond: promoted })
-    pickDirect('提升 app 里的这条')
+    pickDirect('提升「app」里的这条')
     expect(commands()).toEqual([{ cmd: 'promote-memory', memoryId: 'x', layer: { kind: 'workspace', workspacePath: '/w/app' } }])
     expect(await screen.findByText('已提升为全局')).toBeInTheDocument()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '撤销' })) })
@@ -261,7 +261,7 @@ describe('跨项目重复', () => {
     // 没有建议提升的那条：没有「按建议处理」
     expect(rowLabels(card)).toEqual(['其他处理'])
     openOther(card)
-    expect(directLabels()).toEqual(['提升 app 里的这条'])
+    expect(directLabels()).toEqual(['提升「app」里的这条'])
   })
 
   it('右上角「暂不处理」发 resolve dismiss；结果带撤销', async () => {

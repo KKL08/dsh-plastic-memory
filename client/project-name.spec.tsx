@@ -199,3 +199,38 @@ it('读宿主上的名字视图：经选中的会话读，不为它发命令', a
   await waitFor(() => { expect(result.current).toEqual(projects) })
   expect(execute).not.toHaveBeenCalled()
 })
+
+describe('中文句子里的项目名', () => {
+  // 工作区的标题多是中文：嵌进句子时带「」、两边不留空格
+  it.each([
+    ['checkup.run.hint.workspace', 'name'],
+    ['checkup.run.busy.workspace', 'name'],
+    ['checkup.run.busy.dreams.workspace', 'name'],
+    ['checkup.run.busy.organize.workspace', 'name'],
+    ['checkup.run.busy.restore.workspace', 'name'],
+    ['checkup.auto.title.workspace', 'name'],
+    ['checkup.auto.own.backAria', 'name'],
+    ['checkup.auto.dreams.goAria', 'name'],
+    ['checkup.auto.foot.workspace', 'name'],
+    ['checkup.card.running.workspace', 'name'],
+    ['checkup.card.organizing.workspace', 'name'],
+    ['checkup.card.restoring.workspace', 'name'],
+    ['dreams.menu.title.workspace', 'name'],
+    ['dreams.status.queued.workspace', 'name'],
+    ['dreams.menu.title.review.workspace', 'name'],
+    ['pending.promote.titleIn', 'name'],
+    ['pending.result.moved', 'name'],
+    ['pending.unified.crossDup.plan', 'project'],
+    ['pending.unified.crossDup.promoteIn', 'project'],
+    ['pending.unified.misplaced.toGlobalWhy', 'project'],
+    ['pending.unified.misplaced.toProjectPlan', 'project'],
+  ] as const)('%s', (key, param) => {
+    const text = zh[key]
+    expect(text).toContain(`「{${param}}」`)
+    expect(text).not.toMatch(new RegExp(` 「\\{${param}\\}」|「\\{${param}\\}」 `))
+  })
+
+  it('移到别的项目前的确认，英文和中文一样给项目名加引号', () => {
+    expect(en['pending.cross.moveBody']).toContain('“{name}”')
+  })
+})

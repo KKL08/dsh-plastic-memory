@@ -246,13 +246,13 @@ describe('梦境设置的两个下拉', () => {
   it('项目：「记忆梦境」「回看补记」各一个下拉，各自的标题和说明', () => {
     renderDreams()
     expect(menuTriggers()).toEqual([dreamsButton(), reviewButton()])
-    expect(dreamsButton()).toHaveAccessibleName('app 的记忆梦境：跟随默认，开')
-    expect(reviewButton()).toHaveAccessibleName('app 的回看补记：跟随默认，关')
+    expect(dreamsButton()).toHaveAccessibleName('「app」的记忆梦境：跟随默认，开')
+    expect(reviewButton()).toHaveAccessibleName('「app」的回看补记：跟随默认，关')
     fireEvent.click(dreamsButton())
-    expect(within(menu()).getByText('app 的记忆梦境')).toBeInTheDocument()
+    expect(within(menu()).getByText('「app」的记忆梦境')).toBeInTheDocument()
     fireEvent.keyDown(menu(), { key: 'Escape' })
     fireEvent.click(reviewButton())
-    expect(within(menu()).getByText('app 的回看补记')).toBeInTheDocument()
+    expect(within(menu()).getByText('「app」的回看补记')).toBeInTheDocument()
     expect(menu()).toHaveTextContent('记忆梦境每次运行时把这个项目的新对话读一遍，补上你说过、没存成记忆的；你后来改了说法的，更新原来那条记忆。')
   })
 
@@ -290,8 +290,8 @@ describe('梦境设置的两个下拉', () => {
 
   it('补记单独设成开：回看补记那个下拉的按钮值写「开」，记忆梦境那个不受影响', () => {
     renderDreams({ view: checkups({ scopes: { '/w/app': scopeDreams(APP, { sessionReview: { enabled: true, isOwn: true, isEffective: true } }) } }) })
-    expect(reviewButton()).toHaveAccessibleName('app 的回看补记：开')
-    expect(dreamsButton()).toHaveAccessibleName('app 的记忆梦境：跟随默认，开')
+    expect(reviewButton()).toHaveAccessibleName('「app」的回看补记：开')
+    expect(dreamsButton()).toHaveAccessibleName('「app」的记忆梦境：跟随默认，开')
   })
 
   it('全局记忆：只有记忆梦境一个下拉，没有回看补记', () => {
@@ -313,12 +313,12 @@ describe('梦境设置的两个下拉', () => {
     fireEvent.click(dreamsButton())
     expect(labels(dreamsGroup())).toEqual(['开', '关'])
     expect(within(menu()).getByText('没单独设置的项目和全局记忆都按这里的默认值，新项目也一样。没有会话运行时在后台整理记忆，每次运行会消耗 token，每周有上限。')).toBeInTheDocument()
-    fireEvent.click(within(dreamsGroup()).getByRole('menuitem', { name: 'blog 改回跟随' }))
+    fireEvent.click(within(dreamsGroup()).getByRole('menuitem', { name: '「blog」改回跟随' }))
     expect(commands()).toContainEqual({ cmd: 'set-dreams', scope: BLOG, enabled: 'follow' })
     expect(commands().some(c => c.cmd === 'set-session-review')).toBe(false)
     // 回看补记的下拉里不列梦境单独设置了的范围
     fireEvent.click(reviewButton())
-    expect(within(reviewGroup()).queryByRole('menuitem', { name: 'blog 改回跟随' })).toBeNull()
+    expect(within(reviewGroup()).queryByRole('menuitem', { name: '「blog」改回跟随' })).toBeNull()
   })
 
   it('总览：回看补记一节没有跟随项，补记单独设置了的项目列在这一节，点「改回跟随」发 set-session-review follow', () => {
@@ -329,12 +329,12 @@ describe('梦境设置的两个下拉', () => {
     expect(within(reviewGroup()).getByRole('menuitemradio', { name: '关' })).toHaveAttribute('aria-checked', 'true')
     expect(reviewGroup()).toHaveTextContent('记忆梦境每次运行时把项目的新对话读一遍，补上你说过、没存成记忆的；你后来改了说法的，更新原来那条记忆。没单独设置的项目都按这里的默认值')
     expect(within(reviewGroup()).getByRole('group', { name: '单独设置的，不跟这里' })).toHaveTextContent('blog · 开')
-    fireEvent.click(within(reviewGroup()).getByRole('menuitem', { name: 'blog 改回跟随' }))
+    fireEvent.click(within(reviewGroup()).getByRole('menuitem', { name: '「blog」改回跟随' }))
     expect(commands()).toContainEqual({ cmd: 'set-session-review', scope: BLOG, enabled: 'follow' })
     expect(commands().some(c => c.cmd === 'set-dreams')).toBe(false)
     // 记忆梦境的下拉里不列补记单独设置了的范围
     fireEvent.click(dreamsButton())
-    expect(within(dreamsGroup()).queryByRole('menuitem', { name: 'blog 改回跟随' })).toBeNull()
+    expect(within(dreamsGroup()).queryByRole('menuitem', { name: '「blog」改回跟随' })).toBeNull()
   })
 
   it('梦境有效值关着（「全部」默认关）：回看补记照显示值、照样能选并发 set-session-review，那一行写「记忆梦境打开后才会回看。」', () => {
@@ -532,7 +532,7 @@ describe('跨范围排队', () => {
     renderDreams({ scope: GLOBAL, view: checkups({ scopes: { '/w/blog': runningIn(BLOG) } }), respond: c => c.cmd === 'run-dreams' ? held.promise : undefined })
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
     expect(screen.getByRole('button', { name: '排队中…' })).toHaveAttribute('aria-disabled', 'true')
-    expect(statusLine()!).toHaveTextContent('排队中：一次只运行一个范围。blog 正在运行，轮到这里时自动开始。')
+    expect(statusLine()!).toHaveTextContent('排队中：一次只运行一个范围。「blog」正在运行，轮到这里时自动开始。')
   })
 
   it('全局和 blog 都写着在跑（别的进程也在跑）：排队说明点名视图里排第一个的全局', () => {
@@ -656,7 +656,7 @@ describe('梦境设置：保存时连接断了、结果不明（真网关，只�
     await pickIn(reviewButton, '开')
     expect(screen.getByRole('status')).toHaveTextContent(UNKNOWN)
     expect(document.body).not.toHaveTextContent(FAILED)
-    expect(reviewButton()).toHaveAccessibleName('app 的回看补记：开')
+    expect(reviewButton()).toHaveAccessibleName('「app」的回看补记：开')
     expect(sent('set-session-review')).toHaveLength(1)
   })
 

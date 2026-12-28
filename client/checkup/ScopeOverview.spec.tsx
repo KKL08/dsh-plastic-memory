@@ -240,7 +240,7 @@ describe('概况：治理策略', () => {
   it('没开梦境：自动体检的频率和上次体检的日期；频率是按钮，日期不在按钮里', () => {
     open(APP)
     expect(cellBody('治理策略')).toHaveTextContent(/^自动体检\s*每 7 天\s*上次 10 月 16 日$/)
-    const button = within(cell('治理策略')).getByRole('button', { name: 'app 的自动体检：每 7 天，跟随默认' })
+    const button = within(cell('治理策略')).getByRole('button', { name: '「app」的自动体检：每 7 天，跟随默认' })
     expect(button).toHaveAttribute('aria-haspopup', 'menu')
     expect(button).not.toHaveTextContent('上次')
   })

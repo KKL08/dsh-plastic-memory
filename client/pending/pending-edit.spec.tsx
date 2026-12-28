@@ -848,7 +848,7 @@ describe('待处理：放错层只给挪层', () => {
     fireEvent.click(within(cardOf()).getByRole('radio', { name: /^blog/ }))
     expect(commands()).toEqual([])
     fireEvent.click(within(cardOf()).getByRole('button', { name: '移过去' }))
-    await screen.findByText('已移到 blog')
+    await screen.findByText('已移到「blog」')
     expect(screen.getByText('只在这个项目里带入，之后可以撤销。')).toBeInTheDocument()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '撤销' })) })
     expect(commands()).toEqual([{ cmd: 'move-memory', memoryId: 'md', workspacePath: '/w/blog' }, { cmd: 'undo', decisionId: 'pd_mv' }])
@@ -865,7 +865,7 @@ describe('待处理：放错层只给挪层', () => {
     fireEvent.click(within(cardOf()).getByRole('button', { name: '移过去' }))
     expect(await screen.findByText('要移去的「blog」不是当前项目。确定从这里移过去吗？')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '继续处理' }))
-    await screen.findByText('已移到 blog')
+    await screen.findByText('已移到「blog」')
     expect(commands()).toEqual([
       { cmd: 'move-memory', memoryId: 'md', workspacePath: '/w/blog' },
       { cmd: 'move-memory', memoryId: 'md', workspacePath: '/w/blog', allowCrossWorkspace: true },

@@ -181,7 +181,7 @@ describe('统一排法：「其他处理」的输入区', () => {
   })
 
   it.each([
-    ['跨项目', '几个项目各记了同一件事', crossDup, {}, ['提升 web 里的这条'], '这几条在不同项目里，不能交给模型一起处理。'],
+    ['跨项目', '几个项目各记了同一件事', crossDup, {}, ['提升「web」里的这条'], '这几条在不同项目里，不能交给模型一起处理。'],
     ['含密钥', horizontal.summary, conflict({ left: mem('a', { hasSecret: true }), suggestion: keepA }), {}, ['保留 B', '新的替换旧的', '都保留，不算冲突'], 'A 里有密钥，不会发给模型。'],
   ] as const)('不能交给模型（%s）：没有要求框，只有「直接处理」一排和一句原因', async (_label, title, item, init: FakeGatewayInit, direct, note) => {
     setup([item], init)
@@ -217,7 +217,7 @@ describe('统一排法：直接处理当场执行，不经过模型', () => {
   it.each([
     ['漏记的变化：都保留，不算冲突', '漏记了一次变化', missed, '都保留，不算冲突', [{ cmd: 'resolve', decisionId: 'd-m', verdict: 'not-conflict' }]],
     ['漏记的变化：改留另一条作当前', '漏记了一次变化', missed, '改留「port-8100」作当前', [{ cmd: 'resolve', decisionId: 'd-m', verdict: 'as-versions', current: 'old' }]],
-    ['跨项目重复：提升另一条', '几个项目各记了同一件事', crossDup, '提升 web 里的这条', [{ cmd: 'promote-memory', memoryId: 'x2', layer: { kind: 'workspace', workspacePath: '/w/web' } }]],
+    ['跨项目重复：提升另一条', '几个项目各记了同一件事', crossDup, '提升「web」里的这条', [{ cmd: 'promote-memory', memoryId: 'x2', layer: { kind: 'workspace', workspacePath: '/w/web' } }]],
   ] as const)('%s', async (_label, title, item, button, sent) => {
     const { commands } = setup([item])
     await click('其他处理', cardOfTitle(title))
@@ -340,7 +340,7 @@ describe('统一排法：理由', () => {
   it.each([
     ['和指令文件重复', '和指令文件重复', advice('redundancy', [mem('rb')]), '理由：指令文件（AGENTS.md 等）里已经写了同样的内容，这条留着只会重复带入。'],
     ['表述不清', '表述不清', advice('unclear', [mem('u1')]), '理由：换一个没有上下文的新对话，Agent 很难照这条去做。原文没写的背景模型补不上，可以在「其他处理」里写给它。'],
-    ['放错层（项目→全局）', '放错层', advice('misplaced', [mem('mg')]), '理由：它看起来对所有项目都适用，现在只放在 app 里。'],
+    ['放错层（项目→全局）', '放错层', advice('misplaced', [mem('mg')]), '理由：它看起来对所有项目都适用，现在只放在「app」里。'],
     ['放错层（全局→项目）', '放错层', advice('misplaced', [mem('mp', { scope: 'global', workspacePath: undefined })]), '理由：它看起来只和某个项目有关，放在全局会被带进每个项目的对话。'],
   ] as const)('%s的说明缺失（旧视图、旧缓存）：用按类型写的固定句', (_label, title, item, why) => {
     setup([item])
@@ -918,7 +918,7 @@ describe('统一排法：右上角的「暂不处理」要先确认跨项目时'
       ? { ok: true, cmd: command.cmd }
       : { ok: false, cmd: command.cmd, code: 'cross-workspace', rejected: [{ id: 'p2', workspacePath: '/w/blog' }] })
     setup([other], { ...MODEL, respond })
-    const title = 'blog 里的这条适合所有项目'
+    const title = '「blog」里的这条适合所有项目'
     await click('暂不处理', cardOfTitle(title))
     expect(await screen.findByText('这条记忆属于「blog」项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
     expect(within(cardOfTitle(title)).queryByRole('group', { name: '直接处理' })).toBeNull()

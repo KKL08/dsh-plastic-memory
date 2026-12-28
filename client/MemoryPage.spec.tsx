@@ -329,7 +329,7 @@ describe('视图切换与按范围筛选', () => {
     })
     open({ view: 'dreams', scope: APP }, gateway)
     const dreamsStatus = () => document.querySelectorAll('.pm-summary p')[1]!
-    const QUEUED = '排队中：一次只运行一个范围。blog 正在运行，轮到这里时自动开始。'
+    const QUEUED = '排队中：一次只运行一个范围。「blog」正在运行，轮到这里时自动开始。'
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
     expect(screen.getByRole('button', { name: '排队中…' })).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(railRow('全局记忆'))
