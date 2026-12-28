@@ -11,7 +11,6 @@ import { record } from '../helpers/record.ts'
 import { breakDirectory, clearReadFaults, corruptFile, failRead } from '../helpers/read-faults.ts'
 
 // 体检收尾的清理：读不到的项目、解析不了的单个文件不等于没有了，查过的结论和还没处理的卡不能据此删。真实记忆目录、真实体检结果库，模型是桩。
-// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
 const envs: CheckupEnv[] = []
@@ -66,11 +65,11 @@ describe.each([
     expect(await rescanned('broken')).toMatchObject({ before: { rows: 1, hasView: true }, listed: 0, notes: 0, unverified: 1 })
   })
 
-  it.fails('链接断了：它查过的结论留着', async () => {
+  it('链接断了：它查过的结论留着', async () => {
     expect((await rescanned('broken')).after.rows).toBe(1)
   })
 
-  it.fails('链接断了：它的体检视图留着', async () => {
+  it('链接断了：它的体检视图留着', async () => {
     expect((await rescanned('broken')).after.hasView).toBe(true)
   })
 })

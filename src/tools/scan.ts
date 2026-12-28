@@ -1667,21 +1667,28 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
 
     // 体检收尾：清理孤儿语义缓存条目和体检结果库里的轮（真正删掉的项目的、历史遗留键）——体检本就是全库视角，天然的清扫时机，
     // 不受本次 scopes 子集影响。项目键按「真正删掉」判断（同体检记录、自动体检设置的清理口径）：在这次目录清单里、或项目文件夹判为还在，就留——
-    // 记忆全在最近删除、还没有自己记忆、列完目录才建的项目都留着；不是项目路径的历史遗留键照旧清
+    // 记忆全在最近删除、还没有自己记忆、列完目录才建的项目都留着；不是项目路径的历史遗留键照旧清。
+    // 取清单的那一次没把记忆根看全（WorkspaceDirListing.isRootSeen）时，清单里没有的可能只是没认出来，先留着
     signal?.throwIfAborted()
     const listed = new Set([...listing.entries.map(e => e.workspacePath), ...unlistedWs])
-    const isGone = deps.isProjectGone ?? isWorkspaceGone
+    const heldProjects = new Set<string>()
+    const isGone = async (workspacePath: string) => {
+      if (!(await (deps.isProjectGone ?? isWorkspaceGone)(listed, workspacePath))) return false
+      if (listing.isRootSeen !== true) heldProjects.add(workspacePath)
+      return listing.isRootSeen === true
+    }
     for (const key of scored.cache.keys()) {
       if (key === GLOBAL_CACHE_KEY) continue
       const workspacePath = key.slice(scopeCacheKey({ kind: 'workspace', workspacePath: '' }).length)
       const isProjectKey = isAbsolute(workspacePath) && scopeCacheKey({ kind: 'workspace', workspacePath }) === key
-      if (!isProjectKey || await isGone(listed, workspacePath)) await deps.cache.delete(key)
+      if (!isProjectKey || await isGone(workspacePath)) await deps.cache.delete(key)
     }
     // layers=rule 不碰体检结果库（同单个作用域）
     for (const round of (layers !== 'rule' ? resultsDb?.rounds() : undefined) ?? []) {
       if (round === GLOBAL_SCOPE_KEY || round === CROSS_WS_ROUND) continue
-      if (!isAbsolute(round) || await isGone(listed, round)) resultsDb?.dropRound(round)
+      if (!isAbsolute(round) || await isGone(round)) resultsDb?.dropRound(round)
     }
+    if (heldProjects.size > 0) log.warn(`[plastic-memory] 记忆根下有核实不了的目录或链接，清单里没有的 ${heldProjects.size} 个项目的体检视图和查过的结论先留着`)
 
     signal?.throwIfAborted()
     return {

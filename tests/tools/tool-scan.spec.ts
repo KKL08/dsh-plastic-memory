@@ -508,7 +508,7 @@ describe('executeScan 全库体检', () => {
   })
 
   it('体检收尾清理孤儿语义缓存：废弃 workspace 与历史遗留键被删，现存的保留', async () => {
-    const deps = makeDeps()
+    const deps = makeDeps({ store: (await fileBackedStore({})).store })
     await seedTwoWs(deps)
     await deps.cache.put('cache_/gone-ws', { id: 'cache_/gone-ws', scannedAt: 1, scope: '/gone-ws', findings: [] })
     await deps.cache.put('cache_all', { id: 'cache_all', scannedAt: 1, scope: 'all', findings: [] })
@@ -520,7 +520,7 @@ describe('executeScan 全库体检', () => {
   })
 
   it('项目记忆全在最近删除时跑全库体检：记忆根下它的目录还在，语义缓存留着（和体检记录、自动体检设置同一口径）', async () => {
-    const deps = makeDeps()
+    const deps = makeDeps({ store: (await fileBackedStore({})).store })
     await seedTwoWs(deps)
     const kept = { id: 'cache_/proj-a', scannedAt: 1, scope: '/proj-a', findings: [], isTrackedByCheckups: true }
     await deps.cache.put('cache_/proj-a', kept)
@@ -529,11 +529,11 @@ describe('executeScan 全库体检', () => {
     expect(await deps.cache.get('cache_/proj-a')).toEqual(kept)
   })
 
-  /** 全库体检收尾清缓存按「项目真正删掉」判断：项目路径用真实临时目录，用例结束删掉。 */
+  /** 全库体检收尾清缓存按「项目真正删掉」判断：记忆根和项目路径用真实临时目录，用例结束删掉。 */
   async function cleanupCase(project: (parent: string) => Promise<string>, opts: { midScan?: boolean } = {}) {
     const parent = await mkdtemp(join(tmpdir(), 'pm-scan-folder-'))
     roots.push(parent)
-    const deps = makeDeps()
+    const deps = makeDeps({ store: (await fileBackedStore({})).store })
     await seedTwoWs(deps)
     const ws = await project(parent)
     const key = scopeCacheKey({ kind: 'workspace', workspacePath: ws })
