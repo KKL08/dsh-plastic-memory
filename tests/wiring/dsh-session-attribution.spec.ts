@@ -11,7 +11,7 @@ import { createWorkspaceBindings } from '../../src/hosts/dsh/workspace-bindings.
 import { createDshWorkspaces } from '../../src/hosts/dsh/workspaces.ts'
 import { createRootLock, type RootLockTimers } from '../../src/storage/root-lock.ts'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
-import { localStateDir } from '../../src/storage/paths.ts'
+import { localStateDir } from '../../src/hosts/dsh/data-dir.ts'
 import { writesDuring } from '../helpers/fs-writes.ts'
 import { manualTimers } from '../helpers/manual-timers.ts'
 import { createPluginEnv, sidecarSchemas } from '../helpers/plugin-env.ts'

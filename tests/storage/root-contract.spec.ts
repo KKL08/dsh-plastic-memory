@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { localStateDir } from '../../src/storage/paths.ts'
+import { localStateDir } from '../../src/hosts/dsh/data-dir.ts'
 import {
   instanceId, listHosts, readFormatVersion, readHostDescription, readRegistryFile, readSharedSettings, registryPresence, sharedSetting,
   writeFormatVersion, writeHostDescription, writeRegistryFile, writeSharedSettings,

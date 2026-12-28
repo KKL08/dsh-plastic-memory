@@ -235,11 +235,10 @@ describe('DSH 的目录在哪只有几处自己认', () => {
     return isFound
   }
 
-  it('读 DSH_HOME 的只有记忆根和指令文件的缺省位置，和 hosts/dsh/*；别处要的位置由接线算好给', () => {
-    const allowed = ['storage/agents-md', 'storage/paths']
+  it('读 DSH_HOME 的只有 hosts/dsh/*；别处要的位置由接线算好给', () => {
     const readers = modules.filter(m => readsDshHome(m))
-    expect(readers.filter(m => !allowed.includes(m) && !m.startsWith('hosts/dsh/'))).toEqual([])
-    expect(readers).toEqual(expect.arrayContaining(allowed))
+    expect(readers.filter(m => !m.startsWith('hosts/dsh/'))).toEqual([])
+    expect(readers).toContain('hosts/dsh/data-dir')
   })
 })
 

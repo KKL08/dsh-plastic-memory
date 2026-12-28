@@ -3,7 +3,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { vi } from 'vitest'
 import { assembleCore } from '../../src/assembly/core.ts'
-import { localStateDir } from '../../src/storage/paths.ts'
+import { localStateDir } from '../../src/hosts/dsh/data-dir.ts'
 import { coreInputs } from './core-inputs.ts'
 import { removeTree } from './remove-tree.ts'
 
