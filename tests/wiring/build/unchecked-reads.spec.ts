@@ -32,7 +32,6 @@ const ALLOWED: Allowed[] = [
   ...ledgerList('wrapper', '给显示和找候选用；要读全的用 listAllChecked、listSettledChecked', ['list', 'listSettled', 'listOverflow']),
   ...ledgerList('missed', '过期的这次没清，下次再清', ['sweep']),
   ...ledgerList('missed', '指向被删记忆的条目多留一条，读得到之后由体检或过期清掉', ['removeByMemoryIds', 'dropResolvedFinding']),
-  ...ledgerList('todo', '彻底删除时读不出的条目留着，里面可能还有这条记忆的摘要或稿；命令不报，之后也不一定有别的路径清它', ['dropDependingOn', 'removeByCopies']),
   ...ledgerList('missed', '缺作用域的旧条目这次没补上，下次挂账再补', ['fillLegacyScopes']),
   ...ledgerList('missed', '不作清账候选，条目留着', ['ruleEntrySnapshots']),
   ...ledgerList('missed', '超限提醒多挂一条，下次冻结收成一条', ['syncOverflow']),

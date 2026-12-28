@@ -11,7 +11,7 @@ import {
 } from './schema.ts'
 import { workspaceBindingSchema, type WorkspaceBinding } from '../base/shapes.ts'
 import type { ClaimHolder } from '../contract-codes.ts'
-import { SNAPSHOTS_DIR, STATE_DIR } from './paths.ts'
+import { PENDING_DIR, SNAPSHOTS_DIR, STATE_DIR } from './paths.ts'
 import { SAFE_KEY_RE, atomicWrite, breakStaleLock, createExclusive, describeError, errnoCode, isStaleLock, lockOwner } from './state-files.ts'
 import { LegacyKvImport, type LegacyKvTables } from './legacy-kv-import.ts'
 import type { RootLock, SectionLock } from '../root-lock.ts'
@@ -60,7 +60,6 @@ const hasEntryIn = async (dir: string, path: string): Promise<boolean> =>
 
 export { STATE_DIR }
 export const RECALL_STATS_FILE = 'recall-stats.json'
-const PENDING_DIR = 'pending'
 const SCAN_CACHE_DIR = 'scan-cache'
 const ADVICE_IGNORES_DIR = 'advice-ignores'
 const CHECKUPS_DIR = 'checkups'

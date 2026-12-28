@@ -23,6 +23,7 @@ import type { DreamsStore } from '../governance/dreams-records.ts'
 import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import type { ModelSelectionStore, ResolvedLlm } from '../governance/background-llm.ts'
 import { applyChangeset, hasPendingReceiptsForFinish, isReceiptsUnsettled } from '../tools/changeset.ts'
+import { warnLedgerUnread } from '../tools/leftovers.ts'
 import type { RelatedRecheckHook } from '../commit-change.ts'
 import { basisOf, scopeKeyOf, type ChangeOp } from '../governance/changeset.ts'
 import { copyRefOf, legacyIdsOf, locateCopy, locateCopyChecked, workspaceLabel, type CrossWorkspaceRejection, type GovernanceContext } from '../tools/workspace-gate.ts'
@@ -266,11 +267,14 @@ export async function runBatch(
 /**
  * 删掉这些副本之后清账（keep 里的条目留着）：同 forget，缺作用域的旧条目只在这个 id 别处没有副本时按 id 清。
  * isSoftDelete：删的进了最近删除，已结清的撤销记录留着（见 removeByCopies）。
+ * 有条目读不出、没清时记一条日志，返回的 isComplete 为假。
  */
 export async function clearDeleted(
-  deps: Pick<MemoryCommandDeps, 'decisions' | 'store'>, deleted: readonly CopyRef[], keep?: string | readonly string[], isSoftDelete = false,
-): Promise<void> {
-  await deps.decisions.removeByCopies(deleted, { legacyIdsAmong: ids => legacyIdsOf(deps.store, deleted.filter(d => ids.includes(d.memoryId))), ...(keep !== undefined ? { keep } : {}), isSoftDelete })
+  deps: Pick<MemoryCommandDeps, 'decisions' | 'store' | 'log'>, deleted: readonly CopyRef[], keep?: string | readonly string[], isSoftDelete = false,
+): Promise<{ isComplete: boolean }> {
+  const { isComplete } = await deps.decisions.removeByCopies(deleted, { legacyIdsAmong: ids => legacyIdsOf(deps.store, deleted.filter(d => ids.includes(d.memoryId))), ...(keep !== undefined ? { keep } : {}), isSoftDelete })
+  if (!isComplete) warnLedgerUnread(deleted.map(d => d.memoryId), deps.log)
+  return { isComplete }
 }
 
 /** 整理记录收尾：先把等着补记的回执补上；还补不上、或操作日志读不出时抛错，整理记录不动（见 isReceiptsUnsettled）。 */

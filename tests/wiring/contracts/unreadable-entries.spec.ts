@@ -6,6 +6,7 @@ import { DREAM_RESTORE_ENTRIES } from './unreadable-entries/dream-restores.ts'
 import type { UnreadableEntry } from './unreadable-entries/entry.ts'
 import { HISTORY_VERSION_ENTRIES } from './unreadable-entries/history-versions.ts'
 import { LEDGER_ENTRIES } from './unreadable-entries/ledger.ts'
+import { LEDGER_CLEANUP_ENTRIES } from './unreadable-entries/ledger-cleanup.ts'
 import { MEMORY_FILE_ENTRIES } from './unreadable-entries/memory-files.ts'
 import { OPEN_GROUP_ENTRIES } from './unreadable-entries/open-groups.ts'
 import { PROJECT_ENTRIES } from './unreadable-entries/projects.ts'
@@ -20,7 +21,7 @@ vi.mock('node:fs/promises', async importOriginal => (await import('../../helpers
 const ENTRIES: UnreadableEntry[] = [
   ...SIDE_TABLE_ENTRIES, ...LEDGER_ENTRIES, ...OPEN_GROUP_ENTRIES, ...MEMORY_FILE_ENTRIES, ...HISTORY_VERSION_ENTRIES, ...CHECKUP_ENTRIES,
   ...RULING_AND_MOVE_ENTRIES,
-  ...SETTLING_ENTRIES,
+  ...SETTLING_ENTRIES, ...LEDGER_CLEANUP_ENTRIES,
   ...DREAM_RESTORE_ENTRIES,
   ...PROJECT_ENTRIES,
 ]

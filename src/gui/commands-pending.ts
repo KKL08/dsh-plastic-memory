@@ -17,6 +17,7 @@ import { isHoldCurrent } from '../governance/dreams-proposal.ts'
 import { executeConfirm, settleAfterWrite, updateRuling, type ConfirmOptions } from '../tools/confirm.ts'
 import { executePromote, type PromoteResult } from '../tools/promote.ts'
 import { hasDropped, linksOutside, withoutLinks } from '../links.ts'
+import { warnLedgerUnread } from '../tools/leftovers.ts'
 import { recordedReceiptsOf, rollBackEntry } from '../tools/changeset.ts'
 import { copyRefOf, crossWorkspaceNote, gateRecords, locateCopy, locateCopyChecked, readCopyEvidenceForDeletion, targetStateOf } from '../tools/workspace-gate.ts'
 import { conflictModelActions, mergeKeeperIndex, verdictOfAction, type MemoryCommandResult, type ProposalSource, type RequestedProposal, type ResolveVerdict } from './contract.ts'
@@ -441,7 +442,8 @@ export function pendingCommands(context: CommandContext) {
         const found = scope === undefined ? undefined : await locateCopyChecked(deps.store, w.memoryId, scope)
         if (found?.isReadable === false) warnUnread(w.memoryId)
         if (found?.isReadable === true && found.value === undefined) {
-          await deps.decisions.dropDependingOn(new Set(changes.flatMap(c => (c.snapshotId !== undefined ? [c.snapshotId] : []))), w.memoryId)
+          const { isComplete } = await deps.decisions.dropDependingOn(new Set(changes.flatMap(c => (c.snapshotId !== undefined ? [c.snapshotId] : []))), w.memoryId)
+          if (!isComplete) warnLedgerUnread([w.memoryId], deps.log)
         }
       }
       await clearDeleted(deps, writes.filter(w => w.op === 'forget').map(w => copyRefOf(w.written)), entry.id, true)

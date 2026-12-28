@@ -23,7 +23,7 @@ import { copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, lo
 import { scopeOfLedger, scopeOfMemory, sessionScopeOf, visibleScope, writeTargetOf, type Scope } from '../scope.ts'
 import { unreadableTarget } from './unreadable-target.ts'
 import { executeForget, hardDeletionOutcome, purgeDreamPacks, type DeletedCopy, type DreamPackPurgeDeps } from './forget.ts'
-import type { Leftover } from './leftovers.ts'
+import { warnLedgerUnread, type Leftover } from './leftovers.ts'
 import { memberScanFingerprints } from '../governance/checkup-plan.ts'
 import { errorLogLine, hasCriticalSecret, hasSecret, logLine, maskSecretSurface } from '../secrets.ts'
 import { copyKey } from '../governance/changeset.ts'
@@ -172,7 +172,7 @@ export interface ConfirmOptions {
  * otherWorkspaces：带参数放行、属于其他项目的记录；error 带 code 时 rejected 列出被拒记录。
  * isUnrecorded：两边都留，但条目没有指纹、也现算不出（垂直冲突取不到或没有这条记忆对应的指令文件），结论没记下，条目已移出账本。
  * isHardDeleted：败方含高危密钥，已物理删除，条目已移出账本，没有撤销。
- * isPartial：只和 isHardDeleted 一起出现，有快照、副本、历史版本或记忆梦境的快照没处理到，里面可能还有原文，在哪里写在 message 里。
+ * isPartial：只和 isHardDeleted 一起出现，有快照、副本、历史版本、记忆梦境的快照或待处理条目没处理到，里面可能还有原文，在哪里写在 message 里。
  */
 export type ConfirmResult =
   | SettleResult
@@ -676,7 +676,9 @@ async function resolveVersions(
 
 /** 软删这些副本之后清账（裁决刚记下的 keepId 那条留着，已结清的撤销记录留着），返回清掉的未决条目数。 */
 async function clearDeleted(deleted: readonly CopyRef[], keepId: string, deps: ConfirmToolDeps): Promise<number> {
-  return deps.decisions.removeByCopies(deleted, { legacyIdsAmong: ids => legacyIdsOf(deps.store, deleted.filter(d => ids.includes(d.memoryId))), keep: keepId, isSoftDelete: true })
+  const { cleared, isComplete } = await deps.decisions.removeByCopies(deleted, { legacyIdsAmong: ids => legacyIdsOf(deps.store, deleted.filter(d => ids.includes(d.memoryId))), keep: keepId, isSoftDelete: true })
+  if (!isComplete) warnLedgerUnread(deleted.map(d => d.memoryId), deps.log)
+  return cleared
 }
 
 /** 成员身份定位不了的条目（缺 workspaces、或 workspaces 坏了）只能忽略：不读成员、不过跨项目门、不改记忆，只记下裁决。 */

@@ -5,7 +5,7 @@ import { editFingerprint } from '../governance/snapshots.ts'
 import { kindOf, type SnapshotRecord } from '../governance/schema.ts'
 import { executeConfirm } from '../tools/confirm.ts'
 import { executeForget, purgeDreamPacks, type DeletedCopy } from '../tools/forget.ts'
-import { leftoverSentences, snapshotLeftovers, undecidedSnapshots, type Leftover } from '../tools/leftovers.ts'
+import { ledgerLeftover, leftoverSentences, snapshotLeftovers, undecidedSnapshots, type Leftover } from '../tools/leftovers.ts'
 import { unreadableAtDelete, unreadableTarget, type UnreadableTarget } from '../tools/unreadable-target.ts'
 import { unreadPlacesOf, type UnprocessedPlace, type UnreadPlace } from '../storage/table.ts'
 import { executeUndo, restoreDeleted, type UndoOutcome } from '../tools/undo.ts'
@@ -198,7 +198,7 @@ export function memoryCommands(context: CommandContext, afterSection: AfterSecti
             ? r => r.id === rec.id
             : await copyHistory(deps.store, snapshots.flatMap(s => s.data), new Set([rec.id]), target, unsure)
           // 撤销要靠的那份快照副本马上就没了：依赖它的条目先清掉
-          await deps.decisions.dropDependingOn(new Set(snapshots.filter(s => s.data.some(isPurged)).map(s => s.id)), rec.id)
+          const dependents = await deps.decisions.dropDependingOn(new Set(snapshots.filter(s => s.data.some(isPurged)).map(s => s.id)), rec.id)
           const leftovers: Leftover[] = snapshotLeftovers(deps.store, await deps.snapshots.purge(isPurged, listing), undecidedSnapshots(listing, unsure))
           // 锁内复核：定位之后被别处恢复成在用的，不删
           let isRestored = false
@@ -210,7 +210,8 @@ export function memoryCommands(context: CommandContext, afterSection: AfterSecti
             return problem !== undefined ? fail(cmd, 'failed', problem.text) : notFound(command.memoryId)
           }
           // 清掉这一份副本的条目，指向它的裁决撤销随之找不到；别的作用域里同 id 那一份的条目留着
-          await clearDeleted(deps, [copyRefOf(rec)])
+          const cleared = await clearDeleted(deps, [copyRefOf(rec)])
+          if (!dependents.isComplete || !cleared.isComplete) leftovers.push(ledgerLeftover(deps.store))
           purgePacksAfterSection([rec.id], target !== undefined ? [{ id: rec.id, scope: target }] : [])
           return { ok: true, cmd, memoryIds: [rec.id], ...partialIf([...leftovers, ...unprocessed], deps.log) }
         }
