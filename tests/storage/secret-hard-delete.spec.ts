@@ -309,7 +309,6 @@ describe('密钥硬删', () => {
 
     const tool = createSaveTool({ store, registry, snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()), host: { saveContextOf: async () => ({ workspacePath: WS, session: { id: 's', lastSeq: 1 } }), readSessionLog: userTurnLog } })
     const params = (tool.parameters as unknown as { properties: Record<string, { description?: string }> }).properties
-    expect(params).not.toHaveProperty('force')
     expect(params.allowSecret.description).not.toContain('重复')
     expect(params.allowSecret.description).toMatch(/疑似密钥被拦下、用户确认不是密钥后，带 true 重发/)
   })

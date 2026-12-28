@@ -187,6 +187,10 @@ change 按顺序问：
       "type": "boolean",
       "description": "疑似密钥被拦下、用户确认不是密钥后，带 true 重发。"
     },
+    "force": {
+      "type": "boolean",
+      "description": "新建时因几乎一样被拦下、你判断是另一件事后，带 true 重发。"
+    },
     "related": {
       "type": "array",
       "description": "相关记忆的 id，追加在已有的后面。",
@@ -204,6 +208,10 @@ change 按顺序问：
     "messageRef": {
       "type": "string",
       "description": "内容提炼自过往原话时，填检索结果里的消息引用（会话 id#序号），memory_source 能回到那里。"
+    },
+    "confirmGlobal": {
+      "type": "string",
+      "description": "改全局记忆被拦下、你判断仍适用于所有项目后，填返回的确认码重发。"
     }
   }
 }

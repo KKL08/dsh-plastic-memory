@@ -19,8 +19,8 @@ export const SAVE_MESSAGE_REF_DESCRIPTION = '内容提炼自过往原话时，�
 /** topicAbout 参数的说明：参数表里登记成可选字符串，不必填。 */
 export const SAVE_TOPIC_ABOUT_DESCRIPTION = '新主题的一句说明，和 topic 一起传。'
 
-/** 收下但不列给模型的参数：force、confirmGlobal 只在被拦下后用，拒绝文字写了参数名和填法；confidence 不填就按 sourceMode 的上限。 */
-const UNLISTED_PARAMS = ['confidence', 'force', 'confirmGlobal']
+/** 收下但不列给模型的参数：confidence 不填就按 sourceMode 的上限，不填也能写成。要模型被拦下后填的参数都得列，不列出来模型找不到。 */
+const UNLISTED_PARAMS = ['confidence']
 
 /**
  * memory_save 的定义，执行逻辑在 tools/save.ts。allowSubagent 是写入门放行子 agent 的条件（随治理开关，见 hosts/dsh/apply.ts），
@@ -70,11 +70,11 @@ export function saveDefinition(deps: SaveToolDeps, options: { allowSubagent?: ()
       validFrom: { type: 'string', description: `用户说了从什么时候起才成立时填，到点前搜不到。本机时间 "${VALIDITY_FORMAT}"，没说时刻只写 "${VALIDITY_DATE_FORMAT}"，update 传 "" 清除。` },
       validTo: { type: 'string', description: '用户给了截止时间，或信息本身有确定的到期日才填，过期后搜不到。格式同 validFrom，update 传 "" 清除。' },
       allowSecret: { type: 'boolean', description: '疑似密钥被拦下、用户确认不是密钥后，带 true 重发。' },
-      force: { type: 'boolean' },
+      force: { type: 'boolean', description: '新建时因几乎一样被拦下、你判断是另一件事后，带 true 重发。' },
       related: { type: 'array', items: { type: 'string' }, description: '相关记忆的 id，追加在已有的后面。' },
       premises: { type: 'array', items: { type: 'string' }, description: '这条内容的前提写在别的记忆里时，填它们的 id，前提以后变了能看出来。追加在已有的后面。' },
       ...options.allowMessageRef ? { messageRef: { type: 'string', description: SAVE_MESSAGE_REF_DESCRIPTION } } : {},
-      confirmGlobal: { type: 'string' },
+      confirmGlobal: { type: 'string', description: '改全局记忆被拦下、你判断仍适用于所有项目后，填返回的确认码重发。' },
     },
     unlistedParams: UNLISTED_PARAMS,
     execute: (args: SaveArgs, call) => executeSave(args, call, deps),
