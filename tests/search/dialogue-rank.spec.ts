@@ -269,6 +269,18 @@ it('六条向量独有消息有的含查询词，仍只留记忆投影后排名�
   expect(fused[1].matched).toEqual(['alpha'])
 })
 
+it('向量找到、关键词一路漏给的命中按向量的先后接在关键词候选后面，不占五条纯语义名额', async () => {
+  const tokenizer = await dialogueTokenizer()
+  const of = (ids: string) => [...ids].map(id => rank([hit(id, 1, 'xyz'.includes(id) ? '漏给的 alpha' : '相关原话')], tokenizer)[0]!)
+  const semantic = of('ybxcdefgz')
+  const messageOf = (m: { sessionId: string }) => ({ segments: semantic.find(s => s.sessionId === m.sessionId)!.segments, segmentCount: 1 })
+  const lanes = fusionInputOf({ messages: of('ab'), fillCount: 0, messageOf, isMissedHit: text => text.includes('漏给') }, semantic)
+  expect(lanes.original.map(m => m.sessionId).join('')).toBe('abyxz')
+  const fused = fuseMessages(lanes)
+  expect(fused.filter(m => m.isPureSemantic).map(m => m.sessionId).join('')).toBe('cdefg')
+  expect(fused.map(m => m.sessionId)).toEqual(expect.arrayContaining(['x', 'y', 'z']))
+})
+
 it('原话关键词和向量等权，同名次关键词在前，纯向量第一超过关键词第二', async () => {
   expect((await fuseSemantic(['alpha', 'alpha'], 'c')).ids).toBe('acb')
 })

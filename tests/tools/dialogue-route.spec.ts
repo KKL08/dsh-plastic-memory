@@ -240,6 +240,19 @@ it('宿主可用、语义检索开着：两路候选按名次融合', async () =
   } finally { vi.unstubAllGlobals() }
 })
 
+it('宿主可用、语义检索开着：宿主没给、向量找到的消息，含两个查询词的按两路都命中排，只含一个的仍只算向量', async () => {
+  vi.stubGlobal('fetch', vi.fn(equalEmbeddings))
+  try {
+    const w = world({ a: ['回滚步骤'], one: ['部署脚本放在 ops 目录'], two: ['部署之前核对限流阈值'] },
+      { route: 'host', semantic: true, search: corpus => new CorpusSearch(corpus.filter(({ sessionId }) => sessionId === 'a')) })
+    await w.backfill()
+    const { text } = await w.run('部署 限流 回滚')
+    // 向量一路里各条相似度相同，按会话的先后排，two 在 one 之后；cur 是当前会话里无关的那条
+    expect([...text.matchAll(/〔引用 (\S+)〕/g)].map(m => m[1])).toEqual(['a#11', 'two#11', `${CURRENT}#11`, 'one#11'])
+    expect(text).toContain('按查询词没有排进候选（one#11）')
+  } finally { vi.unstubAllGlobals() }
+})
+
 describe('已归档的会话', () => {
   /** 原话段里各条消息的引用，按输出的先后。 */
   const refsOf = (text: string) => [...text.matchAll(/〔引用 (\S+)〕/g)].map(m => m[1])

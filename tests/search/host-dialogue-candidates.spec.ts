@@ -382,6 +382,18 @@ describe('交给上层的其余几样', () => {
     expect((await find('部署 缓存', [], { deadline: Date.now() - 1 })).relaxation).toMatchObject({ unmatchedTerms: [], terms: [] })
   })
 
+  it('没有一条全中时，正文里有两个以上查询词的算宿主漏给的命中', async () => {
+    const { isMissedHit } = await find('deploy 部署 缓存', talk('部署'))
+    expect(isMissedHit!('先部署，再清缓存')).toBe(true)
+    expect(isMissedHit!('Ｄeploy 的缓存')).toBe(true)
+    expect(isMissedHit!('只提缓存')).toBe(false)
+  })
+
+  it('有全中的消息、或只有一个词时，不判宿主漏给的命中', async () => {
+    expect((await find('部署 缓存', talk('部署缓存'))).isMissedHit).toBeUndefined()
+    expect((await find('部署', talkIn('t', '部署'))).isMissedHit).toBeUndefined()
+  })
+
   it('读不出当前会话有哪些消息在上下文里：打分的放行会话数不含它，也不去数上下文里的命中', async () => {
     const [a, b] = [talkIn('s', '部署'), talkIn('t', '缓存')]
     const evidence = createDialogueEvidence(db).open()

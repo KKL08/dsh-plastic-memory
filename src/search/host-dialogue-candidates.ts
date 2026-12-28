@@ -12,6 +12,9 @@ const TERM_FREQUENCY_CAP = 50
 /** 单条消息最多挑出这么多字（token）的段，取和自建检索每条消息读进来的量相同的数。 */
 const HOST_MESSAGE_EVIDENCE_MAX_TOKENS = 6000
 
+/** 向量找到的消息里有这么多个查询词，才算宿主漏给的命中：只有一个词时多半是「用」「做」这类常见词碰巧出现。 */
+const MISSED_HIT_MIN_WORDS = 2
+
 // 折叠会改写的字符都在这个范围里；ASCII 和常用汉字占正文的绝大多数，不逐个字符处理
 const FOLDABLE = /[^\p{ASCII}\u4E00-\u9FFF]/gu
 
@@ -117,6 +120,10 @@ export function createHostCandidates(deps: { search: SessionSearch; tokenizer():
         const found = await readHostMessages({ query, sessionIds, current: { sessionId: currentSessionId, inContextSeqs: excludeMessages?.seqs }, includeTools, deadline }, { search: deps.search, tokenizer, evidence })
         if (found.kind === 'unavailable') return found
         const words = found.words.map(word => ({ ...word, folded: foldForMatch(word.literal) }))
+        const wordsIn = (text: string) => {
+          const folded = foldForMatch(text)
+          return words.filter(word => folded.includes(word.folded))
+        }
         const allTerms = queryTermsOf(query, tokenizer)
         // 几个检索项可以是同一个词
         const termsOf = (some: readonly Word[]) => found.terms.filter(({ literal }) => some.some(word => word.literal === literal)).map(({ term }) => term)
@@ -146,10 +153,8 @@ export function createHostCandidates(deps: { search: SessionSearch; tokenizer():
         const messages = [...wholeMessages, ...partialMessages]
         return {
           ...allTerms, messages, fillCount: isRelaxed ? 0 : partialMessages.length, relaxation, query, isTokenizerDegraded: tokenizer.degraded,
-          matchedTerms: text => {
-            const folded = foldForMatch(text)
-            return termsOf(words.filter(word => folded.includes(word.folded)))
-          },
+          matchedTerms: text => termsOf(wordsIn(text)),
+          ...isRelaxed && { isMissedHit: (text: string) => wordsIn(text).length >= MISSED_HIT_MIN_WORDS },
           isRereadEmpty: found.lostCount > 0 && messages.length === 0,
           excludedInContext: found.inContext.count, isExcludedAtLeast: found.inContext.hasMore,
           incomplete: found.incomplete, isToolOutputUnindexed: found.isToolOutputUnindexed,

@@ -56,6 +56,11 @@ export interface DialogueCandidates extends DialogueQueryTerms {
   messages: DialogueMessageCandidate[]
   /** messages 最后这么多条是补位补进的缺词消息，前面的是首轮查询本身交回的（全中，或没有全中时放宽查到的）。 */
   fillCount: number
+  /**
+   * 向量找到、不在 messages 里的一条消息，按正文算不算这一路漏给的命中；算的接在 messages 后面，当作两路都找到。
+   * 用宿主搜索的一路在没有全中消息时才给：宿主一次只给有限个会话，常见的词命中的会话给不全。
+   */
+  isMissedHit?(text: string): boolean
   /** 实际查的查询：超过长度上限时是截断后的。 */
   query: string
   /** 首轮查询本身（不含补位）找到过候选，补读之后一条都不剩（期间会话被移出或重收）。 */
