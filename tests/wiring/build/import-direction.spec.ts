@@ -41,7 +41,6 @@ const ALLOWED_EXCEPTIONS: ReadonlyArray<{ from: string; to: string; reason: stri
   { from: 'pipeline', to: 'governance/op-steps', reason: '那条撤销记录随写入登记成提交后的步骤，中断后能补记' },
   { from: 'commit-change', to: 'governance/snapshots', reason: '落盘原语改前先拍快照，中断后补留历史版本也读它（只引类型，快照表由调用方注入）' },
   { from: 'storage/table', to: 'storage/history', reason: '记忆表契约带着历史版本的读写接口（只引类型）' },
-  { from: 'governance/instructions', to: '@deepseek-ai/dsh-agent-instructions', reason: '指令文件由宿主的指令包读，这里写它的函数类型（只引类型）' },
 ]
 
 function layerOf(mod: string): LayerName | undefined {
