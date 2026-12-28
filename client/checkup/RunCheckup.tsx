@@ -193,7 +193,7 @@ export function FullRecheck({ scope, runs }: { scope: PageScope; runs: CheckupRu
 
 export const runCheckupCss = `
 .pm-btn.pm-run {
-  height: 30px; gap: 6px; padding: 0 12px; border: 0; border-radius: var(--dsw-radius-md, 12px);
+  height: 30px; gap: 6px; padding: 0 12px; border: 0; border-radius: var(--pm-radius-md);
   background: var(--pm-hover); font-weight: 600; color: var(--pm-text);
 }
 .pm-btn.pm-run:hover:not([aria-disabled='true']), .pm-btn.pm-run:active:not([aria-disabled='true']) { background: var(--pm-pressed); }
@@ -208,7 +208,7 @@ export const runCheckupCss = `
 /* 「立即体检」旁的说明、「全部重查」的确认，挂在触发按钮下方右对齐（--start 左对齐） */
 .pm-run-note {
   position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; border-radius: 14px;
-  background: var(--pm-bg-raised); box-shadow: var(--dsw-elevation-panel); outline: none; text-align: left;
+  background: var(--pm-bg-raised); box-shadow: var(--pm-shadow-popup); outline: none; text-align: left;
 }
 .pm-run-note--start { right: auto; left: 0; }
 .pm-run-note { width: 240px; box-sizing: border-box; padding: 10px 12px; }

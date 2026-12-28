@@ -211,7 +211,7 @@ export const confirmCss = `
 .pm-pending-text { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-pending-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .pm-pending-confirm-title { font-weight: 600; color: var(--pm-text); }
-.pm-pending-confirm { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--dsw-radius-md, 12px); background: var(--pm-bg-block); }
+.pm-pending-confirm { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--pm-radius-md); background: var(--pm-bg-block); }
 .pm-pending-error { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text); }
 .pm-soft-confirm {
   display: inline-flex; flex: none; align-items: center; min-height: 24px; gap: 8px;

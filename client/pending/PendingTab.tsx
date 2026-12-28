@@ -423,7 +423,7 @@ export const pendingCss = `
  */
 .pm-pending-row {
   position: relative; padding: 14px 16px 14px 10px;
-  background: var(--pm-card); border-radius: var(--dsw-radius-md, 12px); box-shadow: var(--pm-card-edge);
+  background: var(--pm-card); border-radius: var(--pm-radius-md); box-shadow: var(--pm-card-edge);
 }
 .pm-pending-row.pm-flash { animation-name: pm-card-flash; }
 @keyframes pm-card-flash { 0%, 60% { background: var(--pm-card-tint); } 100% { background: var(--pm-card); } }
@@ -469,10 +469,10 @@ export const pendingCss = `
 .pm-pending-item--result { transition: opacity 120ms ease-out; }
 @starting-style { .pm-pending-item--result { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .pm-pending-item--result { transition: none; } }
-.pm-pending-path { margin: 0; font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; color: var(--pm-text); overflow-wrap: anywhere; }
+.pm-pending-path { margin: 0; font-family: var(--pm-font-mono); font-size: 12px; color: var(--pm-text); overflow-wrap: anywhere; }
 .pm-pending-error-text {
-  margin: 0; padding: 8px 12px; border-radius: var(--dsw-radius-sm, 8px); background: var(--pm-bg-block);
-  font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; line-height: 1.5;
+  margin: 0; padding: 8px 12px; border-radius: var(--pm-radius-sm); background: var(--pm-bg-block);
+  font-family: var(--pm-font-mono); font-size: 12px; line-height: 1.5;
   color: var(--pm-text); white-space: pre-wrap; overflow-wrap: anywhere;
 }
 /* 误报确认框：后果一段正文字号，小字紧贴在下面 */
@@ -483,7 +483,7 @@ export const pendingCss = `
 .pm-pending-option-label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--pm-text); }
 .pm-pending-input {
   width: 96px; height: 28px; padding: 0 8px; font: inherit; font-size: 13px; color: var(--pm-text); background: var(--pm-bg);
-  border: .5px solid var(--pm-line-input); border-radius: var(--dsw-radius-md, 12px);
+  border: .5px solid var(--pm-line-input); border-radius: var(--pm-radius-md);
 }
 .pm-pending-more {
   align-self: flex-start; margin-top: 4px; padding: 6px 0; border: 0; background: none;
@@ -503,7 +503,7 @@ export const pendingCss = `
 .pm-plan-evidence .pm-held-list { gap: 6px; }
 .pm-plan-source { display: block; }
 .pm-plan-quote { display: block; font-size: 13px; color: var(--pm-text); }
-.pm-plan-quote--tool { font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; }
+.pm-plan-quote--tool { font-family: var(--pm-font-mono); font-size: 12px; }
 /* 待决账本没读全时顶上那一句：普通次文字 */
 .pm-pending-incomplete { margin: 0 0 16px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 `

@@ -79,12 +79,12 @@ function projectLabels(paths: readonly string[], t: Translate): Map<string, stri
 }
 
 export const moveCss = `
-.pm-move { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 0; padding: 12px; border: 0; border-radius: var(--dsw-radius-md, 12px); background: var(--pm-bg-block); }
+.pm-move { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 0; padding: 12px; border: 0; border-radius: var(--pm-radius-md); background: var(--pm-bg-block); }
 .pm-move legend { float: left; width: 100%; padding: 0; }
 .pm-move-list { display: flex; flex-direction: column; gap: 2px; }
 .pm-move-option { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 4px 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); cursor: pointer; }
 .pm-move-option input { flex-shrink: 0; margin: 0; accent-color: var(--pm-text); transform: translateY(2px); }
-.pm-move-option input:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--pm-focus); outline-offset: 2px; }
+.pm-move-option input:focus-visible { outline: var(--pm-focus-width) solid var(--pm-focus); outline-offset: 2px; }
 /* 项目名太长时折行 */
 .pm-move-name { min-width: 0; overflow-wrap: anywhere; }
 `

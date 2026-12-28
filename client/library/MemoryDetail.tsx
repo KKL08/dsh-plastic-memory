@@ -411,6 +411,6 @@ export const memoryDetailCss = `
 .pm-history-version-name { margin: 0; font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--pm-text-2); overflow-wrap: anywhere; }
 .pm-history-version-text {
   margin: 0; padding-left: 12px; border-left: 2px solid var(--pm-line-input);
-  font-size: var(--dsh-content-font-size, 14px); line-height: 1.6; color: var(--pm-text); white-space: pre-wrap; overflow-wrap: anywhere;
+  font-size: var(--pm-content-size); line-height: 1.6; color: var(--pm-text); white-space: pre-wrap; overflow-wrap: anywhere;
 }
 `

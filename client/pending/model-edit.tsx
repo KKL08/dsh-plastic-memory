@@ -593,7 +593,7 @@ export const modelEditCss = `
 .pm-model-pane { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .pm-model-pane-title { margin: 0; font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--pm-text-2); }
 .pm-model-body {
-  display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: var(--dsw-radius-sm, 8px);
+  display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: var(--pm-radius-sm);
   background: var(--pm-bg); border: .5px solid var(--pm-line-card);
 }
 .pm-model-text, .pm-model-field { margin: 0; font-size: 13px; line-height: 1.6; color: var(--pm-text); white-space: pre-wrap; overflow-wrap: anywhere; }

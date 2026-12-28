@@ -206,7 +206,7 @@ export function useRowActions(session: BorrowedSession) {
 
 export const sharedTabCss = `
 .pm-search {
-  display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: var(--dsw-radius-md, 12px);
+  display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: var(--pm-radius-md);
   border: .5px solid var(--pm-line-input); color: var(--pm-text-2); background: transparent;
 }
 .pm-search input {
@@ -214,7 +214,7 @@ export const sharedTabCss = `
   font: inherit; font-size: 13px; color: var(--pm-text);
 }
 .pm-search input::placeholder { color: var(--pm-text-2); }
-.pm-search:focus-within { outline: var(--dsw-focus-ring-width, 2px) solid var(--pm-focus); outline-offset: 0; }
+.pm-search:focus-within { outline: var(--pm-focus-width) solid var(--pm-focus); outline-offset: 0; }
 .pm-tab-message { margin: 24px 0; text-align: center; font-size: 12px; color: var(--pm-text-2); }
 .pm-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; container-type: inline-size; }
@@ -238,5 +238,5 @@ export const sharedTabCss = `
 }
 @keyframes pm-flash { 0%, 60% { background: var(--pm-accent-tint); } 100% { background: transparent; } }
 @keyframes pm-flash-bar { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
-.pm-root .pm-flash-ring { outline: var(--dsw-focus-ring-width, 2px) solid var(--pm-focus); outline-offset: 2px; }
+.pm-root .pm-flash-ring { outline: var(--pm-focus-width) solid var(--pm-focus); outline-offset: 2px; }
 `

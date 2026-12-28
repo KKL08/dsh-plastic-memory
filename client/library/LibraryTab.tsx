@@ -1028,7 +1028,7 @@ export const libraryTabCss = `
 .pm-lib-result-text { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-lib-tidied { padding: 8px 8px 8px 16px; border: .5px solid var(--pm-line-card); border-radius: 10px; }
 .pm-lib-tidied:focus { outline: none; }
-.pm-lib-tidied:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--pm-focus); outline-offset: 0; }
+.pm-lib-tidied:focus-visible { outline: var(--pm-focus-width) solid var(--pm-focus); outline-offset: 0; }
 .pm-lib-tidied-title { margin: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); }
 /* 窄的时候搜索框保底 200px，放不下就把按钮和分组控件换到下一行 */
 .pm-lib-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -1050,8 +1050,8 @@ export const libraryTabCss = `
    条自己带 16px 下边距，停在原位时也离底 16px，不会被顶上去压住最后一行 */
 .pm-lib-selbar {
   position: sticky; bottom: -32px; z-index: 1; margin-bottom: 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-  padding: 8px 8px 8px 16px; border: .5px solid var(--pm-line-card); border-radius: var(--dsw-radius-lg, 16px);
-  background: var(--pm-bg-raised); box-shadow: var(--dsw-elevation-panel);
+  padding: 8px 8px 8px 16px; border: .5px solid var(--pm-line-card); border-radius: var(--pm-radius-lg);
+  background: var(--pm-bg-raised); box-shadow: var(--pm-shadow-popup);
 }
 /* 计数至少留几个字的宽度：放不下时它单独占一行、按钮换到下一行，不被挤成一字一行 */
 .pm-lib-selbar-count { flex: 1 1 6em; min-width: 0; margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }

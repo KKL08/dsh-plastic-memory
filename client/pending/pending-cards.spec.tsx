@@ -53,7 +53,8 @@ describe('待处理：每件事一张独立的卡', () => {
     const row = pendingCss.match(/\.pm-pending-row \{([^}]*)\}/)?.[1] ?? ''
     expect(row).toContain('background: var(--pm-card)')
     expect(row).toContain('box-shadow: var(--pm-card-edge)')
-    expect(row).toMatch(/border-radius: var\(--dsw-radius-md, 12px\)/)
+    expect(row).toContain('border-radius: var(--pm-radius-md)')
+    expect(dshThemeCss).toContain('--pm-radius-md: var(--dsw-radius-md, 12px);')
     expect(pendingCss).not.toMatch(/\.pm-pending-row \+ \.pm-pending-row/)
     expect(pendingCss).toMatch(/\.pm-pending-group \{[^}]*gap: 8px/)
     setup([horizontal, vertical])

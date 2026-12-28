@@ -164,14 +164,14 @@ export function EditPanel({ initial, original, isMerge, unavailable, onCancel, o
 
 export const editCss = `
 /* 面板自己当定位祖先：里面只给读屏的元素（「其他处理」的提问）以面板为准，不随调用方落到宿主外壳上，焦点落上去时不滚外壳 */
-.pm-edit { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: var(--dsw-radius-md, 12px); background: var(--pm-bg-block); }
+.pm-edit { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: var(--pm-radius-md); background: var(--pm-bg-block); }
 .pm-edit-label { font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-edit-input {
   width: 100%; padding: 6px 10px; font: inherit; font-size: 13px; line-height: 1.6; color: var(--pm-text); background: var(--pm-bg);
-  border: .5px solid var(--pm-line-input); border-radius: var(--dsw-radius-sm, 8px);
+  border: .5px solid var(--pm-line-input); border-radius: var(--pm-radius-sm);
 }
 .pm-edit-input::placeholder { color: var(--pm-text-2); }
-.pm-edit-input:focus-visible, .pm-edit-tags:focus-within { outline: var(--dsw-focus-ring-width, 2px) solid var(--pm-focus); outline-offset: 0; }
+.pm-edit-input:focus-visible, .pm-edit-tags:focus-within { outline: var(--pm-focus-width) solid var(--pm-focus); outline-offset: 0; }
 .pm-edit-content { min-height: 120px; resize: vertical; }
 .pm-edit-more {
   display: inline-flex; align-items: center; gap: 2px; align-self: flex-start; padding: 2px 0; border: 0; background: none;
@@ -185,7 +185,7 @@ export const editCss = `
 .pm-edit-fields .pm-edit-label { margin-top: 4px; }
 .pm-edit-tags {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 6px; background: var(--pm-bg);
-  border: .5px solid var(--pm-line-input); border-radius: var(--dsw-radius-sm, 8px);
+  border: .5px solid var(--pm-line-input); border-radius: var(--pm-radius-sm);
 }
 .pm-edit-tag { display: inline-flex; align-items: center; height: 22px; padding-left: 8px; border-radius: 6px; background: var(--pm-hover); font-size: 12px; color: var(--pm-text); }
 .pm-edit-tag button { display: inline-flex; align-items: center; align-self: stretch; padding: 0 6px; border: 0; background: none; font: inherit; color: var(--pm-text-2); cursor: pointer; }
