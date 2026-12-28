@@ -234,7 +234,7 @@ export async function apply(ctx: Context, config: Config) {
   // 按 agent 记下经入口加载的注册：agent 销毁时宿主撤掉它作用域里的注册，这里只移出表；插件卸载时逐个撤掉还在的
   const agentLoads = new AgentToolLoads(loadableTools)
   // 官方会话工具开没开：给设置页的提示用
-  const sessionTools = createSessionToolsDetector(ctx.tools)
+  const sessionTools = createSessionToolsDetector(ctx.tools, ctx.logger)
   ctx.on('tools/change', () => { sessionTools?.recheck() })
   ctx.on('agent/disposed', ({ agent }) => {
     agentLoads.forget(agent)

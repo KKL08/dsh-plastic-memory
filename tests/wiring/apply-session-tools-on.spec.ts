@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { registerPluginCleanup } from '../helpers/plugin-host.ts'
 import { setup, type ToolDef } from '../helpers/plugin-setup.ts'
 import { okResult } from '../helpers/session-tools.ts'
@@ -18,6 +18,9 @@ async function isOn(t: Plugin, agent?: unknown) {
 }
 
 const official = (name: string) => ({ name }) as ToolDef
+
+/** 判断不了开没开时设置页拿到的：只有检索输出上限，没有 hasHostSessionTools。 */
+const LIMITS_ONLY = { ok: true, cmd: 'search-output-state', searchOutput: { result: 'unneeded', effectiveChars: 7500 } }
 
 describe('查注册', () => {
   it('五个工具名都查不到、也没旁听到调用：没开；检索输出上限照常给', async () => {
@@ -119,5 +122,28 @@ describe('旁听调用', () => {
     t.listeners.get('agent/disposed')!({ agent: t.exec.agent })
     change(t)
     expect(await isOn(t)).toBe(false)
+  })
+
+  it('重查时注册表抛错（被包含的注册表后来有了同名定义）：错误不出监听器、只记日志；开没开算判断不了，检索输出上限照常给；注册表恢复后按重查的结果', async () => {
+    const t = await setup()
+    t.agentDefs.set(t.exec.agent, new Map([['session_trace', official('session_trace')]]))
+    report(t)
+    const broken = vi.spyOn(t.defs, 'get').mockImplementation(() => { throw new Error('several definitions') })
+    t.agentDefs.get(t.exec.agent)!.clear()
+    expect(() => change(t)).not.toThrow()
+    expect(t.warnings.filter(w => w.includes('官方会话工具'))).toHaveLength(1)
+    expect((await t.command('/memory search-output-state')).body).toEqual(LIMITS_ONLY)
+    broken.mockRestore()
+    // 旁听到的结论没有重查成，这时查不到也不能说没开
+    expect((await t.command('/memory search-output-state')).body).toEqual(LIMITS_ONLY)
+    change(t)
+    expect(await isOn(t)).toBe(false)
+  })
+
+  it('没旁听到调用、查注册时抛错：同样算判断不了', async () => {
+    const t = await setup()
+    vi.spyOn(t.defs, 'get').mockImplementation(() => { throw new Error('several definitions') })
+    expect(() => change(t)).not.toThrow()
+    expect((await t.command('/memory search-output-state')).body).toEqual(LIMITS_ONLY)
   })
 })

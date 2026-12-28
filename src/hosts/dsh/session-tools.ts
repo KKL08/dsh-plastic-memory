@@ -6,6 +6,7 @@ import type { DialogueSegment } from '../../search/dialogue-rank.ts'
 import type { FullTextLedger } from '../../search/full-text-ledger.ts'
 import { segmentKey, type MessageIdentity } from '../../search/message-identity.ts'
 import { messageText, type RawEvent } from '../../session-log.ts'
+import type { MemoryLogger } from '../../storage/table.ts'
 import { canRecordSegments, readPrunerThreshold } from '../../tools/search-budget.ts'
 
 interface SessionToolDeps { ledger: FullTextLedger; evidence: DialogueEvidence; host: ToolResultLimit }
@@ -93,23 +94,30 @@ const SESSION_TOOLS: ReadonlySet<string> = new Set(HOST_SESSION_TOOL_NAMES)
 /**
  * 宿主的官方会话工具现在开没开：五个里任一个查得到注册，或旁听到过它们的成功调用。
  * 注册在 agent 或它的预设作用域里的，不带作用域查不到，要给出那个 agent，或等旁听到一次调用才知道。
+ * 被包含的注册表后来有了同名的定义时，查注册会抛错：这时答「判断不了」。
  */
 class SessionToolsDetector {
-  private isHeard = false
+  /** 旁听到过调用；undefined 是旁听到过、后来重查时抛了错，不知道还在不在。 */
+  private isHeard: boolean | undefined = false
   /** 旁听到的调用是哪些 agent 发的，重查时用它们的作用域查。 */
   private readonly callers = new Set<object>()
 
   private readonly tools: ToolRegistrations
-  constructor(tools: ToolRegistrations) {
+  private readonly log: Pick<MemoryLogger, 'warn'>
+  constructor(tools: ToolRegistrations, log: Pick<MemoryLogger, 'warn'>) {
     this.tools = tools
+    this.log = log
   }
 
   /**
    * 注册每次现查：被包含的注册表后来增减工具，宿主不发变化通知。
    * @param agent - 现在的会话用的 agent，带上它的作用域再查一次；没有就只查不带作用域的。
+   * @returns undefined 是判断不了。
    */
-  isOn(agent: object | undefined): boolean {
-    return this.isHeard || this.isRegistered() || (agent !== undefined && this.isRegistered(agent))
+  isOn(agent: object | undefined): boolean | undefined {
+    if (this.isHeard) return true
+    const isRegistered = this.isRegisteredIn(agent === undefined ? [undefined] : [undefined, agent])
+    return isRegistered === false ? this.isHeard : isRegistered
   }
 
   /** 旁听一次工具结果。没有解析到定义的是模型叫了没装的工具名，和失败的调用一样不算。 */
@@ -121,9 +129,9 @@ class SessionToolsDetector {
 
   /** 宿主的工具注册变了时调。无关的变化也会来，所以旁听到的结论只在带不带作用域都查不到时才清。 */
   recheck(): void {
-    if (!this.isHeard || this.isRegistered() || [...this.callers].some(agent => this.isRegistered(agent))) return
-    this.isHeard = false
-    this.callers.clear()
+    if (this.isHeard === false) return
+    this.isHeard = this.isRegisteredIn([undefined, ...this.callers])
+    if (this.isHeard === false) this.callers.clear()
   }
 
   /** agent 销毁后不再留着它。 */
@@ -131,13 +139,22 @@ class SessionToolsDetector {
     this.callers.delete(agent)
   }
 
-  /** 不用 get：它只看当前选中的工具根，程序调用模式的根只答程序入口，根不在时还会抛错。 */
-  private isRegistered(scope?: object): boolean {
-    return HOST_SESSION_TOOL_NAMES.some(name => this.tools.getRegistration(name, scope) !== undefined)
+  /**
+   * 这些作用域里有没有任一个查得到注册，undefined 是不带作用域；查时抛错答 undefined。
+   * 错误不能往外抛：宿主在 tools/change 的监听器抛错时会撤掉引发这次通知的注册，那多半是别的插件的工具。
+   * 不用 get：它只看当前选中的工具根，程序调用模式的根只答程序入口，根不在时还会抛错。
+   */
+  private isRegisteredIn(scopes: readonly (object | undefined)[]): boolean | undefined {
+    try {
+      return scopes.some(scope => HOST_SESSION_TOOL_NAMES.some(name => this.tools.getRegistration(name, scope) !== undefined))
+    } catch (err) {
+      this.log.warn('[plastic-memory] 这次查不出宿主的官方会话工具开没开', err)
+      return undefined
+    }
   }
 }
 
 /** 0.4.0 之前的宿主没有不经工具根的查法，开没开判断不了，返回 undefined。 */
-export function createSessionToolsDetector(tools: object): SessionToolsDetector | undefined {
-  return 'getRegistration' in tools ? new SessionToolsDetector(tools as ToolRegistrations) : undefined
+export function createSessionToolsDetector(tools: object, log: Pick<MemoryLogger, 'warn'>): SessionToolsDetector | undefined {
+  return 'getRegistration' in tools ? new SessionToolsDetector(tools as ToolRegistrations, log) : undefined
 }
