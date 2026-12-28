@@ -129,6 +129,26 @@ describe.each([['带派生库', true], ['不带派生库', false]])('%s', (_name
     expect(await outcome('mem_a', IN_WS)).toEqual({ value: undefined, isReadable: false, unread: [['unidentified', workspaceDirName(WS)]] })
   })
 
+  it('标准目录名那里标着别的项目：不是这个项目的，不算读不出', async () => {
+    await save({ id: 'mem_a', ...inWs(WS) }, IN_WS)
+    const marker = join(dirOf(WS), WORKSPACE_MARKER)
+    await writeFile(marker, `${OTHER}\n`)
+    expect(await outcome('mem_a', IN_WS)).toEqual(absent)
+    await writeFile(marker, '')
+    expect(await outcome('mem_a', IN_WS)).toEqual({ value: undefined, isReadable: false, unread: [['unidentified', workspaceDirName(WS)]] })
+  })
+
+  it.skipIf(!canDenyAccess)('标准目录名那里标着别的项目、目录又列不出：照样不算', async () => {
+    await save({ id: 'mem_a', ...inWs(WS) }, IN_WS)
+    await writeFile(join(dirOf(WS), WORKSPACE_MARKER), `${OTHER}\n`)
+    await chmod(dirOf(WS), 0o100)
+    try {
+      expect(await outcome('mem_a', IN_WS)).toEqual(absent)
+    } finally {
+      await chmod(dirOf(WS), 0o700)
+    }
+  })
+
   it('用户改过名的项目目录照样认得出，里面读不出的照样报', async () => {
     const path = await save({ id: 'mem_a', ...inWs(WS), content: '项目里的' }, IN_WS)
     await rename(dirOf(WS), join(root, '改过的名字'))

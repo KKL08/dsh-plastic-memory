@@ -761,7 +761,7 @@ export class FileTable implements MemoryTable {
     if (unread === undefined) return dirs
     const { root } = this.opts
     const standard = join(root, workspaceDirName(workspacePath))
-    const marked = new Map((listing?.unreadable ?? []).map(u => [u.dir, u.workspacePath]))
+    const marked = new Map([...listing?.entries ?? [], ...listing?.unreadable ?? []].map(u => [u.dir, u.workspacePath]))
     for (const n of (listing?.directoryNotes ?? []).filter(isIncompleteNote)) {
       const owner = marked.get(n.path)
       if (owner !== undefined && owner !== workspacePath) continue
@@ -769,8 +769,8 @@ export class FileTable implements MemoryTable {
       noteUnread(unread, isOwn ? 'unlisted' : 'unidentified', n.path)
     }
     for (const dir of lost) noteUnread(unread, 'unlisted', dir)
-    // 记忆根读不出时，根下的路径一律探测不出，不再探测。清单不列的两种靠按路径查：标准目录是断链，标准目录在、标记却没有或标着别的项目
-    if (listing === undefined || dirs.some(d => d.dir === standard) || unread.some(u => u.path === root)) return dirs
+    // 记忆根读不出时，根下的路径一律探测不出，不再探测。清单不列的两种靠按路径查：标准目录是断链，标准目录在、标记却没有
+    if (listing === undefined || marked.has(standard) || unread.some(u => u.path === root)) return dirs
     const own = await this.probeDir(standard)
     if ('note' in own) noteUnread(unread, 'unlisted', standard)
     else if (own.kind === 'present') noteUnread(unread, 'unidentified', standard)
