@@ -733,15 +733,8 @@ export class PendingDecisionsStore {
     return this.table.get(id)
   }
 
-  /**
-   * 按 id 读一条条目（含已结清），分开「确认没有」和「读不出」：文件在却读不了、解析不了算读不出。
-   * 表没有带可读性的单条读取时，读到就是有，读不到按读不出（不能当没有的证据）。
-   */
+  /** 按 id 读一条条目（含已结清），分开「确认没有」和「读不出」：文件在却读不了、解析不了算读不出。 */
   async getChecked(id: string): Promise<CheckedEntry> {
-    if (this.table.getChecked === undefined) {
-      const entry = await this.table.get(id)
-      return entry === undefined ? { kind: 'unreadable' } : { kind: 'found', entry }
-    }
     const { value, isReadable } = await this.table.getChecked(id)
     if (!isReadable) return { kind: 'unreadable' }
     return value === undefined ? { kind: 'absent' } : { kind: 'found', entry: value }
@@ -1548,9 +1541,9 @@ export class PendingDecisionsStore {
 
   /** 写之前读一条条目：文件在却读不出时报错（不能当成条目不在，否则调用方以为没东西可记、照常往下做）。 */
   private async readForWrite(id: string): Promise<PendingDecision | undefined> {
-    const checked = await this.table.getChecked?.(id)
-    if (checked?.isReadable === false) throw new Error(`pending decision ${id} is unreadable`)
-    return checked === undefined ? this.table.get(id) : checked.value
+    const checked = await this.table.getChecked(id)
+    if (!checked.isReadable) throw new Error(`pending decision ${id} is unreadable`)
+    return checked.value
   }
 
   /** 一条回执对应的操作撤掉了：拿掉这条回执。读不出时报错。在写入段里调用。 */

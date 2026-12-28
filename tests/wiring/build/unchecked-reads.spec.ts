@@ -42,7 +42,6 @@ const ALLOWED: Allowed[] = [
 
   // 待决账本：自己读一条
   ...ledgerGet('wrapper', '给显示和裁决前的查找用；分得开读不出的是 getChecked', ['get', 'getIncludingSettled']),
-  ...ledgerGet('wrapper', '表没有带可读性的单条读取时才走到', ['getChecked', 'readForWrite']),
   ...ledgerGet('recheck', '认领之后重读，读不到就不写、不删', [
     'fillLegacyScopes', 'dropDuplicates', 'dropIf', 'syncGlobalDefaultClaimed', 'syncOverflow', 'syncPromoteCandidates', 'ruleEntrySnapshots', 'dropRuleEntry', 'dropFixedPremiseChanges',
     'keepGlobalDefault', 'keepGlobalDefaultLocked', 'applyRuleEdit', 'applyRuleEditLocked', 'undoRuleEdit', 'undoRuleEditLocked',

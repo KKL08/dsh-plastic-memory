@@ -156,6 +156,34 @@ export const CHECKUP_ENTRIES: UnreadableEntry[] = [
     },
   },
   {
+    entry: '体检同步提升候选，去掉不再是候选的卡', fault: '项目的记忆目录断了',
+    async run() {
+      const e = await world()
+      const scope = projectOf(P1)
+      await e.store.create(inProject(P1, { id: 'mem_kept', globalCandidate: true }))
+      const rescan = async () => {
+        e.clock.now += 1000
+        await e.scan({ llm: stubModel(), target: { kind: 'scope', scope }, currentWorkspace: P1 })
+      }
+      await rescan()
+      const fault = await breakDirectory(join(e.memoryRoot, workspaceDirName(P1)))
+      const isHit = (await e.store.readRaw(scope)).directoryNotes.some(n => n.code === 'dir-unreadable')
+      await rescan()
+      const cards = async () => (await e.decisions.list()).map(d => [d.kind, d.memoryIds])
+      return {
+        isHit,
+        expectKept: async () => { expect(await cards()).toEqual([['promote-candidate', ['mem_kept']]]) },
+        expectReported: () => expectLogged(e.logs, '的记忆目录读不全，这次不同步它的提升候选'),
+        after: { redone: async () => {
+          await fault.restore()
+          await e.store.softDelete((await e.store.get('mem_kept', scope))!)
+          await rescan()
+          expect(await cards()).toEqual([])
+        } },
+      }
+    },
+  },
+  {
     entry: '体检清掉一个范围里没用了的旧结论', fault: '这个范围有一条记忆解析不了',
     async run() {
       const e = await world()
