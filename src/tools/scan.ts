@@ -921,7 +921,7 @@ async function dropGoneProjectEntries(deps: Pick<ScanCoreDeps, 'store' | 'decisi
       return !isHeldInside
     }, checkpoint)
     if (isHeldInside) heldCount++
-    if (isDropped) log.info(`[plastic-memory] 体检清掉了一条规则条冲突 ${snap.entry.id}：项目 ${ws} 已不在`)
+    if (isDropped) log.info(`[plastic-memory] 体检清掉了一条规则条冲突 ${snap.entry.id}：项目 ${logLine(ws)} 已不在`)
   }
   if (heldCount > 0) log.warn(`[plastic-memory] 记忆根下有核实不了的目录或链接，清单里没有的项目还有 ${heldCount} 条规则条冲突没处理，先留着`)
 }
@@ -1008,7 +1008,7 @@ async function syncPromoteCandidates(
       const fresh = await deps.store.readRaw({ kind: 'workspace', workspacePath: ws })
       // 目录读不了：读到的不全，不能据它移除候选，下次体检再同步
       if (fresh.directoryNotes.some(n => n.code === 'dir-unreadable')) {
-        log.warn(`[plastic-memory] ${ws} 的记忆目录读不全，这次不同步它的提升候选`)
+        log.warn(`[plastic-memory] ${logLine(ws)} 的记忆目录读不全，这次不同步它的提升候选`)
         continue
       }
       const own = new Map<string, MemoryRecord>()
@@ -1025,7 +1025,7 @@ async function syncPromoteCandidates(
       if (unreadCount > 0) log.warn(`[plastic-memory] ${logLine(ws)} ${isUnverified ? '的记忆目录核实不了' : '有记忆文件读不出'}，${unreadCount} 条「留在本项目」的结论先留着，下次体检再核对`)
     } catch (err) {
       if (err instanceof ScanStopped) throw err
-      log.warn(`[plastic-memory] 同步 ${ws} 的提升候选失败，下次体检再补`, err)
+      log.warn(`[plastic-memory] 同步 ${logLine(ws)} 的提升候选失败，下次体检再补（${errorLogLine(err)}）`)
     }
   }
 }
