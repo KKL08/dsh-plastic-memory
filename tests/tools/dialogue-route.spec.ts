@@ -153,6 +153,18 @@ describe('走哪条路', () => {
   })
 })
 
+it('跨会话查询没给当前会话、单查它才找到压缩掉的旧消息：照样给出正文，不说没有找到', async () => {
+  const { run } = world({ [CURRENT]: ['部署脚本放在 ops 目录'] }, { route: 'host', search: corpus => {
+    const search = new CorpusSearch(corpus)
+    search.searchSessions = async () => ({ kind: 'answered', hits: [], hasMore: false, coverage: { isComplete: false, progress: { state: 'indexing' } } })
+    return search
+  } })
+  const { text } = await run('部署')
+  expect(text).toContain('部署脚本放在 ops 目录')
+  expect(text).not.toContain(DIALOGUE_NO_HIT)
+  expect(text).not.toContain('一条都没命中')
+})
+
 /** 逐个会话取多处命中时一直不返回，直到被取消；在这之前跨会话的命中已经拿到。 */
 class StallingSearch extends CorpusSearch {
   readonly stalled: Promise<void>

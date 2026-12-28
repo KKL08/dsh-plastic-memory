@@ -1,7 +1,7 @@
 import { SKIPPED_WATERMARK } from '../storage/dialogue-records.ts'
 import type { DialogueEvidenceRead } from './dialogue-evidence.ts'
 import type { DialogueSegment } from './dialogue-rank.ts'
-import { countHostHitsInContext, queryHostHits, type HostHit, type HostHits, type HostHitVerdict, type HostHitsDeps, type HostHitsQuery } from './host-dialogue-hits.ts'
+import { queryCurrentHostHits, queryHostHits, type HostHit, type HostHits, type HostHitVerdict, type HostHitsDeps, type HostHitsQuery } from './host-dialogue-hits.ts'
 import type { MessageIdentity } from './message-identity.ts'
 
 /** 和取命中的查询一样，只是搜哪些字段在这里定：用户的话和助手的回复，工具输出看开关和宿主索引没索引。 */
@@ -60,13 +60,13 @@ export async function readHostMessages({ includeTools, ...query }: HostMessagesQ
   const hitsQuery: HostHitsQuery = { ...query, fields: ['prompt', 'response', ...includeTools && hasToolIndex ? ['tool-result' as const] : []] }
   // 库在查询途中被删掉后再读会重新建出一个空库，所以先看还是不是开头那一代
   const hitsDeps: HostHitsDeps = { ...deps, judge: hit => allowed.has(hit.sessionId) && evidence.isCurrent() ? judgeHit(evidence, hit) : 'dropped' }
-  const { hits, ...found } = await queryHostHits(hitsQuery, hitsDeps)
-  const { incomplete, ...inContext } = found.words.length > 0 && allowed.has(query.current.sessionId)
-    ? await countHostHitsInContext(hitsQuery, found.words.map(({ literal }) => literal), hitsDeps) : { count: 0, hasMore: false, incomplete: [] }
+  const found = await queryHostHits(hitsQuery, hitsDeps)
+  const { inContext, hits, incomplete } = found.words.length > 0 && allowed.has(query.current.sessionId)
+    ? await queryCurrentHostHits(hitsQuery, found, hitsDeps) : { inContext: { count: 0, hasMore: false }, hits: found.hits, incomplete: [] }
   if (!evidence.isCurrent()) return { kind: 'unavailable' }
   const messages = hits.map(hit => ({ ...hit, ...evidence.allSegments(hit) })).filter(message => message.segmentCount > 0)
   return {
-    ...found, kind: 'ready', messages, incomplete: [...new Set([...found.incomplete, ...incomplete])],
+    terms: found.terms, words: found.words, kind: 'ready', messages, incomplete: [...new Set([...found.incomplete, ...incomplete])],
     lostCount: hits.length - messages.length, isToolOutputUnindexed: includeTools && !hasToolIndex, inContext,
   }
 }

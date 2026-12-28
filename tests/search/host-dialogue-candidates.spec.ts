@@ -425,6 +425,35 @@ describe('当前会话里还在上下文里的命中', () => {
     expect(await find('部署', search, { ...current, inContextSeqs: [2, 3, 4] })).toMatchObject({ excludedInContext: 2, isExcludedAtLeast: true })
   })
 
+  /** 跨会话查询还没轮到当前会话（宿主的索引在后台补），单查它时才补齐。 */
+  const behind = (messages: CorpusMessage[]) => {
+    const search = new CorpusSearch(messages)
+    const across = search.searchSessions.bind(search)
+    search.searchSessions = query => across({ ...query, excludeSessionIds: [...query.excludeSessionIds, 's'] })
+    return search
+  }
+
+  it('跨会话查询没给当前会话：单查它找到的、不在上下文里的消息照样是候选，和别的会话的一起打分；不多发查询', async () => {
+    const search = behind([...talk('部署缓存', '部署', '部署缓存 部署缓存', '缓存部署'), ...talkIn('t', '这里说的是别的事，顺带提到部署和缓存')])
+    const found = await find('部署 缓存', search, { currentSessionId: 's', sessionIds: ['s', 't'], inContextSeqs: [4] })
+    expect(found.messages.map(m => `${m.sessionId}#${m.seq}`)).toEqual(['s#3', 's#1', 't#1'])
+    expect(found).toMatchObject({ excludedInContext: 1, relaxation: { isRelaxed: false } })
+    expect(search.within.filter(q => q.sessionId === 's')).toHaveLength(1)
+  })
+
+  it('单查当前会话找到的最多取 20 条，和每个会话取的一样多；仍在上下文里的、记录库按规则不收的不占', async () => {
+    const texts = Array.from({ length: 30 }, () => '部署')
+    const search = behind([...talk(...texts), { sessionId: 's', seq: 0, text: '部署' }].sort((a, b) => a.seq - b.seq))
+    expect(seqsOf(await find('部署', search, { ...current, inContextSeqs: [1, 2] }))).toEqual(Array.from({ length: 20 }, (_, i) => i + 3))
+    // 跨会话查询给了当前会话、已经进去取过 20 条的，不再多取
+    expect((await find('部署', new CorpusSearch(texts.map((text, i) => ({ sessionId: 's', seq: i + 1, text }))), current)).messages).toHaveLength(20)
+  })
+
+  it('单查当前会话找到的消息记录库还没收到：不给，算没查全', async () => {
+    const search = behind([...talk('别的'), { sessionId: 's', seq: 9, text: '部署' }])
+    expect(await find('部署', search, current)).toMatchObject({ messages: [], incomplete: ['not-caught-up'] })
+  })
+
   it('当前会话不在放行清单里：不数', async () => {
     const search = new CorpusSearch([...talk('部署'), ...talkIn('t', '部署')])
     expect(await find('部署', search, { currentSessionId: 's', sessionIds: ['t'], inContextSeqs: [1] })).toMatchObject({ excludedInContext: 0 })

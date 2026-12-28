@@ -112,7 +112,7 @@ class HostQueries {
 
   /** 这处命中能不能返回；对话记录库还没收到的顺带记下。 */
   canReturn(place: HostHitPlace): boolean {
-    if (place.sessionId === this.query.current.sessionId && this.inContext.has(place.seq)) return false
+    if (this.isInContext(place)) return false
     const verdict = this.deps.judge(place)
     if (verdict === 'not-caught-up') this.incomplete.add(verdict)
     return verdict === 'returnable'
@@ -151,11 +151,16 @@ class HostQueries {
     return [...kept.values()]
   }
 
-  /** 当前会话里全部词都中的命中，不限序号范围取一次，数其中仍在上下文里的。 */
-  async countInContext(terms: readonly string[]): Promise<{ count: number; hasMore: boolean }> {
+  /** 当前会话里全部词都中的命中，不限序号范围取一次。 */
+  async insideCurrent(terms: readonly string[]): Promise<{ places: HostHitPlace[]; hasMore: boolean }> {
     const { sessionId } = this.query.current
     const answer = await this.within(sessionId, terms, this.maxLimit)
-    return { count: answer?.matches.filter(match => this.inContext.has(placeOf(sessionId, match).seq)).length ?? 0, hasMore: answer?.hasMore ?? false }
+    return { places: answer?.matches.map(match => placeOf(sessionId, match)) ?? [], hasMore: answer?.hasMore ?? false }
+  }
+
+  /** 是不是仍在上下文里的消息；序号读不出时没有这个信息，一律答否。 */
+  isInContext({ sessionId, seq }: HostHitPlace): boolean {
+    return sessionId === this.query.current.sessionId && this.inContext.has(seq)
   }
 
   /** 在一个会话里查一次；没查成的答 undefined。 */
@@ -197,6 +202,11 @@ class HitPool {
     return this.hits.size
   }
 
+  /** 已经收下、而且全部词都中的。 */
+  hasAll(place: HostHitPlace): boolean {
+    return this.hits.get(messageKey(place))?.words.length === this.order.length
+  }
+
   add(place: HostHitPlace, literals: readonly string[]): void {
     const key = messageKey(place)
     const known = this.hits.get(key)
@@ -224,16 +234,34 @@ export async function queryHostHits(query: HostHitsQuery, deps: HostHitsDeps): P
   })
 }
 
-/** 当前会话里全部词都中、仍在上下文里的消息有几条。hasMore：宿主没给全，实际可能更多；到截止时间没查成的算 0 条。 */
-export interface HostHitsInContext {
-  count: number
-  hasMore: boolean
+/** 当前会话里全部词都中的消息：仍在上下文里的有几条，和补上其余之后的命中。 */
+export interface HostHitsInCurrent {
+  /** count 是仍在上下文里的条数；hasMore：宿主没给全，实际可能更多；到截止时间没查成的算 0 条。 */
+  inContext: { count: number; hasMore: boolean }
+  /** 传入的命中，后面接上这次找到的、不在上下文里又可以返回的。 */
+  hits: HostHit[]
   incomplete: HostIncompleteReason[]
 }
 
-/** 数当前会话里还在上下文里的命中，literals 是 queryHostHits 交回的词。当前会话要在放行清单里，它的上下文序号要读得出。 */
-export function countHostHitsInContext(query: HostHitsQuery, literals: readonly string[], deps: HostHitsDeps): Promise<HostHitsInContext> {
-  return withQueries(query, deps, async queries => ({ ...await queries.countInContext(literals), incomplete: [...queries.incomplete] }))
+/**
+ * 单独查一次当前会话，数还在上下文里的命中，words 和 hits 是 queryHostHits 交回的。当前会话要在放行清单里，它的上下文序号要读得出。
+ * 宿主跨会话查询时可能还没索引到当前会话，单查它时才补齐，所以这里找到的旧消息也收进命中，全部词都中的连同已有的最多和每个会话取的一样多。
+ */
+export function queryCurrentHostHits(query: HostHitsQuery, { words, hits }: Pick<HostHits, 'words' | 'hits'>, deps: HostHitsDeps): Promise<HostHitsInCurrent> {
+  const literals = words.map(({ literal }) => literal)
+  return withQueries(query, deps, async queries => {
+    const { places, hasMore } = await queries.insideCurrent(literals)
+    const pool = new HitPool(literals)
+    for (const hit of hits) pool.add(hit, hit.words)
+    let room = MATCHES_PER_SESSION - hits.filter(hit => hit.sessionId === query.current.sessionId && hit.words.length === literals.length).length
+    for (const place of places) {
+      if (room <= 0) break
+      if (pool.hasAll(place) || !queries.canReturn(place)) continue
+      pool.add(place, literals)
+      room -= 1
+    }
+    return { inContext: { count: places.filter(place => queries.isInContext(place)).length, hasMore }, hits: pool.all(), incomplete: [...queries.incomplete] }
+  })
 }
 
 /** 起一组共用截止时间的查询，到点取消还没回来的。 */
