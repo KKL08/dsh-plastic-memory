@@ -472,30 +472,67 @@ describe.runIf(process.platform === 'win32')('Windows 的真实文件系统', ()
     await expectUsable(id)
   })
 
+  const cmd = (...args: string[]) => execFileSync('cmd', ['/c', ...args])
+  /** 用给定的 PowerShell 跑一段脚本。不带 PSModulePath：从 PowerShell 7 里起的 5.1 会照它去加载 7 的模块。 */
+  const runPowerShell = (shell: string, script: string) => execFileSync(shell, ['-NoProfile', '-Command', script], {
+    env: Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'psmodulepath')),
+  })
+  const removeItem = (shell: string) => (path: string) => runPowerShell(shell, `$ErrorActionPreference = 'Stop'; Remove-Item -Recurse -Force -LiteralPath '${path}'`)
+
   it.each([
-    ['rmdir', (link: string) => execFileSync('cmd', ['/c', 'rmdir', link])],
-    ['rmdir /s /q', (link: string) => execFileSync('cmd', ['/c', 'rmdir', '/s', '/q', link])],
-    ['rmdir /s /q 上级目录', (link: string) => execFileSync('cmd', ['/c', 'rmdir', '/s', '/q', dirname(link)])],
-    ['Windows PowerShell 的 Remove-Item -Recurse', (link: string) => execFileSync('powershell', ['-NoProfile', '-Command', `Remove-Item -Recurse -Force -LiteralPath '${link}'`])],
-    ['PowerShell 7 的 Remove-Item -Recurse', (link: string) => execFileSync('pwsh', ['-NoProfile', '-Command', `Remove-Item -Recurse -Force -LiteralPath '${link}'`])],
+    ['rmdir', (link: string) => cmd('rmdir', link)],
+    ['rmdir /s /q', (link: string) => cmd('rmdir', '/s', '/q', link)],
+    ['rmdir /s /q 上级目录', (link: string) => cmd('rmdir', '/s', '/q', dirname(link))],
+    ['rmdir /s /q 上级目录（路径末尾带反斜杠）', (link: string) => cmd('rmdir', '/s', '/q', `${dirname(link)}\\`)],
+    ['Windows PowerShell 的 Remove-Item -Recurse', removeItem('powershell')],
+    ['PowerShell 7 的 Remove-Item -Recurse', removeItem('pwsh')],
     ['Node 的 rm', (link: string) => rm(link, { recursive: true })],
   ])('用户用 %s 删掉老位置的联接：新位置的内容一样没少，插件照常用', async (_label, remove) => {
     const id = await move()
-    const root = await treeOf(w.N)
+    const [root, state] = [await treeOf(w.N), await treeOf(w.T)]
     await remove(w.O)
     expect(await lstat(w.O).then(() => true, () => false)).toBe(false)
-    expect(await treeOf(w.N)).toEqual(root)
+    expect([await treeOf(w.N), await treeOf(w.T)]).toEqual([root, state])
     await expectUsable(id)
   }, 60_000)
 
+  it('用户用 rmdir /s /q 删老位置，路径末尾带反斜杠：cmd 顺着联接删掉新位置里的记忆；之后照常启动，能接着记', async () => {
+    await move()
+    cmd('rmdir', '/s', '/q', `${w.O}\\`)
+    expect(Object.keys(await treeOf(w.N)).filter(path => path.endsWith('.md'))).toEqual([])
+    const id = await withPlugin({}, t => t.remember(otherText))
+    await withPlugin({}, async t => { expect(await t.search('星空')).toMatchObject([{ id }]) })
+  }, 60_000)
+
   it.each([
-    ['rmdir /s /q', (path: string) => execFileSync('cmd', ['/c', 'rmdir', '/s', '/q', path])],
-    ['Windows PowerShell 的 Remove-Item -Recurse', (path: string) => execFileSync('powershell', ['-NoProfile', '-Command', `Remove-Item -Recurse -Force -LiteralPath '${path}'`])],
-    ['PowerShell 7 的 Remove-Item -Recurse', (path: string) => execFileSync('pwsh', ['-NoProfile', '-Command', `Remove-Item -Recurse -Force -LiteralPath '${path}'`])],
+    ['Windows PowerShell 的 Remove-Item -Recurse', removeItem('powershell')],
+    ['PowerShell 7 的 Remove-Item -Recurse', removeItem('pwsh')],
   ])('用户用 %s 删老位置，路径末尾带反斜杠：删没删成联接都行，新位置的内容一样没少', async (_label, remove) => {
     await move()
     const root = await treeOf(w.N)
-    try { remove(`${w.O}\\`) } catch { /* 有的命令不认这种写法，报错不要紧 */ }
+    try {
+      remove(`${w.O}\\`)
+    } catch (err) {
+      // 命令不认这种写法、报错不要紧；命令本身不在就什么都没验到
+      expect(err).not.toMatchObject({ code: 'ENOENT' })
+    }
     expect(await treeOf(w.N)).toEqual(root)
+  }, 60_000)
+
+  it.each(['powershell', 'pwsh'])('卸载 DeepSeek Harness 之后照它的文档清理数据（%s 递归删除整个 .dsh）：记忆和本机状态都在，插件照常用', async shell => {
+    const id = await move()
+    const [root, state] = [await treeOf(w.N), await treeOf(w.T)]
+    runPowerShell(shell, `
+$ErrorActionPreference = 'Stop'
+@(
+    (Join-Path $env:USERPROFILE '.dsh')
+) | ForEach-Object {
+    if (Test-Path -LiteralPath $_) {
+        Remove-Item -LiteralPath $_ -Recurse -Force
+    }
+}`)
+    expect(await exists(join(w.home, '.dsh'))).toBe(false)
+    expect([await treeOf(w.N), await treeOf(w.T)]).toEqual([root, state])
+    await expectUsable(id)
   }, 60_000)
 })
