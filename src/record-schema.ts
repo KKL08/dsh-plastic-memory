@@ -37,6 +37,13 @@ export const sourceAnchorSchema = z.object({
   kind: z.string().optional(),
   /** 多句依据里最后一句的时间，定位出处仍用起点。排在已知键最后：旧版本把不认识的键写在后面，两边写出的字节一致。 */
   saidAt: z.number().optional(),
+  /** 写下这个锚的宿主；DeepSeek Harness 不写，缺省就是它。开放取值，不看会话 id 的写法。和 digest 同样排在已知键最后 */
+  host: z.string().optional(),
+  /**
+   * 事件范围终点那一行原文的 SHA-256 十六进制：对文件里的原始字节算，去掉行尾那一个换行符，由调用方算好传进来。
+   * 有 host 没有它，是保存时读不到对话记录：这个出处不可回查，读的一侧不看 eventRange，也不按时间去猜。
+   */
+  digest: z.string().optional(),
 }).catchall(openValue)
 export type SourceAnchor = z.infer<typeof sourceAnchorSchema>
 

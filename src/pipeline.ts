@@ -774,7 +774,8 @@ export async function runSavePipeline(
     /** 这场会话用不用全局记忆；不给按用（见 sessionScopeOf）。 */
     usesGlobal?: boolean
     /** turnStartSeq：触发本次保存的当轮 turn/start 事件 seq（绑定层机械回找），缺省 0（整会话兜底）。 */
-    session: { id: string; lastSeq: number; turnStartSeq?: number }
+    /** host、digest 原样记进锚（见 sourceAnchorSchema），DeepSeek Harness 不给；别的宿主的位置用它自己的步骤号。 */
+    session: { id: string; lastSeq: number; turnStartSeq?: number; host?: string; digest?: string }
     /** 改写（update）、替代（supersedes）前拍快照用（快照先行，对齐 forget 的可恢复性）。必填：漏接线时编译就报错，测试传内存实现。 */
     snapshots: SnapshotStore
     /** 改写、替代后记一条已结清的撤销记录（对话卡、右侧栏据此显示与撤销）；要和 snapshots 一起给，缺省不记。 */
@@ -998,6 +999,8 @@ export async function runSavePipeline(
     ...(turn?.initiator !== undefined ? { initiator: turn.initiator } : {}),
     ...(turn?.evidence !== undefined ? { evidence: turn.evidence } : {}),
     ...(turn?.startTime !== undefined ? { at: turn.startTime } : {}),
+    ...(session.host !== undefined ? { host: session.host } : {}),
+    ...(session.digest !== undefined ? { digest: session.digest } : {}),
   }
   const by = deps.delegation ? 'subagent' : 'main'
   // update 要改的字段：怎么落到记录上由改动性质定（change.ts 的落盘行为表），补证只带把握。
