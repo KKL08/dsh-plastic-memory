@@ -312,11 +312,25 @@ describe('给界面用的：各工作区用哪份、切换、不再提醒', () =
         isComplete: true,
         workspaces: [
           { workspaceId: fresh, title: '新的', projectKey: '/work/d', isBound: false },
-          { workspaceId: moved.id, title: 'b', folder: C, projectKey: B, isBound: true, isSwitchOffered: false },
-          { workspaceId: asking.id, title: 'a', folder: A, projectKey: forked(A, asking.id), isBound: true, isSwitchOffered: true },
+          { workspaceId: moved.id, title: 'b', folder: C, projectKey: B, usedProjectKeys: [B], isBound: true, isSwitchOffered: false },
+          { workspaceId: asking.id, title: 'a', folder: A, projectKey: forked(A, asking.id), usedProjectKeys: [forked(A, asking.id)], isBound: true, isSwitchOffered: true },
         ],
       })
     })).toEqual([])
+  })
+
+  it('用过的项目键：新建的只有自己的；换过主文件夹、又切换过两次的，用过的三个都在，每个只出现一次', async () => {
+    const w = world()
+    const { id } = await w.open(A)
+    const used = async () => (await w.bindings.listChecked())!.workspaces.map(row => row.isBound && row.usedProjectKeys)
+    expect(await used()).toEqual([[A]])
+    for (const folder of [B, C]) {
+      w.host.moveMainDirectory(id, folder)
+      await w.keyOf(id)
+      await w.bindings.switchProject(id, folder)
+    }
+    expect((await w.table.get(id))!.usage).toHaveLength(5)
+    expect(await used()).toEqual([[A, B, C]])
   })
 
   it('有工作区的对照读不出：照列，它按没有对照现算一个键，整份标成没读全', async () => {

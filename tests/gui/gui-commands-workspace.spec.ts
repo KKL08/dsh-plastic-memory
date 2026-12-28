@@ -71,6 +71,19 @@ async function rebuilt(w: World) {
   return now
 }
 
+/** 在 A 上存过一条，主文件夹换成 B，又换用了 B 上留下的那份：A 那份没人用了。 */
+async function movedOn(w: World) {
+  const workspace = await w.open(A)
+  await w.remember(A, { id: 'mem_a' })
+  await w.remember(B, { id: 'mem_b' })
+  await w.move(workspace.id, B)
+  ok(await w.switchTo(workspace.id, B))
+  return workspace
+}
+
+/** 给弹框的清单。 */
+const unlinked = async (w: World) => ok(await w.run({ cmd: 'list-unlinked-projects' })).unlinkedProjects
+
 describe('切换', () => {
   it('换给自己已有记忆的工作区：没有记忆文件被动过，两份都在，还能换回来', async () => {
     const w = world()
@@ -148,16 +161,67 @@ describe('切换', () => {
     expect(await w.keyOf(empty.id)).toBe(A)
   })
 
-  it('搬过文件夹的工作区换用了新文件夹留下的那份：原来那份不在这个文件夹上、现在这份又有记忆，换不回去', async () => {
+  it('搬过文件夹、换用了新文件夹留下的那份：原来那份的清单里列出它，标成用过，能换回去', async () => {
     const w = world()
     const { id } = await w.open(A)
     await w.remember(A)
-    await w.remember(B)
+    for (const memory of ['mem_b1', 'mem_b2']) await w.remember(B, { id: memory })
     await w.move(id, B)
     ok(await w.switchTo(id, B))
+    expect(await unlinked(w)).toEqual([{
+      projectKey: A, memoryCount: 1,
+      workspaces: [{ workspaceId: id, title: 'a', folder: B, projectKey: B, memoryCount: 2, isSameFolder: false, hasUsed: true, isShared: false }],
+    }])
+    ok(await w.switchTo(id, A))
+    expect(await w.keyOf(id)).toBe(A)
+    expect((await unlinked(w))!.map(p => p.projectKey)).toEqual([B])
+  })
+
+  it('先后用过三份：前两份的清单都列出它，能直接换回最早的，再换到中间那份', async () => {
+    const w = world()
+    const { id } = await w.open(A)
+    await w.remember(A)
+    for (const folder of [B, C]) {
+      await w.remember(folder)
+      await w.move(id, folder)
+      ok(await w.switchTo(id, folder))
+    }
+    const listed = (await unlinked(w))!
+    expect(listed.map(p => p.projectKey).sort()).toEqual([A, B])
+    for (const { workspaces } of listed) expect(workspaces).toMatchObject([{ workspaceId: id, hasUsed: true }])
+    for (const projectKey of [A, B]) {
+      ok(await w.switchTo(id, projectKey))
+      expect(await w.keyOf(id)).toBe(projectKey)
+    }
+  })
+
+  it('用过的那份现在有别的工作区在用：清单里没有这份，命令拒绝，对照不变', async () => {
+    const w = world()
+    const { id } = await movedOn(w)
+    const other = await w.open('/work/d')
+    ok(await w.switchTo(other.id, A))
+    const before = await bindingFiles()
+    expect(await unlinked(w)).toEqual([])
+    expect(err(await w.switchTo(id, A)).code).toBe('stale')
+    expect(await bindingFiles()).toEqual(before)
+  })
+
+  it('用过的那份里已经没有在用的记忆：命令拒绝', async () => {
+    const w = world()
+    const { id } = await movedOn(w)
+    await w.store.softDelete({ id: 'mem_a', workspacePath: A })
     expect(err(await w.switchTo(id, A)).code).toBe('stale')
     expect(await w.keyOf(id)).toBe(B)
-    expect(ok(await w.run({ cmd: 'list-unlinked-projects' })).unlinkedProjects).toEqual([{ projectKey: A, memoryCount: 1, workspaces: [] }])
+  })
+
+  it('工作区现在用的那份记忆文件读不出：用过的那份照样列出它，能换回去', async () => {
+    const w = world()
+    const { id } = await movedOn(w)
+    const dir = join(root, workspaceDirName(B))
+    for (const name of (await readdir(dir)).filter(n => n.endsWith('.md') && !n.startsWith('MEMORY'))) await writeFile(join(dir, name), '不是记忆')
+    expect(await unlinked(w)).toMatchObject([{ projectKey: A, workspaces: [{ workspaceId: id, hasUsed: true }] }])
+    ok(await w.switchTo(id, A))
+    expect(await w.keyOf(id)).toBe(A)
   })
 
   it('别的文件夹上的工作区，自己的记忆文件读不出：不当成还没有记忆，清单不列它，命令拒绝', async () => {
@@ -428,17 +492,15 @@ describe('不能换的场合', () => {
 })
 
 describe('弹框的清单', () => {
-  const unlinked = async (w: World) => ok(await w.run({ cmd: 'list-unlinked-projects' })).unlinkedProjects
-
-  it('只列没人在用、有记忆的项目；工作区只列同一个文件夹的（在前）和还没有记忆的', async () => {
+  it('只列没人在用、有记忆的项目；没用过它们的工作区只列同一个文件夹的（在前）和还没有记忆的', async () => {
     const w = world()
     const { id, key } = await rebuilt(w)
     const used = await w.open(B, '在用的')
     await w.remember(used.key)
     const empty = await w.open(C, '空的')
     await w.remember('/work/gone')
-    const target = { workspaceId: id, title: 'a', folder: A, projectKey: key, memoryCount: 1, isShared: false }
-    const emptyTarget = { workspaceId: empty.id, title: '空的', folder: C, projectKey: C, memoryCount: 0, isSameFolder: false, isShared: false }
+    const target = { workspaceId: id, title: 'a', folder: A, projectKey: key, memoryCount: 1, hasUsed: false, isShared: false }
+    const emptyTarget = { workspaceId: empty.id, title: '空的', folder: C, projectKey: C, memoryCount: 0, isSameFolder: false, hasUsed: false, isShared: false }
     const listed = await unlinked(w)
     expect(listed).toHaveLength(2)
     expect(listed).toEqual(expect.arrayContaining([
@@ -447,6 +509,24 @@ describe('弹框的清单', () => {
     ]))
     ok(await w.switchTo(id, A))
     expect((await unlinked(w))!.map(p => p.projectKey).sort()).toEqual([key, '/work/gone'].sort())
+  })
+
+  it('三种工作区都能换时：同一个文件夹的在前，再是用过的，最后是还没有记忆的', async () => {
+    const w = world()
+    // 宿主把新建的排在前面，所以按要列的顺序建，登记的顺序就和它相反
+    const same = await w.open('/work/d')
+    await w.remember(same.key)
+    const { id: used } = await movedOn(w)
+    await w.move(same.id, A)
+    const empty = await w.open('/work/e')
+    expect(await unlinked(w)).toMatchObject([{
+      projectKey: A,
+      workspaces: [
+        { workspaceId: same.id, isSameFolder: true, hasUsed: false },
+        { workspaceId: used, isSameFolder: false, hasUsed: true },
+        { workspaceId: empty.id, isSameFolder: false, hasUsed: false },
+      ],
+    }])
   })
 
   it('工作区自己的项目目录核实不了：不当成还没有记忆，不列它', async () => {

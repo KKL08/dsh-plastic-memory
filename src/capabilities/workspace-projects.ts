@@ -6,6 +6,8 @@ export type WorkspaceProject = { workspaceId: string; title: string } & (
     /** 现在的主文件夹。 */
     folder: string
     projectKey: string
+    /** 它用过的全部项目键，含现在这份，不重复。 */
+    usedProjectKeys: readonly string[]
     /** 建对照时发现这个文件夹留着以前的记忆，还没问过用户。那份现在还在不在、有没有人在用，要重新看。 */
     isSwitchOffered: boolean
   }

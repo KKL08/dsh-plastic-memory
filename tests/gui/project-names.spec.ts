@@ -139,7 +139,7 @@ describe('名字相同时的上级目录', () => {
   })
 
   it('Windows 的路径一样', async () => {
-    const open = (folder: string) => ({ workspaceId: folder, title: '应用', isBound: true as const, folder, projectKey: folder, isSwitchOffered: false })
+    const open = (folder: string) => ({ workspaceId: folder, title: '应用', isBound: true as const, folder, projectKey: folder, usedProjectKeys: [folder], isSwitchOffered: false })
     const names = await projectNames([String.raw`C:\Users\zhangsan\app`, String.raw`C:\work\app`].map(open), new Map(), String.raw`C:\Users\zhangsan`)
     expect(names.map(({ hint }) => hint)).toEqual(['~', 'work'])
   })

@@ -225,7 +225,10 @@ export function createWorkspaceBindings({ workspaces, registryManifest, table, s
         const bound = rows.find(row => row.id === id)
         return bound === undefined
           ? { workspaceId: id, title, isBound: false, projectKey: mainDirectory === undefined ? undefined : chooseKey(id, mainDirectory, rows, registered).projectKey }
-          : { workspaceId: id, title, isBound: true, folder: mainDirectory ?? bound.mainFolder, projectKey: bound.projectKey, isSwitchOffered: bound.reconnect?.status === 'pending' }
+          : {
+              workspaceId: id, title, isBound: true, folder: mainDirectory ?? bound.mainFolder, projectKey: bound.projectKey,
+              usedProjectKeys: [...new Set(bound.usage.map(used => used.projectKey))], isSwitchOffered: bound.reconnect?.status === 'pending',
+            }
       })
       return { workspaces: listed, isComplete }
     },
