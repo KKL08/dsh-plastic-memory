@@ -68,6 +68,20 @@ describe('有没有用户内容', () => {
     expect(await hasUserContent(memoryRoot)).toBe(true)
   })
 
+  it.skipIf(!canDenyAccess)('项目目录是接到别处的链接、标记读不了：说不准里面有没有，按有算', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'pm-root-content-outside-'))
+    try {
+      await table(outside).create(record({ scope: 'workspace', workspacePath: project }))
+      const dir = join(outside, workspaceDirName(project))
+      await symlink(dir, join(root, 'my-project'), 'junction')
+      await chmod(join(dir, WORKSPACE_MARKER), 0o000)
+      expect(await hasUserContent(root)).toBe(true)
+      expect(await mayHoldUserContent(root)).toBe(true)
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
+  })
+
   it('只有「不回看」的会话：有；取消之后没有', async () => {
     const list = new NoReviewList(root)
     await list.mark('s1', 100)
