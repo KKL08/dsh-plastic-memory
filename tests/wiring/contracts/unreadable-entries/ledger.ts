@@ -237,4 +237,82 @@ export const LEDGER_ENTRIES: UnreadableEntry[] = [
       }
     },
   },
+  {
+    entry: '记忆梦境记下补全报告，报告里有交给用户的稿', fault: '这次运行的条目读取失败',
+    async run(logged) {
+      const e = env({ withDreams: true })
+      await e.store.create(record({ id: 'mem_a', content: '旧正文' }))
+      const proposal = { memoryId: 'mem_a', gap: '缺原因', kind: 'refine', content: '补全的正文', excerpts: [], id: 'p1', state: 'open' }
+      const dream = (runId: string, onNoted: () => void) => runDreams(GLOBAL, { by: 'manual' }, {
+        store: e.store, decisions: e.decisions, dreams: e.dreams!, snapshots: e.snapshots, log: console,
+        claimScope: async () => ({ release: async () => {} }), activity: async () => ({ isComplete: true, workspaces: new Map() }),
+        resolveLlm: async () => ({ llm: null, isSelected: false, fellBack: false }), config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: 1 }),
+        changeFloor: 1, isGovernanceEnabled: () => true, interval: () => () => {}, now: () => NOW, newRunId: () => runId,
+        plan: [{ name: 'drill', needsChanges: false, run: async (ctx) => {
+          await ctx.recordReview({ sessions: [], items: [] })
+          ctx.drillLog.proposals.push(proposal)
+          onNoted()
+        } }],
+      })
+      let fault: FailingRead | undefined
+      // 条目这时已经在了：接着先列一遍账本确认它还在，第二次读它就是往上记报告
+      const result = await dream('run_1', () => { breakMidway({ read: entryPath('run_1'), nth: 2 }, () => (fault = failRead(entryPath('run_1')))) })
+      return {
+        isHit: (fault?.failed ?? 0) > 0,
+        expectKept: async () => { expect(await settledIn(e.decisions, 'run_1')).toMatchObject({ kind: 'brewing-dreams-run', sessionReview: { sessions: [], items: [] } }) },
+        expectReported: () => {
+          expect(result.kind).toBe('failed')
+          expectLogged(logged(), '下钻报告没记上')
+        },
+        after: { redone: async () => {
+          expect(await dream('run_2', () => {})).toMatchObject({ kind: 'completed' })
+          expect((await settledIn(e.decisions, 'run_2'))?.drillDown?.proposals).toEqual([proposal])
+        } },
+      }
+    },
+  },
+  {
+    entry: '采纳回看补记的一份稿之后，把稿标成已采纳', fault: '稿所在的条目读取失败',
+    async run() {
+      const e = env()
+      await e.decisions.addDreamsRun('run_1', { summary: '梦境', workspace: 'global' }, 1)
+      await e.decisions.appendReviewReport('run_1', { sessions: [], items: [{ id: 'i1', sessionId: 's1', kind: 'inferred', action: 'handed', draftState: 'open', excerpts: [] }] })
+      const fault = failRead(entryPath('run_1'))
+      const adopt = () => e.decisions.markReviewDraftAdopted('run_1', 'i1', 'op_1', 'mem_a')
+      const failure = await adopt().catch((error: unknown) => error)
+      const item = async () => (await settledIn(e.decisions, 'run_1'))?.sessionReview?.items[0]
+      return {
+        isHit: fault.failed > 0,
+        expectKept: async () => { expect(await item()).toMatchObject({ draftState: 'open' }) },
+        // 提交后的一步：抛错就留在操作日志里，下次再标
+        expectReported: () => { expect(failure).toMatchObject({ message: expect.stringContaining('run_1') }) },
+        after: { redone: async () => {
+          await adopt()
+          expect(await item()).toMatchObject({ draftState: 'adopted', receiptOp: 'op_1', memoryId: 'mem_a' })
+        } },
+      }
+    },
+  },
+  {
+    entry: '撤掉一步主题整理之后，拿掉它的回执', fault: '整理记录读取失败',
+    async run() {
+      const e = env()
+      await e.decisions.addIndexRun('pd_index', { summary: '整理', workspace: 'global' }, 1)
+      await e.decisions.appendIndexReceipt('pd_index', { op: 'op_1', plan: { kind: 'order-topics', order: ['甲', '乙'], before: ['乙', '甲'] } })
+      const fault = failRead(entryPath('pd_index'))
+      const drop = () => e.decisions.dropIndexReceipt('pd_index', 'op_1')
+      const failure = await drop().catch((error: unknown) => error)
+      const receipts = async () => (await settledIn(e.decisions, 'pd_index'))?.indexRun?.receipts.map(r => r.op)
+      return {
+        isHit: fault.failed > 0,
+        expectKept: async () => { expect(await receipts()).toEqual(['op_1']) },
+        // 提交后的一步：抛错就留在操作日志里，下次再拿掉
+        expectReported: () => { expect(failure).toMatchObject({ message: expect.stringContaining('pd_index') }) },
+        after: { redone: async () => {
+          await drop()
+          expect(await receipts()).toEqual([])
+        } },
+      }
+    },
+  },
 ]

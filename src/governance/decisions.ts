@@ -1515,10 +1515,10 @@ export class PendingDecisionsStore {
 
   /**
    * 交给用户的一份稿采纳了（采纳写入提交之后的一步，同一个操作日志行）：状态改成 adopted，记上回执 op 和那条记忆。
-   * 条目或稿已不在、稿已不是 open 时什么都不做。在写入段里调用。
+   * 条目或稿已不在、稿已不是 open 时什么都不做；条目读不出时报错。在写入段里调用。
    */
   async markReviewDraftAdopted(id: string, itemId: string, receiptOp: string, memoryId: string): Promise<void> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     const item = entry?.sessionReview?.items.find(x => x.id === itemId)
     if (entry?.sessionReview === undefined || item?.draftState !== 'open') return
     const items = entry.sessionReview.items.map(x => (x.id === itemId ? { ...x, draftState: 'adopted', receiptOp, memoryId } : x))
@@ -1553,9 +1553,9 @@ export class PendingDecisionsStore {
     return checked === undefined ? this.table.get(id) : checked.value
   }
 
-  /** 一条回执对应的操作撤掉了：拿掉这条回执。在写入段里调用。 */
+  /** 一条回执对应的操作撤掉了：拿掉这条回执。读不出时报错。在写入段里调用。 */
   async dropIndexReceipt(id: string, op: string): Promise<void> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     if (entry?.indexRun === undefined || !entry.indexRun.receipts.some(r => r.op === op)) return
     await this.table.put(id, { ...entry, indexRun: { ...entry.indexRun, receipts: entry.indexRun.receipts.filter(r => r.op !== op) } })
   }
@@ -1637,9 +1637,9 @@ export class PendingDecisionsStore {
     await this.table.put(id, { ...entry, recoveredVersions: entry.recoveredVersions.map(r => (r.op === receipt.op ? receipt : r)) })
   }
 
-  /** 记下这次运行的下钻报告（整份换掉 drillDown）。条目已不在、不是 brewing-dreams-run 返回 false。在写入段里调用。 */
+  /** 记下这次运行的下钻报告（整份换掉 drillDown）。条目已不在、不是 brewing-dreams-run 返回 false；读不出时报错。在写入段里调用。 */
   async recordDrillReport(id: string, report: DrillDownReport): Promise<boolean> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     if (entry === undefined || entry.kind !== 'brewing-dreams-run') return false
     await this.table.put(id, { ...entry, drillDown: report })
     return true
