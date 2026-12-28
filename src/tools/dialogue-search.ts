@@ -6,7 +6,7 @@ import { identityOf, messageKey, segmentKey, turnKey, type MessageIdentity } fro
 import type { DialogueEvidence, DialogueEvidenceRead } from '../search/dialogue-evidence.ts'
 import { messageReader, type DialogueCandidateProvider, type DialogueCandidates, type DialogueContextFilter, type DialogueRelaxation, type MessageOf } from '../search/dialogue-candidates.ts'
 import { isSameAsMemory } from '../search/memory-quotes.ts'
-import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, dialogueUnmatchedNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING, DIALOGUE_INCOMPLETE_NOTES, DIALOGUE_TOOL_OUTPUT_UNINDEXED, givenBeforeNote } from '../search/dialogue-format.ts'
+import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_PARTIAL_NOTE, DIALOGUE_PARTIAL_LOW_COVERAGE, DIALOGUE_PARTIAL_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, dialogueUnmatchedNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING, DIALOGUE_INCOMPLETE_NOTES, DIALOGUE_TOOL_OUTPUT_UNINDEXED, givenBeforeNote } from '../search/dialogue-format.ts'
 import { buildWindows, trimWindows, DIALOGUE_MAX_WINDOWS } from '../search/dialogue-windows.ts'
 import type { DialogueWindow, DialogueWindowMessage, DialogueWindowFill, MergeLimit } from '../search/dialogue-windows.ts'
 import { judgeTopHit } from '../search/coverage.ts'
@@ -242,9 +242,10 @@ export interface DialogueRefit {
   /**
    * shownQuotes：最终还显示着的附原话段（含从略的），「第一条」和没列出的条数按它算。
    * hasQuoteInFull：其中有没有给了正文的段（本会话已给过、从略的不算）；判这次一条原话都没给出、能不能接着搜时按它。
+   * quotedTexts：最终附在记忆下面的各条原话的正文，下「没有」的结论之前要看它们含哪些词。
    * 交回的 givenBefore 是已给过说明行：分窗定下的，加上附原话最终没显示、全部命中段都给过的并入消息，按名次排。
    */
-  reassemble(keep: number, isShownInFull: (memory: { content: string }) => boolean, shownQuotes: ReadonlySet<string>, hasQuoteInFull: boolean): {
+  reassemble(keep: number, isShownInFull: (memory: { content: string }) => boolean, shownQuotes: ReadonlySet<string>, hasQuoteInFull: boolean, quotedTexts?: readonly string[]): {
     windows: DialogueSearchResult['windows']; notes: string[]; omitted?: string; givenBefore?: string; fullSegments: FullDialogueSegment[]
     /** 这次给出了原话正文、给过的段再搜会跳过：同样的查询再搜能接着给。 */
     canContinue: boolean
@@ -356,15 +357,17 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
   const titles = new Map(await Promise.all([...new Set(fill.windows.map(window => window.sessionId))].map(async id => [id, await deps.host.sessionTitleOf(id)] as const)))
   if (deps.isEnabled?.() === false) return { kind: 'off', notes: [], windows: [], merged: [] }
   const { relaxation, terms } = retrieval
-  // 有 unmatchedTerms 的一路，哪些词没命中是宿主报的：向量找到的、前后相邻的消息里可能有它漏掉的词。
+  // 有 unmatchedTerms 的一路，哪些词没命中是宿主报的：向量找到的、前后相邻的、附在记忆下面的消息里可能有它漏掉的词。
   // 所以下「没有」的结论之前，先看核对过正文的消息各含哪些词，免得和给出的原话矛盾
-  const verified = relaxation.unmatchedTerms === undefined ? [] : [
+  const isHostReported = relaxation.unmatchedTerms !== undefined
+  const verifiedHere = !isHostReported ? [] : [
     ...messages.map(message => message.matched),
     ...fill.windows.flatMap(window => window.messages).filter(message => !message.isHit).map(message => retrieval.matchedTerms(message.segments.map(segment => segment.originalText).join(''))),
   ]
-  const hasWholeMessage = verified.some(matched => terms.every(term => matched.includes(term)))
-  const unmatchedTerms = retrieval.isComplete ? (relaxation.unmatchedTerms ?? []).filter(term => !verified.some(matched => matched.includes(term))) : []
-  const reassemble: DialogueRefit['reassemble'] = (keep, isShownInFull, shownQuotes, hasQuoteInFull) => {
+  const reassemble: DialogueRefit['reassemble'] = (keep, isShownInFull, shownQuotes, hasQuoteInFull, quotedTexts = []) => {
+    const verified = isHostReported ? [...verifiedHere, ...quotedTexts.map(text => retrieval.matchedTerms(text))] : []
+    const hasWholeMessage = verified.some(matched => terms.every(term => matched.includes(term)))
+    const unmatchedTerms = retrieval.isComplete ? (relaxation.unmatchedTerms ?? []).filter(term => !verified.some(matched => matched.includes(term))) : []
     const trimmed = trimWindows(fill, keep)
     const finalRelated = new Map([...related].map(([turn, memory]) => [turn, memory.memory === undefined ? memory : {
       label: memory.label, content: isShownInFull(memory.memory) ? memory.memory.content : undefined,
@@ -388,13 +391,17 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
       if (!relaxation.isRelaxed && lead?.tier === 'substring') notes.push(DIALOGUE_SUBSTRING_FALLBACK_NOTE)
       if (relaxation.isRelaxed && messages.length > 0 && !hasWholeMessage) {
         const weak = judgeTopHit(retrieval.termGroups(), terms, terms.map(term => first.originalMatched.includes(term))).weak
-        notes.push(!weak ? DIALOGUE_OR_FALLBACK_NOTE : canRetry ? DIALOGUE_LOW_COVERAGE_NOTE : DIALOGUE_LOW_COVERAGE)
+        const [enough, low, lowWithRetry] = isHostReported && !retrieval.isComplete
+          ? [DIALOGUE_PARTIAL_NOTE, DIALOGUE_PARTIAL_LOW_COVERAGE, DIALOGUE_PARTIAL_LOW_COVERAGE_NOTE]
+          : [DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE, DIALOGUE_LOW_COVERAGE_NOTE]
+        notes.push(!weak ? enough : canRetry ? lowWithRetry : low)
       }
     }
     // 找到过候选、补读后一路不剩：库里有过命中，不下「没有」的结论；全中那批最终一条原话都没给出（独立的和附在记忆下面的）时说明原因
     if (retrieval.isRereadEmpty) {
       if (hits.every(m => pure.has(messageKey(m))) && !hasQuoteInFull) notes.push(DIALOGUE_REREAD_EMPTY_NOTE)
-    } else if (!hasKeywords && retrieval.isComplete) {
+    } else if (!hasKeywords && retrieval.isComplete && !verified.some(matched => matched.length > 0)) {
+      // 核对过正文的消息里已经有含查询词的，就不说没有找到
       notes.push(pure.size ? '按查询词没有找到原话。' : DIALOGUE_NO_HIT)
     }
     const semanticRefs: string[] = []

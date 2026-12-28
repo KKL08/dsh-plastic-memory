@@ -4,11 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { assembleCore } from '../../src/assembly/core.ts'
-import type { DialogueRoute, SessionSearch, SessionsQuery, WithinSessionQuery } from '../../src/capabilities/session-search.ts'
+import type { DialogueRoute, SessionSearch, SessionSearchCoverage, SessionsQuery, WithinSessionQuery } from '../../src/capabilities/session-search.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
-import { DIALOGUE_INCOMPLETE_NOTES, DIALOGUE_NO_HIT, dialogueNote } from '../../src/search/dialogue-format.ts'
+import { DIALOGUE_INCOMPLETE_NOTES, DIALOGUE_NO_HIT, DIALOGUE_SECTION_HEADING, dialogueNote } from '../../src/search/dialogue-format.ts'
 import type { RawEvent } from '../../src/session-log.ts'
 import { DIALOGUE_RECORDS_FILE } from '../../src/storage/paths.ts'
+import type { DialogueReadiness } from '../../src/tools/dialogue-catchup.ts'
 import { MEMORY_BRIDGE_DEADLINE_MS } from '../../src/tools/memory-bridge.ts'
 import { executeSearch, renderSearchResult } from '../../src/tools/search.ts'
 import { VectorBackfill } from '../../src/vector/backfill.ts'
@@ -298,6 +299,106 @@ describe('走宿主时，说明不和给出的原话矛盾', () => {
     expect(text).toContain('缓存失效')
     expect(text).not.toContain('一条都没命中')
     expect(text).toContain('太常见、没有用来放宽的：部署。')
+    // 没查全就不说整个范围里没有全中的
+    expect(text).toContain('这次给出的是含部分关键词的消息，排第一的对上的查询内容不到一半，以下按相关性排序。')
+    expect(text).not.toContain('没有一条消息')
+    const enough = (await run('部署 缓存')).text
+    expect(enough).toContain('\n这次给出的是含部分关键词的消息。\n')
+    expect(enough).not.toContain('没有一条消息')
+  })
+
+  it('自建路线没查全时，放宽说明照旧', async () => {
+    const { core, run } = world({ a: ['部署脚本'], b: ['缓存失效'] }, { route: 'self-built' })
+    const beforeSearch = core.dialogueCatchup.beforeSearch.bind(core.dialogueCatchup)
+    vi.spyOn(core.dialogueCatchup, 'beforeSearch').mockImplementation(async (...args) => ({ ...await beforeSearch(...args), isCaughtUp: false }) as DialogueReadiness)
+    expect((await run('部署 缓存')).text).toContain('没有一条消息含全部关键词，已放宽成找含部分关键词的消息。')
+  })
+
+  /** texts 各在一个会话里、各附在一条记忆下面，宿主都搜不到；宿主只搜得到「部署脚本」。 */
+  const quoted = async (texts: string[], coverage: SessionSearchCoverage = { isComplete: true }) => {
+    const talks = Object.fromEntries(texts.map((text, i) => [`q${i}`, [text]]))
+    const w = world({ ...talks, b: ['部署脚本'] }, { route: 'host', quotes: true, search: corpus => Object.assign(only('b')(corpus), { coverage }) })
+    for (const id of Object.keys(talks)) await w.core.store.put(anchored(id, { id: `mem_${id}`, name: `约定 ${id}`, content: `部署 限流 灰度 回滚 都要按规范执行 ${id}` }))
+    return w
+  }
+
+  it.each([
+    ['索引没建完', { state: 'indexing', counts: { indexed: 2, total: 3 } }],
+    ['短暂地在补索引、不算没查全', { state: 'indexing' }],
+  ] as const)('宿主%s、漏给的原话附在记忆下面并且含全部词：不说没有一条消息含全部关键词，也不说这些词没命中', async (_, progress) => {
+    const { text, result } = await (await quoted(['部署之前核对限流阈值'], { isComplete: false, progress })).run('部署 限流')
+    expect(result.hits[0]!.quote).toContain('部署之前核对限流阈值')
+    expect(text).toContain('部署脚本')
+    expect(text).not.toMatch(/没有一条消息|一条都没命中|这次给出的是含部分关键词/)
+  })
+
+  it('附在记忆下面的两条消息合起来才含全部词：照说没有一条全中，哪都没有的词照说没命中', async () => {
+    const { run } = await quoted(['灰度从一成开始', '部署时限流阈值每秒五十次'])
+    const { text, result } = await run('部署 限流 灰度')
+    const quotes = result.hits.map(hit => hit.quote).join('\n')
+    expect(quotes).toContain('灰度从一成开始')
+    expect(quotes).toContain('部署时限流阈值每秒五十次')
+    expect(text).toContain('没有一条消息')
+    expect(text).not.toContain('一条都没命中')
+    expect((await run('部署 限流 灰度 回滚')).text).toContain('范围内一条都没命中的：回滚。')
+  })
+
+  it('宿主一条都没搜到、附在记忆下面的原话含查询词：不说过往对话里没有找到，别处也没有的词照说没命中', async () => {
+    const { run } = await quoted(['限流阈值每秒五十次'], { isComplete: false, progress: { state: 'indexing' } })
+    const { text, result } = await run('限流')
+    expect(result.hits[0]!.quote).toContain('限流阈值每秒五十次')
+    expect(text).not.toContain(DIALOGUE_NO_HIT)
+    expect(text).not.toContain(DIALOGUE_SECTION_HEADING)
+    const partly = (await run('限流 回滚')).text
+    expect(partly).not.toContain(DIALOGUE_NO_HIT)
+    expect(partly).toContain('范围内一条都没命中的：回滚。')
+  })
+
+  it('宿主一条都没搜到、附在记忆下面的原话不含查询词：照说过往对话里没有找到', async () => {
+    const { text, result } = await (await quoted(['阈值每秒五十次'])).run('限流')
+    expect(result.hits[0]!.quote).toContain('阈值每秒五十次')
+    expect(text).toContain(`${DIALOGUE_SECTION_HEADING}\n过往对话里没有找到。`)
+  })
+
+  it.each([
+    ['含查询词：不说按查询词没有找到原话', '限流阈值每秒五十次', false],
+    ['不含查询词：照说按查询词没有找到原话', '阈值每秒五十次', true],
+  ])('宿主一条都没搜到、向量另外找到不含查询词的消息、附在记忆下面的原话%s', async (_, text, isSaid) => {
+    const w = world({ q0: [text], v: ['别的话题'] }, { route: 'host', quotes: true, semantic: true, search: () => new CorpusSearch([]) })
+    await w.core.store.put(anchored('q0', { id: 'mem_q0', name: '约定', content: '限流 要按规范执行' }))
+    await w.backfill()
+    const found = await w.run('限流')
+    expect(found.result.hits[0]!.quote).toContain(text)
+    expect(found.text.includes(`${DIALOGUE_SECTION_HEADING}\n按查询词没有找到原话。\n`)).toBe(isSaid)
+    expect(found.text.includes('按查询词没有找到原话')).toBe(isSaid)
+    expect(found.text).toMatch(/这几条按意思相近（向量近似）找到，没有命中查询词（[^）]*v#11/)
+  })
+
+  it.each([
+    ['只有一个查询词、向量找到的消息含它：不说', '限流阈值每秒五十次', '限流', false],
+    ['两个查询词、向量找到的消息只含一个：不说', '限流阈值每秒五十次', '限流 回滚', false],
+    ['给出的消息都不含查询词：照说', '阈值每秒五十次', '限流', true],
+  ])('宿主一条都没搜到，%s按查询词没有找到原话', async (_, said, query, isSaid) => {
+    const w = world({ v: [said] }, { route: 'host', semantic: true, search: () => new CorpusSearch([]) })
+    await w.backfill()
+    const { text } = await w.run(query)
+    expect(text).toContain(said)
+    expect(text.includes(`${DIALOGUE_SECTION_HEADING}\n按查询词没有找到原话。\n`)).toBe(isSaid)
+    expect(text.includes('按查询词没有找到原话')).toBe(isSaid)
+  })
+
+  it('宿主一条都没搜到，含查询词的是向量命中的前后消息：不说按查询词没有找到原话', async () => {
+    // 向量一次最多取 50 条：「别的话题」最近，「限流阈值」最远、排在 60 条闲聊之后，只能作为前后消息给出
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const input: string[] = JSON.parse(String(init!.body)).input
+      return Response.json({ data: input.map((text, index) => ({ index, embedding: text.includes('限流阈值') ? [0, 1] : text.includes('闲聊') ? [0.8, 0.6] : [1, 0] })) })
+    }))
+    const w = world({ v: ['别的话题', '限流阈值每秒五十次'], many: Array.from({ length: 60 }, (_, i) => `闲聊 ${i}`) }, { route: 'host', semantic: true, search: () => new CorpusSearch([]) })
+    await w.backfill()
+    const { text } = await w.run('限流')
+    expect(text).toMatch(/别的话题〔引用 v#11〕\n[^\n]*限流阈值每秒五十次〔引用 v#12〕/)
+    expect(text).not.toMatch(/找到，[^\n]*v#12/)
+    expect(text).not.toContain('按查询词没有找到原话')
   })
 
   it('宿主漏给、向量找到的消息含全部词：不说没有一条消息含全部关键词，也不说这些词没命中', async () => {

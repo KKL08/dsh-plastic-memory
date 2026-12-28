@@ -233,6 +233,10 @@ export const DIALOGUE_RETRY_HINT = '命中弱，可以换同义词、换成另�
 /** 只有覆盖不到一半才判弱，子串命中不套用此提示。原话的连搜名额剩不到两个时单用这句，不劝再搜。 */
 export const DIALOGUE_LOW_COVERAGE = '没有一条消息同时含全部关键词，排第一的对上的查询内容不到一半，以下按相关性排序。'
 export const DIALOGUE_LOW_COVERAGE_NOTE = `${DIALOGUE_LOW_COVERAGE}${DIALOGUE_RETRY_HINT}`
+/** 用宿主搜索又没查全时，换下 DIALOGUE_OR_FALLBACK_NOTE 和 DIALOGUE_LOW_COVERAGE：没查到的里面可能就有全中的，只说给出的是什么。 */
+export const DIALOGUE_PARTIAL_NOTE = '这次给出的是含部分关键词的消息。'
+export const DIALOGUE_PARTIAL_LOW_COVERAGE = '这次给出的是含部分关键词的消息，排第一的对上的查询内容不到一半，以下按相关性排序。'
+export const DIALOGUE_PARTIAL_LOW_COVERAGE_NOTE = `${DIALOGUE_PARTIAL_LOW_COVERAGE}${DIALOGUE_RETRY_HINT}`
 /** 所有词都出现但部分未按整词命中，仍保留命中事实。 */
 export const DIALOGUE_SUBSTRING_FALLBACK_NOTE = '关键词都出现了，但有的不是完整的词，以下按相关性排序。'
 /** 同一消息中遗漏的段用独占一行的标记隔开，避免把不连续原文拼成连续引文。 */

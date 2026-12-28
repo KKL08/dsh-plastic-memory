@@ -3,7 +3,7 @@ import type { ToolResultLimit } from '../capabilities/tool-result-limit.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { formatIndexLine } from '../index-line.ts'
 import { DIALOGUE_AS_DATA_NOTE, DIALOGUE_QUOTE_TAG, memoryQuoteStatus } from '../search/dialogue-format.ts'
-import { finalQuoteBlock, quoteSegments, renderQuoteBlock, type MemoryQuoteBlock } from './memory-quotes.ts'
+import { finalQuoteBlock, quoteMessageTexts, quoteSegments, renderQuoteBlock, type MemoryQuoteBlock } from './memory-quotes.ts'
 import { renderDialogueSearch, type FinishedDialogue, type FullDialogueSegment } from './dialogue-search.ts'
 import { historyPageNote, type HistoryListing, type HistoryVersionInfo } from './search-history.ts'
 import { MATCH_BASIS, memoryPageNote, pageNote, type SearchHit, type TopicBrowse, type TopicRef } from './search.ts'
@@ -448,7 +448,7 @@ function materialize<T extends DraftOutcome>(o: T, st: FitState, budget: SearchB
   const shownQuotes = quotes.flatMap(quoteSegments)
   // 本会话已给过、从略的附原话段仍显示着（带引用），但没给正文：不算这次给出了原话
   const finalDialogue = dialogue?.refit?.reassemble(st.dialogueKept, isFullShown, new Set(shownQuotes.map(segment => segment.key)),
-    shownQuotes.some(segment => !segment.isGivenBefore))
+    shownQuotes.some(segment => !segment.isGivenBefore), quotes.flatMap(quoteMessageTexts))
   let note = o.note
   if (note !== undefined && st.isTermDropped && termLine !== undefined) note = note.split('\n').filter(line => line !== termLine).join('\n')
   if (note !== undefined && st.isNoteClipped) note = clipped(note, ZERO_RESULT_NOTE_CHARS)
