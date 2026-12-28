@@ -184,7 +184,8 @@ function withOverrides(types: readonly MemoryTypeDefinition[], overrides: Readon
 }
 
 export function buildTypeRegistry(config: TypeRegistryConfig): BuiltTypeRegistry {
-  const customTypes = Object.entries(config.customTypes).map(([name, def]) => ({ name, ...def }))
+  // 配置里没写 decayDays 的，解析结果里没有这个键
+  const customTypes = Object.entries(config.customTypes).map(([name, def]) => ({ name, ...def, decayDays: def.decayDays ?? null }))
   assertNoBuiltinCollision(customTypes, '自定义')
 
   const warnings: string[] = []
