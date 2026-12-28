@@ -817,6 +817,26 @@ describe('改名之后老位置又被旧进程重建出来', () => {
     await expectUsable(id)
   })
 
+  it('挪走的那一刻有对话被标成「不回看」（这一步不拿写锁）：放回去，两份各用各的', async () => {
+    const id = await rememberAt(w.O, text)
+    const state = await treeOf(w.S)
+    let rebuilt = 0
+    writeFaults.before = (op, path, from) => {
+      if (op === 'symlink' && path === w.O && rebuilt++ === 0) mkdirSync(w.O)
+      if (op === 'rename' && from === w.O && path !== w.N) {
+        mkdirSync(join(w.O, '.state/no-review'), { recursive: true })
+        writeFileSync(join(w.O, '.state/no-review/一场对话.json'), '{}')
+      }
+    }
+    expect(await locate()).toEqual(pair(w.N, w.T))
+    revive()
+    expect((await lstat(w.O)).isDirectory()).toBe(true)
+    expect(await readdir(join(w.O, '.state/no-review'))).toEqual(['一场对话.json'])
+    expect(await treeOf(w.S)).toEqual(state)
+    expect(await strays()).toEqual([])
+    await expectUsable(id)
+  })
+
   it('正好在本机状态目录改名和建链接之间：重建出来的挪到一边', async () => {
     const id = await rememberAt(w.O, text)
     const state = await treeOf(w.S)

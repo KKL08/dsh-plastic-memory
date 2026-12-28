@@ -25,7 +25,7 @@ import { createPointer, deletePointerCandidate, readPointer, readPointerCandidat
  * 只改名，不复制、不改内容、不删用户的东西；唯一新写的是记忆根里的搬家标记。老位置建不了链接的不搬：没有链接，
  * 旧进程会在老位置另建一个记忆根，和新位置的共用一份本机状态，把对方待补做的操作销掉。
  *
- * 记忆根改名成功是分界点。之前哪一步不成，盘上什么都没动，照旧用老的一对；之后断在哪一步，标记都留着没写完成，
+ * 记忆根改名成功是分界点。之前哪一步不成，记忆和本机状态都没动，照旧用老的一对；之后断在哪一步，标记都留着没写完成，
  * 下次启动从 finishMove 接着做，不退回，也不另建一份本机状态。
  *
  * Windows 上走同一套，机制上只差三处：老位置留的是目录联接（linkDir）；改名之前先放开目录里的写锁（moveAway）；
@@ -248,15 +248,47 @@ async function linkOldRoot({ legacy, current }: RelocationPlaces, log: MemoryLog
     return false
   }
   // 改名之后被旧进程重建出来的。先不拿锁看一遍：有用户的东西就一样都不往里写
-  const isAside = !(await mayHoldUserContent(oldRoot)) && await retryWhileOccupied(() => moveAway<boolean>(oldRoot, log,
-    async () => (await mayHoldUserContent(oldRoot) ? false : undefined),
-    async () => {
-      setAside(oldRoot, log)
-      link(newRoot, oldRoot)
-      return true
-    }))
-  if (!isAside) log.warn(`[plastic-memory] 两个位置各有一份记忆，用的是 ${newRoot}；${oldRoot} 这一份没有用上，原样留着`)
-  return isAside
+  const outcome = await mayHoldUserContent(oldRoot) ? 'kept' : await retryWhileOccupied(() => moveAway<ClearOutcome>(oldRoot, log,
+    async () => (await mayHoldUserContent(oldRoot) ? 'kept' : undefined),
+    () => replaceWithLink(oldRoot, newRoot, log)))
+  // 没放回去：老位置现在是什么样，从头再看
+  if (outcome === 'changed') return linkOldRoot({ legacy, current }, log)
+  if (outcome === 'kept') log.warn(`[plastic-memory] 两个位置各有一份记忆，用的是 ${newRoot}；${oldRoot} 这一份没有用上，原样留着`)
+  return outcome === 'linked'
+}
+
+/** linked：挪开了，建成链接；kept：里面有用户的东西，原样留着；changed：该放回去的没放回去。 */
+type ClearOutcome = 'linked' | 'kept' | 'changed'
+
+/**
+ * 把重建出来的老记忆根挪开，原处建成链接，再看一眼挪走的那份：最后一次检查之后，旧进程可能刚写完一条（Windows 上改名前已经放了锁；
+ * 标「不回看」在哪个系统上都不拿锁）。挪走之后没有人能经老路径往里写，这一眼看到的不会再变。有用户的东西就放回去。
+ */
+async function replaceWithLink(oldRoot: string, newRoot: string, log: MemoryLogger): Promise<ClearOutcome> {
+  const stray = setAside(oldRoot, log)
+  let linkError: unknown
+  try {
+    link(newRoot, oldRoot)
+  } catch (err) {
+    linkError = err
+  }
+  // 看不了时按有算
+  if (await mayHoldUserContent(stray).catch(() => true)) return await putBack(stray, oldRoot, newRoot, log) ? 'kept' : 'changed'
+  if (linkError !== undefined) throw linkError
+  return 'linked'
+}
+
+/** 把挪走的放回原处，先删掉原处刚建的链接。原处又有了别的目录就不放，不盖掉它。 */
+async function putBack(stray: string, oldRoot: string, newRoot: string, log: MemoryLogger): Promise<boolean> {
+  try {
+    if (await linksTo(oldRoot, newRoot)) removeLink(oldRoot)
+    await retryWhileOccupied(() => { renameSync(stray, oldRoot) }, async () => await placeOf(oldRoot) === 'missing')
+    log.info(`[plastic-memory] ${stray} 里有刚记下的内容，放回了 ${oldRoot}`)
+    return true
+  } catch (err) {
+    log.warn(`[plastic-memory] ${stray} 里有刚记下的内容，没能放回 ${oldRoot}，留在了那里`, err)
+    return false
+  }
 }
 
 /**
@@ -346,12 +378,13 @@ function linkOver(target: string, path: string, log: MemoryLogger): void {
   }
 }
 
-/** 搬家途中被别的进程建出来的目录，挪进 `<用户目录>/stray/`。没有代码删它。 */
-function setAside(path: string, log: MemoryLogger): void {
+/** 搬家途中被别的进程建出来的目录，挪进 `<用户目录>/stray/`，返回挪到了哪。没有代码删它。 */
+function setAside(path: string, log: MemoryLogger): string {
   const stray = join(userDir(), 'stray', `${new Date().toISOString().replace(/[:.]/g, '-')}-${basename(path)}`)
   mkdirSync(dirname(stray), { recursive: true })
   renameSync(path, stray)
   log.info(`[plastic-memory] ${path} 是搬家途中被别的进程建出来的，挪到了 ${stray}`)
+  return stray
 }
 
 /** 没真正拿到锁：等到了上限，或者锁库用不了。写入点的锁这时会无锁照跑，搬家不行。 */

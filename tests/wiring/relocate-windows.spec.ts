@@ -115,6 +115,31 @@ describe('照 Windows 的规矩改名', () => {
     expect(written).toBe(1)
   })
 
+  it('改了名、重新去拿新位置的写锁，锁被别的进程占着：不启动，本机状态目录没动；放开之后做完', async () => {
+    const id = await rememberAt(w.O, text)
+    const state = await treeOf(w.S)
+    let holder: DatabaseSync | undefined
+    writeFaults.before = (op, path) => {
+      if (op !== 'symlink' || path !== w.O || holder !== undefined) return
+      holder = new DatabaseSync(join(w.N, LOCK))
+      holder.exec('BEGIN IMMEDIATE')
+      // 等锁的退避不真的等
+      vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => setImmediate(fn)) as never)
+    }
+    try {
+      await expect(locate()).rejects.toThrow(w.N)
+    } finally {
+      vi.restoreAllMocks()
+    }
+    expect(await exists(w.T)).toBe(false)
+    expect(await treeOf(w.S)).toEqual(state)
+    expect(await markerAt(w.N)).not.toHaveProperty('stateMovedAt')
+    holder!.close()
+    expect((await locate()).roots).toEqual(pair(w.N, w.T))
+    await expectMovedIn(w)
+    await expectUsable(id)
+  })
+
   it('记忆根里一直有文件开着：原样不动，用老位置；关上之后下次启动搬', async () => {
     const id = await rememberAt(w.O, text)
     const [root, state] = [await treeOf(w.O), await treeOf(w.S)]
@@ -239,6 +264,64 @@ describe('照 Windows 的规矩改名', () => {
     expect((await locate()).roots).toEqual(pair(w.N, w.T))
     await expectMovedIn(w)
     expect(await strays()).toEqual([expect.stringMatching(/-memories$/)])
+    await expectUsable(id)
+  })
+
+  /** 老记忆根在改名之后被重建；要挪走它的时候，旧进程抢先拿锁记了一条、放了锁，改名照样成功。 */
+  function writeBeforeSetAside(whenPutBack = () => {}) {
+    let rebuilt = 0
+    let written = 0
+    writeFaults.before = (op, path, from) => {
+      if (op === 'symlink' && path === w.O && rebuilt++ === 0) mkdirSync(join(w.O, '.state/lock'), { recursive: true })
+      if (op === 'rename' && path === w.O) whenPutBack()
+      if (op !== 'rename' || from !== w.O || path === w.N || written++ > 0) return
+      const db = new DatabaseSync(join(w.O, LOCK))
+      db.exec('BEGIN IMMEDIATE')
+      mkdirSync(join(w.O, 'global'))
+      writeFileSync(join(w.O, 'global/旧进程记的.md'), '正文')
+      db.close()
+    }
+  }
+
+  it('重建出来的老记忆根，在放锁之后、挪走之前被旧进程记了一条：放回原处，两份各用各的', async () => {
+    const id = await rememberAt(w.O, text)
+    const state = await treeOf(w.S)
+    writeBeforeSetAside()
+    const warnings: string[] = []
+    expect(await locateRoots('', { ...quiet, warn: message => { warnings.push(message) } })).toEqual(pair(w.N, w.T))
+    writeFaults.before = undefined
+    expect(warnings).toEqual([expect.stringContaining('两个位置各有一份记忆')])
+    expect((await lstat(w.O)).isDirectory()).toBe(true)
+    expect(await readFile(join(w.O, 'global/旧进程记的.md'), 'utf8')).toBe('正文')
+    expect(await treeOf(w.S)).toEqual(state)
+    expect(await strays()).toEqual([])
+    expect(await markerAt(w.N)).toMatchObject({ completedAt: expect.any(Number) })
+    // 再启动也不去动它
+    expect((await locate()).roots).toEqual(pair(w.N, w.T))
+    expect(await readFile(join(w.O, 'global/旧进程记的.md'), 'utf8')).toBe('正文')
+    await expectUsable(id)
+  })
+
+  it('要放回去的时候原处又有了别的东西：不盖掉它，留在一边，日志里说在哪', async () => {
+    const id = await rememberAt(w.O, text)
+    let attempts = 0
+    writeBeforeSetAside(() => {
+      attempts++
+      mkdirSync(join(w.O, 'global'), { recursive: true })
+      writeFileSync(join(w.O, 'global/又记的.md'), '正文二')
+      // Windows 上目标已经在时报的是这个，和被占用分不开
+      throw occupied('EPERM')
+    })
+    const warnings: string[] = []
+    expect(await locateRoots('', { ...quiet, warn: message => { warnings.push(message) } })).toEqual(pair(w.N, w.T))
+    writeFaults.before = undefined
+    const [stray, ...rest] = await strays()
+    expect(rest).toEqual([])
+    expect(attempts).toBe(1)
+    const kept = join(w.userDir, 'stray', stray!)
+    expect(await readFile(join(kept, 'global/旧进程记的.md'), 'utf8')).toBe('正文')
+    expect(await readFile(join(w.O, 'global/又记的.md'), 'utf8')).toBe('正文二')
+    expect(warnings).toEqual([expect.stringContaining(kept), expect.stringContaining('两个位置各有一份记忆')])
     await expectUsable(id)
   })
 
