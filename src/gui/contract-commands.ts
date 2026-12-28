@@ -113,10 +113,6 @@ export const MEMORY_RPC_CHANNEL = '/plastic-memory'
 export const MEMORY_RPC_RUN = 'run'
 export const MEMORY_RPC_PING = 'ping'
 
-/**
- * `/memory` 子命令的参数。文本编码：`/memory <cmd> <其余字段的 JSON 对象>`，没有其余字段时只写子命令，
- * 如 `/memory info`、`/memory resolve {"decisionId":"pd_x","verdict":"keep-left"}`（见 encodeMemoryCommand）。
- */
 /** 「这两条互相矛盾」的补充说明最多几个码点（去首尾空白后）。 */
 export const RAISE_NOTE_MAX = 500
 /** 还原时写下的「这次整理哪里不满意」最多几个码点（去首尾空白后）：同「这两条互相矛盾」的补充说明，一两段话放得下。 */
@@ -126,6 +122,10 @@ export const RAISE_OUTCOMES = ['existing', 'created', 'created-gone'] as const
 /** raise-conflict 建了条目时卡上的建议：ready 有建议；not-conflict 建议是都保留；none 暂时没有；held 按「重要、等你定」放回，卡上是梦境之前的方案。 */
 export const RAISE_SUGGESTIONS = ['ready', 'not-conflict', 'none', 'held'] as const
 
+/**
+ * `/memory` 子命令的参数。文本编码：`/memory <cmd> <其余字段的 JSON 对象>`，没有其余字段时只写子命令，
+ * 如 `/memory info`、`/memory resolve {"decisionId":"pd_x","verdict":"keep-left"}`（见 encodeMemoryCommand）。
+ */
 export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   z.object({ cmd: z.literal('info') }),
   /**
