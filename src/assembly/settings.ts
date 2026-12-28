@@ -48,7 +48,8 @@ export interface CoreSettings {
     dialogueToolResults: Setting<boolean>
     outputCharBudget: Setting<number>
   }
-  retention: { days: Setting<number> }
+  /** 没规整过的原值，值不合法由 retentionMsReader 处理；undefined 是读不到。 */
+  retention: { days: Setting<unknown> }
   history: {
     mergeWindowMinutes: Setting<number>
     cleanupOldVersions: Setting<boolean>

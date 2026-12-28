@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import type { CoreCapabilities, CoreInputs } from '../../src/assembly/core.ts'
 import { UNKNOWN_SESSION_ID } from '../../src/session-id.ts'
 import type { CoreSettings } from '../../src/assembly/settings.ts'
+import { writeSharedSettings } from '../../src/storage/root-contract.ts'
 
 const fixed = <T>(value: T) => ({ get: () => value })
 
@@ -64,4 +65,11 @@ export function bareInputs(dir: string, workspacePath = '/projects/demo') {
   const { environment: { sessionStore: _store, agentsMdFile: _file, ...environment }, ...inputs } = coreInputs(dir)
   const context = async () => ({ workspacePath, usesGlobal: true, delegationDepth: 0, session: { id: 'session-1', lastSeq: 4, turnStartSeq: 1 } })
   return { ...inputs, environment, capabilities: { ...inputs.capabilities, host: { ...inputs.capabilities.host, contextOf: context, saveContextOf: context } } } satisfies CoreInputs
+}
+
+/** 建好 dir 里的记忆根，把 values 写成它的共享设置，返回记忆根。 */
+export async function writeSharedValues(dir: string, values: Record<string, unknown>): Promise<string> {
+  const memoryRoot = join(dir, 'memories')
+  await writeSharedSettings(memoryRoot, { version: 1, values })
+  return memoryRoot
 }
