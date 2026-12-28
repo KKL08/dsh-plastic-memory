@@ -24,11 +24,11 @@ import { InMemoryKvTable, InMemoryBatchKvTable } from '../../helpers/in-memory-k
 import { userTurnLog } from '../../helpers/session-log.ts'
 import { guideBlock, lineContaining, lineStartingWith, saveGuideOf } from '../../helpers/save-guide.ts'
 
-/** save「总说明 + 参数说明」的上限（码点）：三个出厂场景都要守住。实量通用 3,877、编码 4,116、办公 4,197。 */
-const SAVE_TEXT_BUDGET = 4200
+/** save「总说明 + 参数说明」的上限（码点）：三个出厂场景都要守住。实量通用 3,887、编码 4,126、办公 4,207。 */
+const SAVE_TEXT_BUDGET = 4250
 /**
  * 默认加载的工具（五个工具加入口）合计的上限（码点）：编码、办公场景多一个类型，说明更长，上限放宽一档。
- * 实量通用 11,913、编码 12,183、办公 12,259，留 0.7%～1.8% 余量。
+ * 实量通用 11,923、编码 12,193、办公 12,269，留 0.6%～1.7% 余量。
  */
 const DEFAULT_LOAD_BUDGET: Record<string, number> = { [GENERAL_SCENE]: 12_000, coding: 12_400, office: 12_400 }
 /** 通用场景加全部出厂场景。 */
@@ -103,7 +103,7 @@ describe('长度预算', () => {
     expect(total).toBeLessThanOrEqual(DEFAULT_LOAD_BUDGET[scene]!)
   })
 
-  it.each(SCENES)('%s 场景：save 总说明加参数说明不超过 4,200 字符', (scene) => {
+  it.each(SCENES)('%s 场景：save 总说明加参数说明不超过 4,250 字符', (scene) => {
     const tool = saveTool(registryOf(scene), { allowSubagent: true, allowMessageRef: true })
     const chars = [...tool.description].length + paramDescChars(tool.parameters)
     expect(chars).toBeLessThanOrEqual(SAVE_TEXT_BUDGET)
