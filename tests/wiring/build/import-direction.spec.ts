@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, normalize } from 'node:path'
 import ts from 'typescript'
 import { compilerOptionsOf, cyclesIn, listSourceFiles, outgoingOf, parseDirectory, parseModule, reachableFrom, type ImportEdge, type SourceModule } from '../../helpers/import-graph.ts'
 import { zh as clientZh } from '../../../client/locales.ts'
 
-// 依赖方向守门：叶子 ← storage ← 记忆层 ← governance ← tools 执行器（含工具定义、核心装配）← GUI 层（gui/*）← tools 绑定层 ← 接线层（index.ts、hosts/dsh/*）。
+// 依赖方向守门：叶子 ← storage ← 记忆层 ← governance ← tools 执行器（含工具定义、核心装配）← GUI 层（gui/*）← tools 绑定层 ← 接线层（index.ts、hosts/dsh/*、hosts/antigravity/、entry/）。
 // 每层只能 import 本层及更低层（GUI 层可 import 执行器、不 import 绑定层，执行器不 import GUI 层）；框架包（@deepseek-ai/*）的运行时 import 只许绑定层与接线层碰；执行器层及以下连类型也不引，登记的例外除外。
 // 引用关系由 tests/helpers/import-graph.ts 按 TypeScript 的语法和模块解析取，全部规则共用一次解析的结果，不执行源码。
 
@@ -38,6 +38,8 @@ const ALLOWED_EXCEPTIONS: ReadonlyArray<{ from: string; to: string; reason: stri
   { from: 'storage/table', to: 'storage/history', reason: '记忆表契约带着历史版本的读写接口（只引类型）' },
 ]
 
+const excludedFromDsh = (mod: string) => mod.startsWith('entry/') || mod.startsWith('hosts/antigravity/')
+
 function layerOf(mod: string): LayerName | undefined {
   if (mod === 'vector/identity') return 'leaf'
   if (mod === 'vector/store') return 'storage'
@@ -45,6 +47,7 @@ function layerOf(mod: string): LayerName | undefined {
   if (mod === 'vector/backfill') return 'executor'
   if (LEAF_MODULES.has(mod)) return 'leaf'
   if (MEMORY_MODULES.has(mod)) return 'memory'
+  if (excludedFromDsh(mod)) return 'entry'
   if (mod === 'index' || /^hosts\/dsh\/[^/]+$/.test(mod)) return 'entry'
   if (/^(base|capabilities)\/[^/]+$/.test(mod)) return 'leaf'
   if (/^storage\/[^/]+$/.test(mod)) return 'storage'
@@ -151,6 +154,84 @@ describe('取引用的办法：各种写法都认得，规则才不会漏', () =
       mkdirSync(join(dir, 'base'))
       for (const file of ['base/host.d.ts', 'page.tsx', 'notes.md']) writeFileSync(join(dir, file), '')
       expect(listSourceFiles(dir)).toEqual(['base/host.d.ts', 'page.tsx'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('发布隔离', () => {
+  // src/entry 和 src/hosts/antigravity 不进 DSH 的包。构建配置里的 exclude 只是不主动收它们，
+  // 被别的模块引用时仍会编进去，所以要有这条规则。各宿主的接线互不引用。
+  const hostOf = (mod: string): string | undefined => /^hosts\/([^/]+)\//.exec(mod)?.[1]
+  function releaseViolations(graph: readonly ImportEdge[]): string[] {
+    return graph.filter(e => {
+      const to = pointsTo(e)
+      if (to === undefined) return false
+      if (e.from.startsWith('entry/')) return to.startsWith('hosts/')
+      const [fromHost, toHost] = [hostOf(e.from), hostOf(to)]
+      if (fromHost !== undefined && toHost !== undefined && fromHost !== toHost) return true
+      return !excludedFromDsh(e.from) && excludedFromDsh(to)
+    }).map(describeEdge)
+  }
+
+  it.each(['entry/setup/page', 'entry/mcp/server', 'entry/hook/main', 'hosts/antigravity/session'])('%s 归接线层', mod => {
+    expect(layerOf(mod)).toBe('entry')
+  })
+
+  it('宿主构建范围内的模块不引被排除的目录，entry 不引 hosts，各宿主的接线互不引用，类型引用也算', () => {
+    expect(releaseViolations(edges)).toEqual([])
+  })
+
+  it.each(['entry/setup/probe', 'hosts/antigravity/probe'])('反例会报核心引 %s，接线层只引类型也会报', mod => {
+    const core = parseModule('src/assembly/probe.ts', `import '../${mod}.ts'`)
+    const host = parseModule('src/hosts/dsh/probe.ts', `import type { A } from '../../${mod}.ts'`)
+    const raw = [...core.edges, ...host.edges]
+    // 假模块不落盘，引用解析不到；目录建起来之后解析得到。两种边都要报。
+    expect(releaseViolations(raw)).toEqual([`assembly/probe → ${mod}.ts`, `hosts/dsh/probe → ${mod}.ts`])
+    const resolved = raw.map(e => ({ ...e, to: mod, unresolved: undefined }))
+    expect(releaseViolations(resolved)).toEqual([
+      `assembly/probe → ${mod}`, `hosts/dsh/probe → ${mod}`,
+    ])
+  })
+
+  it('反例会报入口引任一宿主，适配层引入口和入口引同层模块不报', () => {
+    const entry = parseModule('src/entry/mcp/probe.ts', `import type { A } from '../../hosts/dsh/config.ts'
+import '../../hosts/antigravity/probe.ts'
+import '../setup/probe.ts'`)
+    const host = parseModule('src/hosts/antigravity/probe.ts', `import '../../entry/mcp/probe.ts'`)
+    expect(releaseViolations([...entry.edges, ...host.edges])).toEqual([
+      'entry/mcp/probe → hosts/dsh/config', 'entry/mcp/probe → hosts/antigravity/probe.ts',
+    ])
+  })
+
+  it('反例会报一个宿主的接线引另一个宿主的，只引类型也会报', () => {
+    const other = parseModule('src/hosts/antigravity/probe.ts', `import type { A } from '../dsh/config.ts'
+import './session.ts'`)
+    expect(releaseViolations(other.edges)).toEqual(['hosts/antigravity/probe → hosts/dsh/config'])
+  })
+
+  it('类型检查包含入口和两套宿主接线，构建只产出 DSH 接线', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-build-'))
+    try {
+      const sources = ['entry/setup', 'hosts/antigravity', 'hosts/dsh']
+      for (const path of sources) {
+        mkdirSync(join(dir, 'src', path), { recursive: true })
+        writeFileSync(join(dir, 'src', path, 'probe.ts'), 'export {}')
+      }
+      const config = (name: string) => {
+        const file = join(dir, name)
+        copyFileSync(name, file)
+        const { config } = ts.readConfigFile(file, ts.sys.readFile)
+        const parsed = ts.parseJsonConfigFileContent(config, ts.sys, dir, undefined, file)
+        expect(parsed.errors).toEqual([])
+        return parsed
+      }
+      expect(config('tsconfig.json').fileNames.map(normalize).sort()).toEqual(sources.map(path => join(dir, 'src', path, 'probe.ts')))
+      const { fileNames, options } = config('tsconfig.build.json')
+      const emitted: string[] = []
+      ts.createProgram(fileNames, options).emit(undefined, file => emitted.push(normalize(file)))
+      expect(emitted).toEqual([join(dir, 'lib/hosts/dsh/probe.js')])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

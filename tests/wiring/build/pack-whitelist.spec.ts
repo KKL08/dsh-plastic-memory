@@ -153,6 +153,28 @@ export const text = "import 'only-in-string'"
     ])
   })
 
+  it.each(['lib/entry/setup/page.js', 'lib/hosts/antigravity/session.js'])('包里多带了 %s 时报出文件路径', file => {
+    const r = check(packageCopy(undefined, [file]))
+    expect(r.status).toBe(1)
+    expect(r.output.split(/^tarball: .*\n/m)[1]?.trim()).toBe(`${file}\nunexpected files in the package`)
+  })
+
+  it.each(['dependencies', 'peerDependencies', 'optionalDependencies'])('%s 声明了 MCP SDK 时，即使服务端也引用了它仍报错', field => {
+    const r = check(packageCopy(pkg => {
+      pkg[field] = { ...pkg[field] as object, '@modelcontextprotocol/sdk': '*' }
+    }, [], `${serverImports}import '@modelcontextprotocol/sdk/server/index.js'\n`))
+    expect(r.status).toBe(1)
+    expect(r.output).toContain(`unexpected package @modelcontextprotocol/sdk in ${field}`)
+  })
+
+  it('同一个 scope 下别的 MCP 包也报', () => {
+    const r = check(packageCopy(pkg => {
+      pkg.dependencies = { ...pkg.dependencies as object, '@modelcontextprotocol/server': '*' }
+    }, [], `${serverImports}import '@modelcontextprotocol/server'\n`))
+    expect(r.status).toBe(1)
+    expect(r.output).toContain('unexpected package @modelcontextprotocol/server in dependencies')
+  })
+
   it('三处依赖里声明了却没有一处引用时报错', () => {
     const r = check(packageCopy(pkg => {
       pkg.dependencies = { ...pkg.dependencies as object, 'unused-dep': '1.0.0' }

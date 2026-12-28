@@ -26,7 +26,7 @@ tar -tzf "$tgz" | sed 's#^package/##' | sort >"$work/files"
 cat "$work/files"
 echo "tarball: $(basename "$tgz"), $(wc -l <"$work/files" | tr -d ' ') files"
 
-if grep -E '^(src|tests|client|docs|e2e|scripts|packages|guide|bench)/|(^|/)\.[^/]+/' "$work/files"; then echo 'unexpected files in the package'; exit 1; fi
+if grep -E '^(src|tests|client|docs|e2e|scripts|packages|guide|bench|lib/entry|lib/hosts/antigravity)/|(^|/)\.[^/]+/' "$work/files"; then echo 'unexpected files in the package'; exit 1; fi
 for f in lib/index.js lib/client.js lib/hosts/dsh/{apply,config}.js lib/assembly/core.js lib/tool-defs/{confirm,forget,health,promote,save,scan,search,snapshot,source,subagent-gate,tool-definition}.js locale/en.json locale/zh.json locale/detail.en.md locale/detail.zh.md assets/icon.svg cordis.patch.yml README.md README.en.md THIRD_PARTY_NOTICES.md LICENSE; do
   grep -qxF "$f" "$work/files" || { echo "missing from the package: $f"; exit 1; }
 done
@@ -45,6 +45,13 @@ const walk = (key, value) => {
 }
 walk('exports', pkg.exports)
 let bad = 0
+for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies']) {
+  for (const name of Object.keys(pkg[field] ?? {})) {
+    if (!name.startsWith('@modelcontextprotocol/')) continue
+    console.log(`unexpected package ${name} in ${field}`)
+    bad++
+  }
+}
 for (const [key, target] of entries) {
   const path = target.replace(/^\.\//, '')
   // A `*` in an exports target stands for any substring, slashes included.
