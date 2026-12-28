@@ -159,6 +159,11 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   const command = parsed.command
   // 取任务的结果：在业务门禁、写入段和视图处理之前分流
   if (command.cmd === 'await-job') return await jobs.await(command.jobId)
+  // 只读，和借来的会话、当前项目无关：子 agent 会话也能列，认不出对话归哪个项目时也照常答
+  if (command.cmd === 'list-models') return await listModels(deps, command)
+  if (command.cmd === 'dialogue-records-state') return dialogueRecordsState(deps.dialogueRecords)
+  // 设置页的语义检索：只读、和借来的会话无关，不受体检开关影响
+  if (command.cmd === 'semantic-test' || command.cmd === 'semantic-ollama' || command.cmd === 'semantic-state') return await semanticCommand(deps.semantic, command)
   const exec: CallHandle & { agent: unknown } = { agent: invocation.agent }
   let context: Awaited<ReturnType<typeof deps.host.commandContextOf>>
   try {
@@ -173,11 +178,6 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   }
   if (command.cmd === 'info') return await info(deps, context.session.id)
   if (command.cmd === 'model-info') return await modelInfo(deps, command, exec)
-  // 只读，和借来的会话无关：子 agent 会话也能列
-  if (command.cmd === 'list-models') return await listModels(deps, command)
-  if (command.cmd === 'dialogue-records-state') return dialogueRecordsState(deps.dialogueRecords)
-  // 设置页的语义检索：只读、和借来的会话无关，不受体检开关影响
-  if (command.cmd === 'semantic-test' || command.cmd === 'semantic-ollama' || command.cmd === 'semantic-state') return await semanticCommand(deps.semantic, command)
   // 会改宿主内存里的裁剪阈值，不动记忆；子 agent 会话也能查，不受体检开关影响
   if (command.cmd === 'search-output-state') return searchOutputState(deps, exec)
   // 记忆详情：只读、打开时现取，和借来的会话无关，不受体检开关影响

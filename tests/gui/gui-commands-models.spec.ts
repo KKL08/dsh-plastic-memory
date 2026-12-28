@@ -17,6 +17,16 @@ const catalog: HostModelCatalog = {
 }
 
 describe('list-models', () => {
+  it('认不出这场对话归哪个项目时照常列：和当前项目无关', async () => {
+    const e = env({ catalog, contextError: new Error('registry unavailable') })
+    expect(ok(await e.run({ cmd: 'list-models' })).providers).toHaveLength(1)
+    expect(ok(await e.run({ cmd: 'dialogue-records-state' }))).toBeDefined()
+    // 这份环境没接语义检索：答的是它自己的结果，不是认项目的那个错
+    expect(JSON.stringify(await e.run({ cmd: 'semantic-state' }))).not.toContain('registry unavailable')
+    // 要用当前项目的命令照旧报错
+    expect((await e.run({ cmd: 'info' })).ok).toBe(false)
+  })
+
   it('按提供方分组列出能选的模型和推理强度；列不出模型的提供方不出现', async () => {
     const e = env({ catalog })
     expect(ok(await e.run({ cmd: 'list-models' })).providers).toEqual([
