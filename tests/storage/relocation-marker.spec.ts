@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { isUnfinishedMove, readRelocationMarker, writeRelocationMarker, type RelocationMarker } from '../../src/storage/relocation-marker.ts'
+import { isCompletedMove, isUnfinishedMove, readRelocationMarker, writeRelocationMarker, type RelocationMarker } from '../../src/storage/relocation-marker.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
 
 // 搬家标记：记忆根里的 `.state/relocation.json`。真实临时目录，写进盘里再读回。
@@ -78,5 +78,24 @@ describe('是不是搬到一半', () => {
     ['新本机状态目录', { to: { ...to, localStateDir: '/别处' } }],
   ])('%s对不上：是别的机器带来的，不算', (_label, other) => {
     expect(isUnfinishedMove({ ...started, ...other }, from, to)).toBe(false)
+  })
+})
+
+describe('是不是整对搬完了', () => {
+  const done = { ...started, stateMovedAt: 150, completedAt: 200 }
+
+  it('四个路径都对得上、本机状态目录也搬了、写了完成才是', () => {
+    expect(isCompletedMove(done, from, to)).toBe(true)
+  })
+
+  it.each([
+    ['没写完成', { completedAt: undefined }],
+    ['只搬了记忆根', { stateMovedAt: undefined }],
+    ['老记忆根对不上', { from: { ...from, memoryRoot: '/别处' } }],
+    ['老本机状态目录对不上', { from: { ...from, localStateDir: '/别处' } }],
+    ['新记忆根对不上', { to: { ...to, memoryRoot: '/别处' } }],
+    ['新本机状态目录对不上', { to: { ...to, localStateDir: '/别处' } }],
+  ])('%s：不是', (_label, other) => {
+    expect(isCompletedMove({ ...done, ...other }, from, to)).toBe(false)
   })
 })

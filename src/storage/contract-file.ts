@@ -1,5 +1,5 @@
-import { mkdir, readFile } from 'node:fs/promises'
-import { dirname, posix, win32 } from 'node:path'
+import { mkdir, readdir, readFile } from 'node:fs/promises'
+import { dirname, join, posix, win32 } from 'node:path'
 import { z } from 'zod'
 import { atomicWrite, createExclusive, errnoCode } from './state-files.ts'
 
@@ -29,6 +29,25 @@ export async function readContractFile<S extends z.ZodType>(path: string, schema
     return readFailure(err)
   }
   return parseContract(text, schema)
+}
+
+/** 一个目录里同一种格式的文件（一个 .json 一份），全部读一遍。读不出的单列路径，不能当成没有。目录不在就是一份都没有。 */
+export async function readContractDir<S extends z.ZodType>(dir: string, schema: S): Promise<{ values: z.output<S>[]; unreadable: string[] }> {
+  let names: string[]
+  try {
+    names = await readdir(dir)
+  } catch (err) {
+    if (errnoCode(err) === 'ENOENT') return { values: [], unreadable: [] }
+    throw err
+  }
+  const values: z.output<S>[] = []
+  const unreadable: string[] = []
+  for (const path of names.filter(name => name.endsWith('.json')).sort().map(name => join(dir, name))) {
+    const read = await readContractFile(path, schema)
+    if (read.kind === 'valid') values.push(read.value)
+    else if (read.kind === 'unreadable') unreadable.push(path)
+  }
+  return { values, unreadable }
 }
 
 /** 文件内容按格式解析。 */

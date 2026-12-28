@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { localStateDir } from '../../src/hosts/dsh/data-dir.ts'
 import {
-  instanceId, listHosts, readFormatVersion, readHostDescription, readRegistryFile, readSharedSettings, registryPresence, sharedSetting,
+  createSharedSettings, deleteHostDescription, instanceId, listHosts, listRegistryFiles, readFormatVersion, readHostDescription, readRegistryFile, readSharedSettings,
+  registryPresence, sharedSetting, type RegistryFile,
   writeFormatVersion, writeHostDescription, writeRegistryFile, writeSharedSettings,
 } from '../../src/storage/root-contract.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
@@ -233,6 +234,45 @@ describe('登记了哪些宿主', () => {
 
   it('目录不在：一个都没有', async () => {
     expect(await listHosts(root)).toEqual([])
+  })
+})
+
+describe('删宿主自述', () => {
+  it('只删这个宿主的一份；本来就没有不报错', async () => {
+    await writeHostDescription(root, 'dsh', { version: 1 })
+    await writeHostDescription(root, 'x', { version: 1, usesGlobal: true })
+    await deleteHostDescription(root, 'x')
+    await deleteHostDescription(root, 'x')
+    expect(await listHosts(root)).toEqual(['dsh'])
+  })
+})
+
+describe('只创建、不覆盖地写共享设置', () => {
+  it('没有就建出来；已经有一份（哪怕坏了）一个字节不动，答没建', async () => {
+    const mine = { version: 1, writtenBy: { host: 'x' }, values: { retention: { days: 14 } } } as const
+    expect(await createSharedSettings(root, mine)).toBe(true)
+    expect(await readSharedSettings(root)).toEqual({ kind: 'valid', value: mine })
+    await placeState('settings/root.json', '{ 坏的')
+    expect(await createSharedSettings(root, mine)).toBe(false)
+    expect(await readFile(join(root, '.state/settings/root.json'), 'utf8')).toBe('{ 坏的')
+  })
+})
+
+describe('列出全部登记清单', () => {
+  const registry: RegistryFile = { version: 1, instance: 'a', home: '/h', localStateDir: '/h/s', bindsWorkspaces: false, workspaces: [] }
+
+  it('读得出的都给，读不出的另列路径；临时文件不算', async () => {
+    await writeRegistryFile(root, { ...registry, instance: 'b' })
+    await writeRegistryFile(root, registry)
+    await placeState('registries/c.json', { ...registry, version: 2 })
+    await placeState('registries/d.json.tmp-1-abc', '{')
+    const listed = await listRegistryFiles(root)
+    expect(listed.registries.map(r => r.instance).sort()).toEqual(['a', 'b'])
+    expect(listed.unreadable).toEqual([join(root, '.state/registries/c.json')])
+  })
+
+  it('目录不在：一份都没有', async () => {
+    expect(await listRegistryFiles(root)).toEqual({ registries: [], unreadable: [] })
   })
 })
 

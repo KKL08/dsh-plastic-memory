@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import {
-  createPointer, deletePointerCandidate, readPointer, readPointerCandidate, userDir, writePointer, writePointerCandidate,
+  createPointer, deletePointerCandidate, listPointerCandidates, readPointer, readPointerCandidate, userDir, writePointer, writePointerCandidate,
 } from '../../src/storage/user-pointer.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
 
@@ -121,6 +121,19 @@ describe('只创建、不覆盖地写指针', () => {
     } finally {
       await chmod(home, 0o755)
     }
+  })
+})
+
+describe('列出全部候选', () => {
+  it('不管是哪个宿主放的都给，读不出的另列路径；一份都没有是空的', async () => {
+    expect(await listPointerCandidates()).toEqual({ candidates: [], unreadable: [] })
+    await writePointerCandidate('dsh', full)
+    await writePointerCandidate('x', { ...full, memoryRoot: '/别处' })
+    await writeFile(join(home, 'candidates', 'y.json'), '{ 坏的')
+    await writeFile(join(home, 'candidates', 'z.json.tmp-1-abc'), '{')
+    const listed = await listPointerCandidates()
+    expect(listed.candidates.map(c => c.memoryRoot).sort()).toEqual([full.memoryRoot, '/别处'].sort())
+    expect(listed.unreadable).toEqual([join(home, 'candidates', 'y.json')])
   })
 })
 

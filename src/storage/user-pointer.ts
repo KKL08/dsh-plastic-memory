@@ -1,7 +1,7 @@
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { absolutePath, createContractFile, readContractFile, writeContractFile, type ContractRead } from './contract-file.ts'
+import { absolutePath, createContractFile, readContractDir, readContractFile, writeContractFile, type ContractRead } from './contract-file.ts'
 import { userDir } from './paths.ts'
 
 /**
@@ -25,7 +25,8 @@ const pointerSchema = z.looseObject({
 })
 export type MemoryPointer = z.infer<typeof pointerSchema>
 
-const pointerPath = () => join(userDir(), POINTER_FILE)
+/** 指针文件的位置：报错文案里要给出它。 */
+export const pointerPath = () => join(userDir(), POINTER_FILE)
 
 export async function readPointer(): Promise<ContractRead<MemoryPointer>> {
   return readContractFile(pointerPath(), pointerSchema)
@@ -48,6 +49,12 @@ const pointerCandidatePath = (host: string) => join(userDir(), CANDIDATES_DIR, `
 
 export async function readPointerCandidate(host: string): Promise<ContractRead<MemoryPointer>> {
   return readContractFile(pointerCandidatePath(host), pointerSchema)
+}
+
+/** 各宿主放的候选，读不出的单列路径。 */
+export async function listPointerCandidates(): Promise<{ candidates: MemoryPointer[]; unreadable: string[] }> {
+  const { values, unreadable } = await readContractDir(join(userDir(), CANDIDATES_DIR), pointerSchema)
+  return { candidates: values, unreadable }
 }
 
 export async function writePointerCandidate(host: string, value: MemoryPointer): Promise<void> {
