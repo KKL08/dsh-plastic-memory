@@ -98,6 +98,13 @@ export function pathDigest(path: string): string {
   return createHash('sha256').update(resolve(path)).digest('hex').slice(0, 16)
 }
 
+/**
+ * 一个记忆根在 DSH 的数据目录 dataDir 下用哪个本机状态目录。按记忆根的绝对路径分目录，目录名是路径的摘要：换一个记忆根就是另一份。
+ */
+export function stateDirIn(dataDir: string, memoryRoot: string): string {
+  return join(dataDir, 'plastic-memory', pathDigest(memoryRoot))
+}
+
 /** 操作日志库的文件名（在本机状态目录下）。 */
 export const OP_JOURNAL_FILE = 'op-journal.sqlite'
 
