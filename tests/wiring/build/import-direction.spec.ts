@@ -6,9 +6,8 @@ import ts from 'typescript'
 import { compilerOptionsOf, cyclesIn, listSourceFiles, outgoingOf, parseDirectory, parseModule, reachableFrom, type ImportEdge, type SourceModule } from '../../helpers/import-graph.ts'
 import { zh as clientZh } from '../../../client/locales.ts'
 
-// 依赖方向守门：叶子 ← storage ← 记忆层 ← governance ← tools 执行器（含工具定义、核心装配）← GUI 层（gui/*）← tools 绑定层 ← 接线层（index.ts、宿主会话适配器、hosts/dsh/*）。
-// 每层只能 import 本层及更低层（GUI 层可 import 执行器、不 import 绑定层，执行器不 import GUI 层）；框架包（@deepseek-ai/*）的运行时 import 只许绑定层与接线层
-// （见 ENTRY_MODULES 与 hosts/dsh/*）碰；执行器层及以下连类型也不引，登记的例外除外。
+// 依赖方向守门：叶子 ← storage ← 记忆层 ← governance ← tools 执行器（含工具定义、核心装配）← GUI 层（gui/*）← tools 绑定层 ← 接线层（index.ts、hosts/dsh/*）。
+// 每层只能 import 本层及更低层（GUI 层可 import 执行器、不 import 绑定层，执行器不 import GUI 层）；框架包（@deepseek-ai/*）的运行时 import 只许绑定层与接线层碰；执行器层及以下连类型也不引，登记的例外除外。
 // 引用关系由 tests/helpers/import-graph.ts 按 TypeScript 的语法和模块解析取，全部规则共用一次解析的结果，不执行源码。
 
 const LAYER = { leaf: 0, storage: 1, memory: 2, governance: 3, executor: 4, gui: 5, binding: 6, entry: 7 } as const
@@ -27,8 +26,6 @@ const MEMORY_MODULES = new Set([
   'vector/embedding', 'vector/lifecycle',
   'topic-members', 'search/topic-context', 'history-thinning', 'nearest-id',
 ])
-// 接线层：index.ts、宿主会话适配器和它读会话对象的函数
-const ENTRY_MODULES = new Set(['index', 'cordis-host-session', 'cordis-session-reads'])
 
 const FRAMEWORK_PREFIX = '@deepseek-ai/'
 
@@ -48,8 +45,7 @@ function layerOf(mod: string): LayerName | undefined {
   if (mod === 'vector/backfill') return 'executor'
   if (LEAF_MODULES.has(mod)) return 'leaf'
   if (MEMORY_MODULES.has(mod)) return 'memory'
-  if (ENTRY_MODULES.has(mod)) return 'entry'
-  if (/^hosts\/dsh\/[^/]+$/.test(mod)) return 'entry'
+  if (mod === 'index' || /^hosts\/dsh\/[^/]+$/.test(mod)) return 'entry'
   if (/^(base|capabilities)\/[^/]+$/.test(mod)) return 'leaf'
   if (/^storage\/[^/]+$/.test(mod)) return 'storage'
   if (/^governance\/[^/]+$/.test(mod)) return 'governance'
@@ -348,6 +344,16 @@ describe('DSH 的目录在哪只有几处自己认', () => {
     expect(readers.filter(m => !m.startsWith('hosts/dsh/'))).toEqual([])
     expect(readers).toContain('hosts/dsh/data-dir')
   })
+
+  it.each([
+    ['取属性', `const home = process.env.DSH_HOME`, true],
+    ['下标取', `const home = process.env['DSH_HOME']`, true],
+    ['解构', `const { DSH_HOME: home } = process.env`, true],
+    ['只在注释里提到', `// 默认看 DSH_HOME\nconst home = ''`, false],
+    ['只在一句话里提到', `const advice = '检查 DSH_HOME 的设置'`, false],
+  ])('%s：该报的报，不该报的不报', (_, text, isReported) => {
+    expect(readsDshHome(parseModule('src/base/probe.ts', text))).toBe(isReported)
+  })
 })
 
 describe('读会话日志的一层', () => {
@@ -498,24 +504,18 @@ describe('client/ 不留无引用的代码与文案', () => {
   })
 })
 
-describe('核心不认识 DSH：DSH 的包只在 hosts/dsh/* 和绑定层，DSH_HOME 只在 hosts/dsh/*', () => {
-  /** 源码里和宿主的牵连：引到的宿主包（哪种写法都算），和提到的 DSH_HOME。 */
-  const hostTies = (module: SourceModule): string[] => [
-    ...module.edges.map(e => e.spec).filter(spec => spec.startsWith(FRAMEWORK_PREFIX)),
-    ...readsDshHome(module) ? ['DSH_HOME'] : [],
-  ]
+describe('核心不认识 DSH：宿主的包只在 hosts/dsh/* 和绑定层', () => {
   const mayTouchHost = (mod: string) => mod.startsWith('hosts/dsh/') || layerOf(mod) === 'binding'
-  const violationsIn = (sources: readonly SourceModule[]) => sources
-    .filter(m => !mayTouchHost(m.name)).flatMap(m => hostTies(m).map(tie => `${m.name} → ${tie}`))
-  const tiesOf = (text: string) => hostTies(parseModule('src/base/probe.ts', text))
+  const violationsIn = (graph: readonly ImportEdge[]) => graph.filter(e => e.spec.startsWith(FRAMEWORK_PREFIX) && !mayTouchHost(e.from)).map(describeEdge)
+  const violationsOf = (text: string) => violationsIn(parseModule('src/base/probe.ts', text).edges)
 
-  it('别的模块不引宿主的包，类型也不引；不读 DSH_HOME', () => {
-    expect(violationsIn(srcModules)).toEqual([])
+  it('别的模块不引宿主的包，类型也不引', () => {
+    expect(violationsIn(edges)).toEqual([])
   })
 
   it('反例会报：声明文件引宿主类型、扩充宿主类型表；hosts/dsh/* 的声明文件可以', () => {
     const text = `import type { ContextFormed } from '@deepseek-ai/dsh-llm'\ndeclare module '@deepseek-ai/dsh-llm/types' { interface A { b: ContextFormed } }`
-    const declarations = ['src/base/host.d.ts', 'src/hosts/dsh/host.d.ts'].map(file => parseModule(file, text))
+    const declarations = ['src/base/host.d.ts', 'src/hosts/dsh/host.d.ts'].flatMap(file => parseModule(file, text).edges)
     expect(violationsIn(declarations)).toEqual(['base/host → @deepseek-ai/dsh-llm', 'base/host → @deepseek-ai/dsh-llm/types'])
   })
 
@@ -528,17 +528,15 @@ describe('核心不认识 DSH：DSH 的包只在 hosts/dsh/* 和绑定层，DSH_
     ['动态引用，包名写在常量里', `const pkg: string = '@deepseek-ai/dsh-llm'\nconst m = await import(pkg)`, '@deepseek-ai/dsh-llm'],
     ['类型扩充', `declare module '@deepseek-ai/dsh-llm/types' { interface A { b: 1 } }`, '@deepseek-ai/dsh-llm/types'],
     ['reference 指令', `/// <reference types="@deepseek-ai/dsh-llm" />`, '@deepseek-ai/dsh-llm'],
-    ['环境变量', `const home = process.env.DSH_HOME`, 'DSH_HOME'],
-    ['下标取环境变量', `const home = process.env['DSH_HOME']`, 'DSH_HOME'],
-  ])('反例会报：%s', (_, text, tie) => {
-    expect(tiesOf(text)).toEqual([tie])
+  ])('反例会报：%s', (_, text, pkg) => {
+    expect(violationsOf(text)).toEqual([`base/probe → ${pkg}`])
   })
 
   it('常量里是别的包，或常量没拿去引用，不算', () => {
-    expect(tiesOf(`const pkg = '@node-rs/jieba'\nconst m = await import(pkg)\nconst name = '@deepseek-ai/dsh-llm'`)).toEqual([])
+    expect(violationsOf(`const pkg = '@node-rs/jieba'\nconst m = await import(pkg)\nconst name = '@deepseek-ai/dsh-llm'`)).toEqual([])
   })
 
   it('注释和普通文字里提到不算', () => {
-    expect(tiesOf(`// 见 @deepseek-ai/dsh-llm，DSH_HOME\nconst advice = '调 @deepseek-ai/dsh-llm 的设置'`)).toEqual([])
+    expect(violationsOf(`// 见 @deepseek-ai/dsh-llm\nconst advice = '调 @deepseek-ai/dsh-llm 的设置'`)).toEqual([])
   })
 })
