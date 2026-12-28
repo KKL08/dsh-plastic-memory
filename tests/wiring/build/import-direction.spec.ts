@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { posix } from 'node:path'
+import { join, posix } from 'node:path'
 import ts from 'typescript'
 import { zh as clientZh } from '../../../client/locales.ts'
 
@@ -393,5 +394,84 @@ describe('client/ 不留无引用的代码与文案', () => {
       || [...key.matchAll(/\./g)].some(m => source.includes(`\`${key.slice(0, m.index + 1)}\${`))
     expect(Object.keys(clientZh).length).toBeGreaterThan(0)
     expect(Object.keys(clientZh).filter(key => !isReferenced(key))).toEqual([])
+  })
+})
+
+describe('核心不认识 DSH：DSH 的包只在 hosts/dsh/* 和绑定层，DSH_HOME 只在 hosts/dsh/*', () => {
+  /** 源码里和宿主的牵连：引到的宿主包（静态、动态、import('…') 类型、类型扩充、reference 指令都算），和提到的 DSH_HOME。注释不算。动态引用的包名写成同文件的字符串常量也认，别的表达式不认。 */
+  function hostTies(text: string): string[] {
+    const source = ts.createSourceFile('source.ts', text, ts.ScriptTarget.Latest, true)
+    const ties = source.typeReferenceDirectives.map(ref => ref.fileName)
+    const constants: { name: string; text: string }[] = []
+    const importedNames: string[] = []
+    /** 引用模块的那个字符串：写在哪种语法里就从哪种语法里取。 */
+    const specifierOf = (node: ts.Node): ts.Node | undefined => {
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return node.moduleSpecifier
+      if (ts.isImportTypeNode(node)) return ts.isLiteralTypeNode(node.argument) ? node.argument.literal : undefined
+      if (ts.isModuleDeclaration(node)) return node.name
+      if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) return node.arguments[0]
+      return undefined
+    }
+    const visit = (node: ts.Node) => {
+      const specifier = specifierOf(node)
+      if (specifier !== undefined && ts.isStringLiteralLike(specifier)) ties.push(specifier.text)
+      if (specifier !== undefined && ts.isCallExpression(node) && ts.isIdentifier(specifier)) importedNames.push(specifier.text)
+      if (ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0 && ts.isIdentifier(node.name)
+        && node.initializer !== undefined && ts.isStringLiteralLike(node.initializer)) constants.push({ name: node.name.text, text: node.initializer.text })
+      if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === 'DSH_HOME') ties.push('DSH_HOME')
+      ts.forEachChild(node, visit)
+    }
+    visit(source)
+    ties.push(...constants.filter(c => importedNames.includes(c.name)).map(c => c.text))
+    return ties.filter(tie => tie === 'DSH_HOME' || tie.startsWith(FRAMEWORK_PREFIX))
+  }
+  const mayTouchHost = (mod: string) => mod.startsWith('hosts/dsh/') || layerOf(mod) === 'binding'
+
+  /** 目录下的全部 .ts，声明文件也在内：类型扩充不用谁引它就生效。 */
+  const sourceFiles = (dir: string) => readdirSync(dir, { recursive: true, encoding: 'utf8' })
+    .map(file => file.replaceAll('\\', '/')).filter(file => file.endsWith('.ts')).sort()
+  const violationsIn = (dir: string) => sourceFiles(dir)
+    .filter(file => !mayTouchHost(file.replace(/(\.d)?\.ts$/, '')))
+    .flatMap(file => hostTies(readFileSync(`${dir}${file}`, 'utf8')).map(tie => `${file} → ${tie}`))
+
+  it('别的模块不引宿主的包，类型也不引；不读 DSH_HOME', () => {
+    expect(violationsIn(SRC_DIR)).toEqual([])
+  })
+
+  it('反例会报：声明文件引宿主类型、扩充宿主类型表；hosts/dsh/* 的声明文件可以', () => {
+    const dir = `${mkdtempSync(join(tmpdir(), 'dsh-import-direction-'))}/`
+    try {
+      const text = `import type { ContextFormed } from '@deepseek-ai/dsh-llm'\ndeclare module '@deepseek-ai/dsh-llm/types' { interface A { b: ContextFormed } }`
+      for (const sub of ['base', 'hosts/dsh']) {
+        mkdirSync(`${dir}${sub}`, { recursive: true })
+        writeFileSync(`${dir}${sub}/host.d.ts`, text)
+      }
+      expect(violationsIn(dir)).toEqual(['base/host.d.ts → @deepseek-ai/dsh-llm', 'base/host.d.ts → @deepseek-ai/dsh-llm/types'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    ['具名引用', `import { createUserMessage } from '@deepseek-ai/dsh-llm'`, '@deepseek-ai/dsh-llm'],
+    ['只引类型', `import type { Message } from '@deepseek-ai/dsh-llm'`, '@deepseek-ai/dsh-llm'],
+    ['再导出', `export type { Message } from '@deepseek-ai/dsh-llm'`, '@deepseek-ai/dsh-llm'],
+    ['内联类型', `let m: import('@deepseek-ai/dsh-llm').Message`, '@deepseek-ai/dsh-llm'],
+    ['动态引用', `const m = await import('@deepseek-ai/dsh-llm')`, '@deepseek-ai/dsh-llm'],
+    ['动态引用，包名写在常量里', `const pkg: string = '@deepseek-ai/dsh-llm'\nconst m = await import(pkg)`, '@deepseek-ai/dsh-llm'],
+    ['类型扩充', `declare module '@deepseek-ai/dsh-llm/types' { interface A { b: 1 } }`, '@deepseek-ai/dsh-llm/types'],
+    ['reference 指令', `/// <reference types="@deepseek-ai/dsh-llm" />`, '@deepseek-ai/dsh-llm'],
+    ['环境变量', `const home = process.env.DSH_HOME`, 'DSH_HOME'],
+    ['下标取环境变量', `const home = process.env['DSH_HOME']`, 'DSH_HOME'],
+  ])('反例会报：%s', (_, text, tie) => {
+    expect(hostTies(text)).toEqual([tie])
+  })
+
+  it('常量里是别的包，或常量没拿去引用，不算', () => {
+    expect(hostTies(`const pkg = '@node-rs/jieba'\nconst m = await import(pkg)\nconst name = '@deepseek-ai/dsh-llm'`)).toEqual([])
+  })
+
+  it('注释和普通文字里提到不算', () => {
+    expect(hostTies(`// 见 @deepseek-ai/dsh-llm，DSH_HOME\nconst advice = '调 @deepseek-ai/dsh-llm 的设置'`)).toEqual([])
   })
 })
