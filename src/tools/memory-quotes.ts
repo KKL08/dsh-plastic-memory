@@ -92,6 +92,18 @@ export function quoteSegments(block: MemoryQuoteBlock): Array<{ key: string; tex
   })))
 }
 
+/** 附出来的各条消息的正文，一条一项；只附了几段的只有那几段。 */
+export function quoteMessageTexts(block: MemoryQuoteBlock): string[] {
+  return block.turns.flatMap(({ view }) => {
+    const texts = new Map<string, string>()
+    for (const message of view.messages) {
+      const key = messageKey({ ...message, sessionId: view.sessionId })
+      texts.set(key, (texts.get(key) ?? '') + message.text)
+    }
+    return [...texts.values()]
+  })
+}
+
 /**
  * 出处原话先放，剩下多少字给并进来的命中段。outputChars 是这次检索的输出上限。
  * 和记忆正文相同的段也按写出来算：要不要从略收尾时才定。

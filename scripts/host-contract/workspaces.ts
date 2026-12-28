@@ -50,17 +50,47 @@ export function stepProblems({ snapshot, savedIn, expected, known, saved }: {
   return problems
 }
 
-interface HostWorkspace { readonly id: string; readonly defaultEnvironmentId?: string; attachSession(sessionId: string): Promise<void> }
+export interface HostWorkspace { readonly id: string; readonly defaultEnvironmentId?: string; attachSession(sessionId: string): Promise<void> }
 /** 宿主工作区登记表里用户能做的几个动作（@deepseek-ai/dsh-workspace）。换文件夹和按对话查 0.4.0 起才有。 */
-interface HostRegistry {
+export interface HostRegistry {
   create(path: string): Promise<HostWorkspace>
   delete(id: string): Promise<boolean>
   resolveBySession?(sessionId: string): HostWorkspace | undefined
   environments?: { setResources(id: string, resources: ReadonlyArray<{ kind: 'dir'; path: string }>): Promise<unknown> }
 }
 
+/** 走一轮要用到的宿主上下文。 */
+export interface TurnContext { get(name: string): unknown; waterfall(name: string, ...args: unknown[]): Promise<unknown> }
+
+/** 一步里交给 act 的东西：模型这时看得到的最后一份快照、工具调用的上下文、用户这句话在会话日志里的序号。 */
+export interface TurnStep { snapshot: string | undefined; exec: Exec; saidSeq: number }
+
+/**
+ * 照宿主的顺序写一轮：开轮、走发送点、开步、系统提示词（第一轮）、这一步的消息，做 act，再收尾。不调模型。
+ */
+export async function takeTurn<T>(ctx: TurnContext, agent: AgentHandle['agent'], turn: number, text: string, act: (step: TurnStep) => Promise<T>): Promise<T> {
+  const { session } = agent
+  const said = createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
+  const signal = new AbortController().signal
+  session.append('turn/start', { turn })
+  const decision = await ctx.waterfall('agent/pre-step', { agent, messages: [said], turn, step: 1, signal }, async () => ({ kind: 'enter', messages: [said] })) as DecisionLike
+  if (decision.kind !== 'enter') throw new Error(`宿主没放行这一步：${decision.kind}`)
+  session.append('step/start', { turn, step: 1 })
+  if (turn === 1) session.append('system/message', { turn, step: 1, message: createSystemMessage('契约用例的系统提示词') }, { surfaceOp: 'append' })
+  let saidSeq = -1
+  for (const message of decision.messages ?? []) {
+    const { seq } = session.append('user/message', message, { surfaceOp: 'append' })
+    if (message.source.kind === 'user') saidSeq = seq
+  }
+  const visible = session.deriveMessages() as unknown as Parameters<typeof lastVisibleSnapshot>[0]
+  const result = await act({ snapshot: lastVisibleSnapshot(visible), exec: { agent, signal } as unknown as Exec, saidSeq })
+  session.append('step/end', { turn, step: 1 })
+  session.append('turn/end', { turn, reason: { kind: 'completed' } })
+  return result
+}
+
 export interface WorkspaceCaseDeps {
-  ctx: { get(name: string): unknown; waterfall(name: string, ...args: unknown[]): Promise<unknown> }
+  ctx: TurnContext
   call(tool: string, args: unknown, exec: Exec): Promise<unknown>
   /** 借一场在 cwd 里的对话执行一行 `/memory …`，和界面同一条路。宿主没有这个命令时返回原因。 */
   runCommand(cwd: string, line: string): Promise<{ kind: string; text?: string } | string>
@@ -82,7 +112,7 @@ const QUOTE_WAIT_MS = 75_000
 const QUOTE_POLL_MS = 2_000
 
 /** 不看补丁号和预发布号：0.4 起宿主能按对话查工作区。 */
-const isAtLeast04 = (version: string) => {
+export const isAtLeast04 = (version: string) => {
   const [major = 0, minor = 0] = version.split('.').map(Number)
   return major > 0 || minor >= 4
 }
@@ -104,7 +134,7 @@ export async function runWorkspaceCases({ ctx, call, runCommand, attempt, mkFold
   const saved: SavedMemory[] = []
   const open: AgentHandle[] = []
 
-  /** 一场对话。每一轮照宿主的顺序写日志：开轮、走发送点、开步、系统提示词（第一轮）、这一步的消息。 */
+  /** 一场对话。每一轮照宿主的顺序写日志（takeTurn）。 */
   class Conversation {
     readonly id: string
     private readonly agent: AgentHandle['agent']
@@ -120,23 +150,9 @@ export async function runWorkspaceCases({ ctx, call, runCommand, attempt, mkFold
 
     /** 开一轮、说一句话，在这一轮里做 act，再收尾。snapshot 是模型这时看得到的最后一份快照。 */
     async say<T>(text: string, act: (snapshot: string | undefined, exec: Exec) => Promise<T>): Promise<T> {
-      const { agent } = this
-      const { session } = agent
       const turn = ++this.turn
       if (turn === 1) this.knownCount = saved.length
-      const said = createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
-      const signal = new AbortController().signal
-      session.append('turn/start', { turn })
-      const decision = await ctx.waterfall('agent/pre-step', { agent, messages: [said], turn, step: 1, signal }, async () => ({ kind: 'enter', messages: [said] })) as DecisionLike
-      if (decision.kind !== 'enter') throw new Error(`宿主没放行这一步：${decision.kind}`)
-      session.append('step/start', { turn, step: 1 })
-      if (turn === 1) session.append('system/message', { turn, step: 1, message: createSystemMessage('工作区用例的系统提示词') }, { surfaceOp: 'append' })
-      for (const message of decision.messages ?? []) session.append('user/message', message, { surfaceOp: 'append' })
-      const visible = session.deriveMessages() as unknown as Parameters<typeof lastVisibleSnapshot>[0]
-      const result = await act(lastVisibleSnapshot(visible), { agent, signal } as unknown as Exec)
-      session.append('step/end', { turn, step: 1 })
-      session.append('turn/end', { turn, reason: { kind: 'completed' } })
-      return result
+      return takeTurn(ctx, this.agent, turn, text, ({ snapshot, exec }) => act(snapshot, exec))
     }
 
     /** 走一轮：快照带的和保存进的都是 expected 这个项目。返回这一步对不上的地方。 */

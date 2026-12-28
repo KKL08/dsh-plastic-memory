@@ -102,6 +102,7 @@ async function setup(records: MemoryRecord[], opts: SetupOptions = {}) {
   const host = {
     readSessionLog: vi.fn(async (id: string) => all[id] ?? null),
     sessionTitleOf: vi.fn(async (id: string) => `会话${id}`),
+    archivedSessionIds: async () => null,
     listSessions: vi.fn(async () => listed.map(entry)),
     contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } })),
   }

@@ -28,6 +28,8 @@ export interface DialogueEvidenceRead {
   vectorScope(sessionIds: Iterable<string>): DialogueVectorScope
   /** 一条消息进索引的开头各段和它的总段数；消息不在了给空段、总段数 0。同一次读取里每条消息只查一次库。 */
   indexedSegments(message: MessageIdentity): { segments: DialogueSegment[]; segmentCount: number }
+  /** 一条消息的全部段，不限于进索引的开头；消息不在了给空段、总段数 0。每次现读：同一次读取里让出过之后，会话可能已经被移出。 */
+  allSegments(message: MessageIdentity): { segments: DialogueSegment[]; segmentCount: number }
   /** target 所在会话里序号在 [fromSeq, toSeq] 的全部段，按序号、段号排。凭锚读时 target 是锚终点那条。 */
   segmentsBetween(target: MessageIdentity, fromSeq: number, toSeq: number): DialogueSegment[]
   /** 各目标两侧最近的用户或助手消息，跳过 excludeMessages。键是目标的 messageKey，没有邻居的目标对应空对象。 */
@@ -64,6 +66,10 @@ export function createDialogueEvidence(store: EvidenceStore): DialogueEvidence {
         let read = indexed.get(key)
         if (!read) indexed.set(key, read = store.indexedSegmentsOf(gen, message.sessionId, message.seq, MESSAGE_INDEX_RULE))
         return read
+      },
+      allSegments: ({ sessionId, seq }) => {
+        const segments = store.segmentsOf(gen, sessionId, seq, seq)
+        return { segments, segmentCount: segments.length }
       },
       segmentsBetween: (target, fromSeq, toSeq) => store.segmentsOf(gen, target.sessionId, fromSeq, toSeq),
       neighbors: (targets, excludeMessages) => {

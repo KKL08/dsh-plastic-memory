@@ -11,7 +11,7 @@
  * 项的顺序：先放不设就用不了的（模型、入口），再放常调的，实验性的单项放最后。
  */
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import type { MemoryCommand, ModelChoices, ModelSelection, ModelSelectionKey, SearchOutputState } from '../../src/gui/contract.ts'
+import type { MemoryCommand, MemoryCommandResult, ModelChoices, ModelSelection, ModelSelectionKey } from '../../src/gui/contract.ts'
 import { isOutcomeUnknown } from '../command/protocol.ts'
 import { useGateway } from '../gateway.ts'
 import { formatNumber, useT, type Translate } from '../i18n.tsx'
@@ -94,7 +94,8 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
   const isRecordsInUse = isDialogueInUse(saved)
   const records = useDialogueRecords(sessionId, isRecordsInUse)
   const credential = gateway.useCredential(draft.saved.semanticApiKeyRef)
-  const outputCap = useSearchOutputState(sessionId, snapshot.status === 'loading' ? undefined : saved.searchOutputBudget)
+  const searchState = useSearchOutputState(sessionId, snapshot.status === 'loading' ? undefined : saved.searchOutputBudget)
+  const outputCap = searchState?.searchOutput
   // 草稿可能同时开关原话收录，取消确认后进度仍要显示已保存的范围。
   const estimate = useSemanticState(sessionId, false, readSaved)
   const [isKeyNotCleared, setKeyNotCleared] = useState(false)
@@ -287,6 +288,9 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
             label={t('settings.source.label')}
             hint={t('settings.source.hint')}
             info={<InfoPopover label={t('settings.source.infoLabel')}>{t('settings.source.info')}</InfoPopover>}
+            status={searchState?.hasHostSessionTools === true && isDialogueInUse(f)
+              ? <p className="pm-setting-hint" role="status">{t('settings.source.hostTools')}</p>
+              : undefined}
           >
             <SegmentedControl
               id={`${id}-source`}
@@ -665,19 +669,22 @@ function historyHintText(t: Translate, days: number | undefined): string {
   return t(days === 1 ? 'settings.history.hint.one' : 'settings.history.hint', { days })
 }
 
+/** search-output-state 里设置页用的两项；没有 hasHostSessionTools 是判断不了（0.4.0 之前的 DeepSeek Harness）。 */
+type SearchState = Pick<Extract<MemoryCommandResult, { ok: true }>, 'searchOutput' | 'hasHostSessionTools'>
+
 /**
- * 检索输出上限的生效情况（search-output-state）：打开设置页、换会话、保存的字数变了（在这里保存或别处改的）时各查一次。
+ * 检索输出上限的生效情况和官方会话工具开没开（search-output-state）：打开设置页、换会话、保存的字数变了（在这里保存或别处改的）时各查一次。
  * 只交回查的正是现在这个会话、这个保存值的结果；配置还在读、没有会话、命令失败、还没回来时为 undefined。
  * @param savedChars 已保存的字数；配置还在读时为 undefined，先不查。
  */
-function useSearchOutputState(sessionId: string | undefined, savedChars: number | undefined): SearchOutputState | undefined {
+function useSearchOutputState(sessionId: string | undefined, savedChars: number | undefined): SearchState | undefined {
   const gateway = useGateway()
-  const [checked, setChecked] = useState<{ sessionId: string; savedChars: number; state: SearchOutputState | undefined } | undefined>(undefined)
+  const [checked, setChecked] = useState<{ sessionId: string; savedChars: number; state: SearchState | undefined } | undefined>(undefined)
   useEffect(() => {
     if (sessionId === undefined || savedChars === undefined) return
     let isCurrent = true
     void gateway.execute(sessionId, { cmd: 'search-output-state' }).then((result) => {
-      if (isCurrent) setChecked({ sessionId, savedChars, state: result.ok ? result.searchOutput : undefined })
+      if (isCurrent) setChecked({ sessionId, savedChars, state: result.ok ? result : undefined })
     })
     return () => { isCurrent = false }
   }, [gateway, sessionId, savedChars])

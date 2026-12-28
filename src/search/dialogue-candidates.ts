@@ -3,6 +3,7 @@ import { groupQueryTerms, type TermGroup } from './coverage.ts'
 import { createMessageRanker, createSegmentRanker, dialogueTerms, type DialogueMessageCandidate, type DialogueQueryCandidate, type DialogueSegment } from './dialogue-rank.ts'
 import type { DialogueEvidenceRead } from './dialogue-evidence.ts'
 import { DIALOGUE_BM25_WEIGHTS, type DialogueTokenizer } from './dialogue-tokenizer.ts'
+import type { HostIncompleteReason } from './host-dialogue-hits.ts'
 import { identityOf, messageKey, type MessageIdentity } from './message-identity.ts'
 
 /** 一次检索的上下文快照；SQL 排除和内存过滤使用同一组消息身份。 */
@@ -21,8 +22,8 @@ export interface DialogueCandidateProvider {
   prepare(): Promise<DialogueCandidateLookup>
 }
 
-/** 查一次候选。读库失败照原样抛。 */
-export type DialogueCandidateLookup = (input: DialogueCandidateInput) => Promise<DialogueCandidates>
+/** 查一次候选。读库失败照原样抛；unavailable：等的时候记录库换了代或被删了，这一路这次用不了。 */
+export type DialogueCandidateLookup = (input: DialogueCandidateInput) => Promise<DialogueCandidates | { kind: 'unavailable' }>
 
 export interface DialogueCandidateInput {
   query: string
@@ -34,6 +35,10 @@ export interface DialogueCandidateInput {
   includeTools: boolean
   /** 这次检索开的那次读取，挑段要读正文。 */
   evidence: DialogueEvidenceRead
+  /** 当前会话；读不出它有哪些消息在上下文里时，contextFilter 里没有它。用宿主搜索的一路要，自建的不用。 */
+  currentSessionId?: string
+  /** 到这个时刻（毫秒时间戳）不再等宿主的查询，带着已拿到的命中返回。用宿主搜索的一路要，自建的不用。 */
+  deadline?: number
 }
 
 /** 一次查询里原话这一路自己的检索项，只管这一路的匹配。 */
@@ -51,6 +56,12 @@ export interface DialogueCandidates extends DialogueQueryTerms {
   messages: DialogueMessageCandidate[]
   /** messages 最后这么多条是补位补进的缺词消息，前面的是首轮查询本身交回的（全中，或没有全中时放宽查到的）。 */
   fillCount: number
+  /**
+   * 向量找到、不在 messages 里的一条消息，按整条正文（segments 是它的全部段）算不算这一路漏给的命中：算的交回命中项和挑好的含词段，
+   * 接在 messages 后面，当作两路都找到；不算的答 undefined。
+   * 用宿主搜索的一路在没有全中消息时才给：宿主一次只给有限个会话，常见的词命中的会话给不全。
+   */
+  missedHit?(segments: readonly DialogueSegment[]): Pick<DialogueMessageCandidate, 'matched' | 'segments'> | undefined
   /** 实际查的查询：超过长度上限时是截断后的。 */
   query: string
   /** 首轮查询本身（不含补位）找到过候选，补读之后一条都不剩（期间会话被移出或重收）。 */
@@ -58,8 +69,14 @@ export interface DialogueCandidates extends DialogueQueryTerms {
   relaxation: DialogueRelaxation
   /** 当前会话有多少条命中因为还在上下文里没列出。 */
   excludedInContext: number
+  /** excludedInContext 没数全，实际可能更多。 */
+  isExcludedAtLeast?: boolean
   /** 分词器降级，只能按基本规则切词。 */
   isTokenizerDegraded: boolean
+  /** 这一路自己知道没查全的原因；没给或是空的，就只看对话记录库收没收全。 */
+  incomplete?: readonly HostIncompleteReason[]
+  /** 要搜工具输出，但宿主没给它建索引，这次没搜。 */
+  isToolOutputUnindexed?: boolean
 }
 
 function isVisibleSegment(segment: DialogueSegment, includeTools: boolean): boolean {
@@ -101,8 +118,10 @@ export interface DialogueRelaxation {
   terms: string[]
   /** 没有用于放宽的常见词，不含剔光后加回的那一项。 */
   commonTerms: string[]
-  /** 条数顺序对应原查询去重后的检索项。 */
+  /** 条数顺序对应原查询去重后的检索项；用宿主搜索的一路给不出条数，恒为 undefined。 */
   counts: DialogueMessageCounts | undefined
+  /** 给不出条数的一路：一条全中的都没有时，范围内一条都没命中的检索项。 */
+  unmatchedTerms?: string[]
   isLimited: boolean
   /** 首轮候选中的缺词消息数。 */
   partialMessages: number
@@ -218,7 +237,7 @@ export function queryTermsOf(query: string, tokenizer: DialogueTokenizer): Dialo
 }
 
 /** 查对话记录库自己的全文索引得出候选。分词器在 prepare 里取好，查询从头到尾同步读库、中途不让出。 */
-export function createIndexedCandidates(deps: { store: DialogueCandidateStore; tokenizer(): Promise<DialogueTokenizer> }): DialogueCandidateProvider {
+export function createIndexedCandidates(deps: { store: DialogueCandidateStore; tokenizer(): Promise<DialogueTokenizer> }): { prepare(): Promise<(input: DialogueCandidateInput) => Promise<DialogueCandidates>> } {
   return {
     prepare: async () => {
       const tokenizer = await deps.tokenizer()

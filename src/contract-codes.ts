@@ -34,6 +34,11 @@ export const MEMORY_TOOL_NAMES = [
   'memory_save', 'memory_scan', 'memory_search', 'memory_snapshot', 'memory_source',
 ] as const
 
+/** 宿主官方会话工具包给模型的工具名（用户自己装了才有）：它们的结果是别的消息的原文或会话的目录信息。 */
+export const HOST_SESSION_TOOL_NAMES = [
+  'session_search', 'session_event_search', 'session_trace', 'session_event_trace', 'session_event_read',
+] as const
+
 /**
  * 模型用 memory_save 改写已有记忆（rewrite）、把同作用域旧记忆标成已取代（supersede）时留的撤销记录种类：
  * 待决账本的条目种类（governance/schema.ts）与 GUI 视图（gui/contract.ts）同用。

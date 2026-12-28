@@ -306,6 +306,7 @@ async function world({ loader, isDegraded }: IntakeMode, logs: Record<string, Se
   const host = {
     readSessionLog: vi.fn(async (id: string) => logs[id] ?? null),
     sessionTitleOf: vi.fn(async (id: string) => `会话${id}`),
+    archivedSessionIds: async () => null,
     listSessions: vi.fn(async () => Object.keys(logs).map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }))),
     contextOf: vi.fn(async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } })),
   }

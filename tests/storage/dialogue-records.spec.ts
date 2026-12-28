@@ -215,6 +215,25 @@ describe('按批提交', () => {
 })
 
 describe('把会话移出库', () => {
+  it('跳过全文写入时仍保存段、轮次和水位，移出会话后全文表完整', () => {
+    const { store } = open()
+    const { gen, commit } = begin(store)
+    expect(commit([seg(1, 'alpha'), seg(2, 'beta')], 2, { writeFullTextIndex: false })).toBe(true)
+    expect(store.segmentsOf(gen, 's1', 1, 2).map(s => s.text)).toEqual(['alpha', 'beta'])
+    expect(store.turnsOf(gen, 's1')).toEqual([{ turnSeq: 0, at: 1000 }])
+    expect(store.session(gen, 's1')?.watermark).toBe(2)
+    expect(store.state()).toMatchObject({ write: { gen, versions: V1 } })
+    const raw = new DatabaseSync(storePath())
+    try {
+      expect(raw.prepare('SELECT rowid FROM messages_fts').all()).toEqual([])
+      store.removeSession('s1')
+      expect(store.segmentsOf(gen, 's1', 1, 2)).toEqual([])
+      raw.exec("INSERT INTO messages_fts(messages_fts) VALUES ('integrity-check')")
+    } finally {
+      raw.close()
+    }
+  })
+
   it('段、全文索引行、轮次边界、排队记录都删掉；拿着旧修订号的批次提交不进来，删掉的不会被写回', () => {
     const a = open().store
     const b = open().store

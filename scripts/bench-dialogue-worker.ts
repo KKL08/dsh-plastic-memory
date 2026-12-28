@@ -124,6 +124,7 @@ async function run(job: Job) {
     const host = {
       contextOf: async () => context,
       sessionTitleOf: async (id: string) => id,
+      archivedSessionIds: async () => null,
       listSessions: async () => Array.from({ length: job.count }, (_, i) => ({ id: `s${i}`, cwd: job.root, parentSessionId: undefined, delegationDepth: 0, isLive: i < live, isSubagent: false })),
       readSessionLog: async (id: string) => {
         const start = performance.now()

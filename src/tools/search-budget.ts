@@ -3,7 +3,7 @@ import type { ToolResultLimit } from '../capabilities/tool-result-limit.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { formatIndexLine } from '../index-line.ts'
 import { DIALOGUE_AS_DATA_NOTE, DIALOGUE_QUOTE_TAG, memoryQuoteStatus } from '../search/dialogue-format.ts'
-import { finalQuoteBlock, quoteSegments, renderQuoteBlock, type MemoryQuoteBlock } from './memory-quotes.ts'
+import { finalQuoteBlock, quoteMessageTexts, quoteSegments, renderQuoteBlock, type MemoryQuoteBlock } from './memory-quotes.ts'
 import { renderDialogueSearch, type FinishedDialogue, type FullDialogueSegment } from './dialogue-search.ts'
 import { historyPageNote, type HistoryListing, type HistoryVersionInfo } from './search-history.ts'
 import { MATCH_BASIS, memoryPageNote, pageNote, type SearchHit, type TopicBrowse, type TopicRef } from './search.ts'
@@ -41,6 +41,17 @@ export function readPrunerThreshold(read: () => unknown): PrunerThreshold {
   const chars = (service as { config?: { thresholdChars?: unknown } } | null)?.config?.thresholdChars
   return typeof chars === 'number' && Number.isInteger(chars) && chars > 0 ? { kind: 'known', chars } : { kind: 'unknown' }
 }
+
+/** 这么长的输出超过已知阈值，会被宿主裁掉；没有裁剪服务、阈值读不出时为假。 */
+const isOverPruner = (threshold: PrunerThreshold | undefined, outputChars: number) => threshold?.kind === 'known' && outputChars > threshold.chars
+
+/**
+ * 一次输出里给了全文的原话段登不登记进账本，memory_search 自己的输出和旁听到的宿主会话工具的结果都按它判。
+ * 超过已知阈值的不登记：会被宿主裁掉，不能等阈值调高后再当成完整给过。阈值读不出的也不登记：
+ * 账本只存了那次输出的长度，阈值之后变大会把当时被裁掉的内容当成给过。
+ */
+export const canRecordSegments = (threshold: PrunerThreshold, outputChars: number): boolean =>
+  threshold.kind !== 'unknown' && !isOverPruner(threshold, outputChars)
 
 /**
  * 配置里检索输出上限的规范值：不是有限数按默认 7500；有限数向下取整，低于下限按下限，高于默认照用。
@@ -312,7 +323,7 @@ export function finalizeSearch<T extends DraftOutcome>(outcome: T, budget: Searc
   if (onFullText !== undefined) {
     const outputChars = codePointLength(render(result))
     // 超过已知阈值的全文会被宿主裁掉；不能等阈值调高后再当成完整给过。
-    if (budget?.threshold.kind !== 'known' || outputChars <= budget.threshold.chars) {
+    if (!isOverPruner(budget?.threshold, outputChars)) {
       const full = outcome.hits.slice(0, state.shown).flatMap((h, i) => h.draft !== undefined && state.forms[i] === 'full' ? [h.draft.record] : [])
       // 从略的附原话段（和记忆正文相同、本会话已给过）这次没给正文，不算给了全文
       const fullSegments = [...dialogue?.fullSegments ?? [], ...quotes.flatMap(quoteSegments).filter(segment => !segment.isSameAsMemory && !segment.isGivenBefore).map(({ key, text }) => ({ key, text }))]
@@ -437,7 +448,7 @@ function materialize<T extends DraftOutcome>(o: T, st: FitState, budget: SearchB
   const shownQuotes = quotes.flatMap(quoteSegments)
   // 本会话已给过、从略的附原话段仍显示着（带引用），但没给正文：不算这次给出了原话
   const finalDialogue = dialogue?.refit?.reassemble(st.dialogueKept, isFullShown, new Set(shownQuotes.map(segment => segment.key)),
-    shownQuotes.some(segment => !segment.isGivenBefore))
+    shownQuotes.some(segment => !segment.isGivenBefore), quotes.flatMap(quoteMessageTexts))
   let note = o.note
   if (note !== undefined && st.isTermDropped && termLine !== undefined) note = note.split('\n').filter(line => line !== termLine).join('\n')
   if (note !== undefined && st.isNoteClipped) note = clipped(note, ZERO_RESULT_NOTE_CHARS)

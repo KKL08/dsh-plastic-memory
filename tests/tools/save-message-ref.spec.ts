@@ -124,10 +124,11 @@ function setup(options: { context?: SaveContext; logs?: Record<string, SessionLo
   const sourceDeps = { store, host, noReview, workspacesOf: deps.workspacesOf, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true }
   const save = (args: SaveArgs) => executeSave(args, fakeExec(), deps)
   const source = (args: { memoryId: string; anchor?: number }) => executeSource(args, { workspacePath: context.workspacePath, session: context.session, ...(context.delegation ? { delegation: context.delegation } : {}) }, sourceDeps)
+  const sourceByRef = (messageRef: string) => executeSource({ messageRef }, { workspacePath: context.workspacePath, session: context.session }, sourceDeps)
   const undo = (decisionId: string) => executeUndo({ decisionId }, { workspacePath: context.workspacePath }, {
     store, decisions: decisions!, snapshots: deps.snapshots, ignores: { unignoreIfSame: async () => false }, instructions: noInstructions,
   })
-  return { store, host, noReview, deps, save, source, undo }
+  return { store, host, noReview, deps, save, source, sourceByRef, undo }
 }
 
 const create = (extra: Partial<SaveArgs> = {}): SaveArgs => ({
@@ -196,6 +197,36 @@ describe('memory_source 按记忆回查原话出处', () => {
     host.listSessions.mockResolvedValue(null)
     expect(renderSourceResult(await source({ memoryId: record.id, anchor: 2 }))).toContain('稍后再试')
     expect(await source({ memoryId: record.id, anchor: 1 })).toMatchObject({ kind: 'ok', sessionId: 'A' })
+  })
+
+  it('原话会话在宿主里删掉了：anchor=2 说出处的会话已不在，anchor=1 照常读', async () => {
+    ingest([logA(), logB()])
+    const { save, source, host } = setup()
+    const record = await saved(await save(create({ messageRef: 'B#47' })))
+    host.listSessions.mockResolvedValue(SESSIONS.filter(s => s.id !== 'B'))
+    expect(renderSourceResult(await source({ memoryId: record.id, anchor: 2 })))
+      .toBe('原始出处这次读不到（出处的会话已不在），这条记忆现在没法回到原对话核对。')
+    expect(await source({ memoryId: record.id, anchor: 1 })).toMatchObject({ kind: 'ok', sessionId: 'A' })
+  })
+
+  it.each([
+    ['会话清单这次读不全', { listed: null }, '原始出处这次读不到（这次读不到会话信息，稍后再试），这条记忆现在没法回到原对话核对。'],
+    ['会话还在，属于别的项目', { listed: SESSIONS.map(s => s.id === 'B' ? { ...s, cwd: '/other' } : s) }, '这个会话不可回看。'],
+    ['会话还在，标了不回看', { listed: SESSIONS, isMarked: true }, '这个会话不可回看。'],
+  ])('按记忆回查，%s：不说会话已不在', async (_, world: { listed: typeof SESSIONS | null; isMarked?: boolean }, expected) => {
+    ingest([logA(), logB()])
+    const { save, source, host, noReview } = setup()
+    const record = await saved(await save(create({ messageRef: 'B#47' })))
+    host.listSessions.mockResolvedValue(world.listed)
+    if (world.isMarked === true) await noReview.mark('B', SOURCE_TIME)
+    expect(renderSourceResult(await source({ memoryId: record.id, anchor: 2 }))).toBe(expected)
+  })
+
+  it('不经记忆、直接拿引用来问：会话删掉了、属于别的项目、从来没有过，答复都一样', async () => {
+    ingest([logA(), logB()])
+    const { host, sourceByRef } = setup()
+    host.listSessions.mockResolvedValue(SESSIONS.filter(s => s.id !== 'B'))
+    for (const ref of ['B#47', 'O#1', 'never#1']) expect(renderSourceResult(await sourceByRef(ref))).toBe('这个会话不可回看。')
   })
 })
 

@@ -77,6 +77,29 @@ it('取一条消息的段只给进索引的开头部分，总段数照实；消�
   expect(open().segmentsBetween({ sessionId: 's', seq: 5 }, 5, 5)).toHaveLength(total)
 })
 
+it('取一条消息的全部段：进索引的开头之后的也在，总段数照实；消息不在了给空段和零', () => {
+  const gen = prepare()
+  const text = '汉'.repeat(400)
+  const total = 60
+  write(gen, 's', [row(4), ...Array.from({ length: total }, (_, segment) => row(5, { segment, text: segment === total - 1 ? '尾巴上的话' : text })), row(6)])
+  const read = open()
+  expect(read.indexedSegments({ sessionId: 's', seq: 5 }).segments.map(s => s.text)).not.toContain('尾巴上的话')
+  const whole = read.allSegments({ sessionId: 's', seq: 5 })
+  expect(whole.segmentCount).toBe(total)
+  expect(whole.segments.map(s => [s.seq, s.segment])).toEqual(Array.from({ length: total }, (_, i) => [5, i]))
+  expect(whole.segments.at(-1)!.text).toBe('尾巴上的话')
+  expect(read.allSegments({ sessionId: 's', seq: 7 })).toEqual({ segments: [], segmentCount: 0 })
+})
+
+it('取全部段每次现读：同一次读取里会话中途被移出，再取就没有了', () => {
+  const gen = prepare()
+  write(gen, 's', [row(1)])
+  const read = open()
+  expect(read.allSegments({ sessionId: 's', seq: 1 }).segments).toHaveLength(1)
+  db.removeSession('s')
+  expect(read.allSegments({ sessionId: 's', seq: 1 })).toEqual({ segments: [], segmentCount: 0 })
+})
+
 it('同一次读取里一条消息的段只查一次库；另开一次读取重新查', () => {
   const gen = prepare()
   write(gen, 's', [row(1), row(2)])

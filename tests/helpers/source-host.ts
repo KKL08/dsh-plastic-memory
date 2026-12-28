@@ -17,5 +17,6 @@ export function sourceHost(logs: Record<string, SessionLog> = {}, titles: Record
   return {
     readSessionLog: vi.fn(async (sessionId: string) => logs[sessionId] ?? null),
     sessionTitleOf: vi.fn(async (sessionId: string) => titles[sessionId]),
+    archivedSessionIds: vi.fn(async (): Promise<ReadonlySet<string> | null> => null),
   }
 }

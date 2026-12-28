@@ -99,6 +99,8 @@ export interface DialogueCatchupDeps {
   knownWorkspaces(): Promise<readonly string[]>
   /** 原话功能现在是不是开着（检索来源含原话，或记忆带原话）。每次现读。 */
   isEnabled(): boolean
+  /** 每批提交前现查，默认写全文行。停写期间换词典，补算留给写全文行的进程。 */
+  writeFullTextIndex?(): boolean
   /** 会话日志存在哪：换了地方，库里的行就不是这批会话的了。 */
   sessionStore: string
   log: MemoryLogger
@@ -398,13 +400,18 @@ export class DialogueCatchup {
     return listed
   }
 
+  /** 这一批写不写全文行：每次现查，没给这个开关就是写。 */
+  private writesFullText(): boolean {
+    return this.deps.writeFullTextIndex?.() ?? true
+  }
+
   /** 整词列要重算的消息（换了词典，或分词器降级时收的）分批重算。进度记在库里，到点没算完下次、别的进程接着算。 */
   private async rewriteDictionary(prepared: Prepared, isOver: () => boolean, alive: () => boolean): Promise<void> {
     const { store } = this.deps
     const { tokenizer } = prepared
     const gen = prepared.state.write.gen
     // 分词器降级时算不出整词列：留给词典加载得起来的时候
-    if (tokenizer.degraded) return
+    if (tokenizer.degraded || !this.writesFullText()) return
     // 这个实例里已经有一处在补算：这一次不读、不算、不碰页缓存
     if (this.isRewriting) return
     this.isRewriting = true
@@ -432,6 +439,7 @@ export class DialogueCatchup {
         }
         if (!store.rewriteW(gen, dictionary, rows.map(r => ({ id: r.id, w: tokenizer.columns(r.text).w })), rows[rows.length - 1]!.id)) return
         await this.pause()
+        if (!this.writesFullText()) return
       }
     } finally {
       // 每个出口都放开标记、换回进入前的值。连接这时没开着（出错、删库、停用时关掉了）就什么都不做，不为恢复设置把删掉的库建回来
@@ -635,15 +643,16 @@ export class DialogueCatchup {
       const segments = batch.messages.flat().map(r => ({
         turnSeq: r.turnSeq, seq: r.seq, segment: r.segment, ...(r.at === undefined ? {} : { at: r.at }), speaker: r.speaker, text: r.text,
       }))
+      const writeFullTextIndex = this.writesFullText()
       // 索引列按进索引的段原样拼起来的文字算一次：分段算再拼会在硬切处造出原文没有的词，也找不回被切开的词
-      const index = batch.messages.map(rows => {
+      const index = writeFullTextIndex ? batch.messages.map(rows => {
         const texts = rows.map(r => r.text)
         return { seq: rows[0]!.seq, ...prepared.tokenizer.columns(texts.slice(0, indexedSegmentCount(texts)).join('')) }
-      })
+      }) : []
       const turns = pending.turns.filter(t => t.turnSeq > from && t.turnSeq <= watermark).map(t => ({ turnSeq: t.turnSeq, ...(t.at === undefined ? {} : { at: t.at }) }))
       // 检查和提交之间不让出：本进程里删库、关功能之后不会再写进去
       if (!alive()) return 'stopped'
-      if (!store.commitBatch({ gen: pending.gen, sessionId: pending.sessionId, revision: pending.revision, dictionary: dictionaryOf(prepared.tokenizer), fromWatermark: from, watermark, segments, index, turns })) return 'superseded'
+      if (!store.commitBatch({ gen: pending.gen, sessionId: pending.sessionId, revision: pending.revision, dictionary: dictionaryOf(prepared.tokenizer), fromWatermark: from, watermark, segments, writeFullTextIndex, index, turns })) return 'superseded'
       pending.from = watermark
       pending.next += 1
       if (!batch.isLast) await this.pause()

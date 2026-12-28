@@ -77,6 +77,7 @@ async function library(texts: string[]) {
   const host = {
     readSessionLog: async (id: string) => id === 'past' ? log : null,
     sessionTitleOf: async () => '以前的会话',
+    archivedSessionIds: async () => null,
     listSessions: async () => [{ id: 'past', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }],
     contextOf: async (): Promise<SearchContext> => ({ workspacePath: '/proj', session: { id: 'cur', lastSeq: 0 } }),
   }
@@ -773,6 +774,8 @@ const STATEMENTS = [
   'offset … 之后没有更早的版本了。',
   '未核实：这一版被替换时，没有核实它当时是否成立',
   '原话还在整理，稍后再查',
+  // 讲的是请用户去改宿主的配置
+  '要搜的话，请用户在 DeepSeek Harness 的配置里打开 session-search-sqlite 的 indexToolResults。',
   // 讲的是别的工具
   '整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。',
   '… 条记忆附的出处原话已省略，可用 memory_source 传记忆 id 回查',

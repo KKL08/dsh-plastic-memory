@@ -88,6 +88,7 @@ function rig(w: World, opts: { path?: string; loadSqlite?: () => SqliteModule | 
     readSessionLog: async (id: string) => w.logs.get(id) ?? null,
     listSessions: async () => entries(),
     sessionTitleOf: async () => undefined,
+    archivedSessionIds: async () => null,
     contextOf: async (): Promise<SearchContext> => ({ workspacePath: PROJECT, session: { id: 'cur', lastSeq: 100 } }),
   }
   const noReview = { isMarkedNoReview: async () => false, sessionIds: async () => new Set<string>() }

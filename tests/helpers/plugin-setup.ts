@@ -61,11 +61,16 @@ export function dialogueTimer() {
   return { timer, step }
 }
 
-/** services：额外的宿主服务（按名字给 ctx.get），如工具结果裁剪服务；其余照 mockCtx。 */
-export async function setup(raw: object = {}, services: Record<string, unknown> & { timer?: AutoCheckupTimer } = {}) {
+/**
+ * services：额外的宿主服务（按名字给 ctx.get），如工具结果裁剪服务；其余照 mockCtx。
+ * hasGetRegistration：宿主的工具注册表有没有 getRegistration，0.4.0 起才有。
+ */
+export async function setup(raw: object = {}, services: Record<string, unknown> & { timer?: AutoCheckupTimer } = {}, { hasGetRegistration = true } = {}) {
   const memoryRoot = await makeTmpRoot()
   const workDir = await realpath(await makeTmpRoot())
   const defs = new Map<string, ToolDef>()
+  /** 按 agent 作用域注册的工具，不带作用域查不到。 */
+  const agentDefs = new Map<unknown, Map<string, ToolDef>>()
   const commands: CommandDef[] = []
   /** 插件记的 warn 日志。 */
   const warnings: string[] = []
@@ -81,6 +86,7 @@ export async function setup(raw: object = {}, services: Record<string, unknown> 
         defs.set(def.name, def)
         return () => { defs.delete(def.name) }
       },
+      ...(hasGetRegistration ? { getRegistration: (name: string, scope?: unknown) => agentDefs.get(scope)?.get(name) ?? defs.get(name) } : {}),
     },
   }
   const config = new Config({ memoryRoot, ...raw } as never)
@@ -106,8 +112,8 @@ export async function setup(raw: object = {}, services: Record<string, unknown> 
   const exec = fakeExec({ agent: { session, options: {} } } as never)
   const save = (args: object) => tool('memory_save').execute(
     { action: 'create', scope: 'workspace', summary: '摘要', sourceMode: 'user-explicit', ...args }, exec) as Promise<{ kind: string; code?: string; record?: { id: string } }>
-  const command = async (line: string) => {
-    const r = await commands[0]!.handler({ rawInput: line.slice('/memory'.length), agent: { session } })
+  const command = async (line: string, agent: unknown = { session }) => {
+    const r = await commands[0]!.handler({ rawInput: line.slice('/memory'.length), agent })
     return { kind: r.kind, body: JSON.parse(r.text!) as Record<string, unknown> }
   }
   const sessionViewPath = join(memoryRoot, GUI_VIEW_DIR, sessionViewFile('sess-hot'))
@@ -127,7 +133,7 @@ export async function setup(raw: object = {}, services: Record<string, unknown> 
     { type: 'compaction/end', time, data: { compactionId: 'cmp_1', turn: 1, ...(error === undefined ? {} : { error }) } })
   /** 会话里一共发过几份快照消息（含已被后来那份取代的）。 */
   const snapshotCount = () => session.deriveMessages().filter(m => m.source.kind === SNAPSHOT_SOURCE_KIND).length
-  return { memoryRoot, defs, warnings, llmRequests: base.llmRequests, llmScript: base.llmScript, config, session, listeners: ctx.listeners, dispose: base.dispose, assembleOnce, snapshotCount, update, tool, exec, save, command, sessionView, putGlobal, endCompaction }
+  return { memoryRoot, defs, agentDefs, warnings, llmRequests: base.llmRequests, llmScript: base.llmScript, config, session, listeners: ctx.listeners, dispose: base.dispose, assembleOnce, snapshotCount, update, tool, exec, save, command, sessionView, putGlobal, endCompaction }
 }
 
 /** 全局视图是旁路写入：等它满足条件。 */

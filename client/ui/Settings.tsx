@@ -173,7 +173,7 @@ export function SettingsItem({ children, hint, action, ...props }: ItemProps & {
  * 控件放下后左边不足 240px 时，控件换到说明下面、左对齐；按这一项自己的宽度换行（flex-wrap），不看整页宽度。
  */
 export function SettingsSideItem({ children, hint, status, ...props }: Omit<ItemProps, 'action' | 'sub'> & {
-  /** 说明下面的状态行（读不出、没存上）。 */
+  /** 说明下面的状态行（读不出、没存上、有要留意的情况）。 */
   status?: ReactNode
   children: ReactNode
 }) {

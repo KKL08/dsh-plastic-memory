@@ -1,6 +1,7 @@
 import type { DialogueNoteCode, DialogueSpeaker } from '../contract-codes.ts'
 import { formatValidity } from '../validity.ts'
 import type { TermHitCount } from './coverage.ts'
+import type { HostIncompleteReason } from './host-dialogue-hits.ts'
 import { SEGMENT_MAX_TOKENS } from './segments.ts'
 
 /**
@@ -211,11 +212,19 @@ export const DIALOGUE_NO_HIT = '过往对话里没有找到。'
 export const DIALOGUE_REREAD_EMPTY_NOTE = '搜到的原话在读取时有变动，这次没能给出。'
 /** 无时刻的未追完状态也要有说明，不编造覆盖日期。 */
 export const DIALOGUE_COVERAGE_PENDING = '对话记录库还没追完，覆盖时间暂不可用。'
+/** 宿主搜索这一路没查全时按原因各说一句；命中还没收进对话记录库的那种沿用上面两句。 */
+export const DIALOGUE_INCOMPLETE_NOTES: Record<Exclude<HostIncompleteReason, 'not-caught-up'>, string> = {
+  'index-incomplete': 'DeepSeek Harness 的会话索引还没建完，这次原话可能没查全。',
+  'session-incomplete': '有会话这次没能查到，原话可能没查全。',
+  'timed-out': '这次原话检索没在时限内查完，结果可能不全。',
+}
+/** 开着工具输出检索，宿主却没给工具输出建索引：告诉用户在宿主配置里打开哪一项。 */
+export const DIALOGUE_TOOL_OUTPUT_UNINDEXED = '这次没有搜工具输出：DeepSeek Harness 没给它建索引。要搜的话，请用户在 DeepSeek Harness 的配置里打开 session-search-sqlite 的 indexToolResults。'
 /** 整条消息的引用标注。节选标注自带同样的引用，两者在一行里只出一个。 */
 export function messageReferenceNote(ref: string): string { return `〔引用 ${ref}〕` }
-/** 会话头只写宿主给的标题与真实日期。 */
-export function dialogueSessionHeading(title: string | undefined, at: number | undefined): string {
-  return [title, at === undefined ? undefined : formatValidity(at).slice(0, 10)].filter(x => x !== undefined).join(' · ')
+/** 会话头写宿主给的标题与真实日期；已归档的会话在标题后标出来。 */
+export function dialogueSessionHeading(title: string | undefined, at: number | undefined, isArchived = false): string {
+  return [title, isArchived ? '已归档' : undefined, at === undefined ? undefined : formatValidity(at).slice(0, 10)].filter(x => x !== undefined).join(' · ')
 }
 /** 部分命中时只陈述覆盖情况，是否重搜由调用方判断。 */
 export const DIALOGUE_OR_FALLBACK_NOTE = '没有一条消息含全部关键词，已放宽成找含部分关键词的消息。'
@@ -224,6 +233,10 @@ export const DIALOGUE_RETRY_HINT = '命中弱，可以换同义词、换成另�
 /** 只有覆盖不到一半才判弱，子串命中不套用此提示。原话的连搜名额剩不到两个时单用这句，不劝再搜。 */
 export const DIALOGUE_LOW_COVERAGE = '没有一条消息同时含全部关键词，排第一的对上的查询内容不到一半，以下按相关性排序。'
 export const DIALOGUE_LOW_COVERAGE_NOTE = `${DIALOGUE_LOW_COVERAGE}${DIALOGUE_RETRY_HINT}`
+/** 用宿主搜索又没查全时，换下 DIALOGUE_OR_FALLBACK_NOTE 和 DIALOGUE_LOW_COVERAGE：没查到的里面可能就有全中的，只说给出的是什么。 */
+export const DIALOGUE_PARTIAL_NOTE = '这次给出的是含部分关键词的消息。'
+export const DIALOGUE_PARTIAL_LOW_COVERAGE = '这次给出的是含部分关键词的消息，排第一的对上的查询内容不到一半，以下按相关性排序。'
+export const DIALOGUE_PARTIAL_LOW_COVERAGE_NOTE = `${DIALOGUE_PARTIAL_LOW_COVERAGE}${DIALOGUE_RETRY_HINT}`
 /** 所有词都出现但部分未按整词命中，仍保留命中事实。 */
 export const DIALOGUE_SUBSTRING_FALLBACK_NOTE = '关键词都出现了，但有的不是完整的词，以下按相关性排序。'
 /** 同一消息中遗漏的段用独占一行的标记隔开，避免把不连续原文拼成连续引文。 */
@@ -231,15 +244,18 @@ export const DIALOGUE_SEGMENT_GAP = '\n……\n'
 
 // 最多列八个词，避免说明本身挤占正文篇幅。
 const DIALOGUE_TERM_NOTE_MAX = 8
+const listTerms = (items: readonly string[]) => items.length > DIALOGUE_TERM_NOTE_MAX
+  ? `${items.slice(0, DIALOGUE_TERM_NOTE_MAX).join('、')} 等 ${items.length} 个` : items.join('、')
 /** 列出范围内消息条数，并点名零命中和未参与放宽的常见词。 */
 export function dialogueTermHitNote(counts: readonly TermHitCount[], commonTerms: readonly string[] = [], includesCurrent = false): string | undefined {
   if (counts.length === 0) return undefined
-  const list = (items: readonly string[]) => items.length > DIALOGUE_TERM_NOTE_MAX
-    ? `${items.slice(0, DIALOGUE_TERM_NOTE_MAX).join('、')} 等 ${items.length} 个` : items.join('、')
-  const head = `各关键词在范围内出现的消息条数：${list(counts.map(c => `${c.label} ${c.count} 条`))}${includesCurrent ? '（计数包含当前上下文里的消息）' : ''}。`
-  const zero = counts.filter(c => c.count === 0).map(c => c.label)
-  return head + (zero.length === 0 ? '' : `范围内一条都没命中的：${list(zero)}。`) + (commonTerms.length === 0 ? '' : `太常见、没有用来放宽的：${list(commonTerms)}。`)
+  const head = `各关键词在范围内出现的消息条数：${listTerms(counts.map(c => `${c.label} ${c.count} 条`))}${includesCurrent ? '（计数包含当前上下文里的消息）' : ''}。`
+  return head + dialogueUnmatchedNote(counts.filter(c => c.count === 0).map(c => c.label), commonTerms)
+}
+/** 点名零命中和未参与放宽的常见词，不带条数；两种都没有时是空串。 */
+export function dialogueUnmatchedNote(unmatchedTerms: readonly string[], commonTerms: readonly string[]): string {
+  return (unmatchedTerms.length === 0 ? '' : `范围内一条都没命中的：${listTerms(unmatchedTerms)}。`) + (commonTerms.length === 0 ? '' : `太常见、没有用来放宽的：${listTerms(commonTerms)}。`)
 }
 
-/** 在上下文里的命中省略正文，只告知消息条数。 */
-export const excludedMessagesNote = (n: number): string => `当前对话里还有 ${n} 条消息也含这些词，它们还在上下文里，没有列出。`
+/** 在上下文里的命中省略正文，只告知消息条数；isAtLeast：没数全，实际可能更多。 */
+export const excludedMessagesNote = (n: number, isAtLeast = false): string => `当前对话里${isAtLeast ? '至少' : ''}还有 ${n} 条消息也含这些词，它们还在上下文里，没有列出。`
