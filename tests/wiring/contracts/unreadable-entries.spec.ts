@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { registerPluginCleanup } from '../../helpers/plugin-host.ts'
 import { clearReadFaults } from '../../helpers/read-faults.ts'
 import { CHECKUP_ENTRIES } from './unreadable-entries/checkup.ts'
 import { DREAM_RESTORE_ENTRIES } from './unreadable-entries/dream-restores.ts'
@@ -21,6 +22,8 @@ const ENTRIES: UnreadableEntry[] = [
   ...DREAM_RESTORE_ENTRIES,
   ...PROJECT_ENTRIES,
 ]
+
+registerPluginCleanup()
 
 let logged: string[]
 beforeEach(() => {

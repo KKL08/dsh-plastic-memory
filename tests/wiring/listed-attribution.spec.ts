@@ -160,6 +160,35 @@ describe.each(Object.keys(consumers))('%s：同一个目录里的对话各判各
   })
 })
 
+describe('一批里有一场问不出归哪个项目', () => {
+  /** lib 在 a 里面，没注册；从它往上问到 a 时登记表出错。b 上的、挂在账上的都不用问 a。 */
+  async function halfKnown() {
+    const w = world()
+    const { id, key } = await w.open(b)
+    const registry = w.host.ctx.get('workspaceRegistry') as { resolveByPath(path: string): Promise<unknown> }
+    const resolveByPath = registry.resolveByPath.bind(registry)
+    vi.spyOn(registry, 'resolveByPath').mockImplementation(async path => {
+      if (path === a) throw new Error('registry\nunavailable')
+      return resolveByPath(path)
+    })
+    return { w, key, listed: [w.session('s-lib', lib), w.session('s-b', b), w.session('s-lib2', lib), w.session('s-on', lib, { on: id })] }
+  }
+
+  it.each(Object.keys(consumers))('%s：其余各场照常认，问不出来的不算任何项目的', async name => {
+    const { w, key, listed } = await halfKnown()
+    expect(await consumers[name]!(w, listed, key)).toEqual(['s-b', 's-on'])
+    expect(await consumers[name]!(w, listed, lib)).toEqual([])
+  })
+
+  it('问不出来的没有归属，一批只记一条日志', async () => {
+    const { w, key, listed } = await halfKnown()
+    const warned = vi.spyOn(log, 'warn')
+    expect(await w.ofListed(listed)).toEqual([undefined, key, undefined, key])
+    expect(warned.mock.calls).toEqual([[expect.stringMatching(/2 场对话.*registry unavailable/)]])
+    warned.mockRestore()
+  })
+})
+
 describe('一批对话共用读盘和解析', () => {
   /** 期间列了几次对照目录：每次都把全部对照文件重读一遍。 */
   async function rereads(run: () => Promise<unknown>): Promise<number> {

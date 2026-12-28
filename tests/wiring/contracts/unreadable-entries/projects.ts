@@ -1,18 +1,24 @@
 import { expect, onTestFinished } from 'vitest'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { AdviceIgnoreStore } from '../../../../src/governance/advice-ignores.ts'
 import { collectGlobalViews } from '../../../../src/gui/view-writer.ts'
+import { apply, Config } from '../../../../src/index.ts'
 import { scopeCacheKey, type Scope } from '../../../../src/scope.ts'
 import { checkupEnv, stubModel } from '../../../helpers/checkup-env.ts'
+import { fakeExec } from '../../../helpers/exec.ts'
 import { NOW, env, registry, root } from '../../../helpers/gui-command-env.ts'
+import { hostSession } from '../../../helpers/host-session.ts'
 import { linkProjectOutside } from '../../../helpers/linked-project.ts'
+import { makeTmpRoot, mockCtx, sidecarAt } from '../../../helpers/plugin-host.ts'
+import { createPluginEnv } from '../../../helpers/plugin-env.ts'
 import { breakDirectory } from '../../../helpers/read-faults.ts'
 import { record } from '../../../helpers/record.ts'
 import type { UnreadableEntry } from './entry.ts'
 
-// 清不在了的项目的东西：记忆根没看全时，不能当成项目不在。
+// 清不在了的项目的东西、认当前项目：记忆根没看全、宿主的登记表问不出来时，不能当成项目不在、没注册。
 
 const projectOf = (workspacePath: string): Scope => ({ kind: 'workspace', workspacePath })
 const expectLogged = (logged: readonly string[], text: string) => { expect(logged).toContainEqual(expect.stringContaining(text)) }
@@ -89,6 +95,53 @@ export const PROJECT_ENTRIES: UnreadableEntry[] = [
           await rm(link)
           await rescan()
           expect(await left()).toEqual({ rows: 0, hasView: false })
+        } },
+      }
+    },
+  },
+  {
+    entry: 'memory_save 存进当前项目', fault: '从子目录开的会话，往上问到项目根时宿主的登记表出错',
+    async run() {
+      const project = await realpath(await makeTmpRoot())
+      const cwd = join(project, 'packages', 'app')
+      await mkdir(cwd, { recursive: true })
+      const memoryRoot = await makeTmpRoot()
+      const logs: string[] = []
+      let failures = 0
+      let isFailing = true
+      const resolveByPath = async (path: string) => {
+        if (path !== project) return undefined
+        if (!isFailing) return { path }
+        failures++
+        throw new Error('registry unavailable')
+      }
+      const base = mockCtx()
+      const tools = new Map<string, { execute(args: unknown, exec: unknown): Promise<unknown> }>()
+      await apply({
+        ...base,
+        tools: { register: (def: { name: string; execute(args: unknown, exec: unknown): Promise<unknown> }) => { tools.set(def.name, def); return () => {} } },
+        get: (name: string) => (name === 'workspaceRegistry' ? { list: () => [], resolveByPath } : base.get(name)),
+        logger: { info() {}, warn: (...args: unknown[]) => { logs.push(args.map(String).join(' ')) }, error() {} },
+      } as never, new Config({ memoryRoot } as never))
+      const exec = fakeExec({ agent: { session: hostSession('sess-1', { cwd }), options: {} } as unknown as ToolRunContext['agent'] })
+      const save = () => tools.get('memory_save')!.execute({
+        action: 'create', name: '包管理', summary: '用 pnpm', content: '这个项目用 pnpm', type: 'knowledge', scope: 'workspace', sourceMode: 'environment-observed', tags: [],
+      }, exec)
+      const outcome = await save().then(() => 'resolved', (err: unknown) => String(err))
+      const sidecar = sidecarAt(memoryRoot)
+      const { store } = createPluginEnv(sidecar, { root: memoryRoot, stats: sidecar.recallStats })
+      const projects = async () => (await store.listWorkspaceDirs()).entries.map(x => x.workspacePath)
+      return {
+        isHit: failures > 0,
+        expectKept: async () => { expect(await projects()).toEqual([]) },
+        expectReported: () => {
+          expect(outcome).toBe('Error: registry unavailable')
+          expectLogged(logs, '没认出对话归哪个项目')
+        },
+        after: { redone: async () => {
+          isFailing = false
+          expect(await save()).toMatchObject({ kind: 'saved' })
+          expect(await projects()).toEqual([project])
         } },
       }
     },
