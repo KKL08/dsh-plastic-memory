@@ -1,6 +1,7 @@
 // 借会话的挑选与项目归属：纯函数，按会话列表和服务端的归属对照断言挑中谁。
 import { describe, expect, it } from 'vitest'
-import { belongsTo, pickSession, workspaceOf } from './session-pick.ts'
+import { pickSession } from './host-session-pick.ts'
+import { belongsTo, workspaceOf } from './session-pick.ts'
 import type { SessionListState, SessionSummary } from './host.ts'
 
 function summary(id: string, patch: Partial<SessionSummary> = {}): SessionSummary {

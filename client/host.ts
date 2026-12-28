@@ -3,6 +3,7 @@
  * 不引宿主客户端契约包做开发依赖；组件不直接碰这些接口，只认 gateway.ts 的网关。
  */
 import type { ComponentType } from 'react'
+import type { HostCredentialState, MemoryGateway } from './gateway.ts'
 
 /** Typert Remote 调用结果。 */
 export type RemoteResult<T> =
@@ -59,6 +60,9 @@ export interface RootStandardProps {
   useResource: (address: string) => ResourceSnapshot<WorkspaceFileStat>
   useSessions: <S>(selector: (state: SessionListState) => S, equal?: (a: S, b: S) => boolean) => S
 }
+
+/** 网关绑定函数：插槽根组件用自己的标准 props 绑定一份网关。 */
+export type BindGateway = (props: RootStandardProps) => MemoryGateway
 
 /** dsh-token-meter 的 ContextPressureProjection：宿主 ContextMeter 的分母 contextWindow 从这里来。 */
 export interface ContextPressureProjection {
@@ -214,13 +218,6 @@ export interface HostContext extends Partial<OptionalServices> {
       unset(ref: string): Promise<RemoteResult<void>>
     }
   }
-}
-
-/** 凭据库里一个引用名的状态：configured 有值；writable 能不能在这里写；source 值从哪来（file 是凭据文件，env、project-env、user-env 是环境变量或 .env，宿主对它们也报 writable）。 */
-export interface HostCredentialState {
-  configured: boolean
-  writable: boolean
-  source?: string
 }
 
 /** 右侧栏 tab 注册时的子上下文（sidebarRightTabs + sidebarRight 都在）。 */

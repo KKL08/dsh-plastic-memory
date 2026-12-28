@@ -5,10 +5,10 @@
  * 宿主没有它（或它被卸下）时只是没有设置页，记忆页等其余插槽照常。
  */
 import { useMemo } from 'react'
-import type { BindGateway } from '../gateway.ts'
-import type { HostContext, RootStandardProps } from '../host.ts'
+import { openMemoryPage } from '../host-nav.ts'
+import type { BindGateway, HostContext, RootStandardProps } from '../host.ts'
 import type { Translate } from '../i18n.tsx'
-import { openMemoryPage, type NavStore } from '../nav.ts'
+import type { NavStore } from '../nav.ts'
 import { slotCss } from '../styles.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { ENTRY_ID, PACKAGE_NAME } from './config.ts'

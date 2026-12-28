@@ -1,7 +1,6 @@
 /**
- * 借哪个会话、会话属于哪个项目：网关借会话时用，界面判断「这个会话是不是这个项目的」也用同一套规则。纯函数，单测直接测。
+ * 会话属于哪个项目：网关借会话时用，界面判断「这个会话是不是这个项目的」也用同一套规则。纯函数，单测直接测。
  */
-import type { SessionListState } from './host.ts'
 
 /** 服务端记下的会话归属对照：原始 cwd → 项目，或对话 id → 项目。 */
 export type WorkspaceMap = Readonly<Record<string, string>>
@@ -24,28 +23,6 @@ export type BorrowedSession =
   | { kind: 'none' }
   /** 带着借会话时用的归属对照：判断这个会话属于哪个项目要用同样的两份（见 belongsTo）。 */
   | { kind: 'ready' } & AttributedSession
-
-function isBorrowable(list: SessionListState, id: string): boolean {
-  return list.byId[id] !== undefined && list.byId[id]!.origin !== 'subagent'
-}
-
-function newest(list: SessionListState, ids: readonly string[]): string | undefined {
-  let best: string | undefined
-  for (const id of ids) {
-    if (best === undefined || list.byId[id]!.updatedAt > list.byId[best]!.updatedAt) best = id
-  }
-  return best
-}
-
-/** 一档里挑一个：先挑空闲的（命令会立刻插进正在跑的那一轮），都在跑才退回正在跑的，保证界面总能用。 */
-function preferIdle(list: SessionListState, ids: readonly string[]): string | undefined {
-  return newest(list, ids.filter(id => !list.byId[id]!.running)) ?? newest(list, ids)
-}
-
-/** 当前选中的会话：主视图持有它（retainedBy.mainView > 0）。 */
-export function selectedSessionId(list: SessionListState): string | undefined {
-  return list.ids.find(id => (list.byId[id]?.retainedBy.mainView ?? 0) > 0)
-}
 
 /** 目录对照里记下的项目（cwd 忽略末尾分隔符比较）；没有为 undefined。 */
 function lookup(map: WorkspaceMap, cwd: string): string | undefined {
@@ -88,16 +65,6 @@ export function belongsTo(session: AttributedSession, workspacePath: string | un
 export function workspaceOf(session: AttributedSession): string | undefined {
   const { cwd, workspaces = {} } = session
   return recordedWorkspace(session) ?? (cwd === undefined ? undefined : deepestContaining(cwd, Object.values(workspaces)) ?? cwd)
-}
-
-export function pickSession(list: SessionListState, workspacePath: string | undefined, maps: AttributionMaps = {}): BorrowedSession {
-  const candidates = list.ids.filter(id => isBorrowable(list, id))
-  const inWorkspace = workspacePath === undefined ? [] : candidates.filter(id => belongsTo({ sessionId: id, cwd: list.byId[id]!.cwd, ...maps }, workspacePath))
-  const selected = selectedSessionId(list)
-  const id = preferIdle(list, inWorkspace)
-    ?? (selected !== undefined && candidates.includes(selected) ? selected : undefined)
-    ?? preferIdle(list, candidates)
-  return id === undefined ? { kind: 'none' } : { kind: 'ready', sessionId: id, cwd: list.byId[id]!.cwd }
 }
 
 const stripTrailing = (p: string) => p.replace(/[\\/]+$/, '')

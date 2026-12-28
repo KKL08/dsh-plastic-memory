@@ -4,10 +4,10 @@
  * 根节点 `display: contents`：没有记忆时 dock 的 flex 行里不留空项、不多占一个 gap。
  */
 import { useMemo } from 'react'
-import type { BindGateway } from '../gateway.ts'
-import type { HostContext, SessionStandardProps } from '../host.ts'
+import { openMemoryPage } from '../host-nav.ts'
+import type { BindGateway, HostContext, SessionStandardProps } from '../host.ts'
 import type { Translate } from '../i18n.tsx'
-import { openMemoryPage, useCanOpen, type NavStore } from '../nav.ts'
+import { useCanOpen, type NavStore } from '../nav.ts'
 import { slotCss } from '../styles.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { MemoryButton } from './MemoryButton.tsx'

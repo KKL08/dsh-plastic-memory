@@ -5,12 +5,12 @@
  * tab 不常驻：从「开始」页入口或 `openMemoryTab`（`ctx.sidebarRight.openTab`）打开。
  */
 import { useMemo } from 'react'
-import type { BindGateway } from '../gateway.ts'
-import type { SessionStandardProps, SidebarHost } from '../host.ts'
+import { openMemoryPage } from '../host-nav.ts'
+import type { BindGateway, SessionStandardProps, SidebarHost } from '../host.ts'
 import type { Translate } from '../i18n.tsx'
 import { NS } from '../locales.ts'
 import { MemoryIcon } from '../MemoryIcon.tsx'
-import { openMemoryPage, SIDEBAR_TAB_ID, SIDEBAR_TAB_KIND, type NavStore } from '../nav.ts'
+import { SIDEBAR_TAB_ID, SIDEBAR_TAB_KIND, type NavStore } from '../nav.ts'
 import { slotCss } from '../styles.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { SidebarTab } from './SidebarTab.tsx'

@@ -5,10 +5,11 @@ import {
   type AutoCheckupFrequency, type CheckupView, type HealthView, type LibraryView, type MemoryCommand, type MemoryCommandResult, type PendingView, type Scope,
 } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
+import { openMemoryPage } from '../host-nav.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
-import { createNavStore, openMemoryPage } from '../nav.ts'
+import { createNavStore } from '../nav.ts'
 import { slotCss } from '../styles.ts'
 import { actionsOf, deferred, gatewayWithViews, memory, NOW, renderInShell } from '../test-utils.tsx'
 import { checkupScope, checkupView, healthLayer, healthView, libraryView, pendingView } from '../test-views.ts'

@@ -10,8 +10,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   OLLAMA_BASE_URL, isLoopbackHost, parseEmbeddingUrl, type OllamaDetection, type SemanticFailure, type SemanticState, type SemanticTest,
 } from '../../src/gui/contract.ts'
-import { OWN_CHANNEL_ONLY, useGateway, type Credential } from '../gateway.ts'
-import type { HostCredentialState } from '../host.ts'
+import { OWN_CHANNEL_ONLY, useGateway, type Credential, type HostCredentialState } from '../gateway.ts'
 import { formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import { Button } from '../ui/Button.tsx'
 import { SettingsHinted, SettingsItem, SettingsMore, SettingsSwitchItem } from '../ui/Settings.tsx'

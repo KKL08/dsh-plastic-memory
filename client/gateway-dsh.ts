@@ -14,17 +14,18 @@ import {
   memoryCommandResultSchema, isViewRewrittenAfterFailure,
   type DeletedView, type LibraryView, type MemoryCommandResult,
 } from '../src/gui/contract.ts'
+import { pickSession, selectedSessionId } from './host-session-pick.ts'
 import type {
-  CommandExecution, ConfigForm, ConfigFormSnapshot, HostContext, HostCredentialState, RemoteResult,
+  BindGateway, CommandExecution, ConfigForm, ConfigFormSnapshot, HostContext, RemoteResult,
 } from './host.ts'
 import { createDeletionStore } from './deletions.ts'
 import {
   COMMAND_PREFIX, OWN_CHANNEL_ONLY, parseView, viewData, viewPath, VIEWS,
-  type BindGateway, type CurrentWorkspace, type ExecutionResult, type FailedResult, type MemoryGateway, type ModelState, type NotRunReason,
+  type CurrentWorkspace, type ExecutionResult, type FailedResult, type HostCredentialState, type MemoryGateway, type ModelState, type NotRunReason,
   type ViewMap, type ViewName, type ViewState,
 } from './gateway.ts'
 import { NS, type LocaleKey } from './locales.ts'
-import { pickSession, selectedSessionId, workspaceOf, type AttributionMaps, type BorrowedSession } from './session-pick.ts'
+import { workspaceOf, type AttributionMaps, type BorrowedSession } from './session-pick.ts'
 import { configuredRoot, ENTRY_ID, toPluginConfig } from './settings/config.ts'
 
 // —— 纯函数（宿主实现用，单测直接测） ——
