@@ -84,7 +84,7 @@ describe('主题名和说明进结果前的写法', () => {
 })
 
 // —— 结构：注入和检索的分组、计数都从 topic-members 来；执行器经 search/topic-context 取候选 ——
-// 写法同 import-direction.spec.ts：静态读源码、正则扫 import，不执行源码。
+// 静态读源码、正则扫 import，不执行源码。
 
 const SRC_DIR = fileURLToPath(new URL('../../src/', import.meta.url))
 const IMPORT_RE = /^\s*import\s+(type\s+)?\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/gm

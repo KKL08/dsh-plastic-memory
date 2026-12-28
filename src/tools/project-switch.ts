@@ -34,9 +34,11 @@ function unlinked(workspaces: readonly WorkspaceProject[], memories: ProjectMemo
 
 const isShared = (workspaces: readonly WorkspaceProject[], { projectKey }: BoundWorkspace) => workspaces.filter(w => w.projectKey === projectKey).length > 1
 
-/** 这个工作区能不能换用这个没人在用的项目：同一个文件夹上的，或自己还没有记忆的（读全了才算没有）。 */
+const hasUsed = ({ usedProjectKeys }: BoundWorkspace, projectKey: string) => usedProjectKeys.includes(projectKey)
+
+/** 这个工作区能不能换用这个没人在用的项目：同一个文件夹上的，它以前用过的，或自己还没有记忆的（读全了才算没有）。 */
 const canSwitch = (projects: Pick<WorkspaceProjects, 'isFromFolder'>, workspace: BoundWorkspace, projectKey: string, own: OwnMemories) =>
-  projects.isFromFolder(projectKey, workspace.folder) || (own.isComplete && own.count === 0)
+  projects.isFromFolder(projectKey, workspace.folder) || hasUsed(workspace, projectKey) || (own.isComplete && own.count === 0)
 
 /** 要问用户换不换的一个工作区，和它的文件夹上留下的几份旧记忆。 */
 export interface ProjectSwitchOffer {
@@ -85,8 +87,11 @@ export async function listUnlinkedProjects({ projects, store }: ProjectSwitchDep
       const memoryCount = memories.get(workspace.projectKey)?.length ?? 0
       if (!canSwitch(projects, workspace, project.projectKey, { count: memoryCount, isComplete: !unreadable.has(workspace.projectKey) })) return []
       const { workspaceId, title, folder, projectKey } = workspace
-      return [{ workspaceId, title: workspaceName(title, folder), folder, projectKey, memoryCount, isSameFolder: projects.isFromFolder(project.projectKey, folder), isShared: isShared(workspaces, workspace) }]
-    }).sort((a, b) => Number(b.isSameFolder) - Number(a.isSameFolder)),
+      return [{
+        workspaceId, title: workspaceName(title, folder), folder, projectKey, memoryCount,
+        isSameFolder: projects.isFromFolder(project.projectKey, folder), hasUsed: hasUsed(workspace, project.projectKey), isShared: isShared(workspaces, workspace),
+      }]
+    }).sort((a, b) => Number(b.isSameFolder) - Number(a.isSameFolder) || Number(b.hasUsed) - Number(a.hasUsed)),
   }))
 }
 

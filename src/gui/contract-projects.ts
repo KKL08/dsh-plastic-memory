@@ -43,6 +43,8 @@ export const switchTargetSchema = z.object({
   memoryCount: z.number().int().nonnegative(),
   /** 主文件夹就是这份记忆原来的文件夹。 */
   isSameFolder: z.boolean(),
+  /** 它以前用过这份记忆。 */
+  hasUsed: z.boolean(),
   /** 它现在用的项目还有别的工作区在用：换了之后那份不会变成没人用。 */
   isShared: z.boolean(),
 })
@@ -52,7 +54,7 @@ export type SwitchTarget = z.infer<typeof switchTargetSchema>
 export const unlinkedProjectSchema = z.object({
   projectKey: z.string(),
   memoryCount: z.number().int().positive(),
-  /** 能换用它的工作区：同一个文件夹的在前，再是自己还没有记忆的。别的不列。 */
+  /** 能换用它的工作区：同一个文件夹的在前，再是以前用过它的，最后是自己还没有记忆的。别的不列。 */
   workspaces: z.array(switchTargetSchema),
 })
 export type UnlinkedProject = z.infer<typeof unlinkedProjectSchema>

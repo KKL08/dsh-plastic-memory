@@ -13,8 +13,9 @@ import { libraryView } from './test-views.ts'
 const OLD: PageScope = { kind: 'workspace', workspacePath: '/w/old' }
 const APP: PageScope = { kind: 'workspace', workspacePath: '/w/app' }
 
-const same: SwitchTarget = { workspaceId: 'ws-same', title: '重构', folder: '/home/someone/work/old', projectKey: '/home/someone/work/old#0c1d2e3f', memoryCount: 3, isSameFolder: true, isShared: false }
-const empty: SwitchTarget = { workspaceId: 'ws-empty', title: '新项目', folder: '/data/new', projectKey: '/data/new', memoryCount: 0, isSameFolder: false, isShared: false }
+const same: SwitchTarget = { workspaceId: 'ws-same', title: '重构', folder: '/home/someone/work/old', projectKey: '/home/someone/work/old#0c1d2e3f', memoryCount: 3, isSameFolder: true, hasUsed: false, isShared: false }
+const empty: SwitchTarget = { workspaceId: 'ws-empty', title: '新项目', folder: '/data/new', projectKey: '/data/new', memoryCount: 0, isSameFolder: false, hasUsed: false, isShared: false }
+const used: SwitchTarget = { workspaceId: 'ws-used', title: '搬走的', folder: '/data/moved', projectKey: '/data/moved', memoryCount: 2, isSameFolder: false, hasUsed: true, isShared: false }
 
 const layers = [
   { layer: OLD, items: [memory({ id: 'o1', workspacePath: '/w/old' })] },
@@ -104,7 +105,26 @@ describe('关联到工作区：弹框', () => {
     expect(screen.queryByText(/会移到「未关联」/)).toBeNull()
   })
 
-  it('没有同一个文件夹的：不预选，「关联」不可点、写明先选一个；选了就能关联', async () => {
+  it('以前用过这份、不在同一个文件夹的标「以前用过」；同一个文件夹又用过的只标「同一个文件夹」，选上的是它', async () => {
+    await open([used, { ...same, hasUsed: true }, empty])
+    openDialog()
+    expect(rows()).toEqual([
+      ['搬走的', '以前用过', '2 条记忆', '/data/moved'],
+      ['重构', '同一个文件夹', '3 条记忆', '~/work/old'],
+      ['新项目', '还没有记忆', '/data/new'],
+    ])
+    expect(dialog().getAllByRole('radio').map(r => (r as HTMLInputElement).checked)).toEqual([false, true, false])
+  })
+
+  it('没有同一个文件夹的、有以前用过的：选上第一个用过的，直接能关联', async () => {
+    const { sent } = await open([empty, used, { ...used, workspaceId: 'ws-used-2' }])
+    openDialog()
+    expect(dialog().getAllByRole('radio').map(r => (r as HTMLInputElement).checked)).toEqual([false, true, false])
+    await act(async () => { fireEvent.click(confirm()) })
+    expect(sent('switch-project')).toEqual([{ cmd: 'switch-project', workspaceId: 'ws-used', projectKey: '/w/old' }])
+  })
+
+  it('同一个文件夹的、以前用过的都没有：不预选，「关联」不可点、写明先选一个；选了就能关联', async () => {
     const { sent } = await open([empty])
     openDialog()
     expect(dialog().getByRole('radio')).not.toBeChecked()

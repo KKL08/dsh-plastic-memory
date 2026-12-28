@@ -1,5 +1,5 @@
 /**
- * 没有工作区在用的项目：标题行右侧的「关联到工作区」和选工作区的弹框。列哪些工作区由服务端定（同一个文件夹的在前，再是自己还没有记忆的）。
+ * 没有工作区在用的项目：标题行右侧的「关联到工作区」和选工作区的弹框。列哪些工作区由服务端定（同一个文件夹的在前，再是以前用过它的，最后是自己还没有记忆的）。
  * 点「关联」弹框就收起、当场做，进行中和没做成都写在标题行；做成后视图重写、清单重取，这个项目不在清单里了，按钮随之消失。
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -69,7 +69,7 @@ export function LinkWorkspace({ project, session, children }: {
 
 function LinkDialog({ workspaces, onClose, onLink }: { workspaces: readonly SwitchTarget[]; onClose: () => void; onLink: (workspace: SwitchTarget) => void }) {
   const t = useT()
-  const [picked, setPicked] = useState(() => workspaces.find(w => w.isSameFolder)?.workspaceId)
+  const [picked, setPicked] = useState(() => (workspaces.find(w => w.isSameFolder) ?? workspaces.find(w => w.hasUsed))?.workspaceId)
   const chosen = workspaces.find(w => w.workspaceId === picked)
   const title = t('link.title')
   return (
@@ -96,7 +96,8 @@ function LinkDialog({ workspaces, onClose, onLink }: { workspaces: readonly Swit
           <PickList
             label={title}
             options={workspaces.map(w => ({
-              id: w.workspaceId, name: w.title, hint: w.isShared ? undefined : projectOf(w.projectKey, t).hint, badge: w.isSameFolder ? t('link.sameFolder') : undefined,
+              id: w.workspaceId, name: w.title, hint: w.isShared ? undefined : projectOf(w.projectKey, t).hint,
+              badge: w.isSameFolder ? t('link.sameFolder') : w.hasUsed ? t('link.usedBefore') : undefined,
               count: w.memoryCount === 0 ? t('link.noMemories') : memoryCountText(w.memoryCount, t), lines: [shortFolder(w.folder)],
             }))}
             value={picked}
