@@ -59,9 +59,9 @@ import { thresholdRaiseWarner } from '../tools/search-budget.ts'
 import type { SearchToolDeps } from '../tools/search.ts'
 import type { ReadEventFn } from '../tools/source.ts'
 import { goneCopies } from '../tools/workspace-gate.ts'
-import { buildTypeRegistry, type TypeRegistry, type TypeRegistryConfig } from '../type-registry.ts'
 import { VectorLayer } from '../vector/lifecycle.ts'
 import type { CoreSettings } from './settings.ts'
+import { createTypeTable } from './type-table.ts'
 
 /** 这台机器上各样东西的位置，由接线解析好。 */
 export interface CoreEnvironment {
@@ -139,27 +139,9 @@ function buildCore({ environment, settings, usesGlobal, log, capabilities, callb
   const { host, getReadEvent, hostSearch } = capabilities
   const cleanups: CoreCleanup[] = []
 
-  // 类型表随 template / customTypes / scenes / removedPresetTypes / builtinDecayDays / builtinTypeOverrides 热更新重建；各处拿到的是转发到当前表的同一个对象。
-  // 场景配置写错只警告（按通用或截断运行），不让插件加载失败
-  let typeSettings: TypeRegistryConfig
-  const buildRegistry = () => {
-    const from = {
-      template: settings.template.get(), customTypes: settings.customTypes.get(), scenes: settings.scenes.get(),
-      removedPresetTypes: settings.removedPresetTypes.get(), builtinDecayDays: settings.builtinDecayDays.get(),
-      builtinTypeOverrides: settings.builtinTypeOverrides.get(),
-    }
-    const built = buildTypeRegistry(from)
-    typeSettings = from
-    for (const warning of built.warnings) log.warn(`[plastic-memory] ${warning}`)
-    return built
-  }
-  let currentRegistry = buildRegistry() // 重名内置类型在这里抛错，加载即失败
-  const registry: TypeRegistry = {
-    get: name => currentRegistry.get(name),
-    has: name => currentRegistry.has(name),
-    all: () => currentRegistry.all(),
-    renderSaveDescription: () => currentRegistry.renderSaveDescription(),
-  }
+  // 重名内置类型在这里抛错，加载即失败
+  const typeTable = createTypeTable(settings, log)
+  const { registry } = typeTable
 
   // 记忆根写锁（写入段）：一个插件实例一把，注入文件表、侧表、待决账本、视图写入器、指令文件写入器（进程内也互斥，段内再进不等待）。
   // 漏传不报错：那个对象退回另一把锁，和别的写入不再互斥。
@@ -376,16 +358,8 @@ function buildCore({ environment, settings, usesGlobal, log, capabilities, callb
         log.error('[plastic-memory] 删除旧的向量文件失败:', err)
       }
     },
-    /** 重建类型表，返回成没成功。自定义类型与内置重名时不成功：原类型表照用，按它注册的工具也不用动。 */
-    types: () => {
-      try {
-        currentRegistry = buildRegistry()
-        return true
-      } catch (err) {
-        log.error('[plastic-memory] 类型配置热更新失败，沿用原类型表:', err)
-        return false
-      }
-    },
+    /** 重建类型表，返回成没成功。不成功时按原类型表注册的工具也不用动。 */
+    types: typeTable.rebuild,
     /** 原话功能关掉：在途的建库停下、关连接；库文件留着，要删走 delete-dialogue-records。 */
     dialogueSource: () => { if (!isDialogueEnabled()) dialogueCatchup?.stop() },
     snapshotContent: () => { snapshotCache.markAllStale() },
@@ -411,6 +385,6 @@ function buildCore({ environment, settings, usesGlobal, log, capabilities, callb
     cleanups,
     settingChanges,
     /** 当前类型表是用哪份设置建的：改坏的类型配置重建不成功，这里仍是原来那份。 */
-    typeSettings: () => typeSettings,
+    typeSettings: typeTable.source,
   }
 }
