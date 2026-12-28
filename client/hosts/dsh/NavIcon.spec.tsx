@@ -41,6 +41,15 @@ describe('左栏图标圆点', () => {
     expect(container.querySelector('g[mask]')?.getAttribute('mask')).toBe(`url(#${mask!.id})`)
   })
 
+  it('图标在插槽根之外、拿不到 --pm-*：标记直接用宿主的警示色，带缺省值', () => {
+    const dot = setup(pending('amber'))
+    expect(dot.container.querySelector('[data-pm-nav-mark="dot"]')).toHaveAttribute('fill', 'var(--dsw-alias-state-warn-primary, #F59E0B)')
+    dot.unmount()
+    const triangle = setup(pending('red', [{ kind: 'secret', level: 'must-fix', memory: memory() }])).container.querySelector('[data-pm-nav-mark="secret"]')
+    expect(triangle).toHaveAttribute('fill', 'var(--dsw-alias-state-error-primary, #EF4444)')
+    expect(triangle).toHaveAttribute('stroke', 'var(--dsw-alias-state-error-primary, #EF4444)')
+  })
+
   it('有密钥：红色小三角盖过琥珀点', () => {
     const { container, marker } = setup(pending('red', [{ kind: 'secret', level: 'must-fix', memory: memory() }, promote]))
     expect(marker()).toBe('secret')

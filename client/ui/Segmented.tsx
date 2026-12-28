@@ -149,14 +149,14 @@ export function SegmentedControl<Value extends string>({ id, value, options, onC
 }
 
 export const segmentedCss = `
-.pm-tabs { position: relative; display: grid; padding: 4px; border-radius: var(--dsw-radius-lg, 16px); background: var(--pm-bg-block); }
+.pm-tabs { position: relative; display: grid; padding: 4px; border-radius: var(--pm-radius-lg); background: var(--pm-bg-block); }
 .pm-tabs-indicator {
   position: absolute; inset: 4px auto 4px 4px; border: .5px solid var(--pm-line-card);
-  border-radius: var(--dsw-radius-md, 12px); background: var(--pm-bg-raised); transition: transform 180ms ease; pointer-events: none;
+  border-radius: var(--pm-radius-md); background: var(--pm-bg-raised); transition: transform 180ms ease; pointer-events: none;
 }
 .pm-tab {
   position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 34px; padding: 0 12px;
-  border: none; border-radius: var(--dsw-radius-md, 12px); background: transparent; cursor: pointer;
+  border: none; border-radius: var(--pm-radius-md); background: transparent; cursor: pointer;
   font: inherit; font-size: 14px; line-height: 20px; white-space: nowrap; color: var(--pm-text-2); transition: color 180ms ease;
 }
 .pm-tab:hover, .pm-tab[aria-selected='true'] { color: var(--pm-text); }
@@ -165,16 +165,16 @@ export const segmentedCss = `
 
 .pm-segmented {
   position: relative; display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; padding: 4px;
-  border-radius: var(--dsw-radius-md, 12px); background: var(--pm-hover);
+  border-radius: var(--pm-radius-md); background: var(--pm-hover);
 }
 .pm-segmented-indicator {
   position: absolute; top: 4px; left: 4px;
   width: calc((100% - 8px - 2px * (var(--pm-segment-count) - 1)) / var(--pm-segment-count)); height: calc(100% - 8px);
-  border: 0; border-radius: var(--dsw-radius-sm, 8px); background: var(--pm-bg); box-shadow: var(--dsw-elevation-soft);
+  border: 0; border-radius: var(--pm-radius-sm); background: var(--pm-bg); box-shadow: var(--pm-shadow-raised);
   transform: translateX(calc(var(--pm-segment-index) * (100% + 2px))); transition: transform 160ms ease; pointer-events: none;
 }
 .pm-segment {
-  position: relative; z-index: 1; height: 28px; padding: 0 16px; border: 0; border-radius: var(--dsw-radius-sm, 8px);
+  position: relative; z-index: 1; height: 28px; padding: 0 16px; border: 0; border-radius: var(--pm-radius-sm);
   background: transparent; color: var(--pm-text-2); font: inherit; font-size: 13px; line-height: 20px; font-weight: 500;
   white-space: nowrap; cursor: pointer; transition: color 120ms ease;
 }
@@ -182,7 +182,7 @@ export const segmentedCss = `
 .pm-segment:disabled { cursor: default; opacity: .4; }
 .pm-root .pm-segment:focus-visible { outline-offset: -2px; }
 /* 小号：外框内边距 2px、圆角 8px，格 12px 字、圆角 6px，选中格加粗 */
-.pm-segmented--sm { padding: 2px; border-radius: var(--dsw-radius-sm, 8px); }
+.pm-segmented--sm { padding: 2px; border-radius: var(--pm-radius-sm); }
 .pm-segmented--sm .pm-segmented-indicator {
   top: 2px; left: 2px; border-radius: 6px;
   width: calc((100% - 4px - 2px * (var(--pm-segment-count) - 1)) / var(--pm-segment-count)); height: calc(100% - 4px);

@@ -3,8 +3,12 @@ import { act, render } from '@testing-library/react'
 import { createFakeGateway } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
+import { dshThemeCss } from '../hosts/dsh/theme.ts'
 import { Dialog } from './controls.tsx'
 import { PanelShell, PM_CSS } from './PanelShell.tsx'
+
+/** 映射表加公共样式，和挂到宿主上时的顺序一致。 */
+const HOSTED_CSS = dshThemeCss + PM_CSS
 
 describe('PanelShell 样式', () => {
   it('<style> 随组件渲染，卸载即移除', () => {
@@ -16,8 +20,13 @@ describe('PanelShell 样式', () => {
     expect(document.querySelectorAll('style[data-plastic-memory]')).toHaveLength(0)
   })
 
+  it('壳给的映射排在公共样式之前，插槽自己的样式在最后', () => {
+    const { container } = render(<PanelShell gateway={createFakeGateway()} t={createTranslator(zh)} hostCss="/* host */" extraCss="/* slot */"><span /></PanelShell>)
+    expect(container.querySelector('style')?.textContent).toBe(`/* host */${PM_CSS}/* slot */`)
+  })
+
   it('暗色跟 body[data-ds-dark-theme] 换银藤三档', () => {
-    expect(PM_CSS).toMatch(/body\[data-ds-dark-theme\] \.pm-root \{[^}]*--pm-accent: #B0A8CB;[^}]*--pm-accent-tint: #27252C;[^}]*--pm-accent-soft: #645F77;/)
+    expect(HOSTED_CSS).toMatch(/body\[data-ds-dark-theme\] \.pm-root \{[^}]*--pm-accent: #B0A8CB;[^}]*--pm-accent-tint: #27252C;[^}]*--pm-accent-soft: #645F77;/)
   })
 })
 
@@ -40,11 +49,11 @@ describe('主题色', () => {
   })
 
   it('大肥鱼主题色借宿主的品牌蓝令牌，亮暗都压过银藤', () => {
-    const rule = /\.pm-root\[data-pm-accent='blue-whale'\],\s*body\[data-ds-dark-theme\] \.pm-root\[data-pm-accent='blue-whale'\] \{([^}]*)\}/.exec(PM_CSS)
+    const rule = /\.pm-root\[data-pm-accent='blue-whale'\],\s*body\[data-ds-dark-theme\] \.pm-root\[data-pm-accent='blue-whale'\] \{([^}]*)\}/.exec(HOSTED_CSS)
     expect(rule?.[1]).toMatch(/--pm-accent: var\(--dsw-alias-state-business-primary\);/)
     expect(rule?.[1]).toMatch(/--pm-accent-tint: var\(--dsw-alias-state-business-tertiary\);/)
     expect(rule?.[1]).toMatch(/--pm-accent-soft: color-mix\(in srgb, var\(--dsw-alias-state-business-primary\) \d+%, var\(--pm-bg\)\);/)
-    expect(PM_CSS.indexOf(rule![0])).toBeGreaterThan(PM_CSS.indexOf('body[data-ds-dark-theme] .pm-root {'))
+    expect(HOSTED_CSS.indexOf(rule![0])).toBeGreaterThan(HOSTED_CSS.indexOf('body[data-ds-dark-theme] .pm-root {'))
   })
 })
 

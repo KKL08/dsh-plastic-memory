@@ -311,7 +311,7 @@ export const relationGraphCss = `
 @media (hover: hover) { .pm-graph-node.pm-graph-node--pickable:hover rect { fill: var(--pm-hover); } }
 /* 焦点只留一层：全局给带 tabindex 的元素加了 outline，节点上盖掉它，改用同色同宽的描边贴着节点的圆角 */
 .pm-root .pm-graph-node:focus-visible { outline: none; }
-.pm-graph-node.pm-graph-node--pickable:focus-visible rect { stroke: var(--pm-focus); stroke-width: var(--dsw-focus-ring-width, 2px); }
+.pm-graph-node.pm-graph-node--pickable:focus-visible rect { stroke: var(--pm-focus); stroke-width: var(--pm-focus-width); }
 .pm-graph-name { font-size: 13px; font-weight: 600; fill: var(--pm-text); }
 .pm-graph-meta { font-size: 12px; font-weight: 400; fill: var(--pm-text-2); }
 .pm-graph-dot { fill: var(--pm-warn); }

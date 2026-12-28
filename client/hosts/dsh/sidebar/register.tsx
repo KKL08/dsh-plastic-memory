@@ -7,6 +7,7 @@
 import { useMemo } from 'react'
 import { openMemoryPage } from '../nav.ts'
 import { hostSlotCss } from '../styles.ts'
+import { dshThemeCss } from '../theme.ts'
 import type { BindGateway, SessionStandardProps, SidebarHost } from '../host.ts'
 import type { Translate } from '../../../i18n.tsx'
 import { NS } from '../../../locales.ts'
@@ -59,7 +60,7 @@ export function registerSidebarTab(ctx: SidebarHost, nav: NavStore, bind: BindGa
     const translate = useTranslate()
     const cwd = props.useSessions(s => s.byId[props.sessionId]?.cwd)
     return (
-      <PanelShell gateway={gateway} t={translate} className="pm-side-root" extraCss={SIDEBAR_CSS}>
+      <PanelShell gateway={gateway} t={translate} className="pm-side-root" hostCss={dshThemeCss} extraCss={SIDEBAR_CSS}>
         <SidebarTab
           sessionId={props.sessionId}
           workspacePath={cwd}

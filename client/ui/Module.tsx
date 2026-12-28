@@ -39,6 +39,6 @@ export const moduleCss = `
 .pm-module-title:focus-visible { border-radius: 4px; }
 .pm-module-count { font-size: 13px; line-height: 1.5; color: var(--pm-text-2); font-variant-numeric: tabular-nums; }
 .pm-module-note { font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
-.pm-module-block { border-radius: var(--dsw-radius-lg, 16px); background: var(--pm-bg-block); }
+.pm-module-block { border-radius: var(--pm-radius-lg); background: var(--pm-bg-block); }
 .pm-module-foot { margin-top: -2px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 `

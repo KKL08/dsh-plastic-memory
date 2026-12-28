@@ -12,9 +12,9 @@ const TRIANGLE = 'M20.5 -1.2L26.2 8.6H14.8Z'
  * 记忆图标：鲸尾出水线稿（24 栅格、1.6 描边、currentColor），左栏、入口卡、右侧栏 tab、空状态、输入框按钮共用。
  * 只画鲸尾，不画整条鲸，避开 DeepSeek 标志。侧栏给出边长，按钮与无障碍名称由侧栏负责，这里只画装饰性图形。
  * 带标记时在右上角画圆点或三角，并用 SVG mask 把标记周围的线条挖掉，玻璃、暗色、实色侧栏上都不露光晕。
- * 图标在插槽根之外渲染，拿不到 `--pm-*` 令牌，颜色直接取宿主令牌。
+ * 带标记的图标在插槽根之外渲染，拿不到 `--pm-*` 令牌，标记的颜色由壳传进来。
  */
-export function MemoryIcon({ size, marker }: { size: number; marker?: IconMarker | undefined }) {
+export function MemoryIcon({ size, marker }: { size: number; marker?: { kind: IconMarker; color: string } | undefined }) {
   const maskId = `pm-nav-mask-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
   const lines = (
     <>
@@ -26,23 +26,22 @@ export function MemoryIcon({ size, marker }: { size: number; marker?: IconMarker
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6}
       strokeLinejoin="round" strokeLinecap="round" aria-hidden="true" style={{ display: 'block', overflow: 'visible' }}
-      {...(marker !== undefined ? { 'data-marker': marker } : {})}>
+      {...(marker !== undefined ? { 'data-marker': marker.kind } : {})}>
       {marker === undefined
         ? lines
         : (
           <>
             <mask id={maskId} maskUnits="userSpaceOnUse" x="-4" y="-4" width="32" height="32">
               <rect x="-4" y="-4" width="32" height="32" fill="#fff" stroke="none" />
-              {marker === 'pending'
+              {marker.kind === 'pending'
                 ? <circle cx={DOT.cx} cy={DOT.cy} r={DOT.holeR} fill="#000" stroke="none" />
                 : <path d={TRIANGLE} fill="#000" stroke="#000" strokeWidth={3.6} />}
             </mask>
             <g mask={`url(#${maskId})`}>{lines}</g>
-            {marker === 'pending'
-              ? <circle data-pm-nav-mark="dot" cx={DOT.cx} cy={DOT.cy} r={DOT.r} fill="var(--dsw-alias-state-warn-primary, #F59E0B)" stroke="none" />
+            {marker.kind === 'pending'
+              ? <circle data-pm-nav-mark="dot" cx={DOT.cx} cy={DOT.cy} r={DOT.r} fill={marker.color} stroke="none" />
               : (
-                <path data-pm-nav-mark="secret" d={TRIANGLE} fill="var(--dsw-alias-state-error-primary, #EF4444)"
-                  stroke="var(--dsw-alias-state-error-primary, #EF4444)" strokeWidth={1} />
+                <path data-pm-nav-mark="secret" d={TRIANGLE} fill={marker.color} stroke={marker.color} strokeWidth={1} />
               )}
           </>
         )}

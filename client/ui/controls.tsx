@@ -245,40 +245,38 @@ export function Dialog({ title, badge, closeLabel, onClose, footer, children, on
 export const controlsCss = `
 .pm-input {
   width: 100%; max-width: 320px; height: 34px; padding: 0 12px; border: .5px solid var(--pm-line-input);
-  border-radius: var(--dsw-radius-md, 12px); background: var(--pm-bg-raised); font: inherit; font-size: 13px; line-height: 1.5; color: var(--pm-text);
+  border-radius: var(--pm-radius-md); background: var(--pm-bg-raised); font: inherit; font-size: 13px; line-height: 1.5; color: var(--pm-text);
 }
 /* 多行框按内容撑高（不支持 field-sizing 的内核里是两行高），最多约 8 行，再长在框里滚 */
 .pm-input--multiline {
   max-width: none; height: auto; min-height: 56px; max-height: calc(8 * 1.5em + 13px); padding: 6px 12px; resize: vertical; field-sizing: content;
 }
-.pm-input:focus-visible { outline: none; border-color: var(--dsw-alias-state-business-primary); }
+.pm-input:focus-visible { outline: none; border-color: var(--pm-line-input-focus); }
 .pm-input:disabled { color: var(--pm-text-3); cursor: default; }
 /* 只读框：字照常显示（灰字像没填的占位提示），底色调淡表示不能改 */
-.pm-input:read-only:not(:disabled) { color: var(--pm-text); background: var(--pm-bg-block); cursor: default; }
-/* 暗色下可编辑框的底（layer-3）和平台灰块同色，只读框改用比弹层底更深一档的 layer-1 */
-body[data-ds-dark-theme] .pm-input:read-only:not(:disabled) { background: var(--pm-bg); }
+.pm-input:read-only:not(:disabled) { color: var(--pm-text); background: var(--pm-bg-readonly); cursor: default; }
 .pm-input[aria-invalid='true'] { border-color: var(--pm-error); }
 .pm-input-invalid { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-error); }
 
 .pm-dialog-root {
   position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center;
-  padding: max(24px, var(--dsh-frame-overlay-top, 24px)) 24px;
+  padding: max(24px, var(--pm-dialog-top)) 24px;
 }
-.pm-dialog-mask { position: absolute; inset: var(--dsh-frame-chrome-top, 0px) 0 0; backdrop-filter: var(--dsw-mask-blur); background: var(--dsw-alias-bg-mask-1); }
+.pm-dialog-mask { position: absolute; inset: var(--pm-dialog-mask-top) 0 0; backdrop-filter: var(--pm-mask-filter); background: var(--pm-mask); }
 .pm-dialog-mask, .pm-dialog { animation: pm-dialog-in 200ms cubic-bezier(0.4, 0, 0.2, 1); }
 @keyframes pm-dialog-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .pm-dialog-mask, .pm-dialog { animation: none; } }
 .pm-dialog {
   position: relative; z-index: 1; display: flex; flex-direction: column; gap: 20px; width: min(440px, 100%); max-height: 100%;
-  padding: 0 0 24px; overflow: hidden; border-radius: var(--dsw-radius-panel, 20px); background: var(--dsw-alias-bg-layer-2);
-  box-shadow: var(--dsw-elevation-prominent);
+  padding: 0 0 24px; overflow: hidden; border-radius: var(--pm-radius-dialog); background: var(--pm-bg-dialog);
+  box-shadow: var(--pm-shadow-dialog);
 }
 .pm-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 22px 14px 0 24px; }
 .pm-dialog-title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; color: var(--pm-text); }
 .pm-dialog-badge { margin-left: 8px; vertical-align: 2px; }
 .pm-dialog-close {
   display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 0;
-  border-radius: var(--dsw-radius-sm, 8px); background: transparent; color: var(--pm-text-2); cursor: pointer;
+  border-radius: var(--pm-radius-sm); background: transparent; color: var(--pm-text-2); cursor: pointer;
 }
 .pm-dialog-close:hover { background: var(--pm-hover); }
 .pm-dialog-back {
@@ -295,19 +293,19 @@ body[data-ds-dark-theme] .pm-input:read-only:not(:disabled) { background: var(--
   position: relative; flex: 0 0 auto; width: 36px; height: 20px; padding: 2px; border: 0; border-radius: 999px;
   background: var(--pm-line-card); cursor: pointer;
 }
-.pm-switch[aria-checked='true'] { background: var(--dsw-alias-brand-primary); }
+.pm-switch[aria-checked='true'] { background: var(--pm-switch-on); }
 .pm-switch:disabled { cursor: default; opacity: .5; }
 .pm-switch-thumb {
-  display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--dsw-alias-switch-thumb); transition: transform 120ms ease;
+  display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--pm-switch-thumb); transition: transform 120ms ease;
 }
-.pm-switch[aria-checked='true'] .pm-switch-thumb { background: var(--dsw-alias-label-primary-foreground); transform: translateX(16px); }
+.pm-switch[aria-checked='true'] .pm-switch-thumb { background: var(--pm-switch-thumb-on); transform: translateX(16px); }
 /* 步进：分段控件同一条轨道（悬停底色、圆角 12、内边距 4），两头 28px 方按钮 */
-.pm-stepper { display: inline-flex; align-items: center; gap: 2px; padding: 4px; border-radius: var(--dsw-radius-md, 12px); background: var(--pm-hover); }
+.pm-stepper { display: inline-flex; align-items: center; gap: 2px; padding: 4px; border-radius: var(--pm-radius-md); background: var(--pm-hover); }
 .pm-stepper-btn {
-  width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--dsw-radius-sm, 8px); background: transparent;
+  width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--pm-radius-sm); background: transparent;
   font: inherit; font-size: 16px; line-height: 1; color: var(--pm-text); cursor: pointer;
 }
-.pm-stepper-btn:hover:not(:disabled) { background: var(--pm-bg); box-shadow: var(--dsw-elevation-soft); }
+.pm-stepper-btn:hover:not(:disabled) { background: var(--pm-bg); box-shadow: var(--pm-shadow-raised); }
 .pm-stepper-btn:disabled { opacity: .4; cursor: default; }
 .pm-stepper-value { min-width: 148px; padding: 0 10px; text-align: center; font-size: 13px; font-weight: 500; line-height: 28px; color: var(--pm-text); font-variant-numeric: tabular-nums; }
 .pm-stepper--disabled .pm-stepper-value { color: var(--pm-text-3); }
@@ -317,7 +315,7 @@ body[data-ds-dark-theme] .pm-input:read-only:not(:disabled) { background: var(--
 .pm-info { position: relative; display: inline-flex; vertical-align: middle; margin: -2px 0 -2px 2px; }
 .pm-info-btn {
   display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 0;
-  border-radius: var(--dsw-radius-sm, 8px); background: transparent; color: var(--pm-caption); cursor: pointer;
+  border-radius: var(--pm-radius-sm); background: transparent; color: var(--pm-caption); cursor: pointer;
 }
 .pm-info-btn:hover, .pm-info-btn[aria-expanded='true'] { background: var(--pm-hover); }
 /* 弹出：这一项的说明下面 4px（--pm-info-drop 是按钮下边到说明下边的距离）、左缘对齐按钮（出卡时由组件左右挪回；下方放不下时组件标 data-side=top，翻到整个设置项上边之上 4px，
@@ -325,7 +323,7 @@ body[data-ds-dark-theme] .pm-input:read-only:not(:disabled) { background: var(--
    raised 底、宿主面板投影（同作用域下拉菜单） */
 .pm-info-pop {
   position: absolute; top: calc(100% + 4px + var(--pm-info-drop, 0px)); left: 0; z-index: 20; display: flex; flex-direction: column; gap: 6px;
-  width: 300px; padding: 10px 12px; border-radius: var(--dsw-radius-md, 12px); background: var(--pm-bg-raised); box-shadow: var(--dsw-elevation-panel);
+  width: 300px; padding: 10px 12px; border-radius: var(--pm-radius-md); background: var(--pm-bg-raised); box-shadow: var(--pm-shadow-popup);
   font-size: 12px; font-weight: 400; line-height: 1.5; color: var(--pm-text-2); text-align: left; white-space: normal; cursor: auto;
 }
 .pm-info-pop[data-side='top'] { top: auto; bottom: calc(100% + 4px + var(--pm-info-lift, 0px)); }

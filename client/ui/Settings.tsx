@@ -270,7 +270,7 @@ export const settingsCss = `
 .pm-sec-title { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; font-weight: 600; line-height: 20px; color: var(--pm-text); }
 .pm-sec-title .pm-chip { font-weight: 400; }
 .pm-sec-desc { margin: 0; font-size: 12px; line-height: 18px; color: var(--pm-text-3); }
-.pm-group-card { padding: 0 16px; border: .5px solid var(--pm-line-card); border-radius: var(--dsw-radius-lg, 16px); background: var(--pm-bg); }
+.pm-group-card { padding: 0 16px; border: .5px solid var(--pm-line-card); border-radius: var(--pm-radius-lg); background: var(--pm-bg); }
 .pm-setting { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 14px 0; }
 .pm-setting + .pm-setting { border-top: .5px solid var(--pm-line); }
 .pm-setting--sub { padding-left: 16px; }
@@ -308,9 +308,9 @@ export const settingsCss = `
 .pm-subgroup-hint { margin: -4px 0 8px; font-size: 12px; line-height: 1.5; color: var(--pm-text-3); }
 .pm-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(268px, 100%), 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
 .pm-tile {
-  display: flex; flex-direction: column; min-width: 0; border: .5px solid transparent; border-radius: var(--dsw-radius-md, 12px); background: var(--pm-bg);
-  /* 宿主轻投影：描边画在投影里，重绑成 var(--pm-line) 兜住白底上的边界 */
-  --dsw-elevation-stroke-color: var(--pm-line); box-shadow: var(--dsw-elevation-soft); transition: border-color .16s, background .16s, box-shadow .16s;
+  display: flex; flex-direction: column; min-width: 0; border: .5px solid transparent; border-radius: var(--pm-radius-md); background: var(--pm-bg);
+  /* 轻投影的描边画在投影里，换成小卡自己的描边色，兜住白底上的边界 */
+  --pm-shadow-stroke: var(--pm-tile-stroke); box-shadow: var(--pm-shadow-raised); transition: border-color .16s, background .16s, box-shadow .16s;
 }
 .pm-tile-main { position: relative; display: flex; flex: 1; flex-direction: column; gap: 4px; padding: 14px 16px; }
 .pm-tile-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -319,20 +319,18 @@ export const settingsCss = `
 .pm-tile-foot {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; padding: 8px 12px;
   /* 卡脚细线同卡的外沿一样画成 0.5px 投影（border 在 1 倍屏上会取整成 1px，比外沿还重）；暗色取宿主更浅一级的发丝线，不抢过卡的外沿 */
-  box-shadow: inset 0 .5px 0 var(--dsw-alias-border-l2-darkmode-thin);
+  box-shadow: inset 0 .5px 0 var(--pm-line-tile-foot);
 }
 .pm-tile-radio { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .pm-tile-radio:disabled { cursor: default; }
 .pm-tile:not(.pm-tile--selected):has(.pm-tile-radio:enabled:hover) { background: var(--pm-hover); }
 .pm-tile--selected { border-color: var(--pm-line-selected); background: var(--pm-bg-block); box-shadow: none; }
-/* 暗色下柔光几乎看不见，靠描边分开：对齐宿主浮层面的做法，描边深一级 */
-body[data-ds-dark-theme] .pm-tile { --dsw-elevation-stroke-color: var(--pm-line-card); }
-.pm-tile:has(.pm-tile-radio:focus-visible) { outline: var(--dsw-focus-ring-width, 2px) solid var(--pm-focus); outline-offset: 2px; }
+.pm-tile:has(.pm-tile-radio:focus-visible) { outline: var(--pm-focus-width) solid var(--pm-focus); outline-offset: 2px; }
 .pm-tile-add-item { display: flex; min-width: 0; }
 /* 独占一行时和带卡脚的普通小卡一样高：卡身 14 + 19.5 + 4 + 18 + 14，卡脚 8 + 24 + 8，加上下 0.5px 描边（卡脚细线画在投影里，不占高度），共 110.5px */
 .pm-tile-add {
   display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 0; min-height: 110.5px; padding: 14px 16px;
-  border: 1px dashed var(--pm-line-card); border-radius: var(--dsw-radius-md, 12px); background: transparent;
+  border: 1px dashed var(--pm-line-card); border-radius: var(--pm-radius-md); background: transparent;
   font: inherit; font-size: 13px; line-height: 1.5; color: var(--pm-text); cursor: pointer;
 }
 .pm-tile-add:hover:not(:disabled) { background: var(--pm-hover); }

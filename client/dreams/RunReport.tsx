@@ -1233,13 +1233,13 @@ export const runReportCss = `
 /* 还原的两个选项：单选卡，整个卡身是单选框（透明的 radio 盖满卡身），没有圆点；选中是平台底色加细描边（同设置页的场景卡） */
 .pm-restore-options { display: flex; flex-direction: column; gap: 8px; }
 .pm-restore-option {
-  position: relative; display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border: .5px solid var(--pm-line-card); border-radius: var(--dsw-radius-md, 12px);
+  position: relative; display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border: .5px solid var(--pm-line-card); border-radius: var(--pm-radius-md);
   transition: border-color .16s, background .16s;
 }
 .pm-restore-option--selected { border-color: var(--pm-line-selected); background: var(--pm-bg-block); }
 .pm-restore-option--only { border-color: transparent; background: var(--pm-bg-block); }
 .pm-restore-option:not(.pm-restore-option--selected):not(.pm-restore-option--only):has(.pm-restore-radio:hover) { background: var(--pm-hover); }
-.pm-restore-option:has(.pm-restore-radio:focus-visible) { outline: var(--dsw-focus-ring-width, 2px) solid var(--pm-focus); outline-offset: 2px; }
+.pm-restore-option:has(.pm-restore-radio:focus-visible) { outline: var(--pm-focus-width) solid var(--pm-focus); outline-offset: 2px; }
 .pm-restore-radio { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .pm-restore-option-title { font-size: 13px; font-weight: 500; line-height: 1.5; color: var(--pm-text); }
 .pm-restore-option-text { font-size: 13px; line-height: 1.6; color: var(--pm-text-2); }
@@ -1249,5 +1249,5 @@ export const runReportCss = `
 /* 单独一块的撤回：标题前没有状态点，内容不缩进；按钮跟着标题靠左 */
 .pm-dreams-loose-undo > :not(.pm-dreams-interrupted-title) { margin-left: 0; }
 .pm-dreams-loose-undo .pm-dreams-restore-tail { justify-content: flex-start; }
-.pm-dreams-code { font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 11px; }
+.pm-dreams-code { font-family: var(--pm-font-mono); font-size: 11px; }
 `

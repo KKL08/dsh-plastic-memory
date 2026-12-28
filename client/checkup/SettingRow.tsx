@@ -45,7 +45,7 @@ export const settingRowCss = `
 .pm-pref-link {
   width: 100%; border: 0; background: transparent; font: inherit; text-align: left; cursor: pointer; color: var(--pm-text-2);
 }
-.pm-pref-link:last-child { border-radius: 0 0 var(--dsw-radius-lg, 16px) var(--dsw-radius-lg, 16px); }
+.pm-pref-link:last-child { border-radius: 0 0 var(--pm-radius-lg) var(--pm-radius-lg); }
 .pm-pref-link:hover { background: var(--pm-hover); }
 .pm-root .pm-pref-link:focus-visible { outline-offset: -2px; }
 `

@@ -495,11 +495,11 @@ export const memoryPageCss = `
 /* 顶部留白都加上宿主窗口顶带的下沉量（对齐宿主入口页；普通浏览器里为 0），侧栏收起时内容不压在红绿灯和侧栏开关下。 */
 .pm-page-frame { height: 100%; min-height: 0; container: pm-page / inline-size; background: var(--pm-bg); }
 .pm-page { height: 100%; min-height: 0; display: grid; grid-template-columns: 240px minmax(0, 1fr); background: var(--pm-bg); }
-.pm-page--empty { display: flex; flex-direction: column; gap: 16px; padding: calc(20px + var(--dsh-frame-top-clearance, 0px)) 32px 48px; overflow: auto; scrollbar-gutter: stable; }
+.pm-page--empty { display: flex; flex-direction: column; gap: 16px; padding: calc(20px + var(--pm-page-top)) 32px 48px; overflow: auto; scrollbar-gutter: stable; }
 .pm-page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .pm-page-title { margin: 0; font-size: 20px; font-weight: 600; line-height: 28px; color: var(--pm-text); }
 .pm-rail {
-  min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: calc(20px + var(--dsh-frame-top-clearance, 0px)) 12px 12px;
+  min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: calc(20px + var(--pm-page-top)) 12px 12px;
   border-right: .5px solid var(--pm-line);
 }
 .pm-rail > .pm-page-title { padding: 0 10px; }
@@ -529,7 +529,7 @@ export const memoryPageCss = `
 /* 主区单独作容器（pm-main）：主区里按可用宽度排版的规则查它，宽度不含左栏。 */
 .pm-main {
   min-height: 0; overflow: auto; scrollbar-gutter: stable; container: pm-main / inline-size;
-  display: flex; flex-direction: column; gap: 16px; padding: calc(20px + var(--dsh-frame-top-clearance, 0px)) 32px 48px;
+  display: flex; flex-direction: column; gap: 16px; padding: calc(20px + var(--pm-page-top)) 32px 48px;
 }
 .pm-main > * { max-width: 840px; }
 .pm-narrow { display: none; flex-direction: column; gap: 8px; }
@@ -541,7 +541,7 @@ export const memoryPageCss = `
 .pm-narrow-scope select {
   max-width: 220px; height: 100%; border: 0; outline: none; background: transparent; font: inherit; font-weight: 600; color: var(--pm-text); cursor: pointer;
 }
-.pm-narrow-scope:focus-within { outline: var(--dsw-focus-ring-width, 2px) solid var(--pm-focus); outline-offset: 0; }
+.pm-narrow-scope:focus-within { outline: var(--pm-focus-width) solid var(--pm-focus); outline-offset: 0; }
 .pm-narrow-others {
   align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent;
   font: inherit; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); cursor: pointer;
@@ -551,7 +551,7 @@ export const memoryPageCss = `
   .pm-page { grid-template-columns: minmax(0, 1fr); }
   .pm-rail { display: none; }
   .pm-narrow { display: flex; }
-  .pm-main { padding: calc(16px + var(--dsh-frame-top-clearance, 0px)) 16px 40px; }
+  .pm-main { padding: calc(16px + var(--pm-page-top)) 16px 40px; }
 }
 .pm-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
 .pm-head-main { flex: 1 1 200px; min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }

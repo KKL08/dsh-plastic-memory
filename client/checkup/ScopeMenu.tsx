@@ -233,14 +233,14 @@ export const scopeMenuCss = `
 /* 菜单挂在触发按钮下方右对齐（--start 左对齐；--up 下方放不下时挂在按钮上方） */
 .pm-auto-menu {
   position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; border-radius: 14px;
-  background: var(--pm-bg-raised); box-shadow: var(--dsw-elevation-panel); outline: none; text-align: left;
+  background: var(--pm-bg-raised); box-shadow: var(--pm-shadow-popup); outline: none; text-align: left;
 }
 .pm-auto-menu--start { right: auto; left: 0; }
 .pm-auto-menu--up { top: auto; bottom: calc(100% + 4px); }
 .pm-auto { position: relative; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
 .pm-auto-failed { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text); }
 .pm-auto-trigger {
-  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px 0 10px; border: 0; border-radius: var(--dsw-radius-md, 12px);
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px 0 10px; border: 0; border-radius: var(--pm-radius-md);
   background: transparent; font: inherit; font-size: 13px; line-height: 1.5; white-space: nowrap; color: var(--pm-text-2); cursor: pointer;
 }
 .pm-auto-trigger:hover, .pm-auto-trigger[aria-expanded='true'] { background: var(--pm-hover); }

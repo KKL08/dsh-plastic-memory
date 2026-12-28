@@ -264,7 +264,7 @@ export function BatchRequestPanel({ session, count, label, options, confirm, req
 
 export const unifiedCss = `
 /* 描边卡：同冲突卡宽版的 A、B 两张。两栏等高（按较高一栏拉齐），栏内正文顶部对齐、信息行沉到栏底 */
-.pm-unified-box, .pm-conflict-side.pm-unified-box { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 14px; border: .5px solid var(--pm-line-card); border-radius: var(--dsw-radius-lg, 16px); min-width: 0; }
+.pm-unified-box, .pm-conflict-side.pm-unified-box { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 14px; border: .5px solid var(--pm-line-card); border-radius: var(--pm-radius-lg); min-width: 0; }
 .pm-unified-box > .pm-conflict-body { flex: 1; display: flex; flex-direction: column; }
 .pm-unified-box > .pm-conflict-body > .pm-mc { flex: 1; justify-content: flex-start; }
 .pm-unified-box .pm-mc-metarow, .pm-unified-box .pm-mc > .pm-mc-meta { margin-top: auto; }

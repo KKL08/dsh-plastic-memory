@@ -29,7 +29,7 @@ export function SummaryCard({ title, lines, actions, isLive = false }: {
 export const summaryCardCss = `
 .pm-summary {
   display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 14px 16px;
-  border-radius: var(--dsw-radius-lg, 16px); background: var(--pm-bg-block);
+  border-radius: var(--pm-radius-lg); background: var(--pm-bg-block);
 }
 .pm-summary-main { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .pm-summary-title { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.5; color: var(--pm-text); overflow-wrap: anywhere; }

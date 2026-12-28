@@ -8,6 +8,12 @@ import { extraPendingItems } from '../../../src/gui/contract.ts'
 import { useGateway } from '../../gateway.ts'
 import { MemoryIcon, type IconMarker } from '../../MemoryIcon.tsx'
 
+/** 图标直接挂在宿主导航里，没有插槽根，用不了 `--pm-*`：标记颜色取宿主的警示色。 */
+const MARKER_COLOR: Record<IconMarker, string> = {
+  pending: 'var(--dsw-alias-state-warn-primary, #F59E0B)',
+  secret: 'var(--dsw-alias-state-error-primary, #EF4444)',
+}
+
 export function NavIcon({ size }: { size: number; active: boolean }) {
   const gateway = useGateway()
   // 待处理视图覆盖全部层，借哪个会话都一样
@@ -15,5 +21,5 @@ export function NavIcon({ size }: { size: number; active: boolean }) {
   const dot = pending.status === 'ready' ? pending.data.dot : 'none'
   const hasExtra = pending.status === 'ready' && extraPendingItems(pending.data).length > 0
   const marker: IconMarker | undefined = dot === 'red' ? 'secret' : dot === 'amber' || hasExtra ? 'pending' : undefined
-  return <MemoryIcon size={size} marker={marker} />
+  return <MemoryIcon size={size} marker={marker && { kind: marker, color: MARKER_COLOR[marker] }} />
 }

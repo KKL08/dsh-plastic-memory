@@ -7,6 +7,7 @@
 import { useMemo } from 'react'
 import { openMemoryPage } from '../nav.ts'
 import { hostSlotCss } from '../styles.ts'
+import { dshThemeCss } from '../theme.ts'
 import type { BindGateway, HostContext, RootStandardProps } from '../host.ts'
 import type { Translate } from '../../../i18n.tsx'
 import type { NavStore } from '../../../nav.ts'
@@ -25,7 +26,7 @@ export function createSettingsCard(ctx: HostContext, configForms: ConfigFormsSer
     const t = useTranslate()
     if (props.view !== 'page') return null
     return (
-      <PanelShell gateway={gateway} t={t} extraCss={SETTINGS_CSS}>
+      <PanelShell gateway={gateway} t={t} hostCss={dshThemeCss} extraCss={SETTINGS_CSS}>
         <SettingsPage form={form} onOpenMemoryPage={(target) => { openMemoryPage(ctx, nav, target) }} nav={nav} />
       </PanelShell>
     )

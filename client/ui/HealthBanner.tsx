@@ -30,7 +30,7 @@ export function HealthBanner({ marker, conclusion, detail, actions }: HealthBann
 export const healthBannerCss = `
 .pm-banner {
   display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
-  padding: 14px 16px; border-radius: var(--dsw-radius-lg, 16px); background: var(--pm-bg-block);
+  padding: 14px 16px; border-radius: var(--pm-radius-lg); background: var(--pm-bg-block);
 }
 .pm-banner-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .pm-banner-title { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; font-weight: 600; line-height: 1.5; color: var(--pm-text); }

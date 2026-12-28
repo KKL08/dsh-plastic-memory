@@ -35,7 +35,7 @@ export const disclosureRowCss = `
   display: flex; align-items: center; gap: 8px; width: 100%;
   border: 0; background: none; font: inherit; color: var(--pm-text); text-align: left;
 }
-.pm-disclosure--row { min-height: 48px; padding: 8px 12px 8px 16px; border-radius: var(--dsw-radius-lg, 16px); }
+.pm-disclosure--row { min-height: 48px; padding: 8px 12px 8px 16px; border-radius: var(--pm-radius-lg); }
 .pm-disclosure--inline { padding: 4px 0; }
 .pm-disclosure--toggle { cursor: pointer; }
 .pm-disclosure--row.pm-disclosure--toggle:hover { background: var(--pm-hover); }

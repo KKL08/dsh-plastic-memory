@@ -406,7 +406,7 @@ function MemorySuggestionView({ suggestion, left, right, consequence }: { sugges
 }
 
 export const suggestionCss = `
-.pm-suggestion { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: var(--dsw-radius-md, 12px); background: var(--pm-accent-tint); }
+.pm-suggestion { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: var(--pm-radius-md); background: var(--pm-accent-tint); }
 .pm-suggestion-line { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 1em; row-gap: 2px; margin: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); overflow-wrap: anywhere; }
 .pm-suggestion-icon { display: inline-flex; align-self: center; color: var(--pm-accent); }
 .pm-suggestion-line .pm-suggestion-icon { margin-right: -0.5em; }

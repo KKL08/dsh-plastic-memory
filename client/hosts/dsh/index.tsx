@@ -7,6 +7,7 @@ import { createComposerDock, DOCK_ID, DOCK_ORDER } from './composer/dock.tsx'
 import { registerChatCards } from './chat/index.tsx'
 import { GatewayProvider } from '../../gateway.ts'
 import { createHostGateway } from './gateway-dsh.ts'
+import { dshThemeCss } from './theme.ts'
 import { useHostTranslate } from './translate.ts'
 import type { BindGateway, HostContext, RootStandardProps } from './host.ts'
 import { en, NS, zh } from '../../locales.ts'
@@ -33,7 +34,7 @@ function createMainPanel(ctx: HostContext, nav: NavStore, bind: BindGateway) {
     const gateway = useMemo(() => bind(props), [props.useSessions, props.useResource])
     const t = useHostTranslate(ctx.locale, NS)
     return (
-      <PanelShell gateway={gateway} t={t} className="pm-root--page" extraCss={PAGE_CSS}>
+      <PanelShell gateway={gateway} t={t} className="pm-root--page" hostCss={dshThemeCss} extraCss={PAGE_CSS}>
         <MemoryPage nav={nav} />
       </PanelShell>
     )

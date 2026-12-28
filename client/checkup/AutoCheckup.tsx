@@ -290,7 +290,7 @@ export const autoCheckupCss = `
 .pm-auto-more { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; }
 .pm-auto-option-hint--invalid { color: var(--pm-error); }
 .pm-auto-days {
-  width: 52px; height: 26px; box-sizing: border-box; padding: 0 8px; border: .5px solid var(--pm-line-input); border-radius: var(--dsw-radius-sm, 8px);
+  width: 52px; height: 26px; box-sizing: border-box; padding: 0 8px; border: .5px solid var(--pm-line-input); border-radius: var(--pm-radius-sm);
   background: var(--pm-bg); font: inherit; font-size: 13px; color: var(--pm-text);
 }
 .pm-auto-days:focus-visible { outline: none; border-color: var(--pm-focus); }

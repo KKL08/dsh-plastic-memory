@@ -57,7 +57,7 @@ export const emptyStateCss = `
 .pm-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 48px 16px; text-align: center; }
 .pm-empty-icon {
   display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px;
-  border-radius: var(--dsw-radius-md, 12px); background: var(--pm-bg-block); color: var(--pm-text-2);
+  border-radius: var(--pm-radius-md); background: var(--pm-bg-block); color: var(--pm-text-2);
 }
 .pm-empty--first .pm-empty-icon { background: var(--pm-accent-tint); color: var(--pm-accent); }
 .pm-empty-title { margin: 4px 0 0; font-size: 14px; font-weight: 600; line-height: 1.5; color: var(--pm-text); }
