@@ -1989,6 +1989,19 @@ describe('核实矛盾读出处走下钻读口', () => {
     expect(await drillReport()).toMatchObject({ drills: 2, archivedSessionsRead: 2 })
   })
 
+  it('有一边是别的宿主写下的：核实不了，两边都不读；报告记来自别的宿主，不说会话没了', async () => {
+    const [old, neu] = await npmPair()
+    const trail = neu.sourceTrail!.map(a => ({ ...a, host: 'antigravity', digest: 'ab'.repeat(32) }))
+    await store.update(neu, r => ({ ...r, sourceTrail: trail }))
+    const entry = await report([old, await get('mem_new')])
+    reply = confident()
+    await run()
+    expect(logReads).toEqual([])
+    expect(prompts).toHaveLength(0)
+    expect(await skippedItems()).toContainEqual({ step: 'resolve-findings', kind: 'resolve', target: entry.id, reason: 'source-unreadable' })
+    expect((await drillReport())?.unreadable.map(u => [u.memoryId, u.reason])).toEqual([['mem_new', 'other-host']])
+  })
+
   it('没存档的一边确认读不到：存档的那一边不读', async () => {
     const [old, neu] = await npmPair()
     const entry = await report([old, neu])

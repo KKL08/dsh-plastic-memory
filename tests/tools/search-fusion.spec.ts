@@ -92,11 +92,11 @@ let db: DialogueRecordStore
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'search-fusion-')); db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG }) })
 afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
 
-interface SetupOptions { sessions?: string[]; quotes?: boolean; source?: 'memory' | 'dialogue' | 'both'; isBuilt?: boolean; isBroken?: boolean; budget?: number }
+interface SetupOptions { sessions?: string[]; quotes?: boolean; source?: 'memory' | 'dialogue' | 'both'; isBuilt?: boolean; isBroken?: boolean; budget?: number; logs?: Record<string, SessionLog> }
 
 async function setup(records: MemoryRecord[], opts: SetupOptions = {}) {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
-  const all = logs()
+  const all = { ...logs(), ...opts.logs }
   const listed = opts.sessions ?? ['a', 'b', 'c']
   const entry = (id: string) => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })
   const host = {
@@ -483,6 +483,42 @@ describe('记忆这一路', () => {
     expect(turnsOf.mock.calls.filter(([, id]) => id === 'a')).toEqual([])
     expect(segmentsOf.mock.calls.filter(([, id]) => id === 'a')).toEqual([])
     expect(result.dialogueText).not.toContain('对应记忆')
+  })
+})
+
+describe('最新出处是别的宿主写下的', () => {
+  const NAME = 'conv-1'
+  // 同名会话只提一次，另外十场各提三次：不靠记忆这一路，它排在输出窗口之外
+  const others = Array.from({ length: 10 }, (_, i) => `busy${i}`)
+  const sessionLogs = {
+    [NAME]: logOf(NAME, [turn(10), user(11, '写锁要在提交前拿'), assistant(12, '好的')]),
+    ...Object.fromEntries(others.map(id => [id, logOf(id, [turn(10), user(11, '写锁 写锁 写锁 日志')])])),
+  }
+  const memory = (sessionId: string, extra: Partial<SourceAnchor> = {}, older: SourceAnchor[] = []) => {
+    const r = anchored(sessionId, [10, 12], { id: 'mem_a', name: '写锁时机', content: '写锁在提交前拿' })
+    return { ...r, sourceTrail: [{ ...r.sourceTrail![0]!, ...extra }, ...older] }
+  }
+  const foreign = { host: 'antigravity', digest: 'ab'.repeat(32) }
+  const search = async (r: MemoryRecord, source: 'memory' | 'dialogue' | 'both') => {
+    const { deps, host } = await setup([r], { source, sessions: [NAME, ...others], logs: sessionLogs })
+    const { text } = await run(deps)
+    return { text, titles: host.sessionTitleOf.mock.calls.map(([id]) => id) }
+  }
+
+  it.each(['memory', 'dialogue', 'both'] as const)('检索来源 %s：会话 id 和这边一场会话同名时，结果和不同名时逐字相同，那场会话不会被排进来', async source => {
+    const same = await search(memory(NAME, foreign), source)
+    expect(same.text).toBe((await search(memory('elsewhere', foreign), source)).text)
+    expect(same.text).not.toContain(`会话${NAME}`)
+    expect(same.titles).not.toContain(NAME)
+  })
+
+  it.each(['dialogue', 'both'] as const)('检索来源 %s：同一个出处换成这边写下的，那场会话就由这条记忆带进来', async source => {
+    expect((await search(memory(NAME), source)).text).toContain('写锁要在提交前拿')
+  })
+
+  it('不退回更旧的、这边写下的出处：记忆这一路只认最新出处', async () => {
+    const { titles } = await search(memory('elsewhere', foreign, [anchor(NAME, [10, 12])]), 'dialogue')
+    expect(titles).not.toContain(NAME)
   })
 })
 

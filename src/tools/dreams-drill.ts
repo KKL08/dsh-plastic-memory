@@ -6,7 +6,7 @@ import {
   parseDrillReply, parseDrillRequests, recoveredAnchor, resolveMaxDrillDowns,
   type DrillAnchor, type DrillCandidate, type DrillDraft, type DrillGapKind, type DrillGateRefusal, type DrillLog, type DrillRequest,
 } from '../governance/drill-down.ts'
-import { anchorSourceMode, anchorsOf, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
+import { anchorSourceMode, anchorsOf, isDshAnchor, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
 import { RECOVERED_VERSION, REPLACED_VERSION, STATE_CHANGE_VERSION, byVersionEnd, layerOf, newVersionId, versionReason, type HistoryVersion } from '../storage/history.ts'
 import { anchorTimeMatches, isOwnEvent, isRealUserMessage, messageText, relocateByTime, type RawEvent, type SessionLog } from '../session-log.ts'
 import type { NoReviewList } from '../storage/no-review.ts'
@@ -42,7 +42,7 @@ export function drillAnchorsOf(record: MemoryRecord, versions: readonly HistoryV
   const out: DrillAnchor[] = []
   const seen = new Set<string>()
   const push = (a: SourceAnchor, fromVersion?: string) => {
-    const d: DrillAnchor = { sessionId: a.sessionId, eventRange: [a.eventRange[0], a.eventRange[1]], at: a.at, ...(a.change !== undefined ? { change: a.change } : {}), ...(a.kind !== undefined ? { kind: a.kind } : {}), ...(fromVersion !== undefined ? { fromVersion } : {}) }
+    const d: DrillAnchor = { sessionId: a.sessionId, eventRange: [a.eventRange[0], a.eventRange[1]], at: a.at, ...(a.change !== undefined ? { change: a.change } : {}), ...(a.kind !== undefined ? { kind: a.kind } : {}), ...(a.host !== undefined ? { host: a.host } : {}), ...(a.digest !== undefined ? { digest: a.digest } : {}), ...(fromVersion !== undefined ? { fromVersion } : {}) }
     const key = drillAnchorKey(d)
     if (seen.has(key)) return
     seen.add(key)
@@ -124,8 +124,8 @@ export interface DrillSourceDeps {
 
 /** 这次跳过、下次重试的原因（不列进报告、不占名额）：列不出会话、会话在列表里但日志读不出、存档状态读不出、不回看清单读不出。 */
 export type DrillRetryReason = 'sessions-unlisted' | 'log-unreadable' | 'archive-unknown' | 'no-review-unknown'
-/** 确认读不到的原因（列进报告）：会话不在宿主的会话列表里、标了不回看、锚失效（按时间也找不回）、锚那一段没有可读的消息。 */
-export type DrillUnreadableReason = 'session-gone' | 'no-review' | 'anchor-lost' | 'empty'
+/** 确认读不到的原因（列进报告）：出处是别的宿主写下的、会话不在宿主的会话列表里、标了不回看、锚失效（按时间也找不回）、锚那一段没有可读的消息。 */
+export type DrillUnreadableReason = 'other-host' | 'session-gone' | 'no-review' | 'anchor-lost' | 'empty'
 /**
  * 按关键词找没给出消息的原因（不列进报告、不算试过这个锚：关键词没找到不说明锚那一段读不到）：没命中；会话分不清哪些事件是自己的
  * （seeded 会话给不出继承边界，整个会话找会把继承来的当成自己的）。
@@ -148,6 +148,7 @@ export type DrillOpened = { kind: 'opened'; log: SessionLog; isArchived: boolean
 
 /**
  * 读一处下钻的前四步（下钻补全和核实矛盾共用，见 drillRead 的 1 到 4）：放行、列会话、查不回看、读日志。
+ * 别的宿主写下的锚在这之前就记 unreadable other-host：它的会话 id 不拿来问这边的宿主。
  * refused、retry 不记账；unreadable 记进 log.unreadable 和 log.attempted；读到日志时 used 加一、存档的会话记进 archivedSessions，
  * 锚不记进 attempted（读到之后能不能用由调用方定）。
  */
@@ -155,6 +156,7 @@ export async function drillOpen(
   request: Pick<DrillRequest, 'memoryId' | 'purpose' | 'anchor'> & { pairAnchors?: readonly DrillAnchor[] }, log: DrillLog, deps: DrillSourceDeps,
 ): Promise<DrillOpened | Exclude<DrillOutcome, { kind: 'read' | 'missed' }>> {
   const { anchor, memoryId } = request
+  if (!isDshAnchor(anchor)) return noteUnreadable(log, memoryId, anchor, 'other-host')
   const sid = anchor.sessionId
   const archived = log.used >= deps.limit ? null : await deps.host.archivedSessionIds()
   const gate = drillReadGate({
@@ -181,10 +183,11 @@ export async function drillOpen(
 
 /** 记下一处确认读不到的锚：同一记忆、锚和原因只记一次，锚照常进 log.attempted。 */
 export function noteUnreadable(log: DrillLog, memoryId: string, anchor: DrillAnchor, reason: DrillUnreadableReason): { kind: 'unreadable'; reason: DrillUnreadableReason } {
-  const key = drillAnchorKey(anchor)
-  log.attempted.add(key)
-  if (log.unreadable.some(item => item.memoryId === memoryId && item.reason === reason && drillAnchorKey(item) === key)) return { kind: 'unreadable', reason }
-  log.unreadable.push({ memoryId, sessionId: anchor.sessionId, eventRange: [anchor.eventRange[0], anchor.eventRange[1]], at: anchor.at, reason })
+  log.attempted.add(drillAnchorKey(anchor))
+  // 报告的行不记宿主和摘要，按记下的几项比
+  const row = { memoryId, sessionId: anchor.sessionId, eventRange: [anchor.eventRange[0], anchor.eventRange[1]] satisfies [number, number], at: anchor.at, reason }
+  if (log.unreadable.some(item => item.memoryId === memoryId && item.reason === reason && drillAnchorKey(item) === drillAnchorKey(row))) return { kind: 'unreadable', reason }
+  log.unreadable.push(row)
   return { kind: 'unreadable', reason }
 }
 
@@ -272,7 +275,8 @@ export interface DrillDownStepDeps {
 
 /**
  * 运行计划里的下钻补全一步（排在合并零碎记忆之后、处理矛盾之前）。没有新变化、上次也做完了的时候跳过；上限为 0 时不做。
- * 1. 候选：本范围这一层在用、id 唯一、上次以来变过、没留给下次、不含密钥（疑似级也算）、至少有一个锚的记忆。历史读不全的不交给模型，
+ * 1. 候选：本范围这一层在用、id 唯一、上次以来变过、没留给下次、不含密钥（疑似级也算）、至少有一个锚的记忆。
+ *    只列这边写下的锚；锚全是别的宿主写下的不交给模型，有缺口的进报告的读不到。历史读不全的不交给模型，
  *    记跳过、留到下次。按代码标出的缺口多少、再按 id 排，最多 DRILL_CANDIDATES_MAX 条，排不进去又有缺口的留到下次。没有候选就不调模型。
  * 2. 请求：一次模型调用（没有代码标出的缺口时也问，让模型自己提）。回复读不出时有缺口的候选留到下次，这一步照常结束。
  * 3. 逐个请求核对（这一步只做补缺口）、读锚指向的会话；读不到的进报告，这次读不出的留到下次，名额满了的记跳过并留到下次。
@@ -309,9 +313,16 @@ export const drillDownStep = (deps: DrillDownStepDeps): DreamsStep => ({
         ctx.markUnprocessed([id])
         continue
       }
-      const anchors = drillAnchorsOf(found.record, listing.versions)
-      if (anchors.length === 0) continue
-      all.push({ record: found.record, gaps: markGaps({ record: found.record, versions: listing.versions, hasOpenPremiseChange: premise.has(id) }), anchors, versions: listing.versions })
+      const recorded = drillAnchorsOf(found.record, listing.versions)
+      if (recorded.length === 0) continue
+      // 别的宿主写下的读不了，不列给模型选；一个都读不了、又有缺口的记一处读不到
+      const anchors = recorded.filter(isDshAnchor)
+      const gaps = markGaps({ record: found.record, versions: listing.versions, hasOpenPremiseChange: premise.has(id) })
+      if (anchors.length === 0) {
+        if (gaps.length > 0) noteUnreadable(ctx.drillLog, id, recorded[0]!, 'other-host')
+        continue
+      }
+      all.push({ record: found.record, gaps, anchors, versions: listing.versions })
     }
     all.sort((a, b) => b.gaps.length - a.gaps.length || (a.record.id < b.record.id ? -1 : 1))
     const offered = all.slice(0, DRILL_CANDIDATES_MAX)

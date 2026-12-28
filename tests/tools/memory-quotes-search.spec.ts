@@ -410,6 +410,18 @@ describe('取不到', () => {
     expect(logReadsBesides(host, 'cur')).toEqual([])
   })
 
+  it('别的宿主写下的出处：说来自哪里、在这里看不到原文，不说会话没了；这边有同名会话也不附它的原话', async () => {
+    const foreign = { host: 'antigravity', digest: 'ab'.repeat(32) }
+    const { deps, host } = await setup([
+      withAnchors([anchor('s1', [10, 14], foreign)], { id: 'mem_same', content: '写锁在提交前拿' }),
+      withAnchors([anchor('antigravity:conv', [0, 0], { host: 'antigravity' })], { id: 'mem_far', content: '写锁统一叫法' }),
+    ], { context: CURRENT })
+    const { result, text } = await run(deps)
+    for (const id of ['mem_same', 'mem_far']) expect(quoteOf(result, id)).toBe('出处原话：这条出处来自 Antigravity，在这里看不到原文')
+    expect(text).not.toContain(QUOTE_SESSION_GONE); expect(text).not.toContain(DIALOGUE_QUOTE_TAG)
+    expect(logReadsBesides(host, 'cur')).toEqual([])
+  })
+
   it('会话清单这次读不到：说明一次读不到会话信息，不说会话没了', async () => {
     const r = withAnchors([anchor('s1', [10, 14])], { id: 'mem_a', content: '写锁' })
     const { deps, host } = await setup([r])

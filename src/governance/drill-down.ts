@@ -1,4 +1,4 @@
-import { isFactTime, isQuoteAnchor, QUOTE_ANCHOR_KIND, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
+import { anchorHostKey, isFactTime, isQuoteAnchor, QUOTE_ANCHOR_KIND, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
 import type { HistoryVersion, REPLACED_VERSION } from '../storage/history.ts'
 import { clipText, isContentLong } from '../save-signals.ts'
 import { SECRET_MASK, maskSecrets, maskSecretSurface } from '../secrets.ts'
@@ -58,7 +58,7 @@ export const DECISION_BASIS_MARKS: readonly string[] = ['依据：', '依据:']
 export const DECISION_ALTERNATIVES_MARKS: readonly string[] = ['没选的方案：', '没选的方案:', '没选：', '没选:']
 
 /**
- * 这条记忆的一个出处锚（当前出处清单里的，或某个历史版本的）。身份是「会话 + 事件范围 + 时间」。
+ * 这条记忆的一个出处锚（当前出处清单里的，或某个历史版本的）。身份见 drillAnchorKey。
  * change 原样带着：没有它的是旧锚，时间来自记录的更新时间，序号对不上时不按时间重新定位。
  */
 export interface DrillAnchor {
@@ -68,13 +68,16 @@ export interface DrillAnchor {
   change?: string
   /** 锚的种类原样带着：原话出处锚（kind 'quote'）补回的版本，锚同样标成原话出处。 */
   kind?: string
+  /** 写下它的宿主和原文摘要，原样带着（见 sourceAnchorSchema）。 */
+  host?: string
+  digest?: string
   /** 来自哪个历史版本；当前出处没有这一项。 */
   fromVersion?: string
 }
 
-/** 锚的身份键：会话、事件范围、时间。 */
-export function drillAnchorKey(anchor: Pick<DrillAnchor, 'sessionId' | 'eventRange' | 'at'>): string {
-  return `${anchor.sessionId}\u0000${anchor.eventRange[0]}-${anchor.eventRange[1]}\u0000${anchor.at}`
+/** 锚的身份键：会话、事件范围、时间，别的宿主写下的再加宿主和原文摘要。 */
+export function drillAnchorKey(anchor: Pick<DrillAnchor, 'sessionId' | 'eventRange' | 'at' | 'host' | 'digest'>): string {
+  return [anchor.sessionId, `${anchor.eventRange[0]}-${anchor.eventRange[1]}`, anchor.at, ...anchorHostKey(anchor)].join('\u0000')
 }
 
 

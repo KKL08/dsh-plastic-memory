@@ -1,6 +1,6 @@
 import type { NoReviewList } from '../storage/no-review.ts'
 import { sourceWindow, type RawEvent, type ReadEventFn } from './source.ts'
-import type { MemoryRecord } from '../record-schema.ts'
+import { anchorsOf, isDshAnchor, type MemoryRecord } from '../record-schema.ts'
 import type { Finding } from '../governance/schema.ts'
 import { idsToNames, isAbort, parseSemanticFindings, semanticMemoryLine, type SemanticLlm } from '../governance/semantic-scan.ts'
 import { injectionText } from '../index-line.ts'
@@ -98,10 +98,15 @@ export function conversationOf(events: readonly RawEvent[]): SourceLine[] {
   return lines
 }
 
-/** 读之前检查双方是否允许回看；名单读不出时按不可读处理，不消耗读取名额。 */
+/** 这条记忆最近一次出处是不是这边的会话：别的宿主写下的不拿它的会话 id 去查。清单头一个锚和 source 是同一处（见 anchorsOf）。 */
+export function hasOwnSource(record: MemoryRecord): record is MemoryRecord & { source: NonNullable<MemoryRecord['source']> } {
+  return record.source !== undefined && isDshAnchor(anchorsOf(record)[0]!)
+}
+
+/** 读之前检查双方是否允许回看；别的宿主写下的出处、名单读不出时按不可读处理，不消耗读取名额。 */
 async function mayRead(records: readonly MemoryRecord[], deps: FindingSourceDeps): Promise<boolean> {
   for (const record of records) {
-    if (record.source === undefined) return false
+    if (!hasOwnSource(record)) return false
     try {
       if (await deps.noReview.isMarkedNoReview(record.source.sessionId)) return false
     } catch {

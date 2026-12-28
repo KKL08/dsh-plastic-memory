@@ -34,6 +34,9 @@ export interface ChangeAnchor {
   at?: number
   /** 多句依据里最后一句的时间，与定位出处的起点分开。 */
   saidAt?: number
+  /** 宿主和终点那一行原文的摘要（见 sourceAnchorSchema）；DeepSeek Harness 不给。 */
+  host?: string
+  digest?: string
 }
 
 /** 一次内容改动可以带的字段。补证时都不生效。 */
@@ -76,6 +79,8 @@ function stampAnchor(anchor: ChangeAnchor, change: string, by: string, at: numbe
     ...(anchor.evidence !== undefined ? { evidence: anchor.evidence } : {}),
     change, by,
     ...(isQuote ? { kind: QUOTE_ANCHOR_KIND } : {}),
+    ...(anchor.host !== undefined ? { host: anchor.host } : {}),
+    ...(anchor.digest !== undefined ? { digest: anchor.digest } : {}),
   }
 }
 

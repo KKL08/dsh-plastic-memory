@@ -749,6 +749,43 @@ describe('存档会话', () => {
     expect(log.unreadable).toEqual([])
   })
 
+  it('别的宿主写下的锚：不查存档、不列会话、不读这边的同名会话，不占名额；报告里记来自别的宿主，同一行只记一次', async () => {
+    const log = newDrillLog()
+    const foreign = { ...live, host: 'antigravity', digest: 'ab'.repeat(32) }
+    for (const a of [foreign, foreign, { ...foreign, digest: 'cd'.repeat(32) }]) {
+      expect(await drillRead(req(a, 'fill-gap'), log, pairDeps())).toEqual({ kind: 'unreadable', reason: 'other-host' })
+    }
+    expect([listCalls, readCalls, log.used]).toEqual([0, [], 0])
+    expect(log.attempted.has(drillAnchorKey(live))).toBe(false)
+    expect(log.unreadable).toEqual([{ memoryId: 'mem_d', sessionId: 's1', eventRange: [0, 3], at: sec(0), reason: 'other-host' }])
+  })
+
+  const foreignAnchor = (extra: Partial<SourceAnchor> = {}) => anchor('s1', [0, 3], sec(0), { host: 'antigravity', digest: 'ab'.repeat(32), ...extra })
+
+  it('补缺口：出处全是别的宿主写下的，不拿去问模型，也不读会话；报告里这条记忆记一处来自别的宿主', async () => {
+    await seed([{ ...DECISION, sourceTrail: [foreignAnchor(), foreignAnchor({ digest: 'cd'.repeat(32) })] }])
+    expect((await dream()).kind).toBe('completed')
+    expect(requestPrompts).toEqual([])
+    expect([listCalls, readCalls]).toEqual([0, []])
+    expect((await entryOf('run_1'))?.drillDown?.unreadable.map(u => [u.memoryId, u.reason])).toEqual([['mem_d', 'other-host']])
+  })
+
+  it('补缺口：出处全是别的宿主写下的、代码没标出缺口的，报告里不记', async () => {
+    await seed([{ id: 'mem_n', type: 'note', name: '缩进', content: '缩进用两个空格。', summary: '两个空格', sourceTrail: [foreignAnchor()] }])
+    expect((await dream()).kind).toBe('completed')
+    expect([requestPrompts, listCalls, readCalls]).toEqual([[], 0, []])
+    expect((await entryOf('run_1'))?.drillDown?.unreadable ?? []).toEqual([])
+  })
+
+  it('补缺口：两种出处都有时只列这边读得了的，模型选第 1 个就读到原文，不为别的宿主那个记读不到', async () => {
+    await seed([{ ...DECISION, sourceTrail: [foreignAnchor(), anchor('s1', [0, 3], sec(0))] }])
+    requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]
+    await dream()
+    expect(requestPrompts).toHaveLength(1)
+    expect(readCalls).toEqual(['s1'])
+    expect((await entryOf('run_1'))?.drillDown).toMatchObject({ drills: 1, unreadable: [] })
+  })
+
   it('确认读不到的锚也算试过；名额满了拒绝（没读到日志的不算名额）', async () => {
     const log = newDrillLog()
     const gone: DrillAnchor = { sessionId: 's_gone', eventRange: [0, 1], at: sec(0) }

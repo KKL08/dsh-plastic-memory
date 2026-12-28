@@ -1,5 +1,5 @@
 import type { CandidateTier } from '../search/memory-candidates.ts'
-import { anchorsOf, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
+import { anchorHostOf, anchorsOf, isDshAnchor, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
 import type { DialogueSpeaker } from '../contract-codes.ts'
 import { marksOf, messageKey, segmentKey, turnKey } from '../search/message-identity.ts'
@@ -11,7 +11,7 @@ import {
 } from '../search/memory-quotes.ts'
 import {
   QUOTE_NOT_COLLECTED, QUOTE_NO_REVIEW, QUOTE_PENDING, QUOTE_SESSIONS_UNAVAILABLE, QUOTE_SESSION_GONE, QUOTE_UNLOCATED, TURN_NOT_INDEXED_NOTE,
-  memoryQuoteStatus, writtenBodyChars,
+  memoryQuoteStatus, otherHostSourceNote, writtenBodyChars,
 } from '../search/dialogue-format.ts'
 import type { SearchContext } from './search.ts'
 import { checkAnchor, quoteReadPolicy, sessionReadPolicy, type SessionTable } from './session-access.ts'
@@ -128,7 +128,7 @@ export interface MemoryLaneReader { evidence: Pick<DialogueEvidenceRead, 'sessio
 
 /**
  * 记忆一路投影到融合用的一路：每条记忆按名次记到它最新的锚所在的轮，锚跨几轮时取和记忆正文、查询最相关的那一轮（同带原话的挑法）。
- * 这次检索不放行的会话、锚定位不到、库里还没收到的不记，也不读库。related：每轮排名最靠前的那条记忆。
+ * 最新的锚是别的宿主写下的、这次检索不放行的会话、锚定位不到、库里还没收到的不记，也不读库；不退回更旧的锚。related：每轮排名最靠前的那条记忆。
  */
 export function memoryLane(
   candidates: ReadonlyArray<{ record: MemoryRecord }>, query: string, reader: MemoryLaneReader,
@@ -138,7 +138,7 @@ export function memoryLane(
   const related = new Map<string, MemoryRecord>()
   for (const [i, { record }] of candidates.entries()) {
     const anchor = anchorsOf(record)[0]
-    if (anchor === undefined || !isLocatableRange(anchor.eventRange) || !reader.allowed.has(anchor.sessionId)) continue
+    if (anchor === undefined || !isDshAnchor(anchor) || !isLocatableRange(anchor.eventRange) || !reader.allowed.has(anchor.sessionId)) continue
     const session = evidence.session(anchor.sessionId)
     if (session === undefined || session.isRemoved || session.watermark < anchor.eventRange[1]) continue
     const { located, segmentsUntilNextTurn } = locateTurns(anchor, evidence)
@@ -265,6 +265,7 @@ function quoteAnchor(record: MemoryRecord, isExcerpt: boolean, anchor: SourceAnc
   const status = (note: string): AnchorOutcome => ({ kind: 'status', note })
   const checked = checkAnchor(record, anchor.sessionId, context)
   if (!checked.ok) return checked.kind === 'rejected' ? status(checked.reason) : { kind: 'skip' }
+  if (!isDshAnchor(anchor)) return status(otherHostSourceNote(anchorHostOf(anchor)))
   const policy = quoteReadPolicy(checked.anchor, reader.table)
   if (!policy.ok) return status(policy.kind === 'gone' ? QUOTE_SESSION_GONE : policy.kind === 'no-review' ? QUOTE_NO_REVIEW : QUOTE_SESSIONS_UNAVAILABLE)
   // 区间写坏：先回定位不到，不去判收录、不读段

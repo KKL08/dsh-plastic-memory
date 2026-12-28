@@ -1,6 +1,6 @@
 import type { MemoryRecord } from '../record-schema.ts'
 import { GLOBAL_SCOPE_KEY, scopeKey, scopeOfMemory } from '../scope.ts'
-import { conversationOf, type SourceExcerpt } from '../tools/finding-sources.ts'
+import { conversationOf, hasOwnSource, type SourceExcerpt } from '../tools/finding-sources.ts'
 import { sourceWindow, type ReadEventFn } from '../tools/source.ts'
 
 export type { SourceLine, SourceExcerpt } from '../tools/finding-sources.ts'
@@ -16,8 +16,8 @@ export type { SourceLine, SourceExcerpt } from '../tools/finding-sources.ts'
 async function readOne(r: MemoryRecord, allowed: ReadonlySet<string>, readEvent: ReadEventFn): Promise<SourceExcerpt | undefined> {
   const own = scopeOfMemory(r)
   if (own === undefined || !allowed.has(scopeKey(own))) return undefined
-  // 手编的没有锚
-  if (r.source === undefined) return undefined
+  // 手编的没有锚，别的宿主写下的在这边没有原文
+  if (!hasOwnSource(r)) return undefined
   try {
     const win = await readEvent(sourceWindow({ ...r, source: r.source }))
     const lines = conversationOf(win.events ?? [])

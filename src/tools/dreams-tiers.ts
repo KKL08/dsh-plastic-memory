@@ -12,7 +12,7 @@ import {
 } from '../governance/dreams-tiers.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { MEMORY_TOOL_NAMES } from '../contract-codes.ts'
-import { isLegacyAnchor, isLocked, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
+import { isDshAnchor, isLegacyAnchor, isLocked, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
 import { ledgerLabel, scopeOfLedger } from '../scope.ts'
 import { hasSecret, maskSecrets } from '../secrets.ts'
 import { oneLine } from '../governance/dreams-tidy.ts'
@@ -280,6 +280,12 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
         const sources: Array<DialogueSource | undefined> = [undefined, undefined]
         const logs = new Map<string, SessionLog>()
         let isRead = anchors[0] !== undefined && anchors[1] !== undefined
+        // 有一边是别的宿主写下的就核实不了：记下是哪一边，两边都不读
+        const other = anchors.findIndex(a => a !== undefined && !isDshAnchor(a))
+        if (isRead && other >= 0) {
+          noteUnreadable(ctx.drillLog, pair[other]!.id, anchors[other]!, 'other-host')
+          isRead = false
+        }
         // 读序只看这一对的存档状态，不沿用前面步骤试过的锚。
         const archived = isRead ? await deps.host.archivedSessionIds() : null
         const readOrder = archived?.has(anchors[0]!.sessionId) && !archived.has(anchors[1]!.sessionId) ? [1, 0] : [0, 1]

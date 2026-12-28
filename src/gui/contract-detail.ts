@@ -30,12 +30,14 @@ export type VersionGap = z.infer<typeof versionGapSchema>
 /**
  * 一个出处锚：at 是锚起点的事件时间。session 是出处会话的 id（遮盖过密钥），标题在 sessionTitles 里按它查。
  * change 是这个锚对应的改动性质（开放取值，旧锚没有）；isDreams：记忆梦境按旧会话补的。versionId 是锚随哪一版走，当前版缺省。
+ * fromHost：别的宿主写下的才有，是那个宿主的名称；它的对话在这边看不到，标题也不去取。
  */
 export const versionAnchorSchema = z.object({
   at: z.number(),
   session: z.string(),
   change: z.string().optional(),
   isDreams: z.boolean(),
+  fromHost: z.string().optional(),
   versionId: z.string().optional(),
 })
 export type VersionAnchor = z.infer<typeof versionAnchorSchema>

@@ -341,6 +341,7 @@ const sourceKind = (change: string | undefined) => (SOURCE_KINDS as readonly str
 
 /**
  * 一版的出处：哪次会话（宿主给了标题写标题）、什么时候、改动性质、是不是记忆梦境补的。一个都没有时不画。
+ * 别的宿主写下的写来自哪里、在这里看不到原文，不写会话。
  * isSessionShown：给不出标题时写截短的会话 id。当前版本那一行用：历史行的表头已经写着出处会话，当前行没有别处写。
  */
 function SourceList({ anchors, titles, now, isSessionShown = false }: { anchors: readonly VersionAnchor[]; titles: Readonly<Record<string, string>>; now: number; isSessionShown?: boolean }) {
@@ -351,7 +352,8 @@ function SourceList({ anchors, titles, now, isSessionShown = false }: { anchors:
       {anchors.map((a, i) => {
         const line = t('detail.source.line', { kind: t(`detail.source.kind.${sourceKind(a.change)}`), date: formatDay(a.at, now, t) })
         const title = titles[a.session]
-        const titled = title !== undefined ? t('detail.source.titled', { base: line, title })
+        const titled = a.fromHost !== undefined ? t('detail.source.otherHost', { base: line, origin: a.fromHost })
+          : title !== undefined ? t('detail.source.titled', { base: line, title })
           : isSessionShown ? t('detail.source.session', { base: line, id: shortSession(a.session) }) : line
         return <li key={i} title={a.session}>{a.isDreams ? t('detail.source.dreams', { base: titled }) : titled}</li>
       })}
