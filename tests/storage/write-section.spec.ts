@@ -200,26 +200,6 @@ describe('写入段', () => {
     await Promise.all([section.run(async () => {}), section.run(async () => {}), section.run(async () => {})])
     expect(events).toEqual(['拿锁', '放锁', '拿锁', '放锁', '拿锁', '放锁'])
   })
-
-  it('不排队的执行（侧表的初始化屏障用）：段内等一个段外发起的它，不会互相等', async () => {
-    const { lock } = recordingLock()
-    const section = new WriteSection(lock)
-    const g = gate()
-    let unqueued: Promise<string> | undefined
-    const held = section.run(async () => {
-      await g.opened
-      return unqueued!
-    })
-    unqueued = section.runUnqueued(async () => '屏障完成')
-    g.open()
-    await expect(held).resolves.toBe('屏障完成')
-  })
-
-  it('不排队的执行在段内发起：照样直接跑', async () => {
-    const { lock } = recordingLock()
-    const section = new WriteSection(lock)
-    await expect(section.run(() => section.runUnqueued(async () => 1))).resolves.toBe(1)
-  })
 })
 
 describe('写入段 × 真实的记忆根写锁', () => {

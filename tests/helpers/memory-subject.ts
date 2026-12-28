@@ -40,7 +40,7 @@ import { MEMORY_COMMAND_NAME, encodeMemoryCommand, type MemoryCommand } from '..
 import type { MemoryRecord } from '../../src/record-schema.ts'
 import type { MemoryLogger } from '../../src/storage/table.ts'
 import { createRootLock } from '../../src/storage/root-lock.ts'
-import type { SectionLock } from '../../src/root-lock.ts'
+import type { RootLock } from '../../src/root-lock.ts'
 import { scopeKey, scopeOfMemory } from '../../src/scope.ts'
 import { record, candidate } from './record.ts'
 import { NOW } from './clock.ts'
@@ -114,7 +114,7 @@ export interface MemoryWorld {
   decisionId?: string
 }
 
-const newSidecar = (root: string, lock: SectionLock) => new SidecarStore({
+const newSidecar = (root: string, lock: RootLock) => new SidecarStore({
   root,
   lock,
   schemas: sidecarSchemas,

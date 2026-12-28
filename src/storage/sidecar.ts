@@ -13,7 +13,7 @@ import { workspaceBindingSchema, type WorkspaceBinding } from '../base/shapes.ts
 import type { ClaimHolder } from '../contract-codes.ts'
 import { PENDING_DIR, SNAPSHOTS_DIR, STATE_DIR } from './paths.ts'
 import { SAFE_KEY_RE, atomicWrite, breakStaleLock, createExclusive, describeError, errnoCode, isStaleLock, lockOwner } from './state-files.ts'
-import type { RootLock, SectionLock } from '../root-lock.ts'
+import type { RootLock } from '../root-lock.ts'
 import { defaultRootLock } from './root-lock.ts'
 
 /** 目录项在不在（不跟随链接，悬空链接也算在）；查不出的也当在。 */
@@ -76,7 +76,7 @@ export interface SidecarOptions<S, P, C, I> {
   log?: MemoryLogger
   now?: () => number
   /** 记忆根写锁。接线层注入插件实例的那一把；缺省用同一进程同一记忆根共用的那把（root-lock.ts）。 */
-  lock?: SectionLock
+  lock?: RootLock
 }
 
 type Locked = <R>(fn: () => Promise<R>) => Promise<R>
@@ -524,7 +524,7 @@ export class SidecarStore<S extends { id: string }, P extends { id: string }, C 
   private readonly opts: SidecarOptions<S, P, C, I>
   private readonly log: MemoryLogger
   /** 记忆根写锁：侧表写都在锁内；接线层把同一把也注入文件表与待决账本 */
-  readonly lock: SectionLock
+  readonly lock: RootLock
 
   /** 构造不做 I/O：目录按需在首次写入时建。 */
   constructor(opts: SidecarOptions<S, P, C, I>) {

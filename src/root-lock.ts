@@ -9,8 +9,7 @@ export interface RootLock {
   run<T>(fn: () => Promise<T>): Promise<T>
   /**
    * 跨进程互斥此刻是否有效；锁库用不了、退回进程内保护后为 false。没有这个方法的实现按有效算。
-   * 在 run 里面问，答的是这一次获取。一个例外：锁先坏、退回无锁之后才开始的旧 KV 导入（runUnqueued），
-   * 做到一半时有写入被拒、放开了重新拿锁，它再问可能是 true，其实这次导入没拿到锁。
+   * 在 run 里面问，答的是这一次获取。
    */
   isExclusive?(): boolean
   /**
@@ -18,12 +17,4 @@ export interface RootLock {
    * 钩子抛错不挡这一段。没有段的概念的实现可以不提供。
    */
   onEnter?(hook: () => Promise<void>): void
-}
-
-/**
- * 写入段的锁（storage/write-section.ts）：在 run 之外多一个只拿跨进程锁、不排进程内队的入口，给会被段内等待的初始化屏障用。
- * 侧表要的是它：导入屏障若走 run，段内等导入、导入排在这一段后面，互相等。给它包一层的锁要把这个入口也转过去。
- */
-export interface SectionLock extends RootLock {
-  runUnqueued<T>(fn: () => Promise<T>): Promise<T>
 }

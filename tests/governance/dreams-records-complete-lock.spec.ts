@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import type { SectionLock } from '../../src/root-lock.ts'
+import type { RootLock } from '../../src/root-lock.ts'
 import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -55,7 +55,7 @@ it('旧运行核对后新运行排队，旧运行先完成且最终基线属于�
   const start = deferred()
   const queued = deferred()
   let hasReadIdentity = false
-  const lock: SectionLock = {
+  const lock: RootLock = {
     async run(fn) {
       // 核对后的第一次拿锁是写基线；只观察锁边界，原样交给真实写入段排队。
       if (hasReadIdentity && context.getStore() !== 'next') {
@@ -67,7 +67,6 @@ it('旧运行核对后新运行排队，旧运行先完成且最终基线属于�
       if (context.getStore() === 'next') queued.resolve()
       return result
     },
-    runUnqueued: fn => actual.runUnqueued(fn),
   }
   const sidecar = new SidecarStore({ root, schemas: sidecarSchemas, lock, log: quiet })
   const old = new DreamsStore(sidecar.dreams, sidecar.dreamMarks, () => 100, lock)
