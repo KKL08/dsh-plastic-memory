@@ -10,6 +10,7 @@ import { editableRuleLine } from '../governance/rule-edit.ts'
 import { editFingerprint } from '../governance/snapshots.ts'
 import { genId, isConflictKind, isHeld, kindOf, type LinkIds, type PendingDecision, type ProposalOp, type SuggestionBasis } from '../governance/schema.ts'
 import { unreadableFilesOf } from '../storage/listed-unread.ts'
+import { legacyMemoryRoot, persistedPathsOf, userMemoryRoot } from '../storage/paths.ts'
 import { baselineFor, ruleBasisFor, verticalSideFor } from '../governance/instructions.ts'
 import { memberScanFingerprints } from '../governance/checkup-plan.ts'
 import { isHoldCurrent } from '../governance/dreams-proposal.ts'
@@ -661,9 +662,12 @@ export function pendingCommands(context: CommandContext) {
     async holdUnreadable(command: CommandOf<'hold-unreadable'>): Promise<MemoryCommandResult> {
       // 只认卡所在作用域此刻读不出的那个文件，取法同预读（坏文件加列得出、没读成的）；报错原文就是这张卡的版本
       const r = await deps.store.readRaw(command.layer, { includeArchive: true })
-      const unread = (await unreadableFilesOf(r)).find(q => q.path === command.filePath)
+      // 卡可能是从另一个位置打开同一份记忆的进程写的：两边都换成落盘写法再比。从老位置打开的进程自己不用换，
+      // 收到的卡却可能是新位置的写法，照新位置的换法比
+      const paths = persistedPathsOf(resolve(deps.memoryRoot) === legacyMemoryRoot() ? userMemoryRoot() : deps.memoryRoot)
+      const unread = (await unreadableFilesOf(r)).find(q => paths.store(q.path) === paths.store(command.filePath))
       if (unread === undefined) return fail(cmd, 'not-found', '这个文件已经读得出来或不在了。未做任何改动')
-      if (unread.error !== command.error) return fail(cmd, 'stale', '这个文件的报错刚变过，界面已换成最新内容。未做任何改动')
+      if (paths.storeText(unread.error) !== paths.storeText(command.error)) return fail(cmd, 'stale', '这个文件的报错刚变过，界面已换成最新内容。未做任何改动')
       await deps.holds.holdUnreadable(unread.path, unread.error, now)
       return { ok: true, cmd }
     },

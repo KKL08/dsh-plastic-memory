@@ -1,26 +1,17 @@
 import { rm } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { absolutePath, createContractFile, readContractFile, writeContractFile, type ContractRead } from './contract-file.ts'
-import { resolveEnvDir } from './paths.ts'
+import { userDir } from './paths.ts'
 
 /**
  * 用户目录和里面的路径指针：这台机器上的几个宿主靠它找到同一个记忆根。位置和格式发出去之后就难改。
  */
 
-/** 指定用户目录的环境变量，指的是里层 `plastic-memory/` 这个目录本身。 */
-const USER_DIR_ENV = 'PLASTIC_MEMORY_HOME'
-/** 缺省位置。外层 `.lightcone/` 可能有别的程序的东西：只建它和自己这一层，里面别的一概不读不写不删。 */
-const DEFAULT_USER_DIR = ['.lightcone', 'plastic-memory'] as const
+export { userDir }
 
 const POINTER_FILE = 'pointer.json'
 const CANDIDATES_DIR = 'candidates'
-
-/** 用户目录的绝对路径，每次现取。环境变量是空白时当没设，开头的 ~ 展开成家目录。 */
-export function userDir(): string {
-  return resolveEnvDir(process.env[USER_DIR_ENV], join(homedir(), ...DEFAULT_USER_DIR))
-}
 
 /**
  * 路径指针（`<用户目录>/pointer.json`）：用哪个记忆根、哪个本机状态目录，都是绝对路径。两样都要记：
@@ -40,7 +31,7 @@ export async function readPointer(): Promise<ContractRead<MemoryPointer>> {
   return readContractFile(pointerPath(), pointerSchema)
 }
 
-/** 整份替换。只给用户确认过要换的场合用；自动补写用 createPointer。 */
+/** 整份替换。只给用户确认过要换的场合用，另加一种：自动搬家时，指针正好指着搬走的那一对。自动补写用 createPointer。 */
 export async function writePointer(value: MemoryPointer): Promise<void> {
   await writeContractFile(pointerPath(), value)
 }

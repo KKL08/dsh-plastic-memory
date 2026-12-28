@@ -12,6 +12,7 @@ import { createDshWorkspaces } from '../../src/hosts/dsh/workspaces.ts'
 import type { Scope } from '../../src/scope.ts'
 import { createRootLock } from '../../src/storage/root-lock.ts'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
+import { localStateDir } from '../../src/storage/paths.ts'
 import { checkupEnv, type CheckupEnv } from '../helpers/checkup-env.ts'
 import { record } from '../helpers/record.ts'
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
@@ -66,7 +67,7 @@ async function world() {
     cwds: [] as string[],
   }
   const workspaces = createDshWorkspaces({ get: name => w.host.ctx.get(name) })
-  const registryManifest = new RegistryManifest({ memoryRoot: e.memoryRoot, workspaces })
+  const registryManifest = new RegistryManifest({ memoryRoot: e.memoryRoot, localStateDir: localStateDir(e.memoryRoot), workspaces })
   const bindings = createWorkspaceBindings({ workspaces, registryManifest, table: sidecar.workspaceBindings, store: e.store, lock, log })
   const read = e.deps.instructions = createInstructionReader(async () => {
     const host = await import('@deepseek-ai/dsh-agent-instructions')

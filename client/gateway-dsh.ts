@@ -193,7 +193,7 @@ const SESSION_RETRIES = 3
 /**
  * memoryRoot：localStorage 有就用；没有就借会话发一次 info（并发请求合并成一条），再发一次 refresh-views。
  * info 失败后同一会话不再重试（两个挂着不同会话的视图不能来回触发），换了会话可以试一次；会话被占用、正忙的先按上面再问几次，问完仍不行才算失败，错误换成本地说法。
- * 缓存的根在刷新后仍读不到视图时，由 revalidate 再问一次。
+ * 缓存的根在刷新后仍读不到视图时，由 revalidate 再问一次。refresh-views 带回的根和手上的不同（配置没变、服务端换了位置）时直接换过去。
  */
 function createRootStore(run: RunLine, notRunText: (reason: SessionRetryReason) => string, isDisposed: () => boolean) {
   let state: RootState = { refreshes: 0 }
@@ -202,7 +202,7 @@ function createRootStore(run: RunLine, notRunText: (reason: SessionRetryReason) 
   let cachedConfig: string | undefined
   /** 最近一次看到的配置值。 */
   let liveConfig: string | undefined
-  /** 根是这个页面生命周期里 info 拿到的（不是 localStorage 里的旧值）。 */
+  /** 根是这个页面生命周期里从服务端拿到的（不是 localStorage 里的旧值）。 */
   let isFresh = false
   try {
     const saved = localStorage.getItem(MEMORY_ROOT_KEY)
@@ -249,7 +249,11 @@ function createRootStore(run: RunLine, notRunText: (reason: SessionRetryReason) 
         return
       }
       refreshing = false
-      if (result.ok) set({ ...state, refreshes: state.refreshes + 1 })
+      if (result.ok) {
+        // 根是服务端刚给的，换过去之后视图仍缺失也不用再复核
+        if (result.memoryRoot !== undefined && result.memoryRoot !== state.memoryRoot) { isCached = false; remember(result.memoryRoot) }
+        set({ ...state, refreshes: state.refreshes + 1 })
+      }
       else { refreshed = false; set({ ...state, isRefreshFailed: true }) }
     })
     send(SESSION_RETRIES)

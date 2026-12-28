@@ -1601,6 +1601,8 @@ const commandResultShapes = z.discriminatedUnion('ok', [
       views: z.object({ pending: z.string(), health: z.string(), library: z.string(), deleted: z.string(), checkups: z.string().optional(), session: z.string().optional() }),
       version: z.number(),
     }).optional(),
+    /** refresh-views：服务端当前用的记忆根目录（和 info 给的一样），界面据此发现缓存的根过期。旧版本的服务端不带。 */
+    memoryRoot: z.string().optional(),
     /** await-job：原命令的结果，原样（成功或失败都在这里，外层的 ok 只说明这次取到了）。 */
     result: z.unknown().optional(),
   }),

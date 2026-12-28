@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import { join, basename, resolve, sep } from 'node:path'
+import { join, basename, isAbsolute, relative, resolve, sep } from 'node:path'
 import { createHash } from 'node:crypto'
 
 export const WORKSPACE_MARKER = '.workspace'
@@ -28,6 +28,74 @@ export function resolveMemoryRoot(configured: string): string {
   if (configured) return configured
   const dshHome = process.env.DSH_HOME
   return join(dshHome ?? join(homedir(), '.dsh'), 'memories')
+}
+
+/** 指定用户目录的环境变量，指的是里层 `plastic-memory/` 这个目录本身。 */
+const USER_DIR_ENV = 'PLASTIC_MEMORY_HOME'
+/** 缺省位置。外层 `.lightcone/` 可能有别的程序的东西：只建它和自己这一层，里面别的一概不读不写不删。 */
+const DEFAULT_USER_DIR = ['.lightcone', 'plastic-memory'] as const
+
+/** 用户目录的绝对路径，每次现取。环境变量是空白时当没设，开头的 ~ 展开成家目录。 */
+export function userDir(): string {
+  return resolveEnvDir(process.env[USER_DIR_ENV], join(homedir(), ...DEFAULT_USER_DIR))
+}
+
+/** 用户目录下的记忆根：记忆不跟着某个宿主走时放在这里。 */
+export function userMemoryRoot(): string {
+  return join(userDir(), 'memories')
+}
+
+/** 记忆根原来的缺省位置，不看 DSH_HOME。落盘数据里 userMemoryRoot 下的路径按它写（见 persistedPathsOf），改了就对不上已有的数据。 */
+export function legacyMemoryRoot(): string {
+  return join(homedir(), '.dsh', 'memories')
+}
+
+/** 会话里可能用哪几个路径读到这个记忆根：它是两个缺省位置之一时两处都算（老位置可能是指向新位置的链接），不读盘；别的根只有它自己。 */
+export function memoryRootAliases(memoryRoot: string): string[] {
+  const known = [userMemoryRoot(), legacyMemoryRoot()]
+  return memoryRoot !== '' && known.includes(resolve(memoryRoot)) ? [...new Set([memoryRoot, ...known])] : [memoryRoot]
+}
+
+/** 记忆根下的绝对路径在落盘数据里怎么写。 */
+export interface PersistedPaths {
+  /** 路径 → 落盘写法。不在记忆根下的原样。 */
+  store(path: string): string
+  /** 落盘写法 → 这个进程打开记忆根用的写法。不是落盘写法的原样。 */
+  load(path: string): string
+  /** 一段文字（报错原文）里记忆根下的路径都换成落盘写法。 */
+  storeText(text: string): string
+}
+
+/** 不换：怎么用就怎么存。 */
+export const PLAIN_PATHS: PersistedPaths = { store: path => path, load: path => path, storeText: text => text }
+
+/** path 在 root 下的那一段（就是 root 时为空串）；不在它下面为 undefined。 */
+function below(root: string, path: string): string | undefined {
+  const rest = relative(root, path)
+  return rest === '..' || rest.startsWith(`..${sep}`) || isAbsolute(rest) ? undefined : rest
+}
+
+/**
+ * 操作日志、派生索引、读不出的文件的搁置和条目身份把记忆根下的绝对路径当身份用。记忆根是 userMemoryRoot 时，这几处落盘
+ * 一律写成 legacyMemoryRoot 下的样子：从老位置（指过来的链接）打开同一份记忆的进程、以前的版本写下和读到的是同一种写法。
+ * 只由记忆根的路径决定（解析成绝对路径之后比），不读盘；别的记忆根都不换。
+ */
+export function persistedPathsOf(memoryRoot: string): PersistedPaths {
+  const own = userMemoryRoot()
+  const legacy = legacyMemoryRoot()
+  if (resolve(memoryRoot) !== own || own === legacy) return PLAIN_PATHS
+  // 报错里的路径是这个进程打开文件时的写法：记忆根配成相对路径时，除了绝对路径还可能是相对的
+  const prefixes = [own + sep, join(memoryRoot, sep)].filter(prefix => prefix !== `.${sep}`).map(prefix => prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  const inText = new RegExp(`(?<![\\w./\\\\-])(?:${[...new Set(prefixes)].join('|')})`, 'g')
+  const swap = (path: string, from: string, to: string) => {
+    const rest = below(from, path)
+    return rest === undefined ? path : join(to, rest)
+  }
+  return {
+    store: path => swap(path, memoryRoot, legacy),
+    load: path => swap(path, legacy, memoryRoot),
+    storeText: text => text.replace(inText, () => legacy + sep),
+  }
 }
 
 /** 绝对路径的摘要，当目录名、文件名用。算法是难撤销契约：本机状态目录和实例标识（root-contract.ts）都按它算，改了就对不上原来的。 */

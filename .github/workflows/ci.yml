@@ -82,6 +82,51 @@ jobs:
           path: test-results/
           retention-days: 14
 
+  # Moving the default memory folder and following the links left behind, on a real
+  # Windows file system: junctions, and folders that cannot be renamed while a file
+  # in them is open. Only the tests for that run here; `unit` covers the rest.
+  windows:
+    name: windows (memory folder move)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The temp folder goes on the same drive as the checkout: some tests write a
+      # memory folder as a path relative to the current directory.
+      - name: Run the memory folder tests
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: >-
+          pnpm exec vitest run --project node
+          tests/storage/persisted-paths.spec.ts
+          tests/storage/relocation-marker.spec.ts
+          tests/storage/rename-file.spec.ts
+          tests/storage/root-content.spec.ts
+          tests/storage/root-links.spec.ts
+          tests/wiring/locate-roots.spec.ts
+          tests/wiring/moved-root-evidence.spec.ts
+          tests/wiring/moved-root-journal.spec.ts
+          tests/wiring/moved-root-links.spec.ts
+          tests/wiring/relocate.spec.ts
+          tests/wiring/relocate-windows.spec.ts
+          tests/wiring/compat/moved-root-compat-022.spec.ts
+          tests/wiring/build/host-contract-relocation.spec.ts
+          --reporter=default --reporter=junit '--outputFile.junit=test-results/junit.xml'
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-windows
+          path: test-results/
+          retention-days: 14
+
   # Everything else, once per host: type checks, lint, and the plugin loaded into a
   # real host (smoke and contract). The pinned host also builds the package and
   # checks what goes into it.

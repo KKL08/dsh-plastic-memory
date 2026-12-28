@@ -23,6 +23,8 @@ export const canTarChineseNames = !isWindows
 
 /** 路径中间是普通文件（file/x）时报 ENOTDIR：Windows 报 ENOENT，和不存在分不开。 */
 export const reportsNotDirectory = !isWindows
+/** 目录名能以空格结尾：Windows 会把末尾的空格去掉。 */
+export const canNameWithTrailingSpace = !isWindows
 /** 文件名里能有换行、冒号：Windows 不许。 */
 export const canNameWithNewline = !isWindows
 

@@ -27,6 +27,7 @@ import type { NoReviewList } from '../storage/no-review.ts'
 import type { DreamsStep } from './dreams-run.ts'
 import { drillOpen, noteUnreadable, type DrillUnreadableReason } from './dreams-drill.ts'
 import type { SessionLogs } from '../capabilities/session-logs.ts'
+import { memoryRootAliases } from '../storage/paths.ts'
 
 /**
  * 记忆梦境处理矛盾、状态变化、纠错：账本里这个范围未决的横向配对发现（冲突、漏记的变化），先读两边出处、交给模型核实，
@@ -88,6 +89,8 @@ export async function evidenceKindOf(log: SessionLog, seq: number, opts: Evidenc
   const name = call.name.toLowerCase()
   if (opts.pluginTools.some(tool => tool.toLowerCase() === name)) return 'plugin'
   const root = await realPath(opts.memoryRoot) ?? resolve(opts.memoryRoot)
+  // 记忆根搬过位置时，老位置的上级目录在当时的会话里同样可能搜到记忆
+  const isAboveRoot = (path: string) => [root, ...memoryRootAliases(opts.memoryRoot).map(alias => resolve(alias))].some(alias => isInside(alias, path))
   const cwd = log.header.cwd === undefined ? undefined : await realPath(log.header.cwd)
   if (cwd !== undefined && isInside(cwd, root)) return 'memory'
   const args = typeof call.arguments === 'string' ? call.arguments : ''
@@ -100,7 +103,7 @@ export async function evidenceKindOf(log: SessionLog, seq: number, opts: Evidenc
   if (obj === undefined) return 'unknown'
   const paths: unknown[] = []
   collectPaths(obj, paths)
-  if (paths.length === 0) return cwd === undefined || isInside(root, cwd) ? 'unknown' : 'tool'
+  if (paths.length === 0) return cwd === undefined || isAboveRoot(cwd) ? 'unknown' : 'tool'
   const kinds: EvidenceKind[] = []
   for (const item of paths) {
     if (typeof item !== 'string' || item.trim() === '') { kinds.push('unknown'); continue }
@@ -115,7 +118,7 @@ export async function evidenceKindOf(log: SessionLog, seq: number, opts: Evidenc
       path = resolve(cwd, path)
     }
     const real = await realPath(path)
-    kinds.push(real === undefined ? 'unknown' : isInside(real, root) ? 'memory' : isInside(root, real) ? 'unknown' : 'tool')
+    kinds.push(real === undefined ? 'unknown' : isInside(real, root) ? 'memory' : isAboveRoot(real) ? 'unknown' : 'tool')
   }
   return kinds.includes('memory') ? 'memory' : kinds.includes('unknown') ? 'unknown' : 'tool'
 }

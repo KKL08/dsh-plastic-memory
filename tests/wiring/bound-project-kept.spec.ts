@@ -106,7 +106,7 @@ async function viewWorld() {
     bound, gone,
     refresh: async () => {
       const { text } = await commands[0]!.handler({ rawInput: ' refresh-views', agent: { session: { header: { id: 'sess-x' }, seq: 1 } } })
-      expect(JSON.parse(text!)).toEqual({ ok: true, cmd: 'refresh-views' })
+      expect(JSON.parse(text!)).toEqual({ ok: true, cmd: 'refresh-views', memoryRoot })
     },
     kept: async () => ({
       settings: (await sidecar.autoCheckups.list()).map(([key]) => key).sort(),

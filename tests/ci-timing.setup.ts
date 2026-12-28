@@ -1,5 +1,5 @@
 import { appendFileSync, mkdirSync } from 'node:fs'
-import { relative } from 'node:path'
+import { relative, resolve } from 'node:path'
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks'
 import { clearInterval, setInterval } from 'node:timers'
 import { afterAll, beforeEach } from 'vitest'
@@ -9,8 +9,9 @@ import { afterAll, beforeEach } from 'vitest'
 // 是机器停顿；单个 worker 延迟长、CPU 增量大，是这个进程自己在做同步工作。
 // 计时用 node:timers 和开头取下的时钟：用例开假计时器时换掉的是全局对象上的那几个，不影响这里的采样。
 
-mkdirSync('test-results', { recursive: true })
-const output = `test-results/loop-${process.pid}.jsonl`
+// 绝对路径：有的用例会换当前目录，采样的定时器在那期间照样要写
+const output = resolve('test-results', `loop-${process.pid}.jsonl`)
+mkdirSync(resolve('test-results'), { recursive: true })
 const wallNow = Date.now
 const monoNow = performance.now.bind(performance)
 // 直方图分辨率 20ms：只关心几十毫秒以上的停顿

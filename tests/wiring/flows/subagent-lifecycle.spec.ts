@@ -8,7 +8,7 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { SESSION_FORMAT_VERSION, type Session } from '@deepseek-ai/dsh-session'
 import { hostSession } from '../../helpers/host-session.ts'
 import { createSystemMessage } from '@deepseek-ai/dsh-llm'
-import { INDEX_FILE, ARCHIVE_DIR } from '../../../src/storage/paths.ts'
+import { INDEX_FILE, ARCHIVE_DIR, PLAIN_PATHS } from '../../../src/storage/paths.ts'
 import { apply, Config } from '../../../src/index.ts'
 import { decodeFile } from '../../../src/storage/frontmatter.ts'
 import { editFingerprint } from '../../../src/governance/snapshots.ts'
@@ -95,7 +95,7 @@ describe('子 agent 记忆的生命周期', () => {
       memoryRoot, store: new MemoryStore(new FileTable({ root: memoryRoot, stats: sidecar.recallStats }), undefined, sidecar.recallStats),
       decisions: new PendingDecisionsStore(sidecar.pending, sidecar.lock), snapshots: new SnapshotStore(sidecar.snapshots), cache: sidecar.scanCache,
       checkups: new CheckupRecordStore(sidecar.checkups), autoCheckups: new AutoCheckupSettingStore(sidecar.autoCheckups), ignores: new AdviceIgnoreStore(sidecar.adviceIgnores),
-      holds: new PendingHoldStore(sidecar.pendingHolds),
+      holds: new PendingHoldStore(sidecar.pendingHolds, PLAIN_PATHS),
       registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), agentsMd: createAgentsMdWriter(join(memoryRoot, 'AGENTS.md')),
       views: { request: async () => undefined, rewriteAll: async () => undefined, collectViews: async () => { throw new Error('不收集视图') }, requestCheckups: async () => {} },
       instructions: noInstructions, host: { commandContextOf: async () => ({ workspacePath: ws, delegationDepth: 0, session: { id: 'sess-main' } }), llmOf: () => null },

@@ -51,7 +51,7 @@ export const emptyCapabilities = (): CoreCapabilities => {
 
 /** 建核心装配要的全部输入，路径都在 dir 里。 */
 export const coreInputs = (dir: string): CoreInputs => ({
-  environment: { memoryRoot: join(dir, 'memories'), sessionStore: join(dir, 'sessions'), agentsMdFile: join(dir, 'AGENTS.md'), homeDir: join(dir, 'home') },
+  environment: { memoryRoot: join(dir, 'memories'), localStateDir: join(dir, 'state'), sessionStore: join(dir, 'sessions'), agentsMdFile: join(dir, 'AGENTS.md'), homeDir: join(dir, 'home') },
   settings: coreSettings(),
   usesGlobal: true,
   log: { info() {}, warn() {}, error() {} },

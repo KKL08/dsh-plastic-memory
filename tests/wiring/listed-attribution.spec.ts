@@ -17,6 +17,7 @@ import { SidecarStore } from '../../src/storage/sidecar.ts'
 import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
 import { countUnreviewed, listReviewSessions } from '../../src/tools/dreams-review.ts'
 import { sessionReadPolicy, sessionTable } from '../../src/tools/session-access.ts'
+import { localStateDir } from '../../src/storage/paths.ts'
 import { writesDuring } from '../helpers/fs-writes.ts'
 import { createPluginEnv, sidecarSchemas } from '../helpers/plugin-env.ts'
 import { removeTree } from '../helpers/remove-tree.ts'
@@ -55,7 +56,7 @@ function world(host: FakeWorkspaceHost = fakeWorkspaceHost('0.4.0')) {
   const { store } = createPluginEnv(sidecar, { root, lock, log, stats: sidecar.recallStats }, { log })
   const table = sidecar.workspaceBindings
   const workspaces = createDshWorkspaces(host.ctx)
-  const registryManifest = new RegistryManifest({ memoryRoot: root, workspaces })
+  const registryManifest = new RegistryManifest({ memoryRoot: root, localStateDir: localStateDir(root), workspaces })
   const bindings = createWorkspaceBindings({ workspaces, registryManifest, table, store, lock, log })
   const headers = new Map<string, DelegationHeader>()
   const ofListed = createListedAttribution({

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { CasKvTable } from '../kv-table.ts'
 import type { MemoryRecord } from '../record-schema.ts'
+import type { PersistedPaths } from '../storage/paths.ts'
 import type { PendingHold } from '../storage/schema.ts'
 import { scopeKey, scopeOfMemory } from '../scope.ts'
 import type { Finding } from './schema.ts'
@@ -12,16 +13,18 @@ import type { Finding } from './schema.ts'
  * - 密钥「这是误报」：凡是提示的都跟着它走（待处理的卡、评分的红线、memory_health 和 memory_scan 给模型的密钥提示），
  *   遮盖和拦截不看它（注入、检索、模型输出照旧隐藏这一段，卡上照旧不能就地改）。
  * 不清理作废的记录：作废的只是对不上、不起作用。
+ * 读不出的文件的路径和报错原文按落盘写法存（见 storage/paths.ts persistedPathsOf），比的时候把此刻的换成落盘写法再比。
  */
 
-/** 读不出的文件的搁置身份：一个文件一项，再搁置一次覆盖成新的报错和时间。 */
+/** 读不出的文件的搁置身份（filePath 是落盘写法）：一个文件一项，再搁置一次覆盖成新的报错和时间。 */
 export function unreadableHoldId(filePath: string): string {
   return `unreadable-hold:${filePath}`
 }
 
 /** 这个读不出的文件此刻算已搁置：有它的搁置记录，且记下的报错原文和此刻的一样。 */
-export function isUnreadableHeld(holds: readonly PendingHold[], filePath: string, error: string): boolean {
-  return holds.some(h => h.kind === 'unreadable-hold' && h.filePath === filePath && h.error === error)
+export function isUnreadableHeld(holds: readonly PendingHold[], filePath: string, error: string, paths: PersistedPaths): boolean {
+  const stored = { filePath: paths.store(filePath), error: paths.storeText(error) }
+  return holds.some(h => h.kind === 'unreadable-hold' && h.filePath === stored.filePath && h.error === stored.error)
 }
 
 type SecretSurfaceRecord = Pick<MemoryRecord, 'id' | 'scope' | 'workspacePath' | 'content' | 'name' | 'summary' | 'tags'>
@@ -57,9 +60,12 @@ export function dropMisreportedSecrets<F extends Pick<Finding, 'type' | 'memoryI
 /** 搁置表：治理侧只经 KvTable 一类接口读写，不碰文件细节。 */
 export class PendingHoldStore {
   private readonly table: CasKvTable<PendingHold>
+  private readonly paths: PersistedPaths
 
-  constructor(table: CasKvTable<PendingHold>) {
+  /** paths：读不出的文件的路径怎么写（接线层按记忆根给）。 */
+  constructor(table: CasKvTable<PendingHold>, paths: PersistedPaths) {
     this.table = table
+    this.paths = paths
   }
 
   async list(): Promise<PendingHold[]> {
@@ -68,8 +74,9 @@ export class PendingHoldStore {
 
   /** 搁置一个读不出的文件，记下此刻卡上的报错原文。 */
   async holdUnreadable(filePath: string, error: string, now: number): Promise<void> {
-    const id = unreadableHoldId(filePath)
-    await this.table.put(id, { id, kind: 'unreadable-hold', filePath, error, at: now })
+    const stored = this.paths.store(filePath)
+    const id = unreadableHoldId(stored)
+    await this.table.put(id, { id, kind: 'unreadable-hold', filePath: stored, error: this.paths.storeText(error), at: now })
   }
 
   /** 把这份记忆的密钥记成误报，指纹按它此刻的四处算；再记一次覆盖成新的指纹和时间。 */

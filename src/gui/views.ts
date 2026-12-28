@@ -1,6 +1,7 @@
 import { relative, sep } from 'node:path'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { TypeRegistry } from '../type-registry.ts'
+import { persistedPathsOf } from '../storage/paths.ts'
 import type { DirectoryNote, LocatedRecord } from '../storage/table.ts'
 import { RETENTION_MS } from '../retention.ts'
 import { hasCriticalSecret, maskSecretSurface, maskSecrets } from '../secrets.ts'
@@ -251,14 +252,17 @@ export function buildPendingView(input: ViewInput): PendingView {
       })
     }
   }
+  const paths = persistedPathsOf(input.memoryRoot)
   for (const scope of input.readScopes) {
     for (const q of data.quarantined.get(scopeCacheKey(scope)) ?? []) {
       // 用户点过「暂不处理」、报错没变的不出卡；这个范围仍算没读全（quarantined 不动）
-      if (isUnreadableHeld(data.holds, q.path, q.error)) continue
+      if (isUnreadableHeld(data.holds, q.path, q.error, paths)) continue
+      const persistedPath = paths.store(q.path)
       items.push({
         // 显示用的相对路径与体检说明同口径遮一遍（手起名的文件名可能带密钥）；filePath 是打开文件用的，照给
         kind: 'unreadable-file', level: PENDING_LEVEL_OF_KIND['unreadable-file'], layer: scope, filePath: q.path,
         relativePath: maskSecrets(relative(input.memoryRoot, q.path).split(sep).join('/')), error: q.error,
+        ...(persistedPath !== q.path ? { persistedPath } : {}),
       })
     }
   }

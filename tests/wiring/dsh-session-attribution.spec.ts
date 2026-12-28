@@ -11,6 +11,7 @@ import { createWorkspaceBindings } from '../../src/hosts/dsh/workspace-bindings.
 import { createDshWorkspaces } from '../../src/hosts/dsh/workspaces.ts'
 import { createRootLock, type RootLockTimers } from '../../src/storage/root-lock.ts'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
+import { localStateDir } from '../../src/storage/paths.ts'
 import { writesDuring } from '../helpers/fs-writes.ts'
 import { manualTimers } from '../helpers/manual-timers.ts'
 import { createPluginEnv, sidecarSchemas } from '../helpers/plugin-env.ts'
@@ -47,7 +48,7 @@ function world(host: FakeWorkspaceHost = fakeWorkspaceHost('0.4.0'), opts: { ctx
   const { store } = createPluginEnv(sidecar, { root, lock, log, stats: sidecar.recallStats }, { log })
   const table = sidecar.workspaceBindings
   const workspaces = createDshWorkspaces(ctx)
-  const registryManifest = new RegistryManifest({ memoryRoot: root, workspaces })
+  const registryManifest = new RegistryManifest({ memoryRoot: root, localStateDir: localStateDir(root), workspaces })
   const bindings = createWorkspaceBindings({ workspaces, registryManifest, table, store, lock, log, now: opts.now ?? (() => ++clock), timers: opts.waitTimers })
   const headers = new Map<string, DelegationHeader>()
   const turns = new Map<string, ProjectAttribution>()

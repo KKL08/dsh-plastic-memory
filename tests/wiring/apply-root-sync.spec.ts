@@ -591,7 +591,9 @@ describe('路径指针', () => {
   const pointerFor = (memoryRoot: string) => ({
     version: 1, memoryRoot, localStateDir: join(home, '.dsh/plastic-memory', digestOf(memoryRoot)), writtenBy: 'dsh',
   })
-  const defaultRoot = () => join(home, '.dsh/memories')
+  const oldRoot = () => join(home, '.dsh/memories')
+  /** 没有指定记忆根、老位置也没有东西时该写的那一份。 */
+  const defaultPointer = () => ({ version: 1, memoryRoot: join(userDir, 'memories'), localStateDir: join(userDir, 'state'), writtenBy: 'dsh' })
   async function place(path: string, text: string): Promise<void> {
     await mkdir(dirname(path), { recursive: true })
     await writeFile(path, text)
@@ -602,11 +604,11 @@ describe('路径指针', () => {
     ['设成默认位置的绝对路径', () => join(home, '.dsh')],
   ])('DSH_HOME %s、指针不在：写下插件实际打开的记忆根和本机状态目录', async (_label, dshHome) => {
     vi.stubEnv('DSH_HOME', dshHome())
-    await seedMemory(defaultRoot())
+    await seedMemory(join(userDir, 'memories'))
     const t = await boot()
     await t.step()
     const pointer = await readJson(pointerFile()) as { memoryRoot: string; localStateDir: string }
-    expect(pointer).toEqual(pointerFor(defaultRoot()))
+    expect(pointer).toEqual(defaultPointer())
     expect(await exists(candidateFile())).toBe(false)
     expect(t.syncLogs()).toEqual([])
     // 真去查一次：读到的是指针里那个根的记忆，本机的库建在指针里那个目录下
@@ -662,9 +664,9 @@ describe('路径指针', () => {
   it('指针在、和自己的一样：不动指针，删掉和自己一样的候选', async () => {
     vi.stubEnv('DSH_HOME', undefined)
     // 多带一个字段、换个写法：一个字节都不该变
-    const text = JSON.stringify({ ...pointerFor(defaultRoot()), writtenBy: 'x', later: 1 }, null, 2)
+    const text = JSON.stringify({ ...defaultPointer(), writtenBy: 'x', later: 1 }, null, 2)
     await place(pointerFile(), text)
-    await place(candidateFile(), JSON.stringify(pointerFor(defaultRoot())))
+    await place(candidateFile(), JSON.stringify(defaultPointer()))
     const t = await boot()
     await t.step()
     expect(await readFile(pointerFile(), 'utf8')).toBe(text)
@@ -672,12 +674,12 @@ describe('路径指针', () => {
   })
 
   it.each([
-    ['记忆根不同', () => JSON.stringify({ ...pointerFor(defaultRoot()), memoryRoot: '/别处' })],
-    ['本机状态目录不同', () => JSON.stringify({ ...pointerFor(defaultRoot()), localStateDir: '/别处' })],
+    ['记忆根不同', () => JSON.stringify({ ...defaultPointer(), memoryRoot: '/别处' })],
+    ['本机状态目录不同', () => JSON.stringify({ ...defaultPointer(), localStateDir: '/别处' })],
     ['读不出来', () => '{ 坏的'],
   ])('指针和自己的一样、候选%s：候选留着', async (_label, text) => {
     vi.stubEnv('DSH_HOME', undefined)
-    await place(pointerFile(), JSON.stringify(pointerFor(defaultRoot())))
+    await place(pointerFile(), JSON.stringify(defaultPointer()))
     await place(candidateFile(), text())
     const t = await boot()
     await t.step()
@@ -685,9 +687,9 @@ describe('路径指针', () => {
   })
 
   it.each([
-    ['记忆根不同', () => JSON.stringify({ ...pointerFor(defaultRoot()), memoryRoot: '/别处' })],
-    ['本机状态目录不同', () => JSON.stringify({ ...pointerFor(defaultRoot()), localStateDir: '/别处' })],
-    ['版本更高', () => JSON.stringify({ ...pointerFor(defaultRoot()), version: 2 })],
+    ['记忆根不同', () => JSON.stringify({ ...defaultPointer(), memoryRoot: '/别处' })],
+    ['本机状态目录不同', () => JSON.stringify({ ...defaultPointer(), localStateDir: '/别处' })],
+    ['版本更高', () => JSON.stringify({ ...defaultPointer(), version: 2 })],
     ['JSON 坏了', () => '{ 坏的'],
   ])('指针%s：指针一个字节不动，自己这一份写成候选', async (_label, text) => {
     vi.stubEnv('DSH_HOME', undefined)
@@ -695,24 +697,24 @@ describe('路径指针', () => {
     const t = await boot()
     await t.step()
     expect(await readFile(pointerFile(), 'utf8')).toBe(text())
-    expect(await readJson(candidateFile())).toEqual(pointerFor(defaultRoot()))
+    expect(await readJson(candidateFile())).toEqual(defaultPointer())
   })
 
   it('两个 Profile 用不同的记忆根：先来的写指针，后来的写候选，先来的重启后候选还在', async () => {
     vi.stubEnv('DSH_HOME', undefined)
     const other = await makeTmpRoot()
-    for (const memoryRoot of [defaultRoot(), other, defaultRoot()]) {
+    for (const memoryRoot of [oldRoot(), other, oldRoot()]) {
       const t = await boot({ memoryRoot })
       await t.step()
       await t.dispose()
     }
-    expect(await readJson(pointerFile())).toEqual(pointerFor(defaultRoot()))
+    expect(await readJson(pointerFile())).toEqual(pointerFor(oldRoot()))
     expect(await readJson(candidateFile())).toEqual(pointerFor(other))
   })
 
   it('正要写指针时别的宿主抢先写了一份：不盖掉它，下一拍把自己这一份写成候选', async () => {
     vi.stubEnv('DSH_HOME', undefined)
-    const theirs = JSON.stringify({ ...pointerFor(defaultRoot()), memoryRoot: '/别处', writtenBy: 'x' })
+    const theirs = JSON.stringify({ ...defaultPointer(), memoryRoot: '/别处', writtenBy: 'x' })
     const t = await boot()
     fsTrace.hold = call => {
       if (!call.startsWith(`writeFile(${pointerFile()}.tmp-`)) return undefined
@@ -723,19 +725,20 @@ describe('路径指针', () => {
     expect(await readFile(pointerFile(), 'utf8')).toBe(theirs)
     await t.step()
     expect(await readFile(pointerFile(), 'utf8')).toBe(theirs)
-    expect(await readJson(candidateFile())).toEqual(pointerFor(defaultRoot()))
+    expect(await readJson(candidateFile())).toEqual(defaultPointer())
   })
 
   it('第一次写失败：记一条日志，下一拍补上；写成之后这个进程不再碰', async () => {
     vi.stubEnv('DSH_HOME', undefined)
     await writeFile(userDir, '用户目录的位置被一个文件占着')
-    const t = await boot()
+    const memoryRoot = await makeTmpRoot()
+    const t = await boot({ memoryRoot })
     await t.step()
     await t.step()
     expect(t.syncLogs()).toHaveLength(1)
     await rm(userDir)
     await t.step()
-    expect(await readJson(pointerFile())).toEqual(pointerFor(defaultRoot()))
+    expect(await readJson(pointerFile())).toEqual(pointerFor(memoryRoot))
     await rm(userDir, { recursive: true })
     await t.step()
     expect(await exists(userDir)).toBe(false)

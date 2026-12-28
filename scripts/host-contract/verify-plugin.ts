@@ -27,6 +27,8 @@
  * 第九趟（HOST_CONTRACT_PHASE=search-raise）也起网页端，检索输出上限配成 12000，在按宿主自带预设起的会话里查：
  * 检索一次之后，这个预设里的裁剪阈值调到了够用。
  * 第十趟（HOST_CONTRACT_PHASE=workspaces）用自己的 DSH_HOME，查项目记忆跟着工作区走（workspaces.ts，无 key）；只跑这一趟用 HOST_CONTRACT_ONLY=workspaces。
+ * 第十一、十二趟（HOST_CONTRACT_PHASE=relocation、relocation-restart）用自己的假家目录、不设 DSH_HOME，查老用户的记忆库搬到用户目录（relocation.ts，无 key）；
+ * 只跑这两趟用 HOST_CONTRACT_ONLY=relocation。
  * run.sh 始终用合成凭据起第三趟（HOST_CONTRACT_PHASE=bad-key），仅替换 HTTP 响应：
  * 验证无会话的默认模型自动体检落盘、带出处的处理建议（H20b：先核对请求里两段出处，再回固定建议）、认证错误脱敏、普通 550 记失败，
  * 550 带认证类型时仍归 AUTH，选了别的体检模型时按所选模型发请求，以及工具结果经宿主派发后原样进入下一次请求。
@@ -75,6 +77,7 @@ import { FIXED_SUGGESTION, fixedAssignments, fixedFinding, httpFixture } from '.
 import { CheckupDiagnostics } from './checkup-diagnostics.ts'
 import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
+import { runRelocationCases } from './relocation.ts'
 import { runWorkspaceCases } from './workspaces.ts'
 
 export const name = 'dsh-plastic-memory-host-contract'
@@ -567,6 +570,18 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         },
         hostVersion: process.env.HOST_CONTRACT_HOST_VERSION ?? '',
       })
+      finish()
+      return
+    }
+    if (process.env.HOST_CONTRACT_PHASE === 'relocation' || process.env.HOST_CONTRACT_PHASE === 'relocation-restart') {
+      await runRelocationCases({
+        call, attempt, mkExec, handoffPath: handoffPath ?? '',
+        runCommand: async (cwd, line) => {
+          const result = await runMemoryCommand(cwd, line)
+          if (typeof result === 'string' || result.kind !== 'success') throw new Error(`命令没跑成：${JSON.stringify(result)}`)
+          return JSON.parse(result.text ?? '')
+        },
+      }, process.env.HOST_CONTRACT_PHASE === 'relocation-restart')
       finish()
       return
     }

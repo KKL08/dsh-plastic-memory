@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { RegistryManifest } from '../../src/hosts/dsh/registry-manifest.ts'
 import { createDshWorkspaces } from '../../src/hosts/dsh/workspaces.ts'
+import { localStateDir } from '../../src/storage/paths.ts'
 import { fsTrace } from '../helpers/fs-trace.ts'
 import { makeTmpRoot, registerPluginCleanup } from '../helpers/plugin-host.ts'
 import { fakeWorkspaceHost, type WorkspaceHostShape } from '../helpers/workspace-host.ts'
@@ -30,7 +31,7 @@ const manifestFile = () => join(registriesDir(), `${digestOf(dshHome)}.json`)
 const onDisk = async () => JSON.parse(await readFile(manifestFile(), 'utf8')) as { bindsWorkspaces: boolean; workspaces: { id: string; mainFolder: string }[]; localStateDir: string }
 const exists = (path: string) => access(path).then(() => true, () => false)
 
-const manifestOf = (ctx: { get(name: string): unknown }) => new RegistryManifest({ memoryRoot, workspaces: createDshWorkspaces(ctx) })
+const manifestOf = (ctx: { get(name: string): unknown }) => new RegistryManifest({ memoryRoot, localStateDir: localStateDir(memoryRoot), workspaces: createDshWorkspaces(ctx) })
 const ctxWith = (workspaceRegistry: unknown) => ({ get: (name: string) => (name === 'workspaceRegistry' ? workspaceRegistry : undefined) })
 function setup(shape: WorkspaceHostShape = '0.4.0') {
   const host = fakeWorkspaceHost(shape)

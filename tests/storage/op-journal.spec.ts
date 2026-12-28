@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { OpJournal, type OpJournalOptions, type PendingOp } from '../../src/storage/op-journal.ts'
 import { canDenyAccess, canDenyFileWrite } from '../helpers/platform.ts'
 
@@ -51,6 +52,55 @@ describe('操作日志库', () => {
     journal.done('op_1')
     expect(journal.hasPending()).toBe(false)
     expect(journal.pending()).toEqual([])
+  })
+
+  it('没给路径写法时，库里存的就是交进来的那份，逐字节相同', () => {
+    const { journal } = open()
+    const row = op('op_1', {
+      steps: [{ kind: 'history-move', memoryId: 'mem_a', from: '/root/global', to: '/root/app' }, { kind: 'index-row', memoryId: 'mem_a', dirs: ['/root/app', '/root/global'] }],
+      target: { kind: 'write', memoryId: 'mem_a', source: { nameHash: 'h', dir: '/root/global' }, dir: '/root/app', fields: ['scope'], after: 'f2' }, initiator: 'main',
+    })
+    journal.begin(row)
+    journal.close()
+    const { op: _op, at: _at, ...body } = row
+    const db = new DatabaseSync(journalPath())
+    try { expect(db.prepare('SELECT body FROM ops').get()).toEqual({ body: JSON.stringify(body) }) } finally { db.close() }
+  })
+
+  it('记忆目录的路径按给的写法存、读回来换回去；交进来的那份不改，不是路径的字段原样', () => {
+    const paths = {
+      store: (path: string) => path.replace(/^\/new\//, '/old/'), load: (path: string) => path.replace(/^\/old\//, '/new/'), storeText: (text: string) => text,
+    }
+    const { journal } = open({ paths })
+    const rows = [
+      op('op_1', {
+        target: { kind: 'write', memoryId: '/new/id', dir: '/new/global', fields: ['content'], after: 'f2', source: { dir: '/new/app', nameHash: 'h' } },
+        steps: [{ kind: 'index-row', memoryId: 'mem_a', dirs: ['/new/global', '/new/app'], topic: { kind: 'choose', name: '/new/topic', about: '在 /new/global 下', maxTopics: 3 } }, { kind: 'history-move', memoryId: 'mem_a', from: '/new/app', to: '/new/global' }],
+      }),
+      op('op_2', {
+        target: { kind: 'delete', memoryId: 'mem_a', dir: '/new/app/.archive', nameHash: 'h', before: 'f1', scopeDir: '/new/app', isOwnDirOnly: true },
+        steps: [{ kind: 'index-write', dir: '/new/app', writes: [{ file: 'entry', before: null, text: '/new/global' }], deletes: [] }],
+      }),
+      op('op_3', { target: { kind: 'index', dir: '/new/global', file: 'entry' }, steps: [{ kind: 'index-plan', dir: '/new/global', plan: { kind: 'describe', page: 'a.md', about: '/new/global', before: '' } }] }),
+      // 更新的版本记的：形状不认识，照样存得下、读得回
+      op('op_4', { target: null as never, steps: [null, { kind: 'step-from-newer-version', dir: '/new/global' }] as never }),
+      op('op_5', { steps: 'later' as never }),
+    ]
+    const given = structuredClone(rows)
+    for (const row of rows) journal.begin(row)
+    expect(rows).toEqual(given)
+    expect(journal.pending()).toEqual(given)
+
+    journal.markCommitted('op_1')
+    const raw = open().journal.pending()
+    expect(raw.map(row => row.target)).toEqual([
+      { ...given[0]!.target, dir: '/old/global', source: { dir: '/old/app', nameHash: 'h' } }, { ...given[1]!.target, dir: '/old/app/.archive', scopeDir: '/old/app' },
+      { ...given[2]!.target, dir: '/old/global' }, null, given[4]!.target,
+    ])
+    expect(raw[0]).toMatchObject({ isCommitted: true, steps: [{ ...given[0]!.steps[0], dirs: ['/old/global', '/old/app'] }, { ...given[0]!.steps[1], from: '/old/app', to: '/old/global' }] })
+    expect(raw[1]!.steps).toEqual([{ ...given[1]!.steps[0], dir: '/old/app' }])
+    expect(raw[2]!.steps).toEqual([{ ...given[2]!.steps[0], dir: '/old/global' }])
+    expect(raw[3]!.steps).toEqual(given[3]!.steps)
   })
 
   it('待完成的行按插入先后返回', () => {

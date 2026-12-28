@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RegistryManifest } from '../../src/hosts/dsh/registry-manifest.ts'
 import { createWorkspaceBindings } from '../../src/hosts/dsh/workspace-bindings.ts'
 import { createDshWorkspaces } from '../../src/hosts/dsh/workspaces.ts'
-import { WORKSPACE_MARKER, workspaceDirName } from '../../src/storage/paths.ts'
+import { WORKSPACE_MARKER, workspaceDirName, localStateDir } from '../../src/storage/paths.ts'
 import { createRootLock, type RootLockTimers } from '../../src/storage/root-lock.ts'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
 import { fsTrace } from '../helpers/fs-trace.ts'
@@ -52,7 +52,7 @@ function world(host: FakeWorkspaceHost = fakeWorkspaceHost('0.4.0'), opts: { ctx
   const env = createPluginEnv(sidecar, { root, lock, log, stats: sidecar.recallStats }, { log })
   const workspaces = createDshWorkspaces(opts.ctx ?? host.ctx)
   const table = sidecar.workspaceBindings
-  const registryManifest = new RegistryManifest({ memoryRoot: root, workspaces })
+  const registryManifest = new RegistryManifest({ memoryRoot: root, localStateDir: localStateDir(root), workspaces })
   const bindings = createWorkspaceBindings({ workspaces, registryManifest, table, store: env.store, lock, log, now: () => ++clock, timers: opts.waitTimers })
   const keyOf = (id: string) => bindings.keyOf(workspaces.list()!.find(w => w.id === id)!)
   return {

@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import type { CoreSettings } from '../../assembly/settings.ts'
+import { isSamePair } from '../../storage/relocation-marker.ts'
 import { DSH_HOST, assertFormatSupported, instanceId, writeHostDescription, writeSharedSettings } from '../../storage/root-contract.ts'
-import { localStateDir } from '../../storage/paths.ts'
 import { describeError, errnoCode } from '../../storage/state-files.ts'
 import type { MemoryLogger } from '../../storage/table.ts'
 import {
@@ -11,10 +11,13 @@ import type { TypeRegistryConfig } from '../../type-registry.ts'
 import { defaultDshDataDir, dshDataDir } from './data-dir.ts'
 import { readPluginVersion } from './plugin-version.ts'
 import type { RegistryManifest, SyncedRegistry } from './registry-manifest.ts'
+import { relocationPlaces } from './relocation.ts'
+import { isInterrupted, linksTo } from './root-move.ts'
 import type { WorkspaceBindings } from './workspace-bindings.ts'
 
 export interface RootSyncDeps {
   memoryRoot: string
+  localStateDir: string
   settings: Pick<CoreSettings, 'retention' | 'history' | 'governance' | 'index'>
   /** 最近一次成功建类型表用的那六项设置：用户把类型配置改坏时，插件沿用原来的类型表，发出去的也要是原来的。 */
   typeSettings(): TypeRegistryConfig
@@ -48,8 +51,8 @@ export class RootSync {
 
   constructor(deps: RootSyncDeps) {
     this.deps = deps
-    const { memoryRoot } = deps
-    this.pointer = { version: 1, memoryRoot: resolve(memoryRoot), localStateDir: resolve(localStateDir(memoryRoot)), writtenBy: DSH_HOST }
+    const { memoryRoot, localStateDir } = deps
+    this.pointer = { version: 1, memoryRoot: resolve(memoryRoot), localStateDir: resolve(localStateDir), writtenBy: DSH_HOST }
   }
 
   /** 对一遍，把变了的写下。不抛错；上一遍还没完时不另起，返回那一遍。 */
@@ -136,7 +139,7 @@ export class RootSync {
   }
 
   /**
-   * 路径指针做成一次就不再碰，返回做没做成。只补空缺，不改已有的指针：指着别处或读不出来时，把自己这一份放进候选等用户选。
+   * 路径指针做成一次就不再碰，返回做没做成；记忆库搬到一半时不写，下一拍再看。只补空缺，不改已有的指针：指着别处或读不出来时，把自己这一份放进候选等用户选。
    * 数据目录不在默认位置的多是开发、演示、测试用的实例，不碰用户目录，免得别的宿主跟着指到用完就删的目录。
    */
   private async settlePointer(): Promise<boolean> {
@@ -147,20 +150,25 @@ export class RootSync {
       this.deps.log.warn(`[plastic-memory] 例行同步没有写路径指针：DSH_HOME 是空白或以 ~ 开头，插件用的目录是 ${pointer.localStateDir}，换个目录启动就不同；请写成绝对路径`)
       return true
     }
+    const { legacy, current: relocated } = relocationPlaces()
+    // 记忆根搬了、本机状态目录还没搬成时装配的：这一对是临时的，别的进程之后把搬家做完了也不能写出去
+    if (isSamePair(pointer, { memoryRoot: relocated.memoryRoot, localStateDir: legacy.localStateDir })) return true
+    if ([legacy, relocated].some(pair => pair.memoryRoot === pointer.memoryRoot) && await isInterrupted({ legacy, current: relocated })) return false
+    // 没重启的旧进程经老位置的链接打开的是同一份，它留的候选不是另一个选择
+    if (isSamePair(pointer, relocated) && await linksTo(legacy.memoryRoot, relocated.memoryRoot)) {
+      const candidate = await readPointerCandidate(DSH_HOST)
+      if (candidate.kind === 'valid' && isSamePair(candidate.value, legacy)) await deletePointerCandidate(DSH_HOST)
+    }
     const current = await readPointer()
     // 刚读完就被别的宿主抢先写下的，下一拍再比
     if (current.kind === 'missing') return createPointer(pointer)
-    if (current.kind === 'valid' && isSamePlace(current.value, pointer)) {
+    if (current.kind === 'valid' && isSamePair(current.value, pointer)) {
       // 路径不同的候选留着：可能是另一个 Profile 写的，删了用户就看不到那一份
       const candidate = await readPointerCandidate(DSH_HOST)
-      if (candidate.kind === 'valid' && isSamePlace(candidate.value, pointer)) await deletePointerCandidate(DSH_HOST)
+      if (candidate.kind === 'valid' && isSamePair(candidate.value, pointer)) await deletePointerCandidate(DSH_HOST)
     } else {
       await writePointerCandidate(DSH_HOST, pointer)
     }
     return true
   }
-}
-
-function isSamePlace(a: MemoryPointer, b: MemoryPointer): boolean {
-  return a.memoryRoot === b.memoryRoot && a.localStateDir === b.localStateDir
 }
