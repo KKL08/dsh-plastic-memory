@@ -1,5 +1,5 @@
 import { dirname } from 'node:path'
-import type { MemoryRecord } from '../record-schema.ts'
+import { LINK_KINDS, type LinkKind, type MemoryRecord } from '../record-schema.ts'
 import type { CodedNote, DirectoryNoteCode } from '../contract-codes.ts'
 import { scopeOfMemory, type Scope } from '../scope.ts'
 import type { VersionHistory } from './history.ts'
@@ -111,9 +111,7 @@ export function byPosition(found: LocatedFile): MemoryRecord {
   return found.record.status === 'active' && dirname(found.filePath) !== found.dir ? { ...found.record, status: 'deleted' } : found.record
 }
 
-/** 记忆之间的三种显式链接：决定依据的前提（premises）、相关（related）、取代（supersedes）。派生库和反向查询共用这一份取值。 */
-export const LINK_KINDS = ['premise', 'related', 'supersedes'] as const
-export type LinkKind = (typeof LINK_KINDS)[number]
+export { LINK_KINDS, type LinkKind } from '../record-schema.ts'
 
 /** 一条记忆指出去的一条链接；前提带当时的内容摘要。 */
 export interface OutgoingLink { kind: LinkKind; targetId: string; digest?: string }
