@@ -153,3 +153,32 @@ export function listSourceFiles(dir: string): string[] {
 
 /** 仓库里一个目录（`src`、`client`）下的全部模块。 */
 export const parseDirectory = (dir: string): SourceModule[] => listSourceFiles(join(ROOT, dir)).map(file => parseModule(`${dir}/${file}`))
+
+/** 按出发模块归拢引用，沿引用走的时候查。 */
+export type Outgoing = ReadonlyMap<string, readonly ImportEdge[]>
+export function outgoingOf(edges: readonly ImportEdge[]): Outgoing {
+  const outgoing = new Map<string, ImportEdge[]>()
+  for (const edge of edges) {
+    const own = outgoing.get(edge.from)
+    if (own === undefined) outgoing.set(edge.from, [edge])
+    else own.push(edge)
+  }
+  return outgoing
+}
+
+/** 从几个模块出发沿引用（类型也算）走到底，能到的全部模块，含出发的那几个。 */
+export function reachableFrom(starts: readonly string[], outgoing: Outgoing): Set<string> {
+  const reached = new Set(starts)
+  for (const mod of reached) for (const { to } of outgoing.get(mod) ?? []) if (to !== undefined) reached.add(to)
+  return reached
+}
+
+/** 绕得回来的引用（类型也算）：每个模块一行，写它引了环里的哪几个。 */
+export function cyclesIn(edges: readonly ImportEdge[]): string[] {
+  const outgoing = outgoingOf(edges)
+  const reachable = new Map([...outgoing.keys()].map(mod => [mod, reachableFrom([mod], outgoing)]))
+  return [...outgoing].flatMap(([from, own]) => {
+    const looping = new Set(own.map(e => e.to).filter(to => to !== undefined && reachable.get(to)?.has(from) === true))
+    return looping.size === 0 ? [] : [`${from} → ${[...looping].sort().join('、')}`]
+  }).sort()
+}

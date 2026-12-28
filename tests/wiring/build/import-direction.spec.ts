@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import ts from 'typescript'
-import { compilerOptionsOf, listSourceFiles, parseDirectory, parseModule, type ImportEdge, type SourceModule } from '../../helpers/import-graph.ts'
+import { compilerOptionsOf, cyclesIn, listSourceFiles, outgoingOf, parseDirectory, parseModule, reachableFrom, type ImportEdge, type SourceModule } from '../../helpers/import-graph.ts'
 import { zh as clientZh } from '../../../client/locales.ts'
 
 // 依赖方向守门：叶子 ← storage ← 记忆层 ← governance ← tools 执行器（含工具定义、核心装配）← GUI 层（gui/*）← tools 绑定层 ← 接线层（index.ts、宿主会话适配器、hosts/dsh/*）。
@@ -232,6 +232,74 @@ describe('import 方向', () => {
   })
 })
 
+/** 登记在案的循环引用，一组是缠在一起的几个文件，每行写一个文件引了组里的谁。只许删：切断了一条就从这里拿掉，不加新的。 */
+const KNOWN_CYCLES: readonly (readonly string[])[] = [
+  [
+    'client/library/MemoryDetail → client/library/RecentActions',
+    'client/library/RecentActions → client/library/MemoryDetail',
+  ],
+  [
+    'client/pending/model-edit → client/pending/unified',
+    'client/pending/rule-edit → client/pending/model-edit、client/pending/suggestion',
+    'client/pending/suggestion → client/pending/model-edit、client/pending/rule-edit',
+    'client/pending/unified → client/pending/model-edit、client/pending/suggestion',
+  ],
+  [
+    'governance/decisions → governance/instructions、governance/rule-edit',
+    'governance/instructions → governance/decisions',
+    'governance/rule-edit → governance/instructions',
+  ],
+  [
+    'governance/dreams-gate → governance/dreams-records',
+    'governance/dreams-records → governance/dreams-gate、governance/session-review',
+    'governance/session-review → governance/dreams-gate',
+  ],
+  [
+    'search/dialogue-candidates → search/host-dialogue-hits',
+    'search/host-dialogue-hits → search/dialogue-candidates',
+  ],
+  [
+    'search/memory-candidates → search/topic-context',
+    'search/topic-context → search/memory-candidates',
+  ],
+  [
+    'storage/frontmatter → storage/table',
+    'storage/history → storage/frontmatter、storage/table',
+    'storage/table → storage/history',
+  ],
+  [
+    'storage/project-folder → storage/sidecar',
+    'storage/root-contract → storage/project-folder',
+    'storage/root-lock → storage/root-contract',
+    'storage/sidecar → storage/root-lock',
+  ],
+  [
+    'tools/dialogue-search → tools/search',
+    'tools/memory-quotes → tools/dialogue-search、tools/search',
+    'tools/search → tools/dialogue-search、tools/memory-quotes、tools/search-budget、tools/search-history',
+    'tools/search-budget → tools/dialogue-search、tools/memory-quotes、tools/search、tools/search-history',
+    'tools/search-history → tools/search',
+  ],
+  [
+    'tools/dreams-drill → tools/dreams-review',
+    'tools/dreams-review → tools/dreams-drill',
+  ],
+]
+
+describe('循环引用只减不增', () => {
+  it('绕得回来的引用只有登记的这些，类型引用也算', () => {
+    expect(cyclesIn([...edges, ...clientEdges])).toEqual(KNOWN_CYCLES.flat().sort())
+  })
+
+  it('两个文件互引、绕一圈回来、已有的环里又多一条、引自己，都会报；单向的不报', () => {
+    const edge = (from: string, to: string): ImportEdge => ({ from, to, spec: to, isTypeOnly: true })
+    const known = [edge('base/a', 'base/b'), edge('base/b', 'base/c'), edge('base/c', 'base/a'), edge('base/c', 'base/leaf')]
+    expect(cyclesIn(known)).toEqual(['base/a → base/b', 'base/b → base/c', 'base/c → base/a'])
+    expect(cyclesIn([...known, edge('base/b', 'base/a')])).toEqual(['base/a → base/b', 'base/b → base/a、base/c', 'base/c → base/a'])
+    expect(cyclesIn([edge('base/self', 'base/self')])).toEqual(['base/self → base/self'])
+  })
+})
+
 describe.each([['工具定义', 'tool-defs/'], ['核心装配', 'assembly/']])('%s的依赖方向', (subject, dir) => {
   const imports = edges.filter(e => e.from.startsWith(dir))
 
@@ -319,15 +387,8 @@ describe('界面契约能在浏览器里运行', () => {
 
   /** 从全部契约文件沿引用（含类型）走到底，列出不该碰到的边：叶子和契约文件以外的模块，zod 以外的包（含 node:*）。 */
   function contractViolations(graph: readonly ImportEdge[]): string[] {
-    const violations: string[] = []
-    const reached = new Set(modules.filter(isContract))
-    for (const mod of reached) {
-      for (const e of graph.filter(edge => edge.from === mod)) {
-        if (e.to === undefined ? e.spec !== 'zod' : !isContract(e.to) && layerOf(e.to) !== 'leaf') violations.push(describeEdge(e))
-        if (e.to !== undefined) reached.add(e.to)
-      }
-    }
-    return violations
+    const reached = reachableFrom(modules.filter(isContract), outgoingOf(graph))
+    return graph.filter(e => reached.has(e.from) && (e.to === undefined ? e.spec !== 'zod' : !isContract(e.to) && layerOf(e.to) !== 'leaf')).map(describeEdge)
   }
 
   it('契约文件沿引用走到底只有叶子模块和 zod，类型引用也算', () => {
