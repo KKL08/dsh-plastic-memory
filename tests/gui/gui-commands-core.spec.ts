@@ -269,6 +269,7 @@ describe('并发裁决', () => {
       deleteIf: (key, isStill) => table.deleteIf(key, isStill),
       claim: key => table.claim(key),
       list: async () => afterRead(await table.list()),
+      getChecked: key => table.getChecked(key),
       listChecked: async () => afterRead(await table.listChecked()),
     })
     const e = scanner(wrap)
@@ -406,6 +407,7 @@ describe('并发裁决', () => {
         delete: key => table.delete(key),
         deleteIf: (key, isStill) => table.deleteIf(key, isStill),
         list: () => table.list(),
+        getChecked: key => table.getChecked(key),
         listChecked: () => table.listChecked(),
         claim: async (key) => {
           if (key === entryId) await table.delete(key)

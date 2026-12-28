@@ -410,7 +410,7 @@ describe('scan：上次体检与完成记录', () => {
       ]),
       // 第二个冲突挂账时进程没了（第一个已挂上）
       wrapPending: table => ({
-        get: k => table.get(k), list: () => table.list(), listChecked: () => table.listChecked(), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
+        get: k => table.get(k), list: () => table.list(), listChecked: () => table.listChecked(), getChecked: k => table.getChecked(k), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
         put: async (k, v) => { if (dying && ++puts === 2) throw new Error('进程退出'); return table.put(k, v) },
       }),
     })

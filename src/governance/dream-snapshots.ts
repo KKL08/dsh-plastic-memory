@@ -14,7 +14,7 @@ import type { DreamsRecord } from '../storage/schema.ts'
 import { memberKey, readIndex, topicsNamed, UNSORTED_TITLE, withoutMemberKeys, type IndexFiles } from '../topic-index.ts'
 import { isSameRecord } from '../commit-change.ts'
 import { editedPages, undoTopicOps } from './restore-topics.ts'
-import { conflictFingerprint, sameMembers, type PendingDecisionsStore } from './decisions.ts'
+import { conflictFingerprint, sameMembers, type CheckedLedger, type PendingDecisionsStore } from './decisions.ts'
 import { memberScanFingerprints } from './checkup-plan.ts'
 import type { SnapshotStore } from './snapshots.ts'
 import { kindOf, TIER_FINDING_KINDS, type PendingDecision } from './schema.ts'
@@ -475,7 +475,7 @@ export class DreamSnapshots {
   }
 
   /** 清扫一个范围目录（见 sweep），调用方在写入段里调用。 */
-  private async sweepDir(dir: string, now: number, ledger: { entries: PendingDecision[]; isComplete: boolean }): Promise<void> {
+  private async sweepDir(dir: string, now: number, ledger: CheckedLedger): Promise<void> {
     const { notes, broken } = await this.notesIn(dir)
     this.warnBroken(broken)
     // 做到一半的还原引用的串包不删：「继续还原」还要按它写回。还原记录读不出时不知道引用了哪些，这个范围的包这次不清，别的范围照常
@@ -621,7 +621,7 @@ export class DreamSnapshots {
    * 每一串单独按入口条件判：包在有效期内（按拍的时刻加保留期）且文件还在（份数超了、一并还原时被删掉的不算）、批次条目还在、没有 restoredAt、
    * 开关开着、说明的格式版本这一版认得。之后有别的运行不挡它：还原它时之后各串一并还原（见 planRestore）。entries 是账本里已结清的条目。
    */
-  async restorableChains(scope: Scope, listing: { entries: readonly PendingDecision[]; isComplete: boolean }): Promise<Set<string>> {
+  async restorableChains(scope: Scope, listing: CheckedLedger): Promise<Set<string>> {
     const out = new Set<string>()
     if (!this.opts.isEnabled() || !listing.isComplete) return out
     const runs = runsIn(scope, listing.entries)

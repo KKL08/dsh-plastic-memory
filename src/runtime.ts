@@ -373,8 +373,7 @@ export class SnapshotCache {
     const generation = this.thinGeneration
     try {
       const listChecked = this.deps.snapshots?.listChecked?.bind(this.deps.snapshots)
-      const snapshots: ThinSnapshots = { listChecked: listChecked ?? (async () => ({ snapshots: [], isComplete: false })) }
-      const outcome = await thinHistory({ store: this.deps.store, snapshots, shouldStop: () => this.isDisposed }, scope, resolved.retention, now, this.log)
+      const outcome = await thinHistory({ store: this.deps.store, ...(listChecked !== undefined ? { snapshots: { listChecked } } : {}), shouldStop: () => this.isDisposed }, scope, resolved.retention, now, this.log)
       if (generation === this.thinGeneration && outcome.deferred.every(d => d.reason === 'remove-failed')) this.thinnedAt.set(key, now)
     } finally {
       this.thinningScopes.delete(key)

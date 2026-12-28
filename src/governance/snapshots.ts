@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { MemoryRecord } from '../record-schema.ts'
-import type { CasKvTable, CheckedGet, CheckedGetKvTable, CheckedReadMark } from '../kv-table.ts'
+import type { CasKvTable, CheckedGet, CheckedGetKvTable, CheckedSnapshotList } from '../kv-table.ts'
 import { UnreadableEntryError } from '../errors.ts'
 import { REDACTED_PLACEHOLDER, genId, type MemorySnapshot, type SnapshotRecord } from './schema.ts'
 import { RETENTION_MS } from '../retention.ts'
@@ -145,16 +145,8 @@ export interface SnapshotStoreOptions {
   log?: Pick<MemoryLogger, 'warn'>
 }
 
-declare const checkedSnapshots: unique symbol
-
-/** 带读全与否的全部快照（见 SnapshotStore.listChecked）。unread 是读不出、解析不了的快照文件名（`<快照 id>.json`），整个目录列不出时为空。 */
-export interface CheckedSnapshots extends CheckedReadMark<typeof checkedSnapshots> {
-  readonly snapshots: MemorySnapshot[]
-  readonly isComplete: boolean
-  readonly unread: string[]
-  /** 文件名不是它的 id 该用的快照（同步冲突留下的副本、改过名的），值是文件名：按 id 改不到这样的文件。一份都没有时不给。 */
-  readonly misnamed?: ReadonlyMap<MemorySnapshot, string>
-}
+/** 带读全与否的全部快照（见 SnapshotStore.listChecked）。 */
+export type CheckedSnapshots = CheckedSnapshotList<MemorySnapshot>
 
 /** 一份快照所在的文件名，去掉 .json：平常就是它的 id，改过名的是实际的文件名。 */
 export function snapshotFileStem(listing: Pick<CheckedSnapshots, 'misnamed'>, snapshot: MemorySnapshot): string {

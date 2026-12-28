@@ -5,11 +5,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PendingDecisionsStore, baselineBasisOf, baselineFingerprint, conflictFingerprint, dedupKey, isBaselineCurrent, isBasisCurrent, suggestionBasis } from '../../src/governance/decisions.ts'
+import { PendingDecisionsStore, baselineBasisOf, baselineFingerprint, conflictFingerprint, dedupKey, isBaselineCurrent, isBasisCurrent, suggestionBasis, type PendingTable } from '../../src/governance/decisions.ts'
 import { pendingDecisionSchema, verdictLoser, type PendingDecision, type StoredSuggestion } from '../../src/governance/schema.ts'
 
 import type { MemoryRecord } from '../../src/record-schema.ts'
-import type { CasKvTable, CheckedListKvTable, ClaimKvTable } from '../../src/kv-table.ts'
+import type { CheckedListKvTable } from '../../src/kv-table.ts'
 import { RETENTION_MS } from '../../src/retention.ts'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
 import { InMemoryKvTable } from '../helpers/in-memory-kv.ts'
@@ -509,9 +509,10 @@ describe('处理建议存在账本条目上', () => {
     let isArmed = false
     let s!: PendingDecisionsStore
     // 删除路径的次序：先删记忆，再清条目（removeByMemoryIds 不认领条目）
-    const wrapped: ClaimKvTable<PendingDecision> & Pick<CasKvTable<PendingDecision>, 'deleteIf'> = {
+    const wrapped: PendingTable = {
       get: key => table.get(key),
       list: () => table.list(),
+      getChecked: key => table.getChecked(key),
       listChecked: () => table.listChecked(),
       delete: key => table.delete(key),
       deleteIf: (key, isStill) => table.deleteIf(key, isStill),
@@ -675,13 +676,14 @@ describe('账本清理与条目重开交错', () => {
       await run?.()
       return snapshot
     }
-    const wrapped: ClaimKvTable<PendingDecision> & Pick<CasKvTable<PendingDecision>, 'deleteIf'> = {
+    const wrapped: PendingTable = {
       get: key => table.get(key),
       put: (key, value) => table.put(key, value),
       delete: key => table.delete(key),
       deleteIf: (key, isStill) => table.deleteIf(key, isStill),
       claim: key => table.claim(key),
       list: async () => afterRead(await table.list()),
+      getChecked: key => table.getChecked(key),
       listChecked: async () => afterRead(await table.listChecked()),
     }
     const s = new PendingDecisionsStore(wrapped)

@@ -58,6 +58,7 @@ export type CheckedReadMark<Mark extends symbol> = { readonly [K in Mark]: true 
 
 declare const checkedList: unique symbol
 declare const checkedGet: unique symbol
+declare const checkedSnapshots: unique symbol
 
 /** 带完整性的一次列举（见 CheckedListKvTable）。 */
 export interface CheckedList<T> extends CheckedReadMark<typeof checkedList> {
@@ -66,6 +67,15 @@ export interface CheckedList<T> extends CheckedReadMark<typeof checkedList> {
   /** 读不出或解析不了的条目的文件名（不按文件存的表由键拼成）。整个目录列不出时说不出是哪些，为空、isComplete 为假。 */
   readonly unread: string[]
   readonly misnamed?: ReadonlyMap<T, string>
+}
+
+/** 带读全与否的全部快照（见 governance/snapshots.ts SnapshotStore.listChecked）。unread 是读不出、解析不了的快照文件名（`<快照 id>.json`），整个目录列不出时为空。 */
+export interface CheckedSnapshotList<S> extends CheckedReadMark<typeof checkedSnapshots> {
+  readonly snapshots: S[]
+  readonly isComplete: boolean
+  readonly unread: string[]
+  /** 文件名不是它的 id 该用的快照（同步冲突留下的副本、改过名的），值是文件名：按 id 改不到这样的文件。一份都没有时不给。 */
+  readonly misnamed?: ReadonlyMap<S, string>
 }
 
 /**

@@ -1,4 +1,5 @@
 import { basename, dirname, join, sep } from 'node:path'
+import type { CheckedSnapshotList } from './kv-table.ts'
 import { premiseDigest } from './links.ts'
 import type { MemoryRecord } from './record-schema.ts'
 import { resolveHistoryRetention, versionsToThin, type HistoryRetention, type RawHistoryRetention, type ThinCandidate } from './retention.ts'
@@ -21,12 +22,13 @@ export type ThinStore = Pick<MemoryStore, 'writeSection' | 'readRaw' | 'history'
 
 /** 快照表：恢复快照会把记录连同它的前提带回来，所以快照记录里的前提也算引用。 */
 export interface ThinSnapshots {
-  listChecked(): Promise<{ snapshots: ReadonlyArray<{ data: ReadonlyArray<CitingRecord> }>; isComplete: boolean }>
+  listChecked(): Promise<CheckedSnapshotList<{ data: ReadonlyArray<CitingRecord> }>>
 }
 
 export interface ThinDeps {
   store: ThinStore
-  snapshots: ThinSnapshots
+  /** 不给时按快照没读全算。 */
+  snapshots?: ThinSnapshots
   /** 为真时停下（插件卸载、记忆梦境让路）：进段时、完整核对之前、每删一个版本文件之前各问一次。缺省不停。 */
   shouldStop?: () => boolean
 }
@@ -203,7 +205,7 @@ async function decide(deps: ThinDeps, plans: readonly Plan[], retention: History
   const before = await store.census()
   const listing = await store.listWorkspaceDirs()
   const everything = await store.readRaw(undefined, { includeArchive: true })
-  const shots = await deps.snapshots.listChecked()
+  const shots = await deps.snapshots?.listChecked()
 
   // 每个作用域读没读全：读不全的路径落在哪个已知记忆目录下，就记到那个作用域；落不进任何一个（根目录、认不出的目录）就全都算没读全
   const scopeOfDir = new Map<string, string>([[store.globalDir, GLOBAL_SCOPE_KEY]])
@@ -243,7 +245,7 @@ async function decide(deps: ThinDeps, plans: readonly Plan[], retention: History
     }
   }
   for (const located of everything.records) addCites(located.record)
-  for (const shot of shots.snapshots) for (const r of shot.data) addCites(r)
+  for (const shot of shots?.snapshots ?? []) for (const r of shot.data) addCites(r)
   const versionsOf = new Map<string, HistoryVersion[]>()
   for (const [dir, key] of scopeOfDir) {
     const layer: HistoryLayer = { dir, loc: key === GLOBAL_SCOPE_KEY ? { scope: 'global' } : { scope: 'workspace', workspacePath: key } }
@@ -268,7 +270,7 @@ async function decide(deps: ThinDeps, plans: readonly Plan[], retention: History
   }
 
   // 快照表每个文件读成一份：前后名单没变时，读到的份数不少于扫到的文件数就是都读到了。按份数比，不按文件名：同步冲突留下的副本名字和 id 对不上
-  const areShotsRead = shots.isComplete && shots.snapshots.length >= (before?.snapshotFiles.length ?? 0)
+  const areShotsRead = shots?.isComplete === true && shots.snapshots.length >= (before?.snapshotFiles.length ?? 0)
   const decided: Array<{ plan: Plan; versionIds: string[] }> = []
   for (const plan of plans) {
     const live = everything.records.find(l => l.dir === plan.dir && l.record.id === plan.memoryId && isLive(l))

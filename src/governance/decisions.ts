@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import type { CasKvTable, CheckedGetKvTable, ClaimKvTable } from '../kv-table.ts'
+import type { CasKvTable, CheckedGetKvTable, CheckedReadMark, ClaimKvTable } from '../kv-table.ts'
 import type { RootLock } from '../root-lock.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { OverflowLevel, RuleEditBlockReason, RuleEditWriteFailure } from '../contract-codes.ts'
@@ -550,7 +550,15 @@ export function reopenedOf(entry: PendingDecision): PendingDecision {
  */
 /** 账本用的表：带排他认领，清理用条件删除。 */
 export type PendingTable = ClaimKvTable<PendingDecision> & Pick<CasKvTable<PendingDecision>, 'deleteIf'> & Partial<Pick<CasKvTable<PendingDecision>, 'revision'>>
-  & Partial<CheckedGetKvTable<PendingDecision>>
+  & CheckedGetKvTable<PendingDecision>
+
+declare const checkedLedger: unique symbol
+
+/** 账本的一次列举，带读没读全（见 listAllChecked、listSettledChecked）：只有账本给得出，随手拼的传不进据它删东西、放行还原的函数。 */
+export interface CheckedLedger extends CheckedReadMark<typeof checkedLedger> {
+  readonly entries: PendingDecision[]
+  readonly isComplete: boolean
+}
 
 /** 清账候选：列出时的整条条目和它的修订号（读修订号、读条目、再读修订号，两次相等才成立）。 */
 export type RuleEntrySnapshot = { entry: PendingDecision & { baselineTarget: BaselineTarget; workspaces: string[] }; revision: string }
@@ -707,17 +715,17 @@ export class PendingDecisionsStore {
   }
 
   /** 已裁决条目，带账本读没读全（梦境报告用：有条目读不出时说没列全，不当成没有）。顺序同 listSettled。 */
-  async listSettledChecked(): Promise<{ entries: PendingDecision[]; isComplete: boolean }> {
+  async listSettledChecked(): Promise<CheckedLedger> {
     const { entries, isComplete } = await this.table.listChecked()
-    return { entries: entries.map(([, e]) => e).filter(e => e.settled).sort((a, b) => a.settled!.at - b.settled!.at), isComplete }
+    return { entries: entries.map(([, e]) => e).filter(e => e.settled).sort((a, b) => a.settled!.at - b.settled!.at), isComplete } as CheckedLedger
   }
 
   /**
    * 全部条目（未决和已结清），带账本读没读全：例外表据它整体重算，没读全就不能把没列出的当成没有。
    */
-  async listAllChecked(): Promise<{ entries: PendingDecision[]; isComplete: boolean }> {
+  async listAllChecked(): Promise<CheckedLedger> {
     const { entries, isComplete } = await this.table.listChecked()
-    return { entries: entries.map(([, e]) => e), isComplete }
+    return { entries: entries.map(([, e]) => e), isComplete } as CheckedLedger
   }
 
   /** 按 id 读一条条目，已结清的也给（get 隐藏已结清的）。不重算指纹。 */
@@ -1364,7 +1372,7 @@ export class PendingDecisionsStore {
    * 「留在本项目」过的指纹不变不再提示，内容改了旧结论作废、重新提示；已提升（promoted）的又成了本项目候选
    * （被快照恢复回来）回到待处理。未决条目的记忆不再是候选（已提升、标记被清、记忆没了）就移除；
    * 「留在本项目」的条目在记忆不再 active 时移除；promoted 留给撤销，由 sweep 按保留窗口清。
-   * 每条先认领、认领后重读（正被别人认领的跳过）；给了 memories 时只在扫描数据与记忆此刻的状态一致时才动它
+   * 每条先认领、认领后重读（正被别人认领的跳过）；只在扫描数据与记忆此刻的状态一致时才动它
    * （期间被提升、撤销的这次不动，下次体检再说）。
    * 「留在本项目」的结论删了补不回来：在用的那份可能就在读不出的地方时（locate 带着 unread，或 isUnverified：核实不了这个项目的记忆目录在哪）留着。
    * 返回这样留下的条数。
@@ -1374,9 +1382,9 @@ export class PendingDecisionsStore {
     candidates: ReadonlyArray<{ id: string; summary: string; fingerprint: string }>,
     liveIds: ReadonlySet<string>,
     now: number,
-    memories?: { read: ReadMemory; locate: (id: string) => Promise<CheckedLocate<MemoryRecord>>; isUnverified?: boolean },
+    memories: { read: ReadMemory; locate: (id: string) => Promise<CheckedLocate<MemoryRecord>>; isUnverified?: boolean },
   ): Promise<number> {
-    const read = memories?.read
+    const { read } = memories
     let unreadCount = 0
     const candidateIds = new Set(candidates.map(c => c.id))
     for (const [key, seen] of await this.table.list()) {
@@ -1386,15 +1394,15 @@ export class PendingDecisionsStore {
         if (e === undefined) return
         const id = e.memoryIds[0]!
         const isCandidate = candidateIds.has(id)
-        const isCandidateFresh = read === undefined ? isCandidate : await isCandidateNow(id, scope, read)
+        const isCandidateFresh = await isCandidateNow(id, scope, read)
         if (e.settled?.verdict === 'promoted') {
           if (isCandidate && isCandidateFresh) await this.unsettle(key)
         } else if (e.settled === undefined) {
           if (!isCandidate && !isCandidateFresh) await this.table.delete(key)
         } else if (!liveIds.has(id)) {
-          const found = await memories?.locate(id)
-          if (found?.value?.status === 'active') return
-          if (found !== undefined && (found.unread.length > 0 || memories?.isUnverified === true)) unreadCount++
+          const found = await memories.locate(id)
+          if (found.value?.status === 'active') return
+          if (found.unread.length > 0 || memories.isUnverified === true) unreadCount++
           else await this.table.delete(key)
         }
       })

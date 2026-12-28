@@ -283,7 +283,7 @@ describe('快照冻结的疏化节流（同一个范围一天最多一次）', (
     let isSnapshotsReadable = false
     const snapshots = {
       sweep: (now: number, batch: number) => e.snapshots.sweep(now, batch),
-      listChecked: async () => (isSnapshotsReadable ? e.snapshots.listChecked() : { snapshots: [], isComplete: false }),
+      listChecked: async () => ({ ...await e.snapshots.listChecked(), isComplete: isSnapshotsReadable }),
     }
     const cache = new SnapshotCache({ store: e.store, snapshots, registry, budget: 4000, now: () => NOW, log, get historyRetention() { return raw } })
     const freeze = async () => {
