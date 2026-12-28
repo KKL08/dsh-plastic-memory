@@ -66,6 +66,10 @@ const HINTS: Array<[page: number, label: string, hint: string, info: string[]]> 
     '自动放宽：超出的照常带入，每多出上限的 25% 提醒你一次，不截断。',
     '严格按上限：超出的不带入，用到 95% 时提醒你。',
   ]],
+  [1, '检索策略', '默认两路一起查，也可以只开一路。', [
+    '记忆文件是从对话中提炼出来的信息，记哪些内容在「记什么」模块里设置；原话是你和 Agent 过往对话的原文，补充更全面的上下文信息。',
+    '过往对话里的工具输出默认不检索。要检索，在配置文件里把本插件的 search.dialogueToolResults 设为 true；DeepSeek Harness 0.4.0 及以上版本，还要把其中 session-search-sqlite 的 indexToolResults 设为 true。打开后能搜到工具报错和较短的输出。',
+  ]],
   [1, '每次检索最多返回', '', [
     '超过 7,500 字时，会自动调高 DeepSeek Harness 的工具结果裁剪阈值。',
     '调高后，其他工具的长结果也会保留得更多、更占上下文。',

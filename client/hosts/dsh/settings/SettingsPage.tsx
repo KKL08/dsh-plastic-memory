@@ -288,7 +288,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
           <SettingsSideItem
             label={t('settings.source.label')}
             hint={t('settings.source.hint')}
-            info={<InfoPopover label={t('settings.source.infoLabel')}>{t('settings.source.info')}</InfoPopover>}
+            info={<InfoPopover label={t('settings.source.infoLabel')}><span>{t('settings.source.info')}</span><span>{t('settings.source.toolOutput')}</span></InfoPopover>}
             status={searchState?.hasHostSessionTools === true && isDialogueInUse(f)
               ? <p className="pm-setting-hint" role="status">{t('settings.source.hostTools')}</p>
               : undefined}
