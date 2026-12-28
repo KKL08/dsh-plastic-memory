@@ -129,6 +129,18 @@ describe('挑段', () => {
   })
 })
 
+it('一个会话里前 20 处都只命中宿主给工具输出拼的错误码：不占名额，再往后取到正文里真有这个词的', async () => {
+  const failed = (seq: number, text: string, code: string) => [event(seq - 1, 'tool/call', { callId: `c${seq}`, name: 'bash', arguments: '{}' }),
+    event(seq, 'tool/result', { message: { role: 'tool', toolCallId: `c${seq}`, content: [{ type: 'text', text }], isError: true }, error: { code } })]
+  const seqs = Array.from({ length: 20 }, (_, i) => 2 * i + 2)
+  // 正文长过进索引的上限，词在最后：判断看的是整条正文
+  const long = `${'这是一段很长的日志。'.repeat(1500)}ＥＡＣＣＥＳ`
+  collect('s', [...seqs.flatMap(seq => failed(seq, '写不进去', 'EACCES')), ...failed(42, long, 'OTHER')])
+  const search = new CorpusSearch([...seqs.map(seq => ({ sessionId: 's', seq, text: '写不进去 EACCES', field: 'tool-result' as const })), { sessionId: 's', seq: 42, text: 'EACCES OTHER', field: 'tool-result' }])
+  search.indexedFields.push('tool-result')
+  expect(seqsOf(await find('EACCES', search, { includeTools: true }))).toEqual([42])
+})
+
 /** 约 280 token 的一段，含给的词；几段之间空一行，切段时各成一段。 */
 const paragraph = (words: string) => `${words}${'字'.repeat(450)}`
 const tokensOf = (segments: readonly { text: string }[]) => segments.reduce((sum, s) => sum + estimateTokens(s.text), 0)

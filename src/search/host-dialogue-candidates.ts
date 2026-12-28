@@ -4,7 +4,7 @@ import { DIALOGUE_CANDIDATE_LIMIT, DIALOGUE_EVIDENCE_MAX_TOKENS, DIALOGUE_QUERY_
 import type { DialogueMessageCandidate, DialogueMessageSegment, DialogueSegment } from './dialogue-rank.ts'
 import type { DialogueTokenizer } from './dialogue-tokenizer.ts'
 import type { HostQueryWord } from './host-dialogue-hits.ts'
-import { readHostMessages, type HostMessage } from './host-dialogue-messages.ts'
+import { foldForMatch, readHostMessages, type HostMessage } from './host-dialogue-messages.ts'
 import { identityOf } from './message-identity.ts'
 
 /** 打分时一个词最多按出现这么多次算。 */
@@ -14,18 +14,6 @@ const HOST_MESSAGE_EVIDENCE_MAX_TOKENS = 6000
 
 /** 向量找到的消息里有这么多个查询词，才算宿主漏给的命中：只有一个词时多半是「用」「做」这类常见词碰巧出现。 */
 const MISSED_HIT_MIN_WORDS = 2
-
-// 折叠会改写的字符都在这个范围里；ASCII 和常用汉字占正文的绝大多数，不逐个字符处理
-const FOLDABLE = /[^\p{ASCII}\u4E00-\u9FFF]/gu
-
-/**
- * 核对命中前的规整，写法和宿主比对前做的一致：先合成 Unicode 写法、把连着的空白并成一个空格，再逐个字符取兼容写法、折叠大小写。
- * 先转大写再转小写，ß 和 ss、词尾的 ς 和 σ 才折叠成同一种写法。
- */
-function foldForMatch(text: string): string {
-  return text.normalize('NFC').replace(/[\s\0]+/gu, ' ')
-    .replace(FOLDABLE, char => char.normalize('NFKC').toLowerCase().toUpperCase().toLowerCase()).toLowerCase()
-}
 
 /** pieces 是一条消息各段规整后的正文。含这个词的段的下标；整条里有而每一段单独都没有时（切段切在词中间），是词跨着的那几段。 */
 function segmentsWith(pieces: readonly string[], word: string): number[] {

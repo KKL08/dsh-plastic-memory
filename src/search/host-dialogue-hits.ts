@@ -42,8 +42,8 @@ export interface HostHitsQuery {
 export interface HostHitsDeps {
   search: SessionSearch
   tokenizer: DialogueTokenizer
-  /** 判断一处命中。仍在上下文里的已经先排除，不会问到；同一处可能问几次。 */
-  judge(place: HostHitPlace): HostHitVerdict
+  /** 判断一处命中，terms 是这次查的词。仍在上下文里的已经先排除，不会问到；同一处可能问几次。 */
+  judge(place: HostHitPlace, terms: readonly string[]): HostHitVerdict
 }
 
 /** 发给宿主的一个词。几个检索项可以是同一个词。 */
@@ -110,10 +110,10 @@ class HostQueries {
     this.inContext = new Set(query.current.inContextSeqs)
   }
 
-  /** 这处命中能不能返回；对话记录库还没收到的顺带记下。 */
-  canReturn(place: HostHitPlace): boolean {
+  /** 查这几个词得到的一处命中能不能返回；对话记录库还没收到的顺带记下。 */
+  canReturn(place: HostHitPlace, terms: readonly string[]): boolean {
     if (this.isInContext(place)) return false
-    const verdict = this.deps.judge(place)
+    const verdict = this.deps.judge(place, terms)
     if (verdict === 'not-caught-up') this.incomplete.add(verdict)
     return verdict === 'returnable'
   }
@@ -142,7 +142,7 @@ class HostQueries {
         if (answer === undefined) return [...kept.values()]
         for (const match of answer.matches) {
           const place = placeOf(sessionId, match)
-          if (this.canReturn(place)) kept.set(messageKey(place), place)
+          if (this.canReturn(place, terms)) kept.set(messageKey(place), place)
           if (kept.size === MATCHES_PER_SESSION) return [...kept.values()]
         }
         if (!answer.hasMore) break
@@ -256,7 +256,7 @@ export function queryCurrentHostHits(query: HostHitsQuery, { words, hits }: Pick
     let room = MATCHES_PER_SESSION - hits.filter(hit => hit.sessionId === query.current.sessionId && hit.words.length === literals.length).length
     for (const place of places) {
       if (room <= 0) break
-      if (pool.hasAll(place) || !queries.canReturn(place)) continue
+      if (pool.hasAll(place) || !queries.canReturn(place, literals)) continue
       pool.add(place, literals)
       room -= 1
     }
@@ -293,7 +293,7 @@ async function collectHits(literals: readonly string[], { sessionIds, current }:
   const picked = (ids: readonly string[]) => ids.filter((id, i) => i < TOP_SESSIONS || id === current.sessionId)
   const whole = await queries.across(literals)
   const wholePlaces = whole?.places ?? []
-  for (const place of wholePlaces.filter(p => queries.canReturn(p))) pool.add(place, literals)
+  for (const place of wholePlaces.filter(p => queries.canReturn(p, literals))) pool.add(place, literals)
   for (const sessionId of picked(wholePlaces.map(place => place.sessionId))) await drill(sessionId, literals)
   if (literals.length === 1) return { words: [wordOf(literals[0]!, whole)], hits: pool.all() }
   if (pool.size >= ENOUGH_WHOLE_HITS) return { words: literals.map(literal => wordOf(literal, undefined)), hits: pool.all() }
@@ -309,7 +309,7 @@ async function collectHits(literals: readonly string[], { sessionIds, current }:
   const picking: { literal: string; sessions: Set<string> }[] = []
   const scores = new Map<string, number>()
   for (const { word, places } of found) {
-    const returnable = places.filter(p => queries.canReturn(p))
+    const returnable = places.filter(p => queries.canReturn(p, [word.literal]))
     if (isDropping && word.isCommon) continue
     for (const place of returnable) pool.add(place, [word.literal])
     picking.push({ literal: word.literal, sessions: new Set(places.map(p => p.sessionId)) })

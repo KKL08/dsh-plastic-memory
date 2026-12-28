@@ -1,8 +1,7 @@
 import { SKIPPED_WATERMARK } from '../storage/dialogue-records.ts'
 import type { DialogueEvidenceRead } from './dialogue-evidence.ts'
 import type { DialogueSegment } from './dialogue-rank.ts'
-import { queryCurrentHostHits, queryHostHits, type HostHit, type HostHits, type HostHitVerdict, type HostHitsDeps, type HostHitsQuery } from './host-dialogue-hits.ts'
-import type { MessageIdentity } from './message-identity.ts'
+import { queryCurrentHostHits, queryHostHits, type HostHit, type HostHitPlace, type HostHits, type HostHitVerdict, type HostHitsDeps, type HostHitsQuery } from './host-dialogue-hits.ts'
 
 /** 和取命中的查询一样，只是搜哪些字段在这里定：用户的话和助手的回复，工具输出看开关和宿主索引没索引。 */
 export interface HostMessagesQuery extends Omit<HostHitsQuery, 'fields'> {
@@ -37,12 +36,29 @@ export interface HostMessagesFound extends Omit<HostHits, 'hits'> {
   inContext: { count: number; hasMore: boolean }
 }
 
+// 折叠会改写的字符都在这个范围里；ASCII 和常用汉字占正文的绝大多数，不逐个字符处理
+const FOLDABLE = /[^\p{ASCII}\u4E00-\u9FFF]/gu
+
+/**
+ * 核对命中前的规整，写法和宿主比对前做的一致：先合成 Unicode 写法、把连着的空白并成一个空格，再逐个字符取兼容写法、折叠大小写。
+ * 先转大写再转小写，ß 和 ss、词尾的 ς 和 σ 才折叠成同一种写法。
+ */
+export function foldForMatch(text: string): string {
+  return text.normalize('NFC').replace(/[\s\0]+/gu, ' ')
+    .replace(FOLDABLE, char => char.normalize('NFKC').toLowerCase().toUpperCase().toLowerCase()).toLowerCase()
+}
+
 /**
  * 按对话记录库里的事实判断一处命中。读得到正文就是按收录规则收了的；读不到又在水位之内的，是按规则不收的：
  * 记忆工具和官方会话工具的结果、超长的工具输出、分叉继承来的、子代理会话里委派来的第一条任务。
+ * 宿主给工具输出拼上了错误码和原因，只命中它们、正文里一个词都没有的也不给，免得占掉每个会话取多处的名额。
  */
-function judgeHit(evidence: DialogueEvidenceRead, hit: MessageIdentity): HostHitVerdict {
-  if (evidence.indexedSegments(hit).segmentCount > 0) return 'returnable'
+function judgeHit(evidence: DialogueEvidenceRead, hit: HostHitPlace, terms: readonly string[]): HostHitVerdict {
+  if (evidence.indexedSegments(hit).segmentCount > 0) {
+    if (hit.field !== 'tool-result') return 'returnable'
+    const text = evidence.allSegments(hit).segments.map(segment => foldForMatch(segment.text)).join('')
+    return terms.some(term => text.includes(foldForMatch(term))) ? 'returnable' : 'dropped'
+  }
   const watermark = evidence.session(hit.sessionId)?.watermark ?? -1
   return watermark !== SKIPPED_WATERMARK && hit.seq > watermark ? 'not-caught-up' : 'dropped'
 }
@@ -59,7 +75,7 @@ export async function readHostMessages({ includeTools, ...query }: HostMessagesQ
   const hasToolIndex = deps.search.status().indexedFields.includes('tool-result')
   const hitsQuery: HostHitsQuery = { ...query, fields: ['prompt', 'response', ...includeTools && hasToolIndex ? ['tool-result' as const] : []] }
   // 库在查询途中被删掉后再读会重新建出一个空库，所以先看还是不是开头那一代
-  const hitsDeps: HostHitsDeps = { ...deps, judge: hit => allowed.has(hit.sessionId) && evidence.isCurrent() ? judgeHit(evidence, hit) : 'dropped' }
+  const hitsDeps: HostHitsDeps = { ...deps, judge: (hit, terms) => allowed.has(hit.sessionId) && evidence.isCurrent() ? judgeHit(evidence, hit, terms) : 'dropped' }
   const found = await queryHostHits(hitsQuery, hitsDeps)
   const { inContext, hits, incomplete } = found.words.length > 0 && allowed.has(query.current.sessionId)
     ? await queryCurrentHostHits(hitsQuery, found, hitsDeps) : { inContext: { count: 0, hasMore: false }, hits: found.hits, incomplete: [] }
