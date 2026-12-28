@@ -397,6 +397,25 @@ describe('memory-detail：历史版本', () => {
     ])
   })
 
+  it('别的宿主写下的出处：标出是哪个宿主，不向这边的宿主要同名会话的标题；步骤号相同、摘要不同的各列一条', async () => {
+    const e = env({ sessionTitles: { 'sess-same': '这边的同名会话' } })
+    const t0 = e.clock.now
+    const at = (n: number, extra: object) => ({ sessionId: 'sess-same', eventRange: [1, 2] as [number, number], sourceMode: 'user-explicit', at: t0 - n, change: 'create', by: 'main', ...extra })
+    const [first, second] = ['ab'.repeat(32), 'cd'.repeat(32)]
+    const trail = [at(10, { host: 'antigravity', digest: first }), at(20, { host: 'antigravity', digest: second }), at(30, { host: 'antigravity', digest: second })]
+    const m = ws({ id: 'mem_foreign', content: '一。', source: { sessionId: 'sess-same', eventRange: [1, 2], sourceMode: 'user-explicit' }, sourceTrail: trail })
+    await e.store.create(m)
+    const row = { session: 'sess-same', change: 'create', isDreams: false }
+    const foreign = (await detailOf(e, m.id, scopeAt(WS))).history
+    expect(foreign.anchors).toEqual([{ ...row, at: t0 - 20, fromHost: 'Antigravity' }, { ...row, at: t0 - 10, fromHost: 'Antigravity' }])
+    expect(foreign.sessionTitles).toEqual({})
+    // 这边的会话正好同名：标题照取，两处出处各列各的
+    await e.store.update(m, r => ({ ...r, sourceTrail: [trail[0]!, at(5, {})] }))
+    const mixed = (await detailOf(e, m.id, scopeAt(WS))).history
+    expect(mixed.anchors).toEqual([{ ...row, at: t0 - 10, fromHost: 'Antigravity' }, { ...row, at: t0 - 5 }])
+    expect(mixed.sessionTitles).toEqual({ 'sess-same': '这边的同名会话' })
+  })
+
   it('从原话出处锚补回的版本：展开后列出它自己的原话出处；别的版本的原话出处照旧不列', async () => {
     const e = env({ sessionTitles: { 'sess-quote': '说起以前那次' } })
     const t0 = e.clock.now

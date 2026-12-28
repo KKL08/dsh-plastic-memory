@@ -275,6 +275,18 @@ describe('历史版本区', () => {
     expect(sources[0]).toHaveAttribute('title', 'sess-untitled-0001')
   })
 
+  it('别的宿主写下的出处：写来自哪里、在这里看不到原文，不套用这边同名会话的标题', async () => {
+    const anchors = [
+      { at: NOW - 10 * DAY, session: 'sess-now', change: 'create', isDreams: false, fromHost: 'Antigravity' },
+      { at: NOW - 9 * DAY, session: 'sess-now', change: 'corroborate', isDreams: false },
+    ]
+    setup(okDetail(detail({ history: { versions: [], isComplete: true, currentStartedAt: NOW - 10 * DAY, gaps: [], anchors, sessionTitles: { 'sess-now': '讨论发版' } } })))
+    await openDetail()
+    const [current] = within(history()).getAllByRole('listitem')
+    const sources = within(within(current!).getByRole('list', { name: '出处' })).getAllByRole('listitem')
+    expect(sources.map(li => li.textContent)).toEqual(['新记 · 10 月 7 日 · 来自 Antigravity，在这里看不到原文', '补证 · 10 月 8 日 · 会话「讨论发版」'])
+  })
+
   it('当前版本那一行：已被取代、已删除、已过有效期的不写「现行」，沿用卡片上的状态说法', async () => {
     const cases: Array<[Partial<MemoryDetail>, string]> = [
       [{ status: 'superseded' }, '已被取代'],

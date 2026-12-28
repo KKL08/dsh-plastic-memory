@@ -1,7 +1,7 @@
 import { locateLinkTarget, reachableScopes } from '../links.ts'
 import { historyWithMerged, readHistoryVersion } from '../merged-history.ts'
 import { DREAMS_INITIATOR } from '../governance/write-gate.ts'
-import { anchorsOf, isPendingDelegated, isQuoteAnchor, type MemoryRecord } from '../record-schema.ts'
+import { anchorHostKey, anchorHostOf, anchorsOf, hostNameOf, isDshAnchor, isPendingDelegated, isQuoteAnchor, type MemoryRecord } from '../record-schema.ts'
 import { sameScope, scopeAt, scopeOfMemory, type Scope } from '../scope.ts'
 import { maskSecrets, maskSecretSurface } from '../secrets.ts'
 import { byVersionEnd, RECOVERED_VERSION, versionReason, type HistoryVersion, type VersionListing } from '../storage/history.ts'
@@ -81,7 +81,7 @@ async function historyOf(record: MemoryRecord, listing: VersionListing, sessionT
   const anchors = versionAnchors(record, newestFirst.filter(v => v.mergedFrom === undefined))
   const sessionTitles: Record<string, string> = {}
   if (sessionTitleOf !== undefined) {
-    for (const session of new Set(anchors.map(a => a.rawSession))) {
+    for (const session of new Set(anchors.filter(a => a.fromHost === undefined).map(a => a.rawSession))) {
       const title = await sessionTitleOf(session)
       if (title !== undefined) sessionTitles[maskedLine(session)] = maskedLine(title)
     }
@@ -98,7 +98,7 @@ async function historyOf(record: MemoryRecord, listing: VersionListing, sessionT
 
 /**
  * 出处锚：当前版的、各版（调用方按新的在前给）的；原话出处锚不列，补回的版本除外（它就是从原话补回来的，那是它唯一的出处）。
- * 按会话 + 事件范围去重（留先看到的那份，也就是新的那一版的），再按时间先后排。
+ * 按会话 + 事件范围去重（别的宿主写下的再加宿主和原文摘要；留先看到的那份，也就是新的那一版的），再按时间先后排。
  * rawSession 是遮盖前的会话 id，只用来向宿主取标题。
  */
 function versionAnchors(record: MemoryRecord, versions: readonly HistoryVersion[]): Array<VersionAnchor & { rawSession: string }> {
@@ -111,11 +111,12 @@ function versionAnchors(record: MemoryRecord, versions: readonly HistoryVersion[
   for (const source of sources) {
     for (const a of anchorsOf(source.record)) {
       if (isQuoteAnchor(a) && source.isRecovered !== true) continue
-      const key = JSON.stringify([a.sessionId, a.eventRange])
+      const key = JSON.stringify([a.sessionId, a.eventRange, ...anchorHostKey(a)])
       if (seen.has(key)) continue
       seen.add(key)
       out.push({
         at: a.at, session: maskedLine(a.sessionId), rawSession: a.sessionId, ...(a.change !== undefined ? { change: a.change } : {}), isDreams: a.by === DREAMS_INITIATOR,
+        ...(isDshAnchor(a) ? {} : { fromHost: maskedLine(hostNameOf(anchorHostOf(a))) }),
         ...(source.versionId !== undefined ? { versionId: source.versionId } : {}),
       })
     }
