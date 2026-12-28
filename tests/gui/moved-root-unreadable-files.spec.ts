@@ -116,6 +116,18 @@ for (const kind of KINDS) {
       expect(await next.cards()).toEqual([])
     })
 
+    it('页面上是新位置的进程写的卡，老位置的进程处理「暂不处理」：成功；报错变了的照样挡住', async () => {
+      home.linkOld()
+      const next = open(home.newRoot)
+      await seed(next, home.newRoot, kind.seed)
+      const [card] = await next.cards()
+      const old = open(home.oldRoot)
+      expect(await old.run({ ...holdOf(card!), error: `${card!.error}。` } as MemoryCommand)).toMatchObject({ ok: false, code: 'stale' })
+      expect((await old.run(holdOf(card!))).ok).toBe(true)
+      expect(await old.cards()).toEqual([])
+      expect(await next.cards()).toEqual([])
+    })
+
     it('卡的身份从哪边打开算都一样；显示和打开文件用的仍是当前的路径，体检记下的新增和浏览器里看过的都对得上', async () => {
       home.linkOld()
       const old = open(home.oldRoot)
