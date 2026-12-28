@@ -360,6 +360,20 @@ describe('按要求生成处理方案（补充要求的生成器）', () => {
     expect(buildVerticalSuggestionPrompt({ summary: 's', baselineRef: 'r', record: a, baseline: ['x'] }).user).toContain('"scope": "项目 app"')
   })
 
+  it('文件夹重建后另起的项目：项目名不带后缀', () => {
+    const forked = { ...a, workspacePath: `${a.workspacePath}#0a1b2c3d` }
+    const pair = { ...input, records: [forked, b] as const }
+    const users = [
+      buildSuggestionPrompt(pair).user,
+      buildProposalPrompt({ ...pair, request: { text: '两者融合', prior: [] }, actions: HORIZONTAL_PROPOSAL_ACTIONS }).user,
+      buildVerticalSuggestionPrompt({ summary: 's', baselineRef: 'r', record: forked, baseline: ['x'] }).user,
+    ]
+    for (const user of users) {
+      expect(user).toContain('"scope": "项目 app"')
+      expect(user).not.toContain('#0a1b2c3d')
+    }
+  })
+
   it('处理建议也写明融合稿写进哪条；名称、标签能沿用就省略，按要求生成时相同', () => {
     const { system } = buildSuggestionPrompt(input)
     expect(system).toContain('融合稿写进记忆 B，采纳后记忆 A 进最近删除（写进哪条由系统定，和以哪条的内容为准无关）')
