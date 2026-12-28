@@ -26,11 +26,12 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
+// locateReads：取快照归谁的证据之前，定位本项目这一条时读那个链接的标记几次
 describe.each([
-  ['最近删除里的一条', '普通内容', true],
-  ['在用、含密钥的一条', `token ${FAKE_SECRET.sk}`, false],
-] as const)('%s', (_what, content, isDeleted) => {
-  it.each(Array.from({ length: 10 }, (_, i) => i + 1))('另一个项目的标记前 %i 次读不出：那个项目的快照原样留着', async (times) => {
+  ['最近删除里的一条', '普通内容', true, 3],
+  ['在用、含密钥的一条', `token ${FAKE_SECRET.sk}`, false, 4],
+] as const)('%s', (_what, content, isDeleted, locateReads) => {
+  it.each(Array.from({ length: 12 }, (_, i) => i + 1))('另一个项目的标记前 %i 次读不出：那个项目的快照原样留着', async (times) => {
     const dir = await mkdtemp(join(tmpdir(), 'pm-hard-delete-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     const before = env()
@@ -54,7 +55,7 @@ describe.each([
     expect((await restarted.store.locate('mem_a', other))?.record.id).toBe('mem_a')
   })
 
-  it('另一个项目的标记先两次读不出，认出它之后链接的目标又不见了：那个项目的快照原样留着', async () => {
+  it('另一个项目的标记在定位时一直读不出，取证据时认出它之后链接的目标又不见了：那个项目的快照原样留着', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'pm-hard-delete-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     const before = env()
@@ -68,15 +69,15 @@ describe.each([
     cleanups.push(() => index.close())
     const restarted = env({ table: new FileTable({ root, stats: new InMemoryKvTable<RecallStats>(), log: quiet, index }) })
 
-    const fault = failRead(marker, 2)
-    // 第 5 次读标记之前把链接的目标挪走，链接本身留着
+    const fault = failRead(marker, locateReads)
+    // 取证据时两次列清单都认得出它，接着按目录读、第三次读标记之前把链接的目标挪走，链接本身留着
     const [target, away] = [join(dir, 'memories'), join(dir, 'away')]
-    const midway = breakMidway({ read: marker, nth: 5 }, async () => {
+    const midway = breakMidway({ read: marker, nth: locateReads + 3 }, async () => {
       await rename(target, away)
       return { restore: () => rename(away, target) }
     })
     ok(await restarted.run({ cmd: 'hard-delete', memoryId: 'mem_a', layer: own }))
-    expect(fault.failed).toBe(2)
+    expect(fault.failed).toBe(locateReads)
     expect(midway.isBroken()).toBe(true)
     await midway.restore()
 

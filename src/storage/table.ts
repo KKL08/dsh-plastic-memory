@@ -337,8 +337,9 @@ export interface MemoryTable {
   readonly globalDir: string
   /** 历史版本（状态变化前的整条记录）：和记忆文件放在同一层，不进记忆表。读写在调用方的写入段里做。 */
   readonly history: VersionHistory
-  /** 某个 workspace 的目录：确定性目录名的标记匹配就用它，否则经清单找（手工改名的目录）；还没有目录时为空。
-   *  经清单找时，清单里读不出的目录（记忆根、标记读不出的目录）带回 dir-unreadable 说明：这个项目的记忆可能就在里面。 */
+  /** 某个 workspace 的目录：确定性目录名的标记匹配时它排第一，后面跟标着同一个项目的其他目录；否则经清单找（手工改名的目录）；还没有目录时为空。
+   *  经清单找时，清单里读不出的目录（记忆根、标记读不出的目录）带回 dir-unreadable 说明：这个项目的记忆可能就在里面。
+   *  标准目录匹配时只说和这个项目有关的：记忆根列不出、之前认出过是它的目录这一刻核实不了。 */
   workspaceDirs(workspacePath: string): Promise<{ dirs: string[]; directoryNotes: DirectoryNote[] }>
   readScope(dirs: string[], opts?: ScopeReadOptions): Promise<ScopeReadResult>
   /** 按 id 定位。别的写入正在挪这个文件时锁外扫描可能新旧两处都看不到：实现在这种情况下到写锁内再确认，见 LocateOptions。 */

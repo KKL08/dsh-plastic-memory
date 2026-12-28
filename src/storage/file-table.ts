@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile, rm, stat } from 'node:fs/promises'
+import { mkdir, readdir, readFile, realpath, writeFile, rm, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { classifyChange, currentWriteSession, RECENT_CHANGE_STEP, type RecentChangeInput } from './recent-changes.ts'
 import { ConcurrentModificationError, RecordNotFoundError, UnreadableEntryError } from '../errors.ts'
@@ -685,62 +685,92 @@ export class FileTable implements MemoryTable {
     await this.locked(() => this.workspaceDirFor(workspacePath))
   }
 
-  /** 提示 workspace 的目录：先算确定性目录名并校验标记；算不出或标记不符时经清单找（覆盖手工改名的目录）。
-   *  listing：调用方已读过的清单，给了就不再重读。onListing：这次自己读了清单时交给调用方（要看清单里的目录说明）。 */
-  private async hintDirs(workspacePath: string, listing?: WorkspaceDirListing, onListing?: (read: RootListing) => void): Promise<ScopeDir[]> {
+  /**
+   * 提示 workspace 的目录：先算确定性目录名并校验标记，对得上时它排第一、后面跟标着同一个项目的其他目录（见 otherDirs）；
+   * 算不出或标记不符时经清单找（覆盖手工改名的目录）。listing：调用方已读过的清单，给了就不再重读。
+   * 返回的 lost 是这个项目的、这一刻核实不了的目录；listing 只在标准目录没对上、这次自己读了清单时才有，调用方拿它分开这两种情形。
+   */
+  private async hintDirs(workspacePath: string, listing?: WorkspaceDirListing): Promise<{ dirs: ScopeDir[]; lost: string[]; listing?: RootListing }> {
     const loc: FileLocation = { scope: 'workspace', workspacePath }
     const dir = join(this.opts.root, workspaceDirName(workspacePath))
-    try {
-      if ((await this.readMarker(dir)) === workspacePath) {
-        this.knownDirs.set(dir, workspacePath)
-        return [{ dir, loc }]
-      }
-    } catch { /* 不可读：走清单 */ }
-    let read = listing
-    if (read === undefined) {
-      const fresh = await this.listRoot()
-      onListing?.(fresh)
-      read = fresh
+    const isStandard = await this.readMarker(dir).then(marker => marker === workspacePath, () => false)   // 不可读：走清单
+    const listed = (from: WorkspaceDirListing) => from.entries.filter(e => e.workspacePath === workspacePath).map(e => e.dir)
+    const located = (dirs: readonly string[]) => dirs.map(d => ({ dir: d, loc }))
+    if (isStandard) {
+      this.knownDirs.set(dir, workspacePath)
+      const { dirs, lost } = listing === undefined ? await this.otherDirs(workspacePath, dir) : { dirs: listed(listing).filter(d => d !== dir), lost: [] }
+      return { dirs: located([dir, ...dirs]), lost }
     }
-    return read.entries.filter(e => e.workspacePath === workspacePath).map(e => ({ dir: e.dir, loc }))
+    if (listing !== undefined) return { dirs: located(listed(listing)), lost: [] }
+    const read = await this.listRoot()
+    return { dirs: located(listed(read)), lost: this.lostDirs(read, workspacePath), listing: read }
+  }
+
+  /**
+   * 标准目录的标记对得上时，标着同一个项目的其他目录：用户改过名的目录一时读不出，存新记忆时另建了标准目录，恢复之后两个都是它的。
+   * 只读根下各条目的标记，不列里面的文件；指向同一个真实目录的只算一次。lost：之前认出过是它的、这次核实不了的，根列不出来时是根。
+   * 别的项目的、看不出是谁的目录读不出都不管。
+   */
+  private async otherDirs(workspacePath: string, standard: string): Promise<{ dirs: string[]; lost: string[] }> {
+    let entries: RootEntry[]
+    try {
+      entries = await classifyRootEntries(this.opts.root)
+    } catch {
+      return { dirs: [], lost: [this.opts.root] }
+    }
+    const lost: string[] = []
+    const marked = await Promise.all(entries.filter(e => e.path !== standard && isWorkspaceDirName(e.name)).map(async (e) => {
+      try {
+        if (e.kind === 'unverified') throw new Error(e.reason)
+        const marker = e.kind === 'linked-project' ? e.workspacePath : await this.readMarker(e.path)
+        if (marker !== undefined) this.knownDirs.set(e.path, marker)
+        return marker === workspacePath ? [e.path] : []
+      } catch {
+        if (this.knownDirs.get(e.path) === workspacePath) lost.push(e.path)
+        return []
+      }
+    }))
+    const dirs = marked.flat()
+    if (dirs.length === 0) return { dirs, lost }
+    const [own, ...reals] = await Promise.all([standard, ...dirs].map(dir => realpath(dir).catch(() => dir)))
+    return { dirs: dirs.filter((_dir, i) => reals[i] !== own && reals.indexOf(reals[i]!) === i), lost }
   }
 
   async workspaceDirs(workspacePath: string): Promise<{ dirs: string[]; directoryNotes: DirectoryNote[] }> {
-    let listing: RootListing | undefined
-    const dirs = await this.hintDirs(workspacePath, undefined, read => { listing = read })
-    if (listing === undefined) return { dirs: dirs.map(d => d.dir), directoryNotes: [] }
-    // 标准目录的标记没对上、走了清单：标准目录名可能是断链（或探测出错）。清单不收核实不了的链接，光看根下认不出是哪个项目的，
-    // 只有按这个项目的目录名探测才知道，说明只记给这个项目。清单已经报了记忆根读不出时不探测：根是普通文件或指向自己的链接，
-    // 根下的路径一律探测出错，再记一条只是同一个原因
-    const unreadable = listing.directoryNotes.filter(n => n.code === 'dir-unreadable')
-    const own = unreadable.some(n => n.path === this.opts.root) ? undefined : await this.probeDir(join(this.opts.root, workspaceDirName(workspacePath)))
-    if (own !== undefined && 'note' in own) unreadable.push(own.note)
-    for (const dir of this.lostDirs(listing, workspacePath)) {
+    const { dirs, lost, listing } = await this.hintDirs(workspacePath)
+    const unreadable = listing === undefined ? [] : listing.directoryNotes.filter(n => n.code === 'dir-unreadable')
+    if (listing !== undefined) {
+      // 标准目录的标记没对上、走了清单：标准目录名可能是断链（或探测出错）。清单不收核实不了的链接，光看根下认不出是哪个项目的，
+      // 只有按这个项目的目录名探测才知道，说明只记给这个项目。清单已经报了记忆根读不出时不探测：根是普通文件或指向自己的链接，
+      // 根下的路径一律探测出错，再记一条只是同一个原因
+      const own = unreadable.some(n => n.path === this.opts.root) ? undefined : await this.probeDir(join(this.opts.root, workspaceDirName(workspacePath)))
+      if (own !== undefined && 'note' in own) unreadable.push(own.note)
+    }
+    for (const dir of lost) {
       if (!unreadable.some(n => n.path === dir)) unreadable.push(this.note('dir-unreadable', dir, maskDiagnostic(`项目的记忆目录这一刻核实不了：${dir}`)))
     }
     return { dirs: dirs.map(d => d.dir), directoryNotes: unreadable }
   }
 
   /**
-   * 按 id 定位时一个项目要看的目录（同 hintDirs）。给了 unread、标准目录又没对上时，记下可能属于这个项目却看不到的地方：
-   * 记忆根、标准目录名那里、标着这个项目的目录列不出来、这个项目的链接核实不了（见 lostDirs）算 unlisted；分不出属于哪个项目的目录算 unidentified；标着别的项目的不算。
+   * 按 id 定位时一个项目要看的目录（同 hintDirs）。给了 unread 时，记下可能属于这个项目却看不到的地方：这个项目的目录核实不了（见 hintDirs 的 lost）算 unlisted；
+   * 标准目录又没对上时，记忆根、标准目录名那里、标着这个项目的目录列不出来也算 unlisted，分不出属于哪个项目的目录算 unidentified；标着别的项目的不算。
    */
   private async ownDirs(workspacePath: string, unread?: UnreadPlace[]): Promise<ScopeDir[]> {
-    let listing: RootListing | undefined
-    const dirs = await this.hintDirs(workspacePath, undefined, read => { listing = read })
-    if (unread === undefined || listing === undefined) return dirs
+    const { dirs, lost, listing } = await this.hintDirs(workspacePath)
+    if (unread === undefined) return dirs
     const { root } = this.opts
     const standard = join(root, workspaceDirName(workspacePath))
-    const marked = new Map((listing.unreadable ?? []).map(u => [u.dir, u.workspacePath]))
-    for (const n of listing.directoryNotes.filter(isIncompleteNote)) {
+    const marked = new Map((listing?.unreadable ?? []).map(u => [u.dir, u.workspacePath]))
+    for (const n of (listing?.directoryNotes ?? []).filter(isIncompleteNote)) {
       const owner = marked.get(n.path)
       if (owner !== undefined && owner !== workspacePath) continue
       const isOwn = owner !== undefined || n.path === root || (n.path === standard && n.code === 'dir-unreadable')
       noteUnread(unread, isOwn ? 'unlisted' : 'unidentified', n.path)
     }
-    for (const dir of this.lostDirs(listing, workspacePath)) noteUnread(unread, 'unlisted', dir)
+    for (const dir of lost) noteUnread(unread, 'unlisted', dir)
     // 记忆根读不出时，根下的路径一律探测不出，不再探测。清单不列的两种靠按路径查：标准目录是断链，标准目录在、标记却没有或标着别的项目
-    if (dirs.some(d => d.dir === standard) || unread.some(u => u.path === root)) return dirs
+    if (listing === undefined || dirs.some(d => d.dir === standard) || unread.some(u => u.path === root)) return dirs
     const own = await this.probeDir(standard)
     if ('note' in own) noteUnread(unread, 'unlisted', standard)
     else if (own.kind === 'present') noteUnread(unread, 'unidentified', standard)
@@ -1017,9 +1047,9 @@ export class FileTable implements MemoryTable {
   async copiesOf(id: string): Promise<Scope[]> {
     // 在锁内扫（理由同 locate）：少了哪一份从结果上看不出来，调用方却据此决定提升会不会撞上全局那份、别的副本要不要一并处理
     return this.locked(async () => {
-      // 每个项目看的目录与给作用域定位时相同（hintDirs）：标准目录在就不看同一项目的改名目录，按这里返回的作用域定位才找得到
+      // 每个项目看的目录与给作用域定位时相同（hintDirs），按这里返回的作用域定位才找得到
       const listing = await this.listWorkspaceDirs()
-      const workspaces = await Promise.all([...new Set(listing.entries.map(e => e.workspacePath))].map(p => this.hintDirs(p, listing)))
+      const workspaces = await Promise.all([...new Set(listing.entries.map(e => e.workspacePath))].map(async p => (await this.hintDirs(p, listing)).dirs))
       const copies = await this.scanForId(id, [{ dir: this.globalDir, loc: { scope: 'global' } }, ...workspaces.flat()], true)
       return scopesOf(copies.map(c => c.record))
     })
@@ -1421,8 +1451,8 @@ export class FileTable implements MemoryTable {
           const probe = await probePath(this.globalDir)
           if (probe.kind === 'broken-link' || (probe.kind === 'present' && (await this.holdsCopy(this.globalDir, id)) !== false)) throw unsure(`${this.globalDir} `)
         } else {
-          let listing: RootListing | undefined
-          const dirs = await this.hintDirs(scope.workspacePath, undefined, read => { listing = read })
+          const { dirs, lost, listing } = await this.hintDirs(scope.workspacePath)
+          if (lost.length > 0) throw unsure(`${lost[0]} `)
           for (const { dir } of dirs) if ((await this.holdsCopy(dir, id)) !== false) throw unsure(`${dir} `)
           // 标准目录的标记没对上、经清单找的：清单对这个项目要读全（列不出的目录不在 dirs 里，去向那条可能就在那里），
           // 标准目录名那里还要确实什么都没有：清单认不出的三种要靠按路径查（标记改成别的路径、断链、点开头的丢了标记）。

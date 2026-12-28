@@ -365,7 +365,7 @@ describe('目录级说明与目录名确定性', () => {
     await expect(stat(wsDir('/home/dev/p'))).rejects.toThrow()   // 没有另建确定性目录
   })
 
-  it('copiesOf 与给作用域的定位同口径：标准目录与改名目录并存时只看标准目录，只有改名目录时看它', async () => {
+  it('copiesOf 与给作用域的定位同口径：只有改名目录时看它，标准目录与改名目录并存时两个都看', async () => {
     const p = '/home/dev/p'
     const renamed = join(root, 'my-renamed-project')
     await seedGlobal('x.md', record({ id: 'mem_x' }))
@@ -374,8 +374,8 @@ describe('目录级说明与目录名确定性', () => {
     expect(await t.copiesOf('mem_x')).toEqual([{ kind: 'global' }, { kind: 'workspace', workspacePath: p }])   // 只有改名目录
 
     await seedWorkspace(p, 'other.md', record({ id: 'mem_other', scope: 'workspace', workspacePath: p }))   // 标准目录出现
-    expect(await t.locate('mem_x', { kind: 'workspace', workspacePath: p })).toBeUndefined()
-    expect(await t.copiesOf('mem_x')).toEqual([{ kind: 'global' }])
+    expect((await t.locate('mem_x', { kind: 'workspace', workspacePath: p }))?.dir).toBe(renamed)
+    expect(await t.copiesOf('mem_x')).toEqual([{ kind: 'global' }, { kind: 'workspace', workspacePath: p }])
   })
 })
 

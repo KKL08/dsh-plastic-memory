@@ -819,7 +819,8 @@ describe('核对途中有一次没认出一个项目，名单快照前后都认�
     await withChain(e, 'mem_s')
     await withChain(e, 'mem_p', wsLayer(), inWs)
     const link = await linkedProject(e, WS2)
-    failNth(join(link, '.workspace'), 3)
+    // 预筛按项目一读时也看一眼它的标记，排在名单快照、列项目目录之前
+    failNth(join(link, '.workspace'), 4)
     const outcome = await thinHistory(e.deps, { kind: 'visible', workspacePath: WS, usesGlobal: true }, CLEANUP, NOW, log)
     expect(fault.denied).toEqual([join(link, '.workspace')])
     expect(outcome.deferred).toEqual([{ dir: globalDir(), memoryId: 'mem_s', reason: 'links-incomplete' }])

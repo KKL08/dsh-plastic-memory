@@ -291,7 +291,7 @@ export const SIDE_TABLE_ENTRIES: UnreadableEntry[] = [
     },
   },
   {
-    entry: '彻底删除最近删除里的一条，从快照里清掉它换作用域之前的记录', fault: '记着同 id 的另一个项目是自己起名的链接，刚启动时标记连着三次读取失败',
+    entry: '彻底删除最近删除里的一条，从快照里清掉它换作用域之前的记录', fault: '记着同 id 的另一个项目是自己起名的链接，刚启动时标记连着四次读取失败',
     async run() {
       const e = env()
       for (const workspacePath of [SESSION_WS, OTHER_WS]) await e.store.create(record({ id: 'mem_s', scope: 'workspace', workspacePath }))
@@ -305,9 +305,9 @@ export const SIDE_TABLE_ENTRIES: UnreadableEntry[] = [
       const index = new DerivedIndex({ path: join(outside, 'derived-index.sqlite'), log: console })
       onTestFinished(() => { index.close() })
       const restarted = env({ table: new FileTable({ root, stats: new InMemoryKvTable<RecallStats>(), log: console, index }) })
-      const fault = failRead(marker, 3)
+      const fault = failRead(marker, 4)
       const body = ok(await restarted.run({ cmd: 'hard-delete', memoryId: 'mem_s', layer }))
-      const isHit = fault.failed === 3
+      const isHit = fault.failed === 4
       await fault.restore()
       const left = async () => (await e.snapshots.get(shot.id))?.data ?? []
       return {
