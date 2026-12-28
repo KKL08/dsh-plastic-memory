@@ -4,6 +4,46 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.3] - 2026-12-29
+
+Requires DeepSeek Harness v0.2.2-rc.1 or later, and supports v0.4.0-rc.1.
+
+### Added
+
+- Works on DeepSeek Harness 0.4.0-rc.1. Saving and loading memories, the memory views, and scheduled checkups and Brewing Dreams behave the same as on earlier versions.
+- Memories now live in `~/.lightcone/plastic-memory/memories`, outside the DeepSeek Harness data folder, so clearing that folder no longer removes them. On the first startup after upgrading, memories in `~/.dsh/memories` are moved there unchanged and the old location becomes a link to the new one, on Windows too. The move is skipped while a conversation is running or a file in the folder is open, and retried at the next startup. Installs with `memoryRoot` set, or with `DSH_HOME` pointing elsewhere, stay where they are.
+- `~/.lightcone/plastic-memory/` also holds a record of where the memory folder is, and the plugin adds a few files under `.state/` in the memory folder with its version, the shared settings and the list of workspaces. `PLASTIC_MEMORY_HOME` chooses another folder in place of `~/.lightcone/plastic-memory/`, including for the default memory location. Memories already in `~/.lightcone/plastic-memory/` stay there.
+- On DeepSeek Harness 0.4.0-rc.1, a project's memories follow its workspace. Changing a workspace's main folder or removing a folder from it no longer leaves the memories behind under the old path.
+- On DeepSeek Harness 0.4.0-rc.1, when a workspace is created on a folder whose earlier workspace was deleted, To do offers the memories that folder had before. Choosing "Switch" brings back those memories and the past messages that go with them; the card can also be dismissed.
+- On DeepSeek Harness 0.4.0-rc.1, memories that no workspace uses are marked "unlinked", and their page has a "Link to a workspace" button. The dialog lists workspaces on the same folder, workspaces that used these memories before (marked "Used before"), and workspaces that have no memories yet.
+- On DeepSeek Harness 0.4.0-rc.1, projects are shown under their workspace's title. Projects with the same title also show their parent folder.
+- On DeepSeek Harness 0.4.0-rc.1, `memory_search` finds past messages through DeepSeek Harness's own session search, so words anywhere in a long message can be found, not only in its opening part. Messages from archived sessions come last.
+- A message the DeepSeek Harness session tools already showed in full in the current session is returned as a reference instead of being repeated. On DeepSeek Harness 0.4.0-rc.1, the settings page says when those tools are on.
+- When a session is deleted in DeepSeek Harness 0.4.0-rc.1, its text is removed from the conversation archive immediately. Memories saved from it are kept, and looking up their source says that the session no longer exists.
+- Searching tool output on DeepSeek Harness 0.4.0-rc.1 needs `indexToolResults` turned on in DeepSeek Harness's `session-search-sqlite` settings, in addition to this plugin's `search.dialogueToolResults`. The search result says so when it is off, and the note beside Search strategy on the settings page names both settings.
+- `memory_health` and `memory_scan` accept the project's current folder, or a folder inside it, as the scope.
+- If a newer version of the plugin has upgraded the memory folder, this version stops saving, does not load after a restart, and tells you to upgrade, instead of writing in a format it does not know.
+- For contributors: CI also runs the full checks against DeepSeek Harness 0.3.0-rc.5, alongside the pinned version and the minimum version.
+
+### Changed
+
+- Semantic search compares the whole of each past message with the query, not only about the first 6,000 tokens. After upgrading, the remaining parts of long messages already in the conversation archive are sent to your embedding model once, in the background. A paid embedding service will charge for this.
+- A copy of a project folder kept inside the memory folder (for example `project-old`) now counts as part of that project, so a permanent delete removes the memory from the copy too.
+- For contributors: the package check fails when the tarball contains development-only directories, or when the built server code loads a package the manifest does not declare.
+
+### Fixed
+
+- Asking the agent in a project chat to change a global memory could end without anything being saved: the plugin asks it to confirm with a code, but the parameter for that code was not listed for the model. It is listed now, and so is `force`, which is used to save a new memory that was held back as a near-duplicate.
+- The conversation archive dropped sessions that DeepSeek Harness left out of its session list while their log still existed (for example a log written by a newer version), so they could no longer be searched. Sessions are now removed only when DeepSeek Harness confirms they are gone.
+- When a memory file, a record or a folder cannot be read (a damaged file, a broken link, a sync tool holding the file), the plugin no longer deletes or overwrites data as if it were missing. The step is skipped, and the result or the log says what was left out. This covers permanent delete, restore and undo, checkups, Brewing Dreams, and moving memories between projects.
+- Checkups in a project that holds memories of a custom type defined without `decayDays` show an average freshness again. Those memories no longer count as outdated, so the score can shift.
+
+### Removed
+
+- Snapshots and pending items that 0.1.x kept in DeepSeek Harness's own storage are no longer imported. After a direct upgrade from 0.1.x, memories are there but those snapshots and pending items are not; to keep them, install 0.2.2 and open DeepSeek Harness once before upgrading further (0.2.2 supports DeepSeek Harness 0.2.2-rc.1 and later versions prior to 0.4.0).
+- Permanent delete does not remove the memory text in old 0.1.x snapshots and pending items that are left in DeepSeek Harness's storage.
+- `scripts/export-kv-memories.ts` and the `@deepseek-ai/dsh-storage-domain` peer dependency are gone.
+
 ## [0.2.2] - 2026-12-24
 
 Requires DeepSeek Harness v0.2.2-rc.1 or later, and supports v0.3.0-rc.5. The 0.4.0 alpha versions aren't supported yet.

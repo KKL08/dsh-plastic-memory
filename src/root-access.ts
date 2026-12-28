@@ -171,7 +171,7 @@ export async function surveyRoots(): Promise<RootSurvey> {
   if (await mayBeUsed(legacy.memoryRoot)) {
     return {
       kind: 'legacy', memoryRoot: legacy.memoryRoot,
-      message: `DeepSeek Harness 里已经有记忆（${legacy.memoryRoot}）。请先把那里的插件升到 0.3.0，打开一次，再回来接入。`,
+      message: `DeepSeek Harness 里已经有记忆（${legacy.memoryRoot}）。请先把那里的插件升到 0.2.3，打开一次，再回来接入。`,
     }
   }
   return await checkRelocation(current.memoryRoot) ?? checkFormat(current.memoryRoot) ?? { kind: 'empty', create: current }

@@ -140,7 +140,7 @@ describe('接入前盘上是哪种情形', () => {
   it.each([['新位置不在', false], ['新位置在、没记过东西', true]])('没有指针，%s，老位置有记忆：提示先升级 DSH 再回来；直接调新建、直接选默认位置都被拒', async (_label, hasEmptyRoot) => {
     await placeRoot(old())
     if (hasEmptyRoot) for (const dir of Object.values(moved())) await mkdir(dir, { recursive: true })
-    expect(await untouched(surveyRoots)).toEqual({ kind: 'legacy', memoryRoot: w.O, message: expect.stringMatching(/升到 0\.3\.0.*打开一次.*再回来接入。$/) })
+    expect(await untouched(surveyRoots)).toEqual({ kind: 'legacy', memoryRoot: w.O, message: expect.stringMatching(/升到 0\.2\.3.*打开一次.*再回来接入。$/) })
     for (const attempt of [() => createRoot(connecting), () => connectRoot(connecting, moved()), () => connectRoot(connecting, old())]) {
       expect(await untouched(attempt)).toMatchObject({ kind: 'stopped', problem: 'not-offered' })
     }
