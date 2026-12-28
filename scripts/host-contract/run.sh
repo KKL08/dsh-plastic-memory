@@ -38,6 +38,8 @@
 #   HOST_CONTRACT_ONLY=host-search ...        run only the cases about searching past messages through the
 #                                             host's own session search and session tools; four boots on
 #                                             hosts from 0.4.0, two on older ones, no model
+#   HOST_CONTRACT_ONLY=session-stat ...       run only the cases about looking up a session that the host's
+#                                             session list leaves out; one boot, no model
 #   HOST_ISOLATION_STRICT=1 ...               changes under the real ~/.dsh fail the run locally too
 #                                             (the default on CI); quit dsh first
 set -euo pipefail
@@ -48,8 +50,8 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 CREDENTIALS_SCHEMA_VERSION="${CREDENTIALS_SCHEMA_VERSION:-1}"
 HOST_TAG="host-contract"
 case "${HOST_CONTRACT_ONLY:-}" in
-  '' | workspaces | relocation | host-search) ;;
-  *) echo "$HOST_TAG: HOST_CONTRACT_ONLY must be unset, 'workspaces', 'relocation' or 'host-search' (got '$HOST_CONTRACT_ONLY')" >&2; exit 1 ;;
+  '' | workspaces | relocation | host-search | session-stat) ;;
+  *) echo "$HOST_TAG: HOST_CONTRACT_ONLY must be unset, 'workspaces', 'relocation', 'host-search' or 'session-stat' (got '$HOST_CONTRACT_ONLY')" >&2; exit 1 ;;
 esac
 . "$REPO/scripts/host-common.sh"
 
@@ -220,6 +222,15 @@ EOF
   boot_search_phase session-tools "$tools_home" --patch "$patch-tools.yml"
 }
 
+# Seventeenth boot: what the host answers about a session its list leaves out
+# (scripts/host-contract/session-stat.ts). It plants unreadable session logs, so
+# it gets its own DSH_HOME; no model and no key.
+boot_session_stat() {
+  local home="$TMP/session-stat"
+  host_run session-stat-add env -u DEEPSEEK_API_KEY -u TEST_LLM_API_KEY "${HOST_ISOLATION_ENV[@]}" DSH_HOME="$home" "$DSH" plugin --profile host add "$TGZ"
+  boot_search_phase session-stat "$home"
+}
+
 # Each results file comes from one boot; a failed case is reported against the
 # boot that ran it, with that boot's log tail, not against the last boot started.
 # H17 在第三趟计入通过或失败，不再算作第一趟无 key 时的跳过；H18 同趟计数。
@@ -278,8 +289,8 @@ if [ "${HOST_CONTRACT_ONLY:-}" = relocation ]; then
   echo "$HOST_TAG: PASS (relocation cases only) in ${SECONDS}s — host @$PINNED, $ISOLATION_NOTE"
   exit 0
 fi
-if [ "${HOST_CONTRACT_ONLY:-}" = host-search ]; then
-  boot_host_search
+if [ "${HOST_CONTRACT_ONLY:-}" = host-search ] || [ "${HOST_CONTRACT_ONLY:-}" = session-stat ]; then
+  if [ "$HOST_CONTRACT_ONLY" = host-search ]; then boot_host_search; else boot_session_stat; fi
   report_cases "${HOST_SEARCH_CASES[@]}"
   for exited in "${HOST_SEARCH_EXITS[@]}"; do
     [ "${exited#*:}" -ne 0 ] || continue
@@ -288,7 +299,7 @@ if [ "${HOST_CONTRACT_ONLY:-}" = host-search ]; then
     exit 1
   done
   host_assert_isolated
-  echo "$HOST_TAG: PASS (host search cases only) in ${SECONDS}s — host @$PINNED, $ISOLATION_NOTE"
+  echo "$HOST_TAG: PASS ($HOST_CONTRACT_ONLY cases only) in ${SECONDS}s — host @$PINNED, $ISOLATION_NOTE"
   exit 0
 fi
 
@@ -467,6 +478,7 @@ fi
 boot_workspaces
 boot_relocation
 boot_host_search
+boot_session_stat
 report_cases "boot=$RESULTS" "restart=$RESULTS2" "bad-key=$RESULTS3" "search-floor=$RESULTS4" "search-no-pruner=$RESULTS5" "on-demand=$RESULTS6" "custom=$RESULTS7" "panel=$RESULTS8" "search-raise=$RESULTS9" "workspaces=$RESULTS10" "relocation=$RESULTS11" "relocation-restart=$RESULTS12" "${HOST_SEARCH_CASES[@]}"
 # The verify plugin exits the host with 0 only when every case passed; a host that
 # wrote the results and then died on shutdown must not be reported as PASS.
