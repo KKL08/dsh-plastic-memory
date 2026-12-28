@@ -581,6 +581,12 @@ export class DialogueRecordStore {
       .all(gen, sessionId, after, limit).map(row => Number(row.seq)))
   }
 
+  /** 序号在 after 之后、到 maxSeq 为止、有第 segment 段的消息，按序号排。 */
+  longMessageSeqs(gen: number, sessionId: string, after: number, maxSeq: number, segment: number): number[] {
+    return this.run(db => db.prepare('SELECT seq FROM segments WHERE gen = ? AND session_id = ? AND seq > ? AND seq <= ? AND segment = ? ORDER BY seq')
+      .all(gen, sessionId, after, maxSeq, segment).map(row => Number(row.seq)))
+  }
+
   /**
    * 一条消息进全文索引的段（按段序号）和它的总段数：正文只读开头 rule.readSegments 段，总段数数行得到，同一条语句里读。
    * 消息不在了交回空段、总段数 0。

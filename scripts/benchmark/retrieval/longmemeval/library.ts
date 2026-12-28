@@ -12,13 +12,13 @@ import { setup } from '../../../eval-dialogue.ts'
 import { fuseMessages, messageKey, type DialogueMessageCandidate } from '../../../../src/search/dialogue-rank.ts'
 import { dialogueNote } from '../../../../src/search/dialogue-format.ts'
 import { FullTextLedger, type SegmentGiven } from '../../../../src/search/full-text-ledger.ts'
-import { MESSAGE_INDEX_RULE } from '../../../../src/search/segments.ts'
 import { createContextFilter, finishDialogue, fusionInputOf, retrieveDialogue, type DialogueFusionInput, type DialogueRetrieval, type FinishedDialogue } from '../../../../src/tools/dialogue-search.ts'
 import { memoryLane } from '../../../../src/tools/memory-quotes.ts'
 import { createSearchTool } from '../../../../src/tools/search-tool.ts'
 import { renderSearchResult, type executeSearch, type SearchToolDeps } from '../../../../src/tools/search.ts'
 import { finalizeSearch, searchBudgetFor } from '../../../../src/tools/search-budget.ts'
 import { VectorBackfill } from '../../../../src/vector/backfill.ts'
+import { vectorSegmentsOf } from '../../../../src/vector/dialogue-segments.ts'
 import { embeddingInput } from '../../../../src/vector/embedding.ts'
 import { VectorLayer } from '../../../../src/vector/lifecycle.ts'
 import { EMBEDDING_MODEL } from './clients.ts'
@@ -73,9 +73,7 @@ export function segmentTexts(env: Env): string[] {
     for (let after = -1; ;) {
       const seqs = db.messageSeqsAfter(gen, sessionId, after, 512)
       if (seqs.length === 0) break
-      for (const seq of seqs) for (const segment of db.indexedSegmentsOf(gen, sessionId, seq, MESSAGE_INDEX_RULE).segments) {
-        if (segment.speaker === 'user' || segment.speaker === 'assistant') texts.push(embeddingInput(segment.text).text)
-      }
+      for (const seq of seqs) for (const segment of vectorSegmentsOf(db, gen, sessionId, seq)) texts.push(embeddingInput(segment.text).text)
       after = seqs.at(-1)!
     }
   }

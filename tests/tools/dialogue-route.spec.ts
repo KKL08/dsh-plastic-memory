@@ -271,7 +271,7 @@ it('宿主可用、语义检索开着：宿主没给、向量找到的消息，�
 
 it.each([
   ['在后面的段里', 300],
-  ['在向量只收的开头 6000 token 之后', 9000],
+  ['在开头 6000 token 之后', 9000],
 ])('宿主没给、向量找到的消息，两个查询词%s：按关键词也命中算，给出含词的段、标上命中的词', async (_, paragraphs) => {
   vi.stubGlobal('fetch', vi.fn(equalEmbeddings))
   try {
@@ -281,6 +281,19 @@ it.each([
     const { text } = await w.run('部署 限流 回滚')
     expect(text).toMatch(/部署之前核对限流阈值 命中：部署、限流〔引用 long#11〕/)
     expect(text).not.toMatch(/按意思相近（向量近似）找到[^\n]*long#11/)
+  } finally { vi.unstubAllGlobals() }
+})
+
+it.each(['host', 'self-built'] as const)('路线 %s：向量命中长消息 6000 token 之后的段，给出那一段的正文', async route => {
+  // 查询和压轴那段同向，别的都垂直；查询词在正文里一个都没有
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_, init) => Response.json({
+    data: (JSON.parse(String(init!.body)).input as string[]).map((text, index) => ({ index, embedding: /火山|岩浆/.test(text) ? [1, 0] : [0, 1] })),
+  })))
+  try {
+    const w = world({ long: [LONG] }, { route, semantic: true })
+    await w.backfill()
+    const { text } = await w.run('岩浆')
+    expect(text).toMatch(/压轴的火山计划。[^\n]*〔引用 long#11〕/)
   } finally { vi.unstubAllGlobals() }
 })
 

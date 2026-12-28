@@ -7,7 +7,9 @@ import { NoReviewList } from '../../src/storage/no-review.ts'
 import { STATE_DIR } from '../../src/storage/paths.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { VectorBackfill } from '../../src/vector/backfill.ts'
+import { textHash } from '../../src/vector/embedding.ts'
 import { VectorLayer } from '../../src/vector/lifecycle.ts'
+import { VectorStore } from '../../src/vector/store.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
@@ -75,7 +77,7 @@ function append(sessionId: string, texts: string[][], speaker = 'user') {
 
 const sent = (): string[][] => fetcher.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).input)
 
-it('只发用户和助手进索引的段，正文不附会话身份或路径，已扫过的会话只补新消息', async () => {
+it('只发用户和助手的段，正文不附会话身份或路径，已扫过的会话只补新消息', async () => {
   append('private-session', [['问题', '后半段']])
   append('private-session', [['工具输出']], 'tool')
   await backfill.advance()
@@ -145,13 +147,14 @@ it('换代后一拍只重建了部分会话就到时限：下一拍续扫完，�
   append('a', [['甲的正文']])
   append('b', [['乙的正文']])
   expect(store.completeBuild(gen)).toBe(true)
-  const read = store.indexedSegmentsOf.bind(store)
-  const spy = vi.spyOn(store, 'indexedSegmentsOf').mockImplementation((...args) => {
+  const read = store.segmentsOf.bind(store)
+  const spy = vi.spyOn(store, 'segmentsOf').mockImplementation((...args) => {
     const result = read(...args)
     if (args[1] === 'a') vi.setSystemTime(Date.now() + 5_000)
     return result
   })
   await backfill.advance()
+  expect(spy.mock.calls.map(args => args[1])).toEqual(['a'])
   spy.mockRestore()
   await backfill.advance()
   expect(sent()).toEqual([])
@@ -268,11 +271,85 @@ it('前一批在途时下一会话被移出，取不到待发段就当场撤掉�
   expect(await hits(b)).toEqual([])
 })
 
-it('只取每条消息进全文索引的段，末尾未索引的段留在本地', async () => {
-  const head = Array.from({ length: 20 }, (_, i) => String.fromCodePoint(0x4e00 + i).repeat(500))
-  append('a', [[...head, '不进索引的尾段']])
+// 每段 300 token，进全文索引的上限在第 20 段
+const HEAD = Array.from({ length: 20 }, (_, i) => String.fromCodePoint(0x4e00 + i).repeat(500))
+
+it('整条消息的段都发，超出全文索引上限的也发', async () => {
+  const a = append('a', [[...HEAD, '超限的段', '末段']])
   await backfill.advance()
-  expect(sent().flat()).toEqual(head)
+  expect(sent().flat()).toEqual([...HEAD, '超限的段', '末段'])
+  expect(await hits(a)).toHaveLength(1)
+})
+
+/** 造出只收了开头的旧库：引用只到上限为止，会话记成已扫完。 */
+async function trimToHead({ sessionId, revision }: Session, maxSeq: number, isScanned = true) {
+  await vectors.runBackfill(async db => {
+    db.removeSegmentSession(gen, sessionId)
+    db.appendReferences(gen, sessionId, revision, maxSeq, isScanned, HEAD.map((text, segment) => ({ seq: 0, segment, hash: textHash(text) })))
+    db.removeOrphanSegments()
+  })
+}
+
+it('以前只收了开头的长消息补上后面的段：开头不重发，会话进度不变，补过一次不再写也不再发', async () => {
+  const a = append('a', [[...HEAD, '超限的段'], ['后一条']])
+  await backfill.advance()
+  await trimToHead(a, 1)
+  fetcher.mockClear()
+  // 换一个进程，补过的记录不带过去
+  backfill = new VectorBackfill(new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()), vectors, { store, noReview, isEnabled: () => true })
+  await backfill.advance()
+  expect(sent().flat()).toEqual(['超限的段'])
+  await vectors.runBackfill(async db => {
+    expect(db.segmentSessions()).toEqual([{ gen, sessionId: 'a', revision: a.revision, maxSeq: 1, scanned: 1 }])
+  })
+  const appendReferences = vi.spyOn(VectorStore.prototype, 'appendReferences')
+  fetcher.mockClear()
+  await backfill.advance()
+  expect(appendReferences).not.toHaveBeenCalled()
+  expect(sent()).toEqual([])
+  // 之后来的长消息扫到时整条收，下一拍不当成要补的
+  append('a', [[...HEAD, '新消息的末段']])
+  await backfill.advance()
+  await backfill.advance()
+  expect(appendReferences).toHaveBeenCalledTimes(1)
+  expect(sent().flat()).toEqual(['新消息的末段'])
+})
+
+it('补到一半就到点：下一拍从没补的那条接着来', async () => {
+  const a = append('a', [[...HEAD, '第一条的末段'], [...HEAD, '第二条的末段']])
+  await trimToHead(a, 1)
+  // 每写完一条就到点：每一拍都要往前走，不能回头重写已补好的
+  const write = VectorStore.prototype.appendReferences
+  const slow = vi.spyOn(VectorStore.prototype, 'appendReferences').mockImplementation(function (this: VectorStore, ...args) {
+    write.apply(this, args)
+    vi.advanceTimersByTime(4000)
+  })
+  await backfill.advance()
+  await backfill.advance()
+  expect(slow.mock.calls.map(([, , , , , refs]) => refs[0]?.seq)).toEqual([0, 1])
+  expect(sent()).toEqual([])
+  slow.mockRestore()
+  await backfill.advance()
+  expect(sent().flat()).toEqual([...HEAD, '第一条的末段', '第二条的末段'])
+})
+
+it('旧库扫到一半的会话：已扫的长消息补齐，没扫的接着扫', async () => {
+  const a = append('a', [[...HEAD, '超限的段'], ['还没扫的']])
+  await trimToHead(a, 0, false)
+  await backfill.advance()
+  expect(sent().flat().sort()).toEqual([...HEAD, '超限的段', '还没扫的'].sort())
+})
+
+it('库里收了工具输出：一段都不发，也不建引用', async () => {
+  append('a', [['问题']])
+  append('a', [[...HEAD, '工具输出的末段']], 'tool')
+  await backfill.advance()
+  await backfill.advance()
+  expect(sent()).toEqual([['问题']])
+  await vectors.runBackfill(async db => {
+    expect(db.missingSegments(gen, 64)).toEqual([])
+    expect(db.embeddedSegments(gen, db.segmentSessions())).toBe(1)
+  })
 })
 
 it('拆批和维度协商都重新核对收录权限，拒收之后撤权就不再发', async () => {
