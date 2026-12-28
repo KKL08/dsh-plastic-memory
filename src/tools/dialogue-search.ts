@@ -257,14 +257,16 @@ export type FinishedDialogue = DialogueSearchResult & { merged: DialogueWindowFi
 
 /**
  * 向量也找到的补位消息随主批装填，只计向量名次，保留补位挑出的关键词证据。
- * 向量找到、关键词一路漏给的命中按向量的先后接在关键词候选后面，当作两路都找到。
+ * 向量找到、关键词一路漏给的命中按向量的先后接在关键词候选后面，当作两路都找到；判它要读整条正文，向量只收了开头。
  * 按产品口径重算融合的脚本也用这一份。
  */
-export function fusionInputOf(retrieval: Pick<DialogueRetrieval, 'messages' | 'fillCount'> & Partial<Pick<DialogueRetrieval, 'messageOf' | 'isMissedHit'>>, semantic: DialogueMessageCandidate[] = []) {
-  const { messageOf, isMissedHit } = retrieval
+export function fusionInputOf(retrieval: Pick<DialogueRetrieval, 'messages' | 'fillCount'> & Partial<Pick<DialogueRetrieval, 'missedHit'> & { evidence: Pick<DialogueEvidenceRead, 'allSegments'> }>, semantic: DialogueMessageCandidate[] = []) {
+  const { evidence, missedHit } = retrieval
   const known = new Set(retrieval.messages.map(messageKey))
-  const missed = messageOf === undefined || isMissedHit === undefined ? []
-    : semantic.filter(m => !known.has(messageKey(m)) && isMissedHit(messageOf(m).segments.map(s => s.text).join('')))
+  const missed = evidence === undefined || missedHit === undefined ? [] : semantic.filter(m => !known.has(messageKey(m))).flatMap(message => {
+    const found = missedHit(evidence.allSegments(message).segments)
+    return found === undefined ? [] : [{ ...message, ...found, matchedTermCount: found.matched.length }]
+  })
   const main = new Set(semantic.map(messageKey))
   const filled = new Map(retrieval.messages.slice(retrieval.messages.length - retrieval.fillCount).map(m => [messageKey(m), m]))
   const fillKeys = new Set<string>()

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { fusionInputOf } from '../../src/tools/dialogue-search.ts'
-import { fuseMessages, messageKey, rankSegments, rankMessages, fuseLanes, termMatchesOf, dialogueTerms, RRF_K, type DialogueQueryCandidate } from '../../src/search/dialogue-rank.ts'
+import { fuseMessages, messageKey, rankSegments, rankMessages, fuseLanes, termMatchesOf, dialogueTerms, RRF_K, type DialogueQueryCandidate, type DialogueSegment } from '../../src/search/dialogue-rank.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { resetJieba } from '../../src/search/jieba-segmenter.ts'
 import type { DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
@@ -273,12 +273,15 @@ it('向量找到、关键词一路漏给的命中按向量的先后接在关键�
   const tokenizer = await dialogueTokenizer()
   const of = (ids: string) => [...ids].map(id => rank([hit(id, 1, 'xyz'.includes(id) ? '漏给的 alpha' : '相关原话')], tokenizer)[0]!)
   const semantic = of('ybxcdefgz')
-  const messageOf = (m: { sessionId: string }) => ({ segments: semantic.find(s => s.sessionId === m.sessionId)!.segments, segmentCount: 1 })
-  const lanes = fusionInputOf({ messages: of('ab'), fillCount: 0, messageOf, isMissedHit: text => text.includes('漏给') }, semantic)
+  const allSegments = (m: { sessionId: string }) => ({ segments: semantic.find(s => s.sessionId === m.sessionId)!.segments, segmentCount: 1 })
+  const missedHit = (segments: readonly DialogueSegment[]) => segments[0]!.text.includes('漏给') ? { matched: ['alpha'], segments: [{ ...segments[0]!, segment: 7, matched: ['alpha'] }] } : undefined
+  const lanes = fusionInputOf({ messages: of('ab'), fillCount: 0, evidence: { allSegments }, missedHit }, semantic)
   expect(lanes.original.map(m => m.sessionId).join('')).toBe('abyxz')
   const fused = fuseMessages(lanes)
   expect(fused.filter(m => m.isPureSemantic).map(m => m.sessionId).join('')).toBe('cdefg')
   expect(fused.map(m => m.sessionId)).toEqual(expect.arrayContaining(['x', 'y', 'z']))
+  // 挑出的含词段排在向量命中的段前面
+  expect(fused.find(m => m.sessionId === 'x')!.segments.map(s => s.segment)).toEqual([7, 0])
 })
 
 it('原话关键词和向量等权，同名次关键词在前，纯向量第一超过关键词第二', async () => {

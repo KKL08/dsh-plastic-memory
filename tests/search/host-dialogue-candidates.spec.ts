@@ -382,16 +382,25 @@ describe('交给上层的其余几样', () => {
     expect((await find('部署 缓存', [], { deadline: Date.now() - 1 })).relaxation).toMatchObject({ unmatchedTerms: [], terms: [] })
   })
 
+  /** 一条没进候选的消息，按段给正文。 */
+  const segmentsOf = (...texts: string[]) => texts.map((text, segment) => ({ sessionId: 't', seq: 1, turnSeq: 0, segment, speaker: 'user' as const, at: undefined, text }))
+
   it('没有一条全中时，正文里有两个以上查询词的算宿主漏给的命中', async () => {
-    const { isMissedHit } = await find('deploy 部署 缓存', talk('部署'))
-    expect(isMissedHit!('先部署，再清缓存')).toBe(true)
-    expect(isMissedHit!('Ｄeploy 的缓存')).toBe(true)
-    expect(isMissedHit!('只提缓存')).toBe(false)
+    const { missedHit } = await find('deploy 部署 缓存', talk('部署'))
+    expect(missedHit!(segmentsOf('先部署，再清缓存'))).toMatchObject({ matched: ['部署', '缓存'], segments: [{ matched: ['部署', '缓存'] }] })
+    expect(missedHit!(segmentsOf('Ｄeploy 的缓存'))).toMatchObject({ matched: ['deploy', '缓存'] })
+    expect(missedHit!(segmentsOf('只提缓存'))).toBeUndefined()
+  })
+
+  it('宿主漏给的命中只挑含词的段，含词多的在前；两个词分在两段里也算；词被切段切开时给切口两侧的段', async () => {
+    const { missedHit } = await find('deploy 部署 缓存', talk('部署'))
+    expect(missedHit!(segmentsOf('背景', '清缓存', '背景', '部署后 deploy'))!.segments).toMatchObject([{ segment: 3, matched: ['deploy', '部署'] }, { segment: 1, matched: ['缓存'] }])
+    expect(missedHit!(segmentsOf('背景', '部署，先 dep', 'loy'))!.segments).toMatchObject([{ segment: 1, matched: ['deploy', '部署'] }, { segment: 2, matched: ['deploy'] }])
   })
 
   it('有全中的消息、或只有一个词时，不判宿主漏给的命中', async () => {
-    expect((await find('部署 缓存', talk('部署缓存'))).isMissedHit).toBeUndefined()
-    expect((await find('部署', talkIn('t', '部署'))).isMissedHit).toBeUndefined()
+    expect((await find('部署 缓存', talk('部署缓存'))).missedHit).toBeUndefined()
+    expect((await find('部署', talkIn('t', '部署'))).missedHit).toBeUndefined()
   })
 
   it('读不出当前会话有哪些消息在上下文里：打分的放行会话数不含它，也不去数上下文里的命中', async () => {

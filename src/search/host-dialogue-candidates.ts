@@ -1,7 +1,7 @@
 import type { SessionSearch } from '../capabilities/session-search.ts'
 import { tokenTenths } from '../snapshot.ts'
 import { DIALOGUE_CANDIDATE_LIMIT, DIALOGUE_EVIDENCE_MAX_TOKENS, DIALOGUE_QUERY_MAX_CHARS, queryTermsOf, type DialogueCandidateProvider, type DialogueRelaxation } from './dialogue-candidates.ts'
-import type { DialogueMessageCandidate, DialogueMessageSegment } from './dialogue-rank.ts'
+import type { DialogueMessageCandidate, DialogueMessageSegment, DialogueSegment } from './dialogue-rank.ts'
 import type { DialogueTokenizer } from './dialogue-tokenizer.ts'
 import type { HostQueryWord } from './host-dialogue-hits.ts'
 import { readHostMessages, type HostMessage } from './host-dialogue-messages.ts'
@@ -94,7 +94,7 @@ function withinMessageCap(segments: readonly DialogueMessageSegment[]): Dialogue
  */
 function createPicker(termsOf: (words: readonly Word[]) => string[]) {
   let usedTenths = 0
-  return ({ message: { segments }, pieces, hits }: Verified, kept?: readonly Word[]): DialogueMessageSegment[] => {
+  return (segments: readonly DialogueSegment[], { pieces, hits }: Pick<Verified, 'pieces' | 'hits'>, kept?: readonly Word[]): DialogueMessageSegment[] => {
     if (usedTenths >= DIALOGUE_EVIDENCE_MAX_TOKENS * 10) return [{ ...segments[0]!, matched: [] }]
     const places = hits.map(word => ({ word, at: new Set(segmentsWith(pieces, word.folded)) }))
     const found = segments.map((segment, i) => ({ segment, words: places.filter(({ at }) => at.has(i)).map(({ word }) => word) })).filter(({ words }) => words.length > 0)
@@ -120,10 +120,7 @@ export function createHostCandidates(deps: { search: SessionSearch; tokenizer():
         const found = await readHostMessages({ query, sessionIds, current: { sessionId: currentSessionId, inContextSeqs: excludeMessages?.seqs }, includeTools, deadline }, { search: deps.search, tokenizer, evidence })
         if (found.kind === 'unavailable') return found
         const words = found.words.map(word => ({ ...word, folded: foldForMatch(word.literal) }))
-        const wordsIn = (text: string) => {
-          const folded = foldForMatch(text)
-          return words.filter(word => folded.includes(word.folded))
-        }
+        const wordsIn = (folded: string) => words.filter(word => folded.includes(word.folded))
         const allTerms = queryTermsOf(query, tokenizer)
         // 几个检索项可以是同一个词
         const termsOf = (some: readonly Word[]) => found.terms.filter(({ literal }) => some.some(word => word.literal === literal)).map(({ term }) => term)
@@ -141,10 +138,16 @@ export function createHostCandidates(deps: { search: SessionSearch; tokenizer():
           const { turnSeq, at, speaker } = item.message.segments[0]!
           return { ...identityOf(item.message), turnSeq, at, speaker, matched: termsOf(item.hits), score: item.score, segmentCount: item.message.segmentCount, ...rest }
         }
-        const wholeMessages = whole.slice(0, DIALOGUE_CANDIDATE_LIMIT).map(item => toCandidate(item, { tier: 'all', matchedTermCount: allTerms.terms.length, segments: pick(item) }))
+        const wholeMessages = whole.slice(0, DIALOGUE_CANDIDATE_LIMIT).map(item => toCandidate(item, { tier: 'all', matchedTermCount: allTerms.terms.length, segments: pick(item.message.segments, item) }))
         // 主批已经取满时补位的排在它们后面、进不了输出
-        const partialMessages = (whole.length < DIALOGUE_CANDIDATE_LIMIT ? partial : []).map(item => toCandidate(item, { tier: 'partial', matchedTermCount: keptHits(item), segments: pick(item, kept) }))
+        const partialMessages = (whole.length < DIALOGUE_CANDIDATE_LIMIT ? partial : []).map(item => toCandidate(item, { tier: 'partial', matchedTermCount: keptHits(item), segments: pick(item.message.segments, item, kept) }))
         const isRelaxed = words.length > 1 && whole.length === 0
+        const missedHit = (segments: readonly DialogueSegment[]) => {
+          const pieces = segments.map(segment => foldForMatch(segment.text))
+          const hits = wordsIn(pieces.join(''))
+          // 文字量每条单独算：和上面共用的话，候选多时额度已经用完，给不出含词的段
+          return hits.length < MISSED_HIT_MIN_WORDS ? undefined : { matched: termsOf(hits), segments: createPicker(termsOf)(segments, { pieces, hits }) }
+        }
         const relaxation: DialogueRelaxation = {
           isRelaxed, terms: isRelaxed ? termsOf(kept) : [], commonTerms: isRelaxed ? termsOf(words.filter(word => word.isCommon && !kept.includes(word))) : [],
           counts: undefined, isLimited: isRelaxed && partialMessages.length === DIALOGUE_CANDIDATE_LIMIT, partialMessages: isRelaxed ? partialMessages.length : 0,
@@ -153,8 +156,8 @@ export function createHostCandidates(deps: { search: SessionSearch; tokenizer():
         const messages = [...wholeMessages, ...partialMessages]
         return {
           ...allTerms, messages, fillCount: isRelaxed ? 0 : partialMessages.length, relaxation, query, isTokenizerDegraded: tokenizer.degraded,
-          matchedTerms: text => termsOf(wordsIn(text)),
-          ...isRelaxed && { isMissedHit: (text: string) => wordsIn(text).length >= MISSED_HIT_MIN_WORDS },
+          matchedTerms: text => termsOf(wordsIn(foldForMatch(text))),
+          ...isRelaxed && { missedHit },
           isRereadEmpty: found.lostCount > 0 && messages.length === 0,
           excludedInContext: found.inContext.count, isExcludedAtLeast: found.inContext.hasMore,
           incomplete: found.incomplete, isToolOutputUnindexed: found.isToolOutputUnindexed,
