@@ -29,7 +29,7 @@ function world() {
   const host = createCordisHostSession({
     lookup: () => undefined, logger: { warn: message => { if (!message.includes('turnBoundary')) warnings.push(message) } }, timers,
     attribution: { ofSession: facts => { asked.push(facts); return w.answer() } },
-    onAttributed: (cwd, attribution, sessionId) => { recorded.push([cwd, attribution]); recordedSessions.push([sessionId, attribution.projectKey]) },
+    onAttributed: ({ cwd, sessionId }, attribution) => { recorded.push([cwd, attribution]); recordedSessions.push([sessionId, attribution.projectKey]) },
     onTurnSettled: (session, attribution) => { settled.push([session, attribution.projectKey]) },
   })
   return Object.assign(w, {

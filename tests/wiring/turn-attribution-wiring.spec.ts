@@ -44,8 +44,8 @@ const queryOf = (sessions: ReadonlyMap<string, Session>) => ({
   }),
 })
 
-/** 在这个宿主上装好插件，登记表已挂上、启动时的对照已建好。canListSessions：宿主另给得出会话清单和各场对话的日志。 */
-async function pluginOn(host: FakeWorkspaceHost, memoryRoot: string, { canListSessions = false } = {}) {
+/** 在这个宿主上装好插件，登记表已挂上、启动时的对照已建好。canListSessions：宿主另给得出会话清单和各场对话的日志。hasLateCommands：命令服务等 mountCommands 才挂上。 */
+async function pluginOn(host: FakeWorkspaceHost, memoryRoot: string, { canListSessions = false, hasLateCommands = false } = {}) {
   const sessions = new Map<string, Session>()
   const tools = new Map<string, Tool>()
   const commands: Command[] = []
@@ -57,6 +57,7 @@ async function pluginOn(host: FakeWorkspaceHost, memoryRoot: string, { canListSe
     ...(canListSessions ? { sessionQuery: queryOf(sessions) } : {}),
   })
   let mount = () => {}
+  let mountCommands = () => {}
   await apply({
     ...base, logger: { info() {}, warn() {}, error() {} },
     tools: { register: (def: Tool) => { tools.set(def.name, def); return () => {} } },
@@ -67,6 +68,7 @@ async function pluginOn(host: FakeWorkspaceHost, memoryRoot: string, { canListSe
     },
     inject: (deps: string[], callback: (child: Record<string, unknown>) => unknown) => {
       if (deps.includes('workspaceRegistry')) mount = () => { callback({}) }
+      else if (hasLateCommands && deps.includes('commands')) mountCommands = () => { base.inject(deps, callback) }
       else base.inject(deps, callback)
       return () => {}
     },
@@ -81,7 +83,7 @@ async function pluginOn(host: FakeWorkspaceHost, memoryRoot: string, { canListSe
   const agentOf = (session: Session) => ({ session, options: {} })
   const keyOf = async (workspaceId: string) => (await workspaceBindings.get(workspaceId))?.projectKey
   const plugin = {
-    bindings: workspaceBindings, keyOf,
+    bindings: workspaceBindings, keyOf, mountCommands: () => { mountCommands() },
     /** 宿主建会话并发事件，这时还没挂到工作区上。 */
     create(id: string, meta: HostSessionMeta): Session {
       const session = hostSession(id, meta)
@@ -743,6 +745,32 @@ describe('会话归属对照记正式认出的键', () => {
     expect(await mapAt(memoryRoot)).toEqual({ [a]: a, [b]: b })
     await p.send(session, 2)
     await vi.waitFor(async () => { expect(await sessionsAt(memoryRoot)).toMatchObject({ s1: a, s2: a, s3: a }) })
+  })
+
+  it('子 agent 的对话不按 id 记，父对话认不出项目、按自己目录认的也不记；目录照记', async () => {
+    const { memoryRoot, a, b, dir } = await folders()
+    const host = fakeWorkspaceHost('0.4.0')
+    const id = host.createWorkspace(a)
+    const p = await pluginOn(host, memoryRoot)
+    await p.send(p.open(id, 's1', a), 1)
+    await p.send(p.create('c1', { cwd: b, delegationDepth: 1, parentSession: 's1' }), 1)
+    await p.send(p.create('c-orphan', { cwd: join(dir, 'repo'), delegationDepth: 1, parentSession: 's-unknown' }), 1)
+    // 用户分叉出来的也带父对话，不是子 agent
+    await p.send(p.create('s-fork', { cwd: b, parentSession: 's1' }), 1)
+    await vi.waitFor(async () => { expect(await mapAt(memoryRoot)).toEqual({ [a]: a, [b]: b, [join(dir, 'repo')]: join(dir, 'repo') }) })
+    await vi.waitFor(async () => { expect(await sessionsAt(memoryRoot)).toEqual({ s1: a, 's-fork': b }) })
+  })
+
+  it('命令服务挂上之前认到的先留着，挂上就补写，两份对照都有', async () => {
+    const { memoryRoot, a, b } = await folders()
+    const host = fakeWorkspaceHost('0.4.0')
+    const id = host.createWorkspace(a)
+    const p = await pluginOn(host, memoryRoot, { hasLateCommands: true })
+    await p.send(p.open(id, 's1', b), 1)
+    await expect(mapAt(memoryRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+    p.mountCommands()
+    await vi.waitFor(async () => { expect(await mapAt(memoryRoot)).toEqual({ [b]: a }) })
+    await vi.waitFor(async () => { expect(await sessionsAt(memoryRoot)).toEqual({ s1: a }) })
   })
 
   it('会话事件发出时已经在账上（重启后续上）：预热就记下', async () => {

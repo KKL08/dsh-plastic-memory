@@ -36,7 +36,7 @@ import { createSessionAttribution } from './session-attribution.ts'
 import { createWorkspaceBindings } from './workspace-bindings.ts'
 import { createDshWorkspaces } from './workspaces.ts'
 import type { Config } from './config.ts'
-import type { ProjectAttribution, ProjectAttributor } from '../../capabilities/project-attribution.ts'
+import type { ProjectAttribution, ProjectAttributor, SessionFacts } from '../../capabilities/project-attribution.ts'
 import type { ReadEventFn } from '../../tools/source.ts'
 import { changeNoticeMessageBody, lastVisibleSnapshot, shouldSendSnapshot, snapshotMessageBody } from '../../snapshot-message.ts'
 import { createBackgroundLlmResolver } from '../../governance/background-llm.ts'
@@ -78,16 +78,17 @@ export async function apply(ctx: Context, config: Config) {
   // 活动表：和梦境调度器一起在计时服务里建，界面的立即运行用它查这个范围有没有会话在跑
   let activityBoard: ActivityBoard | undefined
   // 会话归属对照（契约 GUI_WORKSPACE_MAP_FILE、GUI_SESSION_WORKSPACE_MAP_FILE）：宿主会话适配器每认一场对话，都按原始 cwd、按对话 id 各记一笔，暂定的不记；
+  // 子 agent 的对话不按 id 记：记忆页不借它们，记了只让文件变大。
   // 写入器就位前认到的先留着，就位时补记
   const earlyWorkspaces = new Map<string, string>()
   const earlySessionWorkspaces = new Map<string, string>()
-  const recordWorkspace = (cwd: string | undefined, { projectKey, isProvisional }: ProjectAttribution, sessionId: string | undefined) => {
+  const recordWorkspace = ({ cwd, sessionId, delegationDepth }: SessionFacts, { projectKey, isProvisional }: ProjectAttribution) => {
     if (projectKey === undefined || isProvisional) return
     if (cwd) {
       if (views) void views.requestWorkspace(cwd, projectKey)
       else earlyWorkspaces.set(cwd, projectKey)
     }
-    if (sessionId !== undefined) {
+    if (sessionId !== undefined && delegationDepth === 0) {
       if (views) void views.requestSessionWorkspace(sessionId, projectKey)
       else earlySessionWorkspaces.set(sessionId, projectKey)
     }
