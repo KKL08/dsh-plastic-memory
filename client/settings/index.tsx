@@ -6,17 +6,17 @@
  */
 import { useMemo } from 'react'
 import { openMemoryPage } from '../host-nav.ts'
+import { hostSlotCss } from '../host-styles.ts'
 import type { BindGateway, HostContext, RootStandardProps } from '../host.ts'
 import type { Translate } from '../i18n.tsx'
 import type { NavStore } from '../nav.ts'
-import { slotCss } from '../styles.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { ENTRY_ID, PACKAGE_NAME } from './config.ts'
 import { SettingsPage } from './SettingsPage.tsx'
 
 export type ConfigFormsService = NonNullable<HostContext['configForms']>
 
-const SETTINGS_CSS = slotCss('settings')
+const SETTINGS_CSS = hostSlotCss('settings')
 
 export function createSettingsCard(ctx: HostContext, configForms: ConfigFormsService, nav: NavStore, bind: BindGateway, useTranslate: () => Translate) {
   return function PlasticMemorySettings(props: RootStandardProps & { view?: 'summary' | 'page' }) {

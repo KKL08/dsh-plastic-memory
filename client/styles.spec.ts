@@ -2,8 +2,12 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { memoryToolRowCss } from './chat/MemoryToolRow.tsx'
-import { SLOT_STYLES } from './styles.ts'
+import { HOST_SLOT_STYLES } from './host-styles.ts'
+import { SLOT_STYLES as PAGE_SLOT_STYLES } from './styles.ts'
 import { PM_STYLES } from './ui/PanelShell.tsx'
+
+/** 记忆页和宿主各插槽的两张登记表。 */
+const SLOT_STYLES = { ...PAGE_SLOT_STYLES, ...HOST_SLOT_STYLES }
 
 /**
  * 所有插槽根的 `<style>` 同处一个文档，类名是全局的。一份样式常量算一个模块：直接给某个类上样式的规则，这个类归这个模块；

@@ -6,16 +6,16 @@
  */
 import { useMemo } from 'react'
 import { openMemoryPage } from '../host-nav.ts'
+import { hostSlotCss } from '../host-styles.ts'
 import type { BindGateway, SessionStandardProps, SidebarHost } from '../host.ts'
 import type { Translate } from '../i18n.tsx'
 import { NS } from '../locales.ts'
 import { MemoryIcon } from '../MemoryIcon.tsx'
 import { SIDEBAR_TAB_ID, SIDEBAR_TAB_KIND, type NavStore } from '../nav.ts'
-import { slotCss } from '../styles.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { SidebarTab } from './SidebarTab.tsx'
 
-const SIDEBAR_CSS = slotCss('sidebar')
+const SIDEBAR_CSS = hostSlotCss('sidebar')
 
 function GuideIcon({ size }: { size?: number | undefined }) {
   return <MemoryIcon size={size ?? 22} />

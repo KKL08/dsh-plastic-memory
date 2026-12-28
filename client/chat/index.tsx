@@ -6,12 +6,12 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { MEMORY_COMMAND_NAME } from '../../src/gui/contract.ts'
 import { openMemoryPage } from '../host-nav.ts'
+import { hostSlotCss } from '../host-styles.ts'
 import { useHostTranslate } from '../host-translate.ts'
 import type { BindGateway, HostContext, RootStandardProps } from '../host.ts'
 import { TranslateProvider } from '../i18n.tsx'
 import { NS } from '../locales.ts'
 import type { NavStore } from '../nav.ts'
-import { slotCss } from '../styles.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { MemoryCommandRow, type MemoryCommandNode } from './MemoryCommandRow.tsx'
 import { MemoryToolRow, type MemoryToolViewProps } from './MemoryToolRow.tsx'
@@ -19,7 +19,7 @@ import { SAVED_TURN_KEY, savedTurnDefinition, type SavedTurnData, type SavedTurn
 import { SavedMemoriesCard } from './SavedMemoriesCard.tsx'
 import { MEMORY_TOOLS } from './tool-summary.ts'
 
-const CHAT_CSS = slotCss('chat')
+const CHAT_CSS = hostSlotCss('chat')
 
 /** 宿主 TurnTailOwnerProps 的结构子集（turn.data 只读本插件的 key）。 */
 export interface TurnTailProps extends RootStandardProps {

@@ -5,14 +5,14 @@
  */
 import { useMemo } from 'react'
 import { openMemoryPage } from '../host-nav.ts'
+import { hostSlotCss } from '../host-styles.ts'
 import type { BindGateway, HostContext, SessionStandardProps } from '../host.ts'
 import type { Translate } from '../i18n.tsx'
 import { useCanOpen, type NavStore } from '../nav.ts'
-import { slotCss } from '../styles.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 import { MemoryButton } from './MemoryButton.tsx'
 
-const COMPOSER_CSS = slotCss('composer')
+const COMPOSER_CSS = hostSlotCss('composer')
 
 /** dock 条目 id。 */
 export const DOCK_ID = 'plastic-memory'
