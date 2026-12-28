@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
-import { hostSemanticLlm } from '../../src/governance/host-llm.ts'
+import { hostSemanticLlm } from '../../src/hosts/dsh/host-llm.ts'
 import {
   ModelSelectionStore, ModelSelectionUnreadable, checkSelection, createBackgroundLlmResolver, listModelChoices, resolveSelection, type HostModelCatalog,
 } from '../../src/governance/background-llm.ts'

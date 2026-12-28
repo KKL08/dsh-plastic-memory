@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { randomUUID } from 'node:crypto'
-import { hostSemanticLlm, type HostLlmService, type HostModelRoute } from '../../src/governance/host-llm.ts'
+import { hostSemanticLlm, type HostLlmService, type HostModelRoute } from '../../src/hosts/dsh/host-llm.ts'
 import { saveEvaluation } from '../eval-conflict.ts'
 
 export const name = 'memory-conflict-eval'

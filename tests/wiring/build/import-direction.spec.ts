@@ -43,7 +43,6 @@ const ALLOWED_EXCEPTIONS: ReadonlyArray<{ from: string; to: string; reason: stri
   { from: 'storage/table', to: 'storage/history', reason: '记忆表契约带着历史版本的读写接口（只引类型）' },
   { from: 'snapshot-message', to: '@deepseek-ai/dsh-llm', reason: '快照消息就是宿主的消息类型，还扩充了它的来源类型表（只引类型）' },
   { from: 'governance/instructions', to: '@deepseek-ai/dsh-agent-instructions', reason: '指令文件由宿主的指令包读，这里写它的函数类型（只引类型）' },
-  { from: 'governance/host-llm', to: '@deepseek-ai/dsh-llm', reason: '把宿主的模型流接成语义层的模型调用（只引类型）' },
 ]
 
 function layerOf(mod: string): LayerName | undefined {

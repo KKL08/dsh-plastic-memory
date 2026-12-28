@@ -20,7 +20,7 @@ import { CheckupCache, readExceptionRows } from '../../src/storage/checkup-cache
 import { memberScanFingerprints } from '../../src/governance/checkup-plan.ts'
 import { CHECKUP_CACHE_FILE, DREAM_SNAPSHOTS_DIR, STATE_DIR } from '../../src/storage/paths.ts'
 import { AutoCheckupSettingStore } from '../../src/governance/auto-checkups.ts'
-import { hostSemanticLlm, type HostModelRoute } from '../../src/governance/host-llm.ts'
+import { hostSemanticLlm, type HostModelRoute } from '../../src/hosts/dsh/host-llm.ts'
 import { ModelSelectionStore, createBackgroundLlmResolver } from '../../src/governance/background-llm.ts'
 import { GLOBAL_CACHE_KEY } from '../../src/governance/scope-health.ts'
 import { ViewWriter, collectCheckupView, collectGlobalViews } from '../../src/gui/view-writer.ts'

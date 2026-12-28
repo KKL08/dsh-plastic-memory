@@ -28,7 +28,7 @@ it('文档、子进程依赖和拼接出来的路径都能找到直接使用它�
     ['tools/related-recheck', ['guide/configuration.md']],
     ['wiring/config', ['guide/configuration.md']],
     ['storage/retention-days', ['guide/configuration.md']],
-    ['gui/auto-checkup-two-process', ['src/gui/auto-checkup.ts', 'src/governance/host-llm.ts', 'src/gui/view-writer.ts']],
+    ['gui/auto-checkup-two-process', ['src/gui/auto-checkup.ts', 'src/hosts/dsh/host-llm.ts', 'src/gui/view-writer.ts']],
     ['storage/topic-members', ['src/snapshot.ts', 'src/search/topic-context.ts', 'src/tools/search.ts']],
     ['wiring/build/package-icon', ['assets/icon.svg', 'locale/en.json', 'locale/zh.json', 'locale/detail.en.md', 'locale/detail.zh.md', 'scripts/publish-shape.cjs']],
     ['storage/rename-file', ['src/session-id.ts']],

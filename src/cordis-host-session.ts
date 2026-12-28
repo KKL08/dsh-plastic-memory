@@ -12,7 +12,7 @@ import { UNKNOWN_SESSION_ID } from './session-id.ts'
 import type { RawEvent, SessionHeaderLike, SessionLog } from './session-log.ts'
 import { createTurnAttribution, type TurnAttributionDeps } from './turn-attribution.ts'
 import { logLine } from './secrets.ts'
-import { hostSemanticLlm, type HostLlmService } from './governance/host-llm.ts'
+import { hostSemanticLlm, type HostLlmService } from './hosts/dsh/host-llm.ts'
 
 export interface CordisHostSessionDeps {
   /** 按名字查宿主服务：生产传 name => ctx.get(name)，测试传假查找。 */
