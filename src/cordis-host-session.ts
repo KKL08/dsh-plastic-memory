@@ -11,6 +11,7 @@ import { delegationDepthOf, inContextSeqsOf, resolveRootSessionId, subagentModeO
 import { UNKNOWN_SESSION_ID } from './session-id.ts'
 import type { RawEvent, SessionHeaderLike, SessionLog } from './session-log.ts'
 import { createTurnAttribution, type TurnAttributionDeps } from './turn-attribution.ts'
+import { logLine } from './secrets.ts'
 import { hostSemanticLlm, type HostLlmService } from './governance/host-llm.ts'
 
 export interface CordisHostSessionDeps {
@@ -347,6 +348,22 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
     return null
   }
 
+  // 每次对账都会再问，同一个会话同一个原因只警告一次
+  const warnedUnknown = new Set<string>()
+  const isUnlistedSessionGone = async (sessionId: string): Promise<boolean> => {
+    try {
+      const persistence = deps.lookup('sessionPersistence') as { stat?(id: string): Promise<unknown> } | undefined
+      return typeof persistence?.stat !== 'function' || await persistence.stat(sessionId) === undefined
+    } catch (error) {
+      const message = logLine(`[plastic-memory] 会话 "${sessionId}" 不在 DeepSeek Harness 的会话清单里，也查不出它还在不在，它的原话记录先留着：${String(error)}`)
+      if (!warnedUnknown.has(message)) {
+        warnedUnknown.add(message)
+        logger.warn(message)
+      }
+      return false
+    }
+  }
+
   // 存档状态在宿主的 workspaceRegistry 服务上（archivedSessionIds，字符串数组）
   const archivedSessionIds = async (): Promise<ReadonlySet<string> | null> => {
     try {
@@ -366,5 +383,5 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
     return scoped ?? deps.lookup('toolResultPruner')
   }
 
-  return { toolResultPrunerOf, archivedSessionIds, sessionLogSizes, listSessions, sessionTitleOf, contextOf, commandContextOf, saveContextOf, sessionOf, llmOf, defaultLlm, llmForRoute, modelCatalog, modeOf, hasEarlierTurns, remember, headerOf, prewarm, attributionAt, turnAttributionOf: turns.of, endTurn: turns.endTurn, ownSessionIdOf, readSessionLog }
+  return { toolResultPrunerOf, archivedSessionIds, sessionLogSizes, isUnlistedSessionGone, listSessions, sessionTitleOf, contextOf, commandContextOf, saveContextOf, sessionOf, llmOf, defaultLlm, llmForRoute, modelCatalog, modeOf, hasEarlierTurns, remember, headerOf, prewarm, attributionAt, turnAttributionOf: turns.of, endTurn: turns.endTurn, ownSessionIdOf, readSessionLog }
 }

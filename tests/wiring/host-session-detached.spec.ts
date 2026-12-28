@@ -19,7 +19,7 @@ const services: Record<string, unknown> = {
     listSessions: async () => [{ header: { id: 'sess-main', cwd: '/repo' }, live: true }],
     filterSessions: async () => [{ header: { id: 'sess-main', delegationDepth: 0 } }],
   },
-  sessionPersistence: { list: async () => [{ header: { id: 'sess-main' }, sizeBytes: 12 }] },
+  sessionPersistence: { list: async () => [{ header: { id: 'sess-main' }, sizeBytes: 12 }], stat: async (id: string) => (id === 'sess-main' ? {} : undefined) },
   workspaceRegistry: { archivedSessionIds: ['sess-old'] },
   toolResultPruner: pruner,
 }
@@ -48,6 +48,7 @@ const CASES: { [K in keyof CordisHostSession]: [args: Parameters<CordisHostSessi
   readSessionLog: [['sess-main'], expect.objectContaining({ inheritedEventCount: 0 })],
   listSessions: [[], [{ id: 'sess-main', cwd: '/repo', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: true }]],
   sessionLogSizes: [[], new Map([['sess-main', 12]])],
+  isUnlistedSessionGone: [['sess-old'], true],
   archivedSessionIds: [[], new Set(['sess-old'])],
   toolResultPrunerOf: [[exec], pruner],
 }

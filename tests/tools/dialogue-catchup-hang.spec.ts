@@ -7,7 +7,7 @@ import type { RawEvent, SessionLog } from '../../src/session-log.ts'
 import { dialogueTokenizer, type DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { DialogueRecordStore, type DialogueBatch } from '../../src/storage/dialogue-records.ts'
 import type { SqliteModule } from '../../src/storage/root-lock.ts'
-import { CATCHUP_LOG_READ_TIMEOUT_MS, DialogueCatchup, type DialogueReadiness } from '../../src/tools/dialogue-catchup.ts'
+import { CATCHUP_LOG_READ_TIMEOUT_MS, DialogueCatchup, RECONCILE_INTERVAL_MS, type DialogueReadiness } from '../../src/tools/dialogue-catchup.ts'
 import type { HostSessionEntry } from '../../src/tools/host-session.ts'
 import { ownDirectory } from '../helpers/attribution.ts'
 
@@ -61,6 +61,10 @@ function rig() {
   const reads: string[] = []
   const clock = { now: 100_000 }
   let isListHung = false
+  /** 问还在不在会挂住的会话；其余清单里没有的都答没了。 */
+  const hungGone = new Set<string>()
+  /** 用户标了不回看的会话。 */
+  const marked = new Set<string>()
   let listCalls = 0
   const host = {
     listSessions(): Promise<HostSessionEntry[] | null> {
@@ -68,6 +72,7 @@ function rig() {
       if (isListHung) return new Promise((resolve, reject) => { pendingLists.push({ resolve, reject }) })
       return Promise.resolve([...sessions].map(([id, s]) => ({ id, cwd: APP, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: s.isLive })))
     },
+    isUnlistedSessionGone: (id: string): Promise<boolean> => (hungGone.has(id) ? new Promise(() => {}) : Promise.resolve(true)),
     readSessionLog(id: string): Promise<SessionLog | null> {
       reads.push(id)
       const s = sessions.get(id)
@@ -77,7 +82,7 @@ function rig() {
   }
   const catchup = new DialogueCatchup({
     store, host, log,
-    noReview: { isMarkedNoReview: async () => false, sessionIds: async () => new Set() },
+    noReview: { isMarkedNoReview: async id => marked.has(id), sessionIds: async () => new Set(marked) },
     tokenizer: async () => tokenizer,
     workspacesOf: ownDirectory,
     knownWorkspaces: async () => [APP],
@@ -90,7 +95,7 @@ function rig() {
   const unhang = (id: string) => { hungIds.delete(id) }
   const setListHung = (isHung: boolean) => { isListHung = isHung }
   const readsOf = (id: string) => reads.filter(r => r === id).length
-  return { catchup, store, commits, sessions, hang, unhang, pendingReads, setListHung, pendingLists, listCalls: () => listCalls, readsOf, log }
+  return { catchup, clock, hungGone, marked, store, commits, sessions, hang, unhang, pendingReads, setListHung, pendingLists, listCalls: () => listCalls, readsOf, log }
 }
 
 const genOf = (store: DialogueRecordStore) => {
@@ -107,6 +112,39 @@ function track(call: Promise<DialogueReadiness>) {
   void call.then(result => { seen.result = result })
   return seen
 }
+
+it('清单里没有的会话，问宿主还在不在一直不返回：等满时限后留着它，别的照常移出，下次对账不再等', async () => {
+  const r = rig()
+  for (const id of ['stuck', 'gone']) r.sessions.set(id, { events: turn(0, `${id}问`, `${id}答`), isLive: false })
+  await r.catchup.advance(150)
+  r.sessions.clear()
+  r.hungGone.add('stuck')
+  r.clock.now += RECONCILE_INTERVAL_MS
+  const tick = track(r.catchup.advance(CATCHUP_LOG_READ_TIMEOUT_MS))
+  await vi.advanceTimersByTimeAsync(CATCHUP_LOG_READ_TIMEOUT_MS)
+  expect(tick.result).toMatchObject({ kind: 'ready' })
+  expect(r.store.sessionIds(genOf(r.store))).toEqual(['stuck'])
+  r.clock.now += RECONCILE_INTERVAL_MS
+  await r.catchup.advance(150)
+  expect(segmentsOf(r.store, 'stuck')).toEqual(['stuck问', 'stuck答'])
+  expect(r.log.warn).toHaveBeenCalledTimes(1)
+})
+
+it('别的会话问宿主还在不在挂着时，标了不回看的不等它，当场移出', async () => {
+  const r = rig()
+  for (const id of ['stuck', 'private']) r.sessions.set(id, { events: turn(0, `${id}问`, `${id}答`), isLive: false })
+  await r.catchup.advance(150)
+  r.sessions.delete('stuck')
+  r.hungGone.add('stuck')
+  r.marked.add('private')
+  r.clock.now += RECONCILE_INTERVAL_MS
+  const tick = track(r.catchup.advance(CATCHUP_LOG_READ_TIMEOUT_MS))
+  await vi.advanceTimersByTimeAsync(1)
+  expect(tick.result).toBeUndefined()
+  expect(r.store.sessionIds(genOf(r.store))).toEqual(['stuck'])
+  await vi.advanceTimersByTimeAsync(CATCHUP_LOG_READ_TIMEOUT_MS)
+  expect(tick.result).toMatchObject({ kind: 'ready' })
+})
 
 describe('宿主读日志一直不返回', () => {
   it('检索前读当前会话的日志挂住：等满时限后检索结束、标没追到，后台下一拍照常推进别的会话', async () => {
