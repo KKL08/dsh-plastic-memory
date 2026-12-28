@@ -742,8 +742,10 @@ describe('项目不在了：全库体检清掉归属这个项目的规则条冲�
     const { w, m, remove } = await goneWorld()
     await remove()
     beforeClaim(w, key => key.startsWith('pd_'), () => symlink(join(w.e.root, 'nowhere'), join(w.e.memoryRoot, 'linked')).catch(() => {}))
+    const before = w.e.logs.length
     await w.scan('checkup', m)
     expect(await w.cells()).toHaveLength(2)
+    expect(w.e.logs.slice(before).filter(l => l.includes('规则条冲突没处理，先留着'))).toHaveLength(1)
   })
 
   it('第一条删掉之后取消：第二条不删，第一条不回滚', async () => {
