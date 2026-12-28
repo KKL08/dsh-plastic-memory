@@ -18,17 +18,18 @@ function world() {
   const timers = manualTimers()
   const asked: SessionFacts[] = []
   const recorded: Array<[cwd: string | undefined, attribution: ProjectAttribution]> = []
+  const recordedSessions: Array<[sessionId: string | undefined, projectKey: string | undefined]> = []
   const settled: Array<[session: object, projectKey: string | undefined]> = []
   const warnings: string[] = []
   const w = {
-    timers, asked, recorded, settled, warnings, session: hostSession('s1', { cwd: '/dir' }),
+    timers, asked, recorded, recordedSessions, settled, warnings, session: hostSession('s1', { cwd: '/dir' }),
     /** 此刻问归属会得到什么；用例随时可换。 */
     answer: async (): Promise<ProjectAttribution> => attributedTo('/a'),
   }
   const host = createCordisHostSession({
     lookup: () => undefined, logger: { warn: message => { if (!message.includes('turnBoundary')) warnings.push(message) } }, timers,
     attribution: { ofSession: facts => { asked.push(facts); return w.answer() } },
-    onAttributed: (cwd, attribution) => { recorded.push([cwd, attribution]) },
+    onAttributed: (cwd, attribution, sessionId) => { recorded.push([cwd, attribution]); recordedSessions.push([sessionId, attribution.projectKey]) },
     onTurnSettled: (session, attribution) => { settled.push([session, attribution.projectKey]) },
   })
   return Object.assign(w, {
@@ -69,6 +70,16 @@ describe('一轮只认一次', () => {
     expect(await w.command()).toBe('/b')
     expect(await w.tool()).toBe('/a')
     expect([await w.send(2), await w.tool(), await w.save()]).toEqual(['/b', '/b', '/b'])
+  })
+
+  it('交出归属时带上对话 id：下一轮换了项目，交出的是这场对话的新项目', async () => {
+    const w = world()
+    await w.send(1)
+    w.answer = async () => attributedTo('/b')
+    await w.tool()
+    expect(w.recordedSessions).toEqual([['s1', '/a']])
+    await w.send(2)
+    expect(w.recordedSessions).toEqual([['s1', '/a'], ['s1', '/b']])
   })
 
   it('记忆页的命令每次都现认，不留给之后的工具用', async () => {

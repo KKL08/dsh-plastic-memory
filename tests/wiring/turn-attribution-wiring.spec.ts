@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createSystemMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_WORKSPACE_MAP_FILE, encodeMemoryCommand, extraPendingItems, pendingViewSchema, workspaceMapViewSchema, type MemoryCommand } from '../../src/gui/contract.ts'
+import { GUI_SESSION_WORKSPACE_MAP_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_WORKSPACE_MAP_FILE, encodeMemoryCommand, extraPendingItems, pendingViewSchema, sessionWorkspaceMapViewSchema, workspaceMapViewSchema, type MemoryCommand } from '../../src/gui/contract.ts'
 import { ViewWriter } from '../../src/gui/view-writer.ts'
 import { apply, Config } from '../../src/index.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
@@ -688,6 +688,35 @@ describe('会话归属对照记正式认出的键', () => {
       requested.mockRestore()
     }
     expect(await mapAt(memoryRoot)).toEqual({ [a]: await p.keyOf(id) })
+  })
+
+  const sessionsAt = async (memoryRoot: string) => sessionWorkspaceMapViewSchema.parse(JSON.parse(await readFile(join(memoryRoot, GUI_VIEW_DIR, GUI_SESSION_WORKSPACE_MAP_FILE), 'utf8'))).sessions
+
+  it('按对话 id 记：同一个目录里归属不同的两场对话各记各的；预热时暂定的不记；开着的对话换了键，下一轮记成新键', async () => {
+    const { memoryRoot, a } = await folders()
+    const host = fakeWorkspaceHost('0.4.0')
+    const old = host.createWorkspace(a)
+    const p = await pluginOn(host, memoryRoot)
+    const requested = vi.spyOn(ViewWriter.prototype, 'requestSessionWorkspace')
+    try {
+      const s1 = p.open(old, 's1', a)
+      await p.send(s1, 1)
+      host.deleteWorkspace(old)
+      const id = host.createWorkspace(a)
+      const s2 = await prewarmed(host, () => p.create('s2', { cwd: a }))
+      expect(requested.mock.calls.filter(([sessionId]) => sessionId === 's2')).toEqual([])
+      host.attachSession(id, 's2')
+      await p.send(s2, 1)
+      const forked = await p.keyOf(id)
+      expect(forked).not.toBe(a)
+      await vi.waitFor(async () => { expect(await sessionsAt(memoryRoot)).toEqual({ s1: a, s2: forked }) })
+
+      await p.rebind(id, a)
+      await p.send(s2, 2)
+      await vi.waitFor(async () => { expect(await sessionsAt(memoryRoot)).toEqual({ s1: a, s2: a }) })
+    } finally {
+      requested.mockRestore()
+    }
   })
 
   it('会话事件发出时已经在账上（重启后续上）：预热就记下', async () => {

@@ -22,8 +22,8 @@ import { checkupScanWorkspaces, checkupWorkspaces, listingNotes, prereadScopes }
 import { liveMemories, projectSwitchOffers } from '../tools/project-switch.ts'
 import { scheduledScopes } from '../governance/scope-health.ts'
 import {
-  GUI_CHECKUP_VIEW_FILE, GUI_PROJECTS_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, SCOPE_KEYS, checkupKey, sessionViewFile, workspaceMapViewSchema,
-  type CheckupView, type GlobalViewName, type SessionView, type WorkspaceMapView,
+  GUI_CHECKUP_VIEW_FILE, GUI_PROJECTS_VIEW_FILE, GUI_SESSION_WORKSPACE_MAP_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, SCOPE_KEYS, checkupKey, sessionViewFile, sessionWorkspaceMapViewSchema, workspaceMapViewSchema,
+  type CheckupView, type GlobalViewName, type SessionView, type SessionWorkspaceMapView, type WorkspaceMapView,
 } from './contract.ts'
 import { projectNames } from './project-names.ts'
 import { GLOBAL_VIEW_NAMES, buildCheckupView, buildGlobalViews, copyKey, type GlobalViews } from './views.ts'
@@ -306,14 +306,32 @@ export const VIEW_REPLACE_GAP_MS = 150
 /** 没注入写锁时：替换不另拿锁。 */
 const NO_ROOT_LOCK: RootLock = { run: fn => fn() }
 
+/** 一份归属对照在写入器里的状态：待写的条目，和怎么从视图取出、包回条目。 */
+interface AttributionMap {
+  readonly file: string
+  /** 视图里的条目（原始 cwd 或对话 id → 项目）；形状不对为 undefined。 */
+  readonly entriesOf: (json: unknown) => Record<string, string> | undefined
+  readonly viewOf: (entries: Record<string, string>) => WorkspaceMapView | SessionWorkspaceMapView
+  /** 待写进对照的条目。 */
+  readonly queued: Map<string, string>
+  /** 最近一次落盘或读到的条目，只用来跳过和它一样的请求；写时总是重读磁盘再合并。 */
+  known: Record<string, string> | undefined
+}
+
 export class ViewWriter {
   private readonly dir: string
   private readonly queued = new Set<GlobalViewName>()
   private readonly sessions = new Map<string, SessionView>()
-  /** 待写进归属对照的条目（原始 cwd → 项目）。 */
-  private readonly cwds = new Map<string, string>()
-  /** 最近一次落盘或读到的归属对照，只用来跳过和它一样的请求；写时总是重读磁盘再合并。 */
-  private workspaceMap: Record<string, string> | undefined
+  private readonly byCwd: AttributionMap = {
+    file: GUI_WORKSPACE_MAP_FILE, queued: new Map(), known: undefined,
+    entriesOf: json => workspaceMapViewSchema.pick({ cwds: true }).safeParse(json).data?.cwds,
+    viewOf: cwds => ({ version: GUI_VIEW_VERSION, cwds }),
+  }
+  private readonly bySession: AttributionMap = {
+    file: GUI_SESSION_WORKSPACE_MAP_FILE, queued: new Map(), known: undefined,
+    entriesOf: json => sessionWorkspaceMapViewSchema.pick({ sessions: true }).safeParse(json).data?.sessions,
+    viewOf: sessions => ({ version: GUI_VIEW_VERSION, sessions }),
+  }
   private scheduled: Promise<void> | undefined
   private tail: Promise<void> = Promise.resolve()
   private disposed = false
@@ -370,8 +388,17 @@ export class ViewWriter {
 
   /** 记一笔会话归属（原始 cwd → 服务端解析出的项目）；和已落盘的一样就不写。 */
   requestWorkspace(cwd: string, workspacePath: string): Promise<void> {
-    if (this.disposed || (this.workspaceMap?.[cwd] === workspacePath && !this.cwds.has(cwd))) return Promise.resolve()
-    this.cwds.set(cwd, workspacePath)
+    return this.requestAttribution(this.byCwd, cwd, workspacePath)
+  }
+
+  /** 按对话 id 记一笔归属，另写一份文件；和已落盘的一样就不写。 */
+  requestSessionWorkspace(sessionId: string, workspacePath: string): Promise<void> {
+    return this.requestAttribution(this.bySession, sessionId, workspacePath)
+  }
+
+  private requestAttribution(map: AttributionMap, key: string, workspacePath: string): Promise<void> {
+    if (this.disposed || (map.known?.[key] === workspacePath && !map.queued.has(key))) return Promise.resolve()
+    map.queued.set(key, workspacePath)
     return this.schedule()
   }
 
@@ -396,7 +423,8 @@ export class ViewWriter {
     this.disposed = true
     this.queued.clear()
     this.sessions.clear()
-    this.cwds.clear()
+    this.byCwd.queued.clear()
+    this.bySession.queued.clear()
     return this.tail
   }
 
@@ -405,13 +433,13 @@ export class ViewWriter {
       this.scheduled = undefined
       const views = [...this.queued]
       const sessions = [...this.sessions.values()]
-      const cwds = [...this.cwds]
+      const maps = [this.byCwd, this.bySession].map(map => ({ map, entries: [...map.queued] }))
       this.queued.clear()
       this.sessions.clear()
-      this.cwds.clear()
+      for (const { map } of maps) map.queued.clear()
       if (views.length > 0) await this.writeGlobal(views)
       for (const s of sessions) await this.writeFile(sessionViewFile(s.sessionId), s)
-      if (cwds.length > 0) await this.writeWorkspaceMap(cwds)
+      for (const { map, entries } of maps) if (entries.length > 0) await this.writeAttributions(map, entries)
     }))
     return this.scheduled
   }
@@ -447,41 +475,40 @@ export class ViewWriter {
     if (current === undefined || content(current) !== content(view)) await this.writeText(fileName, JSON.stringify(view), view.generatedAt)
   }
 
-  private async writeWorkspaceMap(entries: ReadonlyArray<readonly [string, string]>): Promise<void> {
+  private async writeAttributions(map: AttributionMap, entries: ReadonlyArray<readonly [string, string]>): Promise<void> {
     // 等完替换间隔再重读磁盘合并：几个进程同开时各记各的会话，手里的旧对照、等待之前读到的对照都会盖掉别的进程刚记下的
     let merged: Record<string, string> | undefined
-    await this.replace(GUI_WORKSPACE_MAP_FILE, async () => {
-      const onDisk = await this.readWorkspaceMap()
-      merged = { ...onDisk.cwds }
-      for (const [cwd, workspacePath] of entries) merged[cwd] = workspacePath
+    await this.replace(map.file, async () => {
+      const onDisk = await this.readAttributions(map)
+      merged = { ...onDisk.entries }
+      for (const [key, workspacePath] of entries) merged[key] = workspacePath
       // 磁盘上是旧版本号的：客户端按版本认，不认就退回原始 cwd，内容没变也重写一次
-      if (!onDisk.isOutdated && entries.every(([cwd, workspacePath]) => onDisk.cwds[cwd] === workspacePath)) return undefined
-      const view: WorkspaceMapView = { version: GUI_VIEW_VERSION, cwds: merged }
-      return JSON.stringify(view)
+      if (!onDisk.isOutdated && entries.every(([key, workspacePath]) => onDisk.entries[key] === workspacePath)) return undefined
+      return JSON.stringify(map.viewOf(merged))
     })
-    this.workspaceMap = merged
+    map.known = merged
   }
 
   /**
-   * 磁盘上的旧对照；没有、读不懂（坏 JSON、形状不对）都从空表开始。读时不看版本号，只按 cwds 的形状读：视图版本升级时
+   * 磁盘上的旧对照；没有、读不懂（坏 JSON、形状不对）都从空表开始。读时不看版本号，只按条目的形状读：视图版本升级时
    * 对照的形状没变，整份丢掉会让之前见过的会话都失去归属（写出时照旧写当前版本）。isOutdated：读到了、但版本号不是当前的。
    * 其他读错（权限、I/O）往外抛，本次不写：当空表合并会把别的会话的归属都清掉。
    */
-  private async readWorkspaceMap(): Promise<{ cwds: Record<string, string>; isOutdated: boolean }> {
+  private async readAttributions(map: AttributionMap): Promise<{ entries: Record<string, string>; isOutdated: boolean }> {
     let text: string
     try {
-      text = await readFile(join(this.dir, GUI_WORKSPACE_MAP_FILE), 'utf8')
+      text = await readFile(join(this.dir, map.file), 'utf8')
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { cwds: {}, isOutdated: false }
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { entries: {}, isOutdated: false }
       throw err
     }
     try {
       const json: unknown = JSON.parse(text)
-      const parsed = workspaceMapViewSchema.pick({ cwds: true }).safeParse(json)
+      const entries = map.entriesOf(json)
       const isOutdated = (json as { version?: unknown } | null)?.version !== GUI_VIEW_VERSION
-      return parsed.success ? { cwds: { ...parsed.data.cwds }, isOutdated } : { cwds: {}, isOutdated: false }
+      return entries === undefined ? { entries: {}, isOutdated: false } : { entries, isOutdated }
     } catch {
-      return { cwds: {}, isOutdated: false }
+      return { entries: {}, isOutdated: false }
     }
   }
 

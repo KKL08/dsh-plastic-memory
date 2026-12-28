@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE } from '../../../src/gui/contract.ts'
+import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_SESSION_WORKSPACE_MAP_FILE, GUI_WORKSPACE_MAP_FILE } from '../../../src/gui/contract.ts'
 import { ViewWriter, collectCheckupView, collectGlobalViews } from '../../../src/gui/view-writer.ts'
 import { SidecarStore } from '../../../src/storage/sidecar.ts'
 import { buildTypeRegistry } from '../../../src/type-registry.ts'
@@ -98,6 +98,21 @@ describe('界面视图文件与 0.2.0', () => {
       expect(await readAll(oldRead)).toEqual(every('outdated'))
       expect(await cwdsOf()).toEqual(cwds)
     }
+    expect(warnings).toEqual([])
+  })
+
+  it('新版本另记按对话 id 的归属：目录对照仍只有版本号和目录两项，0.2.0 读得回旧条目、接着写，读得懂自己写出的；它不动按对话 id 的那份', async () => {
+    const warnings: string[] = []
+    const fresh = currentWriter(() => NOW, warnings, async () => {})
+    const old = await openRelease020Runtime({ root, now: () => NOW, warnings })
+    await Promise.all([fresh.writer.requestWorkspace('/new-cwd', WS), fresh.writer.requestSessionWorkspace('s1', WS)])
+    expect(JSON.parse(await viewText(GUI_WORKSPACE_MAP_FILE))).toEqual({ version: GUI_VIEW_VERSION, cwds: { '/new-cwd': WS } })
+    const sessions = await viewText(GUI_SESSION_WORKSPACE_MAP_FILE)
+
+    await old.views.requestWorkspace('/old-cwd', WS)
+    const read = (await loadRelease020ParseView())('workspaces', await viewText(GUI_WORKSPACE_MAP_FILE))
+    expect(read).toEqual({ status: 'ready', data: { version: old.viewVersion, cwds: { '/new-cwd': WS, '/old-cwd': WS } } })
+    expect(await viewText(GUI_SESSION_WORKSPACE_MAP_FILE)).toBe(sessions)
     expect(warnings).toEqual([])
   })
 })

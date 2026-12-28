@@ -77,13 +77,20 @@ export async function apply(ctx: Context, config: Config) {
   let dreamsScheduler: DreamsScheduler | undefined
   // 活动表：和梦境调度器一起在计时服务里建，界面的立即运行用它查这个范围有没有会话在跑
   let activityBoard: ActivityBoard | undefined
-  // 会话归属对照（契约 GUI_WORKSPACE_MAP_FILE）：宿主会话适配器每认一场对话，都记一笔原始 cwd → 项目，暂定的不记；
+  // 会话归属对照（契约 GUI_WORKSPACE_MAP_FILE、GUI_SESSION_WORKSPACE_MAP_FILE）：宿主会话适配器每认一场对话，都按原始 cwd、按对话 id 各记一笔，暂定的不记；
   // 写入器就位前认到的先留着，就位时补记
   const earlyWorkspaces = new Map<string, string>()
-  const recordWorkspace = (cwd: string | undefined, { projectKey, isProvisional }: ProjectAttribution) => {
-    if (!cwd || projectKey === undefined || isProvisional) return
-    if (views) void views.requestWorkspace(cwd, projectKey)
-    else earlyWorkspaces.set(cwd, projectKey)
+  const earlySessionWorkspaces = new Map<string, string>()
+  const recordWorkspace = (cwd: string | undefined, { projectKey, isProvisional }: ProjectAttribution, sessionId: string | undefined) => {
+    if (projectKey === undefined || isProvisional) return
+    if (cwd) {
+      if (views) void views.requestWorkspace(cwd, projectKey)
+      else earlyWorkspaces.set(cwd, projectKey)
+    }
+    if (sessionId !== undefined) {
+      if (views) void views.requestSessionWorkspace(sessionId, projectKey)
+      else earlySessionWorkspaces.set(sessionId, projectKey)
+    }
   }
   // 项目归属：认项目都经它。按对话认要用工作区对照和归属记录，它们用核心建出的存储，在装配之后才建；装配期间没有对话来问
   const { ofDirectory } = createDshAttributor(ctx)
@@ -290,6 +297,8 @@ export async function apply(ctx: Context, config: Config) {
     views = writer
     for (const [cwd, workspacePath] of earlyWorkspaces) void writer.requestWorkspace(cwd, workspacePath)
     earlyWorkspaces.clear()
+    for (const [sessionId, workspacePath] of earlySessionWorkspaces) void writer.requestSessionWorkspace(sessionId, workspacePath)
+    earlySessionWorkspaces.clear()
     // 卸载时停下手动体检和它之后的后续段（不等在途的模型调用）
     const unload = new AbortController()
     const command = createMemoryCommand({

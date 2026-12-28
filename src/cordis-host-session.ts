@@ -20,10 +20,10 @@ export interface CordisHostSessionDeps {
   /** 认会话归哪个项目。 */
   attribution: Pick<ProjectAttributor, 'ofSession'>
   /**
-   * 认出归属时交出对话目录和结果，暂定的也交；装配入口据此记会话归属对照。记忆页的命令认一次交一次；
+   * 认出归属时交出对话目录、结果和对话 id，暂定的也交；装配入口据此记会话归属对照。记忆页的命令认一次交一次；
    * 每一轮的定下来才交，沿用上一轮的不重交；预热的在已经有一轮定下之后就不交：晚回来的旧结果不能盖掉新的。
    */
-  onAttributed?: (cwd: string | undefined, attribution: ProjectAttribution) => void
+  onAttributed?: (cwd: string | undefined, attribution: ProjectAttribution, sessionId: string | undefined) => void
   /** 对话的一轮定下归哪个项目时交出，见 TurnAttributionDeps.onSettled。 */
   onTurnSettled?: (session: object, attribution: ProjectAttribution) => void
   timers?: TurnAttributionDeps['timers']
@@ -201,7 +201,7 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
 
   type AttributedSession = { header?: SessionHeader } | undefined
   const identify = (session: AttributedSession) => attribution.ofSession(factsOf(session?.header))
-  const record = (session: AttributedSession, result: ProjectAttribution) => { deps.onAttributed?.(session?.header?.cwd, result) }
+  const record = (session: AttributedSession, result: ProjectAttribution) => { deps.onAttributed?.(session?.header?.cwd, result, session?.header?.id) }
   const attribute = async (session: AttributedSession): Promise<ProjectAttribution> => {
     const result = await identify(session)
     record(session, result)

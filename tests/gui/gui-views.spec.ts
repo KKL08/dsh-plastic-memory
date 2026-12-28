@@ -21,7 +21,7 @@ import { executeForget } from '../../src/tools/forget.ts'
 import { executeHealth } from '../../src/tools/health.ts'
 import { RETENTION_MS } from '../../src/retention.ts'
 import { BLOAT_THRESHOLD } from '../../src/governance/rule-scan.ts'
-import { BLOAT_LIMIT_CHARS, GUI_CHECKUP_VIEW_FILE, GUI_PROJECTS_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, PENDING_ITEM_KINDS, checkupViewSchema, deletedViewSchema, healthViewSchema, checkupKey, libraryViewSchema, pendingViewSchema, sessionViewFile, sessionViewSchema, workspaceMapViewSchema, type CheckupView, type GlobalViewName, type PendingItem } from '../../src/gui/contract.ts'
+import { BLOAT_LIMIT_CHARS, GUI_CHECKUP_VIEW_FILE, GUI_PROJECTS_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_SESSION_WORKSPACE_MAP_FILE, GUI_WORKSPACE_MAP_FILE, PENDING_ITEM_KINDS, checkupViewSchema, deletedViewSchema, healthViewSchema, checkupKey, libraryViewSchema, pendingViewSchema, sessionViewFile, sessionViewSchema, sessionWorkspaceMapViewSchema, workspaceMapViewSchema, type CheckupView, type GlobalViewName, type PendingItem } from '../../src/gui/contract.ts'
 import { GLOBAL_VIEW_NAMES, buildCheckupView, buildSessionView, splitBaselineRef } from '../../src/gui/views.ts'
 import { VIEW_REPLACE_GAP_MS, ViewWriter, collectGlobalViews } from '../../src/gui/view-writer.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
@@ -1405,6 +1405,56 @@ describe('视图写入', () => {
     expect(await readMap()).toEqual({ '/w/old': '/w/old', '/w/new': '/w/new' })
   })
 
+  describe('按对话 id 的归属对照', () => {
+    const mapPath = () => join(root, GUI_VIEW_DIR, GUI_SESSION_WORKSPACE_MAP_FILE)
+    const readMap = async () => sessionWorkspaceMapViewSchema.parse(JSON.parse(await readFile(mapPath(), 'utf8')))
+    const mapWriter = (opts: Partial<ConstructorParameters<typeof ViewWriter>[0]> = {}) =>
+      new ViewWriter({ memoryRoot: root, collect: () => { throw new Error('不该收集全局视图') }, ...noWait, ...opts })
+
+    it('同一个目录的两场对话各记各的项目；目录对照的格式不变、不带对话 id', async () => {
+      const writer = mapWriter()
+      await Promise.all([
+        writer.requestSessionWorkspace('s1', '/w/app'), writer.requestWorkspace('/w/app', '/w/app'),
+        writer.requestSessionWorkspace('s2', '/w/app#0a1b2c3d'), writer.requestWorkspace('/w/app', '/w/app#0a1b2c3d'),
+      ])
+      expect(await readMap()).toEqual({ version: GUI_VIEW_VERSION, sessions: { s1: '/w/app', s2: '/w/app#0a1b2c3d' } })
+      expect(JSON.parse(await readFile(join(root, GUI_VIEW_DIR, GUI_WORKSPACE_MAP_FILE), 'utf8'))).toEqual({ version: GUI_VIEW_VERSION, cwds: { '/w/app': '/w/app#0a1b2c3d' } })
+    })
+
+    it('一场对话换了项目：改写它那一条，别的对话不动；和盘上一样的不重写', async () => {
+      const writer = mapWriter()
+      await writer.requestSessionWorkspace('s1', '/w/app')
+      await writer.requestSessionWorkspace('s2', '/w/app')
+      await writer.requestSessionWorkspace('s1', '/w/app#0a1b2c3d')
+      expect((await readMap()).sessions).toEqual({ s1: '/w/app#0a1b2c3d', s2: '/w/app' })
+      renames.length = 0
+      await writer.requestSessionWorkspace('s1', '/w/app#0a1b2c3d')
+      await mapWriter().requestSessionWorkspace('s2', '/w/app')
+      expect(renames).toEqual([])
+    })
+
+    it('几个写入器交替写：写前重读磁盘再合并，各自记下的都在', async () => {
+      const [a, b] = [mapWriter(), mapWriter()]
+      await b.requestSessionWorkspace('b1', '/w/b')
+      await a.requestSessionWorkspace('a1', '/w/a')
+      await b.requestSessionWorkspace('b2', '/w/b')
+      expect((await readMap()).sessions).toEqual({ b1: '/w/b', a1: '/w/a', b2: '/w/b' })
+    })
+
+    it('读盘出错时这次不写、留日志，盘上的不清空；读得到之后照常合并', async () => {
+      await mapWriter().requestSessionWorkspace('old', '/w/old')
+      const warn = vi.fn()
+      const writer = mapWriter({ log: { ...console, warn } })
+      readFailures.set(mapPath(), 'EACCES')
+      await writer.requestSessionWorkspace('new', '/w/new')
+      expect(warn).toHaveBeenCalledTimes(1)
+      readFailures.clear()
+      expect((await readMap()).sessions).toEqual({ old: '/w/old' })
+      await writer.requestSessionWorkspace('new', '/w/new')
+      expect((await readMap()).sessions).toEqual({ old: '/w/old', new: '/w/new' })
+    })
+  })
+
   it('视图版本为 27，健康视图不含健康页拆掉后的残留字段', async () => {
     expect(GUI_VIEW_VERSION).toBe(27)
     const h = harness()
@@ -1424,6 +1474,7 @@ describe('视图写入', () => {
     void writer.request(['library'])
     void writer.requestSession(buildSessionView(sessionBase))
     void writer.requestWorkspace('/w/app', '/w/app')
+    void writer.requestSessionWorkspace('s1', '/w/app')
     await writer.dispose()
     await nextTicks()
     expect(await listViews()).toEqual([])
