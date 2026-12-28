@@ -31,6 +31,7 @@
  * 只跑这两趟用 HOST_CONTRACT_ONLY=relocation。
  * 第十三到十五趟（HOST_CONTRACT_PHASE=host-search、host-search-off、host-search-partial）共用另一个 DSH_HOME，查原话检索走宿主搜索还是自建索引（host-search.ts，无 key），
  * 后两趟只在 0.4.0 起的宿主上跑；第十六趟（HOST_CONTRACT_PHASE=session-tools）装上宿主官方的会话工具（session-tools.ts，无 key）。只跑这几趟用 HOST_CONTRACT_ONLY=host-search。
+ * 第十七趟（HOST_CONTRACT_PHASE=session-stat）用自己的 DSH_HOME，查宿主怎么答清单里没有的会话（session-stat.ts，无 key）；只跑这一趟用 HOST_CONTRACT_ONLY=session-stat。
  * run.sh 始终用合成凭据起第三趟（HOST_CONTRACT_PHASE=bad-key），仅替换 HTTP 响应：
  * 验证无会话的默认模型自动体检落盘、带出处的处理建议（H20b：先核对请求里两段出处，再回固定建议）、认证错误脱敏、普通 550 记失败，
  * 550 带认证类型时仍归 AUTH，选了别的体检模型时按所选模型发请求，以及工具结果经宿主派发后原样进入下一次请求。
@@ -83,6 +84,7 @@ import { clip, DialogueStage } from './dialogue-stage.ts'
 import { runRelocationCases } from './relocation.ts'
 import { quotedSessions, runWorkspaceCases } from './workspaces.ts'
 import { HOST_SEARCH_PHASES, runHostSearchCases, type HostSearchPhase } from './host-search.ts'
+import { runSessionStatCases, SESSION_STAT_PHASE } from './session-stat.ts'
 import { runSessionToolCases, type SessionToolsDeps } from './session-tools.ts'
 
 export const name = 'dsh-plastic-memory-host-contract'
@@ -597,6 +599,11 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       ctx: ctx as unknown as SessionToolsDeps['ctx'], call, renderedOf, attempt, mkFolder: mkWs, loader: ctx.get('loader') as SessionToolsDeps['loader'],
       observe: (id: string, detail: string) => push({ id, ok: true, isObserved: true, detail }),
       hostVersion: process.env.HOST_CONTRACT_HOST_VERSION ?? '', dataHome: home,
+    }
+    if (phase === SESSION_STAT_PHASE) {
+      await runSessionStatCases(dialogueDeps)
+      finish()
+      return
     }
     if (isHostSearch || phase === 'session-tools') {
       if (isHostSearch) await runHostSearchCases({ ...dialogueDeps, phase: phase as HostSearchPhase, handoffPath: handoffPath! })

@@ -21,11 +21,11 @@ import type { HostSessionEntry, SessionLogs } from '../capabilities/session-logs
  * - 待建队列推进时一次没交完的批留在内存里（只留一个会话），下一次推进先接着交，不再整份重读；交完之后的那次推进
  *   照常整份读一次，收期间新增的事件、没有新事件就出队。库里的代、修订号和水位对不上就不用它，照常整份读。
  * - 几个进程、几次调用同时追同一个会话不加锁：提交时库核对代、修订号和起算水位，对不上的那一批作废，这次不再追它。
- * - 读不到日志的会话留在队尾，不当成会话没了；会话没了只由对账（宿主列得出会话清单时）认定。队里只剩读不到的，这一代照样算建完。
- * - 宿主读日志、列会话清单和日志大小最多等 CATCHUP_LOG_READ_TIMEOUT_MS，超时按读不到、列不出处理：检索和后台推进都不会被一次挂住的读取卡住；
- *   超时的调用底层没结束前，同一个会话的日志、会话清单和日志大小不再重新请求。
+ * - 读不到日志的会话留在队尾，不当成会话没了；会话没了只由对账认定：宿主的清单里没有它，再按会话标识问，宿主也答没有。队里只剩读不到的，这一代照样算建完。
+ * - 宿主读日志、列会话清单和日志大小、查一个会话还在不在，最多等 CATCHUP_LOG_READ_TIMEOUT_MS，超时按读不到、列不出、查不出处理：检索和后台推进都不会被一次挂住的读取卡住；
+ *   超时的调用底层没结束前，同一项不再重新请求。
  * - 换了词典：库记下新词典和整词列重算到哪，之后只收按新词典算的批；重算的进度在库里，换进程接着算。
- * - 范围只管收不收：对账只移出宿主那边已经没有的和标了不回看的会话。别的进程按它自己的当前项目收进来的会话，这里不删。
+ * - 范围只管收不收：对账只移出宿主那边已经没有的（清单里没有但查不出还在不在的留着）和标了不回看的会话。别的进程按它自己的当前项目收进来的会话，这里不删。
  * - 重建期间新消息写进新的一代，查询读旧的一代，建完才切过去。
  */
 
@@ -90,7 +90,7 @@ export interface SessionCoverage {
 
 export interface DialogueCatchupDeps {
   store: DialogueRecordStore
-  host: Pick<SessionLogs, 'readSessionLog' | 'listSessions'> & Partial<Pick<SessionLogs, 'sessionLogSizes'>>
+  host: Pick<SessionLogs, 'readSessionLog' | 'listSessions'> & Partial<Pick<SessionLogs, 'sessionLogSizes' | 'isUnlistedSessionGone'>>
   noReview: { isMarkedNoReview(sessionId: string): Promise<boolean>; sessionIds(): Promise<Set<string>> }
   tokenizer(): Promise<DialogueTokenizer>
   /** 对账列到的会话各归哪个项目。 */
@@ -166,7 +166,7 @@ export class DialogueCatchup {
    */
   private snapshot: Pending | undefined
   /**
-   * 超时之后底层还没结束的宿主调用有几笔，键是会话日志（按会话 id，与代无关）、会话清单或日志大小。宿主不能取消调用：
+   * 超时之后底层还没结束的宿主调用有几笔，键是会话日志、会话还在不在（都按会话 id，与代无关）、会话清单或日志大小。宿主不能取消调用：
    * 有挂着的就不再发起新的，直接按超时处理；每笔底层调用结束（成功或失败）减一，归零才放行。
    */
   private readonly hung = new Map<string, number>()
@@ -384,11 +384,17 @@ export class DialogueCatchup {
     if (!alive()) return undefined
     const stored = store.sessionLogSizes(gen)
     const everStored = new Set([...stored.keys(), ...(prepared.state.read.gen === gen ? [] : store.sessionIds(prepared.state.read.gen))])
-    const removed = [...everStored].filter(id => !present.has(id))
-    for (const id of removed) {
+    const remove = (id: string) => {
       store.removeSession(id)
       this.forget(id)
     }
+    const missing = [...everStored].filter(id => !present.has(id))
+    // 标了不回看的不用问宿主，也不等别的会话的回答，当场移出
+    for (const id of missing.filter(id => marked.has(id))) remove(id)
+    const unlisted = missing.filter(id => !marked.has(id))
+    const isGone = await Promise.all(unlisted.map(id => this.isGone(id)))
+    if (!alive()) return undefined
+    for (const id of unlisted.filter((_, i) => isGone[i])) remove(id)
     const toQueue = [...eligible.values()].filter(e => !stored.has(e.id) || e.isLive
       || (e.logSize !== undefined && e.logSize !== stored.get(e.id))
       || (e.logSize === undefined && !e.isLive && this.eligible.get(e.id)?.isLive)).map(e => e.id)
@@ -398,6 +404,18 @@ export class DialogueCatchup {
     this.reconciledAt = this.now()
     this.reconciledGen = gen
     return listed
+  }
+
+  /** 宿主的清单里没有的会话是不是真的没了；超时没答的不算。 */
+  private async isGone(sessionId: string): Promise<boolean> {
+    const isGone = await this.bounded(`gone:${sessionId}`, () => this.deps.host.isUnlistedSessionGone?.(sessionId) ?? Promise.resolve(true))
+    if (isGone !== TIMED_OUT) return isGone
+    const reason = `gone-timeout:${sessionId}`
+    if (!this.warned.has(reason)) {
+      this.warned.add(reason)
+      this.deps.log.warn(`[plastic-memory] 查会话 ${sessionId} 还在不在超过 ${CATCHUP_LOG_READ_TIMEOUT_MS / 1000} 秒没有返回，它的原话记录先留着`)
+    }
+    return false
   }
 
   /** 这一批写不写全文行：每次现查，没给这个开关就是写。 */

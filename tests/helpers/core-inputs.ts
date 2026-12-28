@@ -38,7 +38,7 @@ export const emptyCapabilities = (): CoreCapabilities => {
   return {
     host: {
       contextOf: context, saveContextOf: context, sessionOf: () => undefined, ownSessionIdOf: () => undefined, hasEarlierTurns: () => false,
-      readSessionLog: async () => null, listSessions: async () => null, sessionLogSizes: async () => null, archivedSessionIds: async () => null, sessionTitleOf: async () => undefined,
+      readSessionLog: async () => null, listSessions: async () => null, sessionLogSizes: async () => null, isUnlistedSessionGone: async () => true, archivedSessionIds: async () => null, sessionTitleOf: async () => undefined,
       llmOf: () => null, defaultLlm: () => null, llmForRoute: () => null, modelCatalog: () => undefined,
       toolResultPrunerOf: () => undefined, attributionAt: noProject,
     },

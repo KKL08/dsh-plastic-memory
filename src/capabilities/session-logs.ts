@@ -21,6 +21,11 @@ export interface SessionLogs {
   /** 落盘会话的日志字节数；服务不可用时为 null，无效的大小或会话标识不在表里。 */
   sessionLogSizes(): Promise<ReadonlyMap<string, number> | null>
   /**
+   * 清单里没有的会话是不是真的没了：宿主会跳过表头读不出的日志，不列出来。按会话标识查元数据，不读正文：
+   * 答没有才算没了，还查得到、查询抛错都不算；宿主没有这个查询时只能信清单，算没了。
+   */
+  isUnlistedSessionGone(sessionId: string): Promise<boolean>
+  /**
    * 宿主登记为已存档的会话 id（宿主的工作区登记表，各进程共用），每次现读。服务缺席、字段不是字符串数组、读取抛错为 null：
    * 调用方按「这一次不知道」处理，不当成没有存档的会话。
    */

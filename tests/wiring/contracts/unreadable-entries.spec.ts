@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { registerPluginCleanup } from '../../helpers/plugin-host.ts'
 import { clearReadFaults } from '../../helpers/read-faults.ts'
 import { CHECKUP_ENTRIES } from './unreadable-entries/checkup.ts'
+import { DIALOGUE_RECORD_ENTRIES } from './unreadable-entries/dialogue-records.ts'
 import { DREAM_RESTORE_ENTRIES } from './unreadable-entries/dream-restores.ts'
 import type { UnreadableEntry } from './unreadable-entries/entry.ts'
 import { HISTORY_VERSION_ENTRIES } from './unreadable-entries/history-versions.ts'
@@ -24,6 +25,7 @@ const ENTRIES: UnreadableEntry[] = [
   ...SETTLING_ENTRIES, ...LEDGER_CLEANUP_ENTRIES,
   ...DREAM_RESTORE_ENTRIES,
   ...PROJECT_ENTRIES,
+  ...DIALOGUE_RECORD_ENTRIES,
 ]
 
 registerPluginCleanup()
