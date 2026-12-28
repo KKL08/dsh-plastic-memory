@@ -1,24 +1,16 @@
-import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { legacyMemoryRoot, pathDigest, userDir, userMemoryRoot } from '../../storage/paths.ts'
+import { isAbsolute, resolve } from 'node:path'
 import type { RootPair } from '../../storage/relocation-marker.ts'
+import { relocationPlaces, type RelocationPlaces } from '../../storage/relocation-places.ts'
 import { hasUserContent } from '../../storage/root-content.ts'
 import { assertFormatSupported } from '../../storage/root-contract.ts'
 import type { MemoryLogger } from '../../storage/table.ts'
 import { defaultDshDataDir, localStateDir, resolveMemoryRoot } from './data-dir.ts'
-import { interruptedMarker, isInterrupted, isUsable, linksTo, moveLegacyRoot, placeOf, resumeMove, type RelocationPlaces } from './root-move.ts'
+import { interruptedMarker, isInterrupted, isUsable, linksTo, moveLegacyRoot, placeOf, resumeMove } from './root-move.ts'
 
 /**
  * 启动时用哪个记忆根和哪个本机状态目录。记忆库以前缺省在 DSH 的数据目录下，现在缺省在不属于任何宿主的用户目录下；
  * 两处都可能有东西，所以按盘上的情况定，在建任何存储对象之前；老用户的就在这时搬过去（见 root-move.ts）。
  */
-
-export function relocationPlaces(): RelocationPlaces {
-  const legacyRoot = legacyMemoryRoot()
-  return {
-    legacy: { memoryRoot: legacyRoot, localStateDir: join(dirname(legacyRoot), 'plastic-memory', pathDigest(legacyRoot)) },
-    current: { memoryRoot: userMemoryRoot(), localStateDir: join(userDir(), 'state') },
-  }
-}
 
 /**
  * 不用看盘就能定的：配置里指定了记忆根，或者 DSH 的数据目录不在默认位置。路径照旧，本机状态目录在 DSH 的数据目录下。
