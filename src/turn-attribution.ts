@@ -1,4 +1,5 @@
 import type { ProjectAttribution } from './capabilities/project-attribution.ts'
+import { errorLogLine } from './secrets.ts'
 
 /** 发送点最多等归属这么久：认归属要读盘、可能要等写锁，不能拖住宿主这一步。 */
 const ATTRIBUTION_WAIT_MS = 1500
@@ -65,7 +66,7 @@ export function createTurnAttribution({ resolve, idOf, onSettled, log, timers = 
     }
     turns.set(session, turn)
     turn.resolving.then(attribution => { if (turn.attribution === undefined) fix(session, turn, attribution, false) }, (error: unknown) => {
-      log.warn(`[plastic-memory] 这一轮没认出对话归哪个项目：${String(error)}`)
+      log.warn(`[plastic-memory] 这一轮没认出对话归哪个项目：${errorLogLine(error)}`)
       turn.hasFailed = turn.previous === undefined
     })
     return turn

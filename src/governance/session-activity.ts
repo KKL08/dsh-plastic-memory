@@ -2,6 +2,7 @@ import type { CasKvTable, CheckedListKvTable } from '../kv-table.ts'
 import type { ActivityEntry } from '../storage/schema.ts'
 import type { MemoryLogger } from '../store.ts'
 import { GLOBAL_SCOPE_KEY, type Scope } from '../scope.ts'
+import { errorLogLine } from '../secrets.ts'
 
 /**
  * 活动表：哪些工作目录现在有会话在跑、最近一次活动是什么时候。宿主没有「工作目录空闲」的事件，也看不到别的进程里的会话，
@@ -204,7 +205,7 @@ export class ActivityBoard {
       this.unresolved++
       this.touch(UNKNOWN_WORKSPACE_KEY, now, true)
       void this.deps.source.workspaceKeyOf(agent).then(key => key, (err: unknown) => {
-        this.log.warn('[plastic-memory] 会话的工作目录解析不出，按没有工作目录记', err)
+        this.log.warn(`[plastic-memory] 会话的工作目录解析不出，按没有工作目录记：${errorLogLine(err)}`)
         return GLOBAL_SCOPE_KEY
       }).then((key) => {
         // 这期间改记过的以改记的为准

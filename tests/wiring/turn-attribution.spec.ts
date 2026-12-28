@@ -6,6 +6,7 @@ import { createCordisHostSession } from '../../src/cordis-host-session.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { hostSession } from '../helpers/host-session.ts'
 import { manualTimers } from '../helpers/manual-timers.ts'
+import { FAKE_SECRET } from '../helpers/secrets.ts'
 
 // 一场对话每一轮只认一次归属：发送点、模型调用的工具用同一个结果，记忆页的命令每次现认。
 // 项目归属是替身，由用例决定这一刻归哪、什么时候答；计时器手动走。
@@ -218,6 +219,14 @@ describe('认的时候出错', () => {
     expect(w.warnings).toEqual([expect.stringContaining('读盘出错')])
     w.answer = async () => attributedTo('/b')
     expect([await w.send(2), await w.send(3)]).toEqual(['/a', '/b'])
+  })
+
+  it('错误文字里带密钥：日志里遮掉', async () => {
+    const w = world()
+    w.answer = async () => { throw new Error(`ENOENT: realpath '/work/${FAKE_SECRET.sk}/repo'`) }
+    await w.send(1)
+    expect(w.warnings).toEqual([expect.stringContaining('这一轮没认出对话归哪个项目')])
+    expect(w.warnings.join('\n')).not.toContain(FAKE_SECRET.sk)
   })
 
   it('第一轮出错、同一轮的重试才认出来：只算这一轮的，下一轮照常认', async () => {
