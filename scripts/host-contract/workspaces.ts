@@ -1,6 +1,6 @@
 /**
  * 项目记忆跟着工作区走：在真实宿主上换主文件夹、移出文件夹、删工作区、原址重建，每一步都查同一件事——
- * 模型看到的快照带的是哪个项目的记忆，和这一轮保存进了哪个项目，两边得是同一个键。不调模型。
+ * 模型看到的快照带的是哪个项目的记忆，和这一轮保存进了哪个项目，两边得是同一个键。重建之后再发界面的切换命令，换回旧的那份。不调模型。
  * 对话按宿主的真实顺序建：先建会话，再挂到工作区的账上，再发第一轮。
  * 宿主不能按对话查工作区时（0.4.0 之前）改查另一组：照旧按目录认，不生成对照文件，也不改别的宿主留下的。
  *
@@ -11,8 +11,9 @@ import { basename, dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { WorkspaceBinding } from '../../src/base/shapes.ts'
+import { memoryCommandResultSchema } from '../../src/gui/contract.ts'
 import { lastVisibleSnapshot } from '../../src/snapshot-message.ts'
-import { GLOBAL_DIR, workspaceDirName } from '../../src/storage/paths.ts'
+import { GLOBAL_DIR, isReservedFileName, workspaceDirName } from '../../src/storage/paths.ts'
 import type { WorkspaceBindingTable } from '../../src/storage/sidecar.ts'
 import type { AgentHandle, Agents, DecisionLike, Exec } from './verify-plugin.ts'
 
@@ -61,6 +62,8 @@ interface HostRegistry {
 export interface WorkspaceCaseDeps {
   ctx: { get(name: string): unknown; waterfall(name: string, ...args: unknown[]): Promise<unknown> }
   call(tool: string, args: unknown, exec: Exec): Promise<unknown>
+  /** 借一场在 cwd 里的对话执行一行 `/memory …`，和界面同一条路。宿主没有这个命令时返回原因。 */
+  runCommand(cwd: string, line: string): Promise<{ kind: string; text?: string } | string>
   attempt(id: string, fn: () => Promise<{ ok: boolean; detail: string }>): Promise<void>
   /** 建一个真实的文件夹，返回解析过软链接的路径。 */
   mkFolder(label: string): string
@@ -84,7 +87,7 @@ const isAtLeast04 = (version: string) => {
   return major > 0 || minor >= 4
 }
 
-export async function runWorkspaceCases({ ctx, call, attempt, mkFolder, memoriesRoot, bindings, reloadPlugin, hostVersion }: WorkspaceCaseDeps): Promise<void> {
+export async function runWorkspaceCases({ ctx, call, runCommand, attempt, mkFolder, memoriesRoot, bindings, reloadPlugin, hostVersion }: WorkspaceCaseDeps): Promise<void> {
   const registry = ctx.get('workspaceRegistry') as HostRegistry | undefined
   const agents = ctx.get('agents') as Agents | undefined
   if (registry === undefined || agents === undefined) throw new Error(`宿主缺服务 workspaceRegistry=${registry !== undefined} agents=${agents !== undefined}`)
@@ -155,6 +158,11 @@ export async function runWorkspaceCases({ ctx, call, attempt, mkFolder, memories
       })
     }
 
+    /** 走一轮，只看快照不保存：带的是 expected 这个项目，没有别的项目存的。 */
+    look(expected: string): Promise<string[]> {
+      return this.say('看一眼', async snapshot => stepProblems({ snapshot, savedIn: expected, expected, known: saved.slice(0, this.knownCount), saved }))
+    }
+
     /** 说一句带检索词的话，给别的对话来搜。 */
     async quote(): Promise<void> {
       await this.say(`${QUOTE_WORD} 这场对话说过的话`, async () => {})
@@ -195,6 +203,19 @@ export async function runWorkspaceCases({ ctx, call, attempt, mkFolder, memories
   /** 换成这几个文件夹，第一个是主文件夹。 */
   const setFolders = async (workspace: HostWorkspace, ...folders: string[]): Promise<void> => {
     await registry.environments!.setResources(workspace.defaultEnvironmentId!, folders.map(path => ({ kind: 'dir', path })))
+  }
+  /** 像界面那样发切换命令：让这个工作区改用 projectKey 这份记忆。结果不是 expected（换成了，或拒绝的原因）时返回对不上的地方。 */
+  const switchTo = async (workspace: HostWorkspace, folder: string, projectKey: string, expected: 'done' | 'stale'): Promise<string[]> => {
+    const ran = await runCommand(folder, `/memory switch-project ${JSON.stringify({ workspaceId: workspace.id, projectKey })}`)
+    if (typeof ran === 'string') throw new Error(ran)
+    const result = memoryCommandResultSchema.parse(JSON.parse(ran.text ?? ''))
+    const outcome = result.ok ? 'done' : result.code
+    return outcome === expected ? [] : [`切换的结果是 ${ran.text}，应是 ${expected}`]
+  }
+  /** 一个项目的记忆目录里现在的记忆文件，文件名和全文；索引不算。 */
+  const memoryFiles = (projectKey: string): string[] => {
+    const dir = join(memoriesRoot, workspaceDirName(projectKey))
+    return readdirSync(dir).filter(file => file.endsWith('.md') && !isReservedFileName(file)).sort().map(file => `${file}\n${readFileSync(join(dir, file), 'utf8')}`)
   }
   const forkedKey = (folder: string, workspace: HostWorkspace) => `${folder}#${workspace.id.slice(0, 8)}`
 
@@ -326,6 +347,16 @@ export async function runWorkspaceCases({ ctx, call, attempt, mkFolder, memories
     await check('重建后只搜得到自己的原话', expectSame(await first.search([second.id]), [second.id]))
     await check('被删工作区的旧对话', later.step(folder))
     await check('被删工作区的旧对话只搜得到自己的原话', expectSame(await later.search([speaker.id]), [speaker.id]))
+
+    const replaced = memoryFiles(key)
+    const own = saved.filter(m => m.projectKey === key)
+    await check('切换前，重建后两场对话存的都在自己的键下',
+      own.length === 2 && replaced.length === 2 && own.every(m => replaced.some(file => file.includes(m.content))) ? [] : [`存过 ${own.length} 条，目录里有 ${replaced.length} 个文件`])
+    await check('切换到原来那份', switchTo(rebuilt, folder, folder, 'done'))
+    const switched = await startIn(rebuilt, folder)
+    await check('切换后新开的对话，看得到旧记忆', switched.step(folder))
+    await check('切换后搜得到旧对话的原话，重建后说过的也还搜得到', expectSame(await switched.search([speaker.id, second.id]), [speaker.id, second.id]))
+    await check('换下来的那份一个文件都没动', JSON.stringify(memoryFiles(key)) === JSON.stringify(replaced) ? [] : [`原有 ${replaced.length} 个，现在 ${memoryFiles(key).length} 个，或内容变了`])
   })
 
   await run('WORKSPACE-REBUILT-AFTER-MOVE', async check => {
@@ -345,6 +376,36 @@ export async function runWorkspaceCases({ ctx, call, attempt, mkFolder, memories
     await second.quote()
     await check('重建后只搜得到自己的原话', expectSame(await first.search([second.id]), [second.id]))
     await check('被删工作区的旧对话', moved.step(a))
+    // 旧的那份不是在乙上建的，乙上又已经有记忆：不让换，两份都原样留着
+    const [kept, former] = [memoryFiles(b), memoryFiles(a)]
+    await check('乙上已有记忆，切换被拒', switchTo(rebuilt, b, a, 'stale'))
+    await check('两份记忆的文件都没动', JSON.stringify([memoryFiles(b), memoryFiles(a)]) === JSON.stringify([kept, former]) ? [] : ['文件变了'])
+    await check('被拒之后新开的对话，仍用乙自己的', (await startIn(rebuilt, b)).step(b))
+  })
+
+  // 换过主文件夹的工作区删掉后，在它最后的文件夹上重建；那里没存过记忆，才换得回原来那份
+  await run('WORKSPACE-REBUILT-AFTER-MOVE-SWITCHED', async check => {
+    const [a, b] = [mkFolder('moved-switched-a'), mkFolder('moved-switched-b')]
+    const workspace = await registry.create(a)
+    await check('在甲上', (await startIn(workspace, a)).step(a))
+    await setFolders(workspace, b)
+    const moved = await startIn(workspace, b)
+    await check('搬到乙之后', moved.step(a))
+    await moved.quote()
+    if (!await registry.delete(workspace.id)) throw new Error('宿主没删掉工作区')
+    const rebuilt = await registry.create(b)
+    await check('重建的是新工作区', rebuilt.id === workspace.id ? ['id 没变'] : [])
+    const first = await startIn(rebuilt, b)
+    await check('在乙上重建，看不到旧记忆', first.look(b))
+    await first.quote()
+    const second = await startIn(rebuilt, b)
+    await check('重建后只搜得到自己的原话', expectSame(await second.search([first.id]), [first.id]))
+    const former = memoryFiles(a)
+    await check('切换到原来那份', switchTo(rebuilt, b, a, 'done'))
+    await check('切换没有搬动旧记忆', former.length === 2 && JSON.stringify(memoryFiles(a)) === JSON.stringify(former) ? [] : [`原有 ${former.length} 个，现在 ${memoryFiles(a).length} 个，或内容变了`])
+    const switched = await startIn(rebuilt, b)
+    await check('切换后新开的对话，看得到旧记忆', switched.step(a))
+    await check('切换后搜得到旧对话的原话，重建后说过的也还搜得到', expectSame(await switched.search([moved.id, first.id]), [moved.id, first.id]))
   })
 
   await run('WORKSPACE-FOLDER-REUSED', async check => {
@@ -354,6 +415,7 @@ export async function runWorkspaceCases({ ctx, call, attempt, mkFolder, memories
     await setFolders(one, b)
     const two = await registry.create(a)
     await check('甲上新建的工作区二', (await startIn(two, a)).step(forkedKey(a, two)))
+    await check('工作区一还在用的那份，工作区二换不走', switchTo(two, a, a, 'stale'))
     await check('搬到乙的工作区一', (await startIn(one, b)).step(a))
     await check('工作区二的第二场对话', (await startIn(two, a)).step(forkedKey(a, two)))
   })
@@ -366,14 +428,13 @@ export async function runWorkspaceCases({ ctx, call, attempt, mkFolder, memories
     const two = await registry.create(a)
     const inTwo = await startIn(two, a)
     await check('重建的工作区二', inTwo.step(forkedKey(a, two)))
-    // 用户把工作区二换成用工作区一那份记忆。插件还没有这个入口，直接改对照，写下的内容就是它要写的
-    const isRebound = await bindings.update(two.id, row => row && { ...row, projectKey: a, usage: [...row.usage, { projectKey: a, mainFolder: a }] })
-    if (!isRebound) throw new Error('工作区二没有对照')
+    await check('工作区二切换到工作区一那份', switchTo(two, a, a, 'done'))
     await check('换成用工作区一那份之后，新对话', (await startIn(two, a)).step(a))
     await check('换成用工作区一那份之后，开着的对话从下一轮起', inTwo.step(a))
     await setFolders(two, b)
     const three = await registry.create(a)
     await check('工作区二搬走后，在原处建的工作区三', (await startIn(three, a)).step(forkedKey(a, three)))
+    await check('工作区二换上之后在用的那份，工作区三换不走', switchTo(three, a, a, 'stale'))
     await check('搬走的工作区二', (await startIn(two, b)).step(a))
   })
 }
