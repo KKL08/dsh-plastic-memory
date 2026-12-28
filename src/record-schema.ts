@@ -83,6 +83,10 @@ export function newMemoryId(now: number): string {
 export const linkIdsSchema = z.object({ related: z.array(z.string()), premises: z.array(z.string()) })
 export type LinkIds = z.infer<typeof linkIdsSchema>
 
+/** 记忆之间的三种显式链接：决定依据的前提（premises）、相关（related）、取代（supersedes）。派生库和反向查询共用这一份取值。 */
+export const LINK_KINDS = ['premise', 'related', 'supersedes'] as const
+export type LinkKind = (typeof LINK_KINDS)[number]
+
 const asOfSchema = z.object({ from: z.number().optional(), to: z.number(), by: z.literal('gui').optional() }).catchall(openValue)
 /** 改写时随内容带过去的时间段。起点不明时只记上限。 */
 export type ContentAsOf = z.infer<typeof asOfSchema>

@@ -1,6 +1,6 @@
 // GUI 契约的一部分：记忆详情，含历史版本、关联和最近的处理。引用方一律从 contract.ts 引；这里和 contract.ts 一样要能在浏览器里运行，不碰 node:*。
 import { z } from 'zod'
-import type { LinkKind } from '../storage/table.ts'
+import type { LinkKind } from '../record-schema.ts'
 import { memoryCardSchema, scopeSchema } from './contract-common.ts'
 
 // —— 记忆详情（打开时现取，不进视图文件） ——
@@ -40,7 +40,7 @@ export const versionAnchorSchema = z.object({
 })
 export type VersionAnchor = z.infer<typeof versionAnchorSchema>
 
-/** 记忆之间的三种显式链接（同 storage/table 的 LINK_KINDS）：前提、相关、取代。 */
+/** 记忆之间的三种显式链接（同 record-schema 的 LINK_KINDS）：前提、相关、取代。 */
 export const MEMORY_LINK_KINDS = ['premise', 'related', 'supersedes'] as const satisfies readonly LinkKind[]
 
 /**
