@@ -7,6 +7,7 @@ import { useMemo, useSyncExternalStore } from 'react'
 import { MEMORY_COMMAND_NAME } from '../../../../src/gui/contract.ts'
 import { openMemoryPage } from '../nav.ts'
 import { hostSlotCss } from '../styles.ts'
+import { dshThemeCss } from '../theme.ts'
 import { useHostTranslate } from '../translate.ts'
 import type { BindGateway, HostContext, RootStandardProps } from '../host.ts'
 import { TranslateProvider } from '../../../i18n.tsx'
@@ -74,7 +75,7 @@ function createTurnTail(ctx: HostContext, nav: NavStore, bind: BindGateway) {
     const t = useHostTranslate(ctx.locale, NS)
     if (saved.length === 0) return null
     return (
-      <PanelShell gateway={gateway} t={t} extraCss={CHAT_CSS}>
+      <PanelShell gateway={gateway} t={t} hostCss={dshThemeCss} extraCss={CHAT_CSS}>
         <SavedMemoriesCard sessionId={props.sessionId} cwd={cwd} saved={saved} now={Date.now()} openDetail={openDetail} />
       </PanelShell>
     )

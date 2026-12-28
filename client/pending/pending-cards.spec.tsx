@@ -4,6 +4,8 @@ import type { CheckupView, PendingItem } from '../../src/gui/contract.ts'
 import { en } from '../locales.ts'
 import { memory, NOW } from '../test-utils.tsx'
 import { checkupScope, checkupView } from '../test-views.ts'
+import { expandStyles } from '../hosts/dsh/test-styles.ts'
+import { dshThemeCss } from '../hosts/dsh/theme.ts'
 import { themeCss } from '../ui/theme.ts'
 import { conflictRulingCss } from '../ui/ConflictRuling.tsx'
 import { pendingCss } from './PendingTab.tsx'
@@ -67,17 +69,18 @@ describe('待处理：每件事一张独立的卡', () => {
   })
 
   it('暗色：决策卡底和边缘、卡里的建议块各有自己的变量，现有的浅底变量不改；大肥鱼主题的建议块沿用它自己的浅底', () => {
-    const block = (selector: string) => themeCss.match(new RegExp(`${selector.replace(/[[\]().'=]/g, '\\$&')} \\{([^}]*)\\}`))?.[1] ?? ''
-    const light = block('.pm-root')
-    expect(light).toContain('--pm-card: var(--pm-bg-raised)')
-    expect(light).toContain('--pm-card-edge: 0 0 0 .5px rgba(0, 0, 0, .14), 0 1px 3px var(--dsw-alias-border-l2)')
-    expect(light).toContain('--pm-card-tint: var(--pm-accent-tint)')
-    const dark = block('body[data-ds-dark-theme] .pm-root')
-    expect(dark).toContain('--pm-card: var(--dsw-static-neutral-bluish-750)')
-    expect(dark).toContain('--pm-card-edge: 0 0 0 .5px var(--dsw-alias-border-l3)')
-    expect(dark).toContain('--pm-card-tint: #383544')
-    expect(dark).toContain('--pm-accent-tint: #27252C')
-    expect(themeCss).toMatch(/body\[data-ds-dark-theme\] \.pm-root\[data-pm-accent='blue-whale'\] \{[^}]*--pm-card-tint: var\(--pm-accent-tint\)/)
+    const tokens = (dark: boolean, accent: 'ella' | 'blue-whale' = 'ella') => expandStyles(dshThemeCss + themeCss, { dark, accent }).tokens
+    const light = tokens(false)
+    expect(light['--pm-card']).toBe(light['--pm-bg-raised'])
+    expect(light['--pm-card-edge']).toBe('0 0 0 .5px rgba(0, 0, 0, .14), 0 1px 3px var(--dsw-alias-border-l2)')
+    expect(light['--pm-card-tint']).toBe(light['--pm-accent-tint'])
+    const dark = tokens(true)
+    expect(dark['--pm-card']).toBe('var(--dsw-static-neutral-bluish-750)')
+    expect(dark['--pm-card-edge']).toBe('0 0 0 .5px var(--dsw-alias-border-l3)')
+    expect(dark['--pm-card-tint']).toBe('#383544')
+    expect(dark['--pm-accent-tint']).toBe('#27252C')
+    const blueWhale = tokens(true, 'blue-whale')
+    expect(blueWhale['--pm-card-tint']).toBe(blueWhale['--pm-accent-tint'])
     expect(pendingCss).toMatch(/\.pm-pending-row \.pm-suggestion \{[^}]*background: var\(--pm-card-tint\)/)
   })
 })

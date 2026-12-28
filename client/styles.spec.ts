@@ -3,8 +3,10 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { memoryToolRowCss } from './hosts/dsh/chat/MemoryToolRow.tsx'
 import { HOST_SLOT_STYLES } from './hosts/dsh/styles.ts'
+import { dshThemeCss } from './hosts/dsh/theme.ts'
 import { SLOT_STYLES as PAGE_SLOT_STYLES } from './styles.ts'
 import { PM_STYLES } from './ui/PanelShell.tsx'
+import { themeCss } from './ui/theme.ts'
 
 /** 记忆页和宿主各插槽的两张登记表。 */
 const SLOT_STYLES = { ...PAGE_SLOT_STYLES, ...HOST_SLOT_STYLES }
@@ -14,6 +16,7 @@ const SLOT_STYLES = { ...PAGE_SLOT_STYLES, ...HOST_SLOT_STYLES }
  * 别的模块再用这个类，必须带上祖先限定（如 `.pm-side .pm-btn`），否则两边的规则会互相套上。
  */
 const REGISTERED: Record<string, string> = {
+  dshThemeCss, // 令牌指到宿主变量的映射，每个插槽根都带，排在最前
   ...PM_STYLES,
   ...Object.assign({}, ...Object.values(SLOT_STYLES)),
   memoryToolRowCss, // 工具记录不在插槽根里，自带一份 <style>
@@ -69,6 +72,14 @@ function collisions(styles: Record<string, string>): [string, string[]][] {
   return [...owners].filter(([, modules]) => modules.size > 1).map(([name, modules]) => [name, [...modules].sort()])
 }
 
+/** 直接写在 `.pm-root` 上的令牌名；暗色、主题色那几条权重更高，重写同一个令牌是有意的，不算。 */
+const rootTokens = (css: string) => [...stripComments(css).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+  .filter(m => splitTopLevel(m[1]!, c => c === ',').some(selector => selector.trim() === '.pm-root'))
+  .flatMap(m => [...m[2]!.matchAll(/(--[\w-]+)\s*:/g)].map(token => token[1]!))
+
+/** 两份样式都直接写在 `.pm-root` 上的令牌：同权重，排在后面的那份悄悄盖掉前面的。 */
+const sharedRootTokens = (a: string, b: string) => rootTokens(a).filter(name => rootTokens(b).includes(name))
+
 const sourceFiles = (dir: string) => readdirSync(dir, { recursive: true, encoding: 'utf8' })
   .filter(file => /\.tsx?$/.test(file) && !/\.spec\.tsx?$/.test(file))
 
@@ -101,8 +112,15 @@ describe('样式撞名', () => {
       .toEqual([])
   })
 
-  it('插件的全部样式没有撞名', () => {
-    expect(collisions(REGISTERED)).toEqual([])
+  it('插件的全部样式没有撞名，只有令牌分两处写在 .pm-root 上：映射归壳，相互关系归内核', () => {
+    expect(collisions(REGISTERED)).toEqual([['pm-root', ['dshThemeCss', 'themeCss']]])
+  })
+
+  it('同一个令牌不在壳和内核的 .pm-root 上各写一遍：内核排在后面，壳的值会悄悄失效', () => {
+    expect(rootTokens(dshThemeCss)).toContain('--pm-text')
+    expect(rootTokens(themeCss)).toContain('--pm-card')
+    expect(sharedRootTokens(dshThemeCss, themeCss)).toEqual([])
+    expect(sharedRootTokens(`${dshThemeCss}.pm-root, .pm-root * { --pm-card: red; }`, themeCss)).toEqual(['--pm-card'])
   })
 
   it('客户端里定义的样式常量都登记了', () => {
@@ -140,7 +158,7 @@ describe('全部样式的写法', () => {
   })
 
   it('不写 font-family，等宽字只借宿主 --dsw-font-mono', () => {
-    const mono = 'font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)'
-    expect(css.split(mono).join('')).not.toMatch(/font-family|monospace/)
+    const mono = 'var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)'
+    expect(css.replaceAll(`--pm-font-mono: ${mono}`, '').replaceAll(`font-family: ${mono}`, '').replaceAll('font-family: var(--pm-font-mono)', '')).not.toMatch(/font-family|monospace/)
   })
 })

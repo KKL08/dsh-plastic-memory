@@ -6,6 +6,7 @@
 import { useMemo } from 'react'
 import { openMemoryPage } from '../nav.ts'
 import { hostSlotCss } from '../styles.ts'
+import { dshThemeCss } from '../theme.ts'
 import type { BindGateway, HostContext, SessionStandardProps } from '../host.ts'
 import type { Translate } from '../../../i18n.tsx'
 import { useCanOpen, type NavStore } from '../../../nav.ts'
@@ -30,7 +31,7 @@ export function createComposerDock(
     const t = useTranslate()
     const canOpenTab = useCanOpen(nav, 'sidebarTab')
     return (
-      <PanelShell gateway={gateway} t={t} className="pm-composer-root" extraCss={COMPOSER_CSS}>
+      <PanelShell gateway={gateway} t={t} className="pm-composer-root" hostCss={dshThemeCss} extraCss={COMPOSER_CSS}>
         <MemoryButton
           sessionId={props.sessionId}
           useProjection={props.useProjection}

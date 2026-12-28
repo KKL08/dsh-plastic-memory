@@ -15,6 +15,7 @@ import { FLASH_MS } from './shared.tsx'
 import { createTranslator } from '../i18n.tsx'
 import { en } from '../locales.ts'
 import { PanelShell, PM_CSS } from '../ui/PanelShell.tsx'
+import { dshThemeCss } from '../hosts/dsh/theme.ts'
 
 /** 软删（进最近删除、可以找回）的提示，几处写法都算：含密钥的彻底删除不该出现它。 */
 const SOFT_DELETE_NOTE = /也能在最近删除里找回|可在「最近删除」(找回|恢复)/
@@ -1216,7 +1217,7 @@ describe('记忆查看：多选', () => {
     expect(libraryTabCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
     expect(document.querySelector('.pm-root')).toHaveAttribute('data-pm-accent', 'blue-whale')
     expect(PM_CSS).toMatch(/\.pm-root \{[^}]*--pm-accent-tint: #F2F0F9;/)
-    expect(PM_CSS).toMatch(/\.pm-root\[data-pm-accent='blue-whale'\][^{]*\{[^}]*--pm-accent-tint: var\(--dsw-alias-state-business-tertiary\);/)
+    expect(dshThemeCss + PM_CSS).toMatch(/\.pm-root\[data-pm-accent='blue-whale'\][^{]*\{[^}]*--pm-accent-tint: var\(--dsw-alias-state-business-tertiary\);/)
   })
 
   it('「全选当前结果」勾上当前搜索结果里所有可选的行（含收在「展开其余」里的），跳过置灰的', () => {

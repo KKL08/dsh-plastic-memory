@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen } from '@testing-library/react'
 import { Button, buttonCss } from './Button.tsx'
 import { themeCss } from './theme.ts'
+import { expandStyles } from '../hosts/dsh/test-styles.ts'
+import { dshThemeCss } from '../hosts/dsh/theme.ts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { AdviceNote, ResultLine, adviceCss } from './Advice.tsx'
 import { Icon } from './Icon.tsx'
@@ -139,8 +141,10 @@ describe('EmptyState', () => {
 
 describe('焦点环', () => {
   it('按钮与链接的焦点环对齐宿主令牌，自有控件不写 outline: none', () => {
-    expect(themeCss).toMatch(/:focus-visible\s*\{\s*outline: var\(--dsw-focus-ring-width, 2px\) solid var\(--pm-focus\);\s*outline-offset: 2px;/)
-    expect(themeCss).toContain('--pm-focus: var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary))')
+    const { rules } = expandStyles(dshThemeCss + themeCss, { dark: false, accent: 'ella' })
+    expect(rules.find(rule => rule.selector.endsWith(':focus-visible'))?.decls).toEqual([
+      'outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary))', 'outline-offset: 2px',
+    ])
     for (const css of [themeCss, buttonCss]) expect(css).not.toMatch(/outline:\s*(none|0)/)
   })
 
