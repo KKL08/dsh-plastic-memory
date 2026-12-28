@@ -14,7 +14,7 @@ let home: MovedHome
 beforeEach(() => { home = movedHome() })
 afterEach(async () => { await home.remove() })
 
-/** 用户开的一轮里读了一个文件，读成了。 */
+/** 计划任务开的一轮里读了一个文件，读成了。 */
 const readLog = (path: string): SessionLog => ({
   header: { isSeeded: false, cwd: home.home }, inheritedEventCount: 0,
   events: [

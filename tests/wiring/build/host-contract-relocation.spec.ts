@@ -39,7 +39,7 @@ async function launch(isRestart: boolean, raw: object = {}) {
   return outcomes
 }
 
-it('预期的两对位置和插件用的一样', () => {
+it('脚本算出的两对位置和测试夹具的一样', () => {
   expect(expectedPlaces(w.home, w.userDir)).toEqual({ before: { memoryRoot: w.O, localStateDir: w.S }, after: { memoryRoot: w.N, localStateDir: w.T } })
 })
 

@@ -1029,7 +1029,7 @@ describe('记忆根搬了、本机状态目录还没搬时，别的进程先把�
   /** 配置里明写新位置的进程，在新记忆根出现之前就装配好了：它写登记清单之前会建这个目录。 */
   const intrude = () => {
     mkdirSync(w.T)
-    writeFileSync(join(w.T, '登记清单.json'), '{}')
+    writeFileSync(join(w.T, '别的进程写的.json'), '{}')
   }
 
   it.each([
@@ -1053,7 +1053,7 @@ describe('记忆根搬了、本机状态目录还没搬时，别的进程先把�
     const [stray, ...rest] = await strays()
     expect(rest).toEqual([])
     expect(stray).toMatch(/-state$/)
-    expect(await readdir(join(w.userDir, 'stray', stray!))).toEqual(['登记清单.json'])
+    expect(await readdir(join(w.userDir, 'stray', stray!))).toEqual(['别的进程写的.json'])
     await expectReplayed()
     await expectUsable(id)
   })
@@ -1064,7 +1064,7 @@ describe('记忆根搬了、本机状态目录还没搬时，别的进程先把�
     writeFaults.before = (op, path) => { if (op === 'symlink' && path === w.O) intrude() }
     expect(await locate()).toEqual(pair(w.N, w.T))
     revive()
-    expect(await readdir(w.T)).toEqual(['登记清单.json'])
+    expect(await readdir(w.T)).toEqual(['别的进程写的.json'])
     await expectMoved()
     expect(await strays()).toEqual([])
     await expectUsable(id)
