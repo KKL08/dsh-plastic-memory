@@ -250,7 +250,49 @@ it('宿主可用、语义检索开着：宿主没给、向量找到的消息，�
     // 向量一路里各条相似度相同，按会话的先后排，two 在 one 之后；cur 是当前会话里无关的那条
     expect([...text.matchAll(/〔引用 (\S+)〕/g)].map(m => m[1])).toEqual(['a#11', 'two#11', `${CURRENT}#11`, 'one#11'])
     expect(text).toContain('按查询词没有排进候选（one#11）')
+    // 宿主说「部署」「限流」一个会话都没命中，给出的正文里却有
+    expect(text).not.toContain('一条都没命中')
+    expect(text).toContain('没有一条消息')
   } finally { vi.unstubAllGlobals() }
+})
+
+describe('走宿主时，说明不和给出的原话矛盾', () => {
+  beforeEach(() => { vi.stubGlobal('fetch', vi.fn(equalEmbeddings)) })
+  afterEach(() => { vi.unstubAllGlobals() })
+  /** 宿主只搜得到这几个会话里的消息。 */
+  const only = (...sessionIds: string[]) => (corpus: CorpusMessage[]) => new CorpusSearch(corpus.filter(m => sessionIds.includes(m.sessionId)))
+
+  it('宿主的索引没建完、只查到含一部分词的消息：不说哪些词一条都没命中，太常见的照说', async () => {
+    const coverage = { isComplete: false, progress: { state: 'indexing', counts: { indexed: 2, total: 9 } } } as const
+    const talks = { a: ['部署脚本'], b: ['部署'], c: ['部署'], d: ['缓存失效'] }
+    const { run } = world(talks, { route: 'host', search: corpus => Object.assign(new CorpusSearch(corpus), { coverage }) })
+    const { text } = await run('部署 缓存 限流')
+    expect(text).toContain(DIALOGUE_INCOMPLETE_NOTES['index-incomplete'])
+    expect(text).toContain('缓存失效')
+    expect(text).not.toContain('一条都没命中')
+    expect(text).toContain('太常见、没有用来放宽的：部署。')
+  })
+
+  it('宿主漏给、向量找到的消息含全部词：不说没有一条消息含全部关键词，也不说这些词没命中', async () => {
+    const w = world({ a: ['部署之前核对限流阈值'] }, { route: 'host', semantic: true, search: only() })
+    await w.backfill()
+    const { text } = await w.run('部署 限流')
+    expect(text).toContain('部署之前核对限流阈值 命中：部署、限流')
+    expect(text).not.toMatch(/没有一条消息|一条都没命中/)
+  })
+
+  it('哪都没有的词照说一条都没命中，只去掉给出的原话里有的', async () => {
+    const w = world({ a: ['回滚步骤'], two: ['部署之前核对限流阈值'] }, { route: 'host', semantic: true, search: only('a') })
+    await w.backfill()
+    expect((await w.run('部署 限流 回滚 灰度')).text).toContain('范围内一条都没命中的：灰度。')
+  })
+
+  it('词只在一起给出的前后消息里：也算给出的原话里有', async () => {
+    const { run } = world({ a: ['回滚步骤', '部署之前先看这里'] }, { route: 'host', search: corpus => new CorpusSearch(corpus.filter(m => m.text === '回滚步骤')) })
+    const { text } = await run('回滚 部署 灰度')
+    expect(text).toContain('部署之前先看这里')
+    expect(text).toContain('范围内一条都没命中的：灰度。')
+  })
 })
 
 describe('已归档的会话', () => {

@@ -353,6 +353,15 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     ...(input.mergeLimit === undefined ? {} : { mergeLimit: input.mergeLimit }) })
   const titles = new Map(await Promise.all([...new Set(fill.windows.map(window => window.sessionId))].map(async id => [id, await deps.host.sessionTitleOf(id)] as const)))
   if (deps.isEnabled?.() === false) return { kind: 'off', notes: [], windows: [], merged: [] }
+  const { relaxation, terms } = retrieval
+  // 有 unmatchedTerms 的一路，哪些词没命中是宿主报的：向量找到的、前后相邻的消息里可能有它漏掉的词。
+  // 所以下「没有」的结论之前，先看核对过正文的消息各含哪些词，免得和给出的原话矛盾
+  const verified = relaxation.unmatchedTerms === undefined ? [] : [
+    ...messages.map(message => message.matched),
+    ...fill.windows.flatMap(window => window.messages).filter(message => !message.isHit).map(message => retrieval.matchedTerms(message.segments.map(segment => segment.originalText).join(''))),
+  ]
+  const hasWholeMessage = verified.some(matched => terms.every(term => matched.includes(term)))
+  const unmatchedTerms = retrieval.isComplete ? (relaxation.unmatchedTerms ?? []).filter(term => !verified.some(matched => matched.includes(term))) : []
   const reassemble: DialogueRefit['reassemble'] = (keep, isShownInFull, shownQuotes, hasQuoteInFull) => {
     const trimmed = trimWindows(fill, keep)
     const finalRelated = new Map([...related].map(([turn, memory]) => [turn, memory.memory === undefined ? memory : {
@@ -370,13 +379,12 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     const first = shown.filter(m => !pure.has(messageKey(m))).sort((a, b) => a.rank - b.rank)[0]
     const notes = [...retrieval.notes]
     const canRetry = input.canRetry?.() !== false
-    const { relaxation, terms } = retrieval
     if (first !== undefined) {
       // 向量或记忆可能把子串命中排到整词命中之前，说明按给出的消息里关键词名次最前的一条判。
       const keywordRank = new Map(retrieval.messages.map((message, i) => [messageKey(message), i]))
       const lead = shown.filter(m => keywordRank.has(messageKey(m))).sort((a, b) => keywordRank.get(messageKey(a))! - keywordRank.get(messageKey(b))!)[0]
       if (!relaxation.isRelaxed && lead?.tier === 'substring') notes.push(DIALOGUE_SUBSTRING_FALLBACK_NOTE)
-      if (relaxation.isRelaxed && messages.length > 0) {
+      if (relaxation.isRelaxed && messages.length > 0 && !hasWholeMessage) {
         const weak = judgeTopHit(retrieval.termGroups(), terms, terms.map(term => first.originalMatched.includes(term))).weak
         notes.push(!weak ? DIALOGUE_OR_FALLBACK_NOTE : canRetry ? DIALOGUE_LOW_COVERAGE_NOTE : DIALOGUE_LOW_COVERAGE)
       }
@@ -397,7 +405,7 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     if (outsideRefs.length) notes.push(`这几条按意思相近（向量近似）找到，按查询词没有排进候选（${outsideRefs.join('、')}）。`)
     if ((relaxation.counts ?? relaxation.unmatchedTerms) && (retrieval.isComplete || hasKeywords) && (relaxation.isRelaxed || !hasKeywords)) {
       const termNote = relaxation.counts ? dialogueTermHitNote(terms.map((label, i) => ({ label, count: relaxation.counts!.terms[i]! })), relaxation.commonTerms, retrieval.includesCurrent)
-        : dialogueUnmatchedNote(relaxation.unmatchedTerms!, relaxation.commonTerms)
+        : dialogueUnmatchedNote(unmatchedTerms, relaxation.commonTerms)
       if (termNote) notes.push(termNote)
     }
     const shownMessages = new Set([...trimmed.units, ...mergedHits].map(messageKey))
