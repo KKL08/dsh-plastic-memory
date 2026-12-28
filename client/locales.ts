@@ -12,7 +12,7 @@ import { checkupEn, checkupZh } from './locales/checkup.ts'
 import { sidebarEn, sidebarZh } from './locales/sidebar.ts'
 import { settingsEn, settingsZh } from './locales/settings.ts'
 import { dreamsEn, dreamsZh } from './locales/dreams.ts'
-import { TYPE_DEFINITIONS } from './settings/config.ts'
+import { TYPE_DEFINITIONS } from './memory-types.ts'
 
 /** 宿主 locale 命名空间，和面板 id 同名。 */
 export const NS = 'plastic-memory'

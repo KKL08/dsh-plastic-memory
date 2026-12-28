@@ -1,10 +1,12 @@
 // 设置页配置模型的纯函数：场景的解析与写入、场景 id、类型迁移的合并、类型表单校验，以及界面用到的那几项配置。
 import { describe, expect, it } from 'vitest'
+import { BUILTIN_TYPE_NAMES, TYPE_DEFINITIONS, type CustomType } from '../memory-types.ts'
+import { OVERFLOW_MODES, PROMOTE_TARGETS } from '../plugin-config.ts'
 import {
-  BUILTIN_TYPE_NAMES, EMPTY_TYPE_DRAFT, GENERAL_SCENE, PRESET_SCENES, TYPE_DEFINITIONS, buildOps, customTypeChanges, droppedTypes, fieldsOf,
+  EMPTY_TYPE_DRAFT, GENERAL_SCENE, PRESET_SCENES, buildOps, customTypeChanges, droppedTypes, fieldsOf,
   forgetMigrations, isPresetEdited, isPresetTypeEdited, keepMigrations, memoryCountOf, nextSceneId, pendingNames, presetSceneTypes, presetTypeChanges,
   removeType, renameMigrations, renameType, restorePresetType, sceneChanges, sceneTypes, typePool, validateSceneDraft, validateTypeDraft,
-  OVERFLOW_MODES, PROMOTE_TARGETS, focusTypesIn, toggleFocusType, toPluginConfig, type CustomType, type SettingsFields,
+  focusTypesIn, toggleFocusType, toPluginConfig, type SettingsFields,
   DECAY_DAYS_MAX, decayDaysOf, parseDecayDays, parsePeriodText, withDecayDays, hasPassageLimit, isDialogueInUse, retentionRulesOf,
   STEP_RANGES, editedFields, stepInRange, stepDreamsCap,
   builtinTypeOf, isBuiltinTypeEdited, withBuiltinType, validateBuiltinTypeDraft, builtinTypeChanges, draftOf, semanticProblem, isDimensionsChanged, shownDimensions,

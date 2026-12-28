@@ -23,10 +23,11 @@ import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import { SegmentedControl, SegmentedTabs, type SegmentedTab } from '../ui/Segmented.tsx'
 import { SettingsCard, SettingsForm, SettingsHinted, SettingsItem, SettingsMore, SettingsSection, SettingsSideItem, SettingsSwitchItem, useSettingsHintId } from '../ui/Settings.tsx'
+import { OVERFLOW_MODES, PROMOTE_TARGETS, parsePositiveInt } from '../plugin-config.ts'
 import {
-  ACCENTS, DREAMS_CAP_MAX, DREAMS_CAP_MIN, EVIDENCE_LEVELS, OVERFLOW_MODES,
-  PROMOTE_TARGETS, SEARCH_OUTPUT_DEFAULT_CHARS, SEARCH_SOURCES, SEMANTIC_FIELDS, SENSITIVITIES, SENSITIVITY_NUMBERS, STEP_RANGES, configuredRoot, customTypeChanges, presetTypeChanges, builtinTypeChanges, droppedTypes, editedFields, fieldsOf,
-  focusTypesBefore, focusTypesIn, toggleFocusType, governanceEnabled, hasPassageLimit, isDialogueInUse, parseDimensions, parsePositiveInt, retentionRulesOf, sceneChanges, sceneTypes,
+  ACCENTS, DREAMS_CAP_MAX, DREAMS_CAP_MIN, EVIDENCE_LEVELS,
+  SEARCH_OUTPUT_DEFAULT_CHARS, SEARCH_SOURCES, SEMANTIC_FIELDS, SENSITIVITIES, SENSITIVITY_NUMBERS, STEP_RANGES, configuredRoot, customTypeChanges, presetTypeChanges, builtinTypeChanges, droppedTypes, editedFields, fieldsOf,
+  focusTypesBefore, focusTypesIn, toggleFocusType, governanceEnabled, hasPassageLimit, isDialogueInUse, parseDimensions, retentionRulesOf, sceneChanges, sceneTypes,
   stepDreamsCap, stepInRange, shownDimensions,
   DREAMS_TIERS, type ConfigForm, type ListFields, type MemoryCounts, type Migrations, type SettingsFields, type StepField,
 } from './config.ts'

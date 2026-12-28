@@ -22,7 +22,7 @@ import { formatCalendarDay, formatDayTime, formatNumber, useT, type Translate } 
 import type { LocaleKey } from '../locales.ts'
 import { scopeLabel, type PageScope } from '../nav.ts'
 import { RequestBox } from '../pending/model-edit.tsx'
-import { RECALL_MODES } from '../settings/config.ts'
+import { RECALL_MODES } from '../memory-types.ts'
 import { Dialog } from '../ui/controls.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'

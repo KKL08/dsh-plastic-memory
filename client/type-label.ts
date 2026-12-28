@@ -1,7 +1,7 @@
 /** 类型在界面上的显示名：右侧栏、记忆查看、最近删除、处理视图、对话卡、设置页都从这里取，同一类型各处同名。 */
 import type { Translate } from './i18n.tsx'
 import type { LocaleKey } from './locales.ts'
-import { BUILTIN_TYPE_NAMES, PRESET_TYPE_NAMES, RETIRED_TYPE_NAMES } from './settings/config.ts'
+import { BUILTIN_TYPE_NAMES, PRESET_TYPE_NAMES, RETIRED_TYPE_NAMES } from './memory-types.ts'
 
 const KNOWN_TYPES: ReadonlySet<string> = new Set([...BUILTIN_TYPE_NAMES, ...PRESET_TYPE_NAMES, ...RETIRED_TYPE_NAMES])
 

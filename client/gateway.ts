@@ -12,7 +12,7 @@ import {
 import type { HostCredentialState, RootStandardProps } from './host.ts'
 import type { Deletions } from './deletions.ts'
 import { workspaceOf, type BorrowedSession, type WorkspaceMap } from './session-pick.ts'
-import type { PluginConfig } from './settings/config.ts'
+import type { PluginConfig } from './plugin-config.ts'
 
 export type { BorrowedSession, Deletions, HostCredentialState, PluginConfig, WorkspaceMap }
 

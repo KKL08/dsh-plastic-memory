@@ -8,7 +8,8 @@ import { useId } from 'react'
 import { useT } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { SegmentedControl } from '../ui/Segmented.tsx'
-import { DECAY_DAYS_MAX, PRIORITIES, RECALL_MODES, parsePeriodText, type CustomTypeDraft, type CustomTypeError } from './config.ts'
+import { PRIORITIES, RECALL_MODES } from '../memory-types.ts'
+import { DECAY_DAYS_MAX, parsePeriodText, type CustomTypeDraft, type CustomTypeError } from './config.ts'
 import { TextField } from '../ui/controls.tsx'
 
 const ERROR_KEY: Record<CustomTypeError, LocaleKey> = {

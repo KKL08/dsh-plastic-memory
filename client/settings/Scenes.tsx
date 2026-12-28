@@ -12,12 +12,13 @@
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useT, type Translate } from '../i18n.tsx'
 import { Button } from '../ui/Button.tsx'
+import { BUILTIN_TYPE_NAMES, PRESET_TYPE_NAMES, TYPE_DEFINITIONS, type BuiltinTypeName, type CustomType } from '../memory-types.ts'
 import {
-  BUILTIN_TYPE_NAMES, EMPTY_TYPE_DRAFT, GENERAL_SCENE, MAX_SCENES, PRESET_TYPE_NAMES, SCENE_MAX_TYPES, TYPE_DEFINITIONS,
+  EMPTY_TYPE_DRAFT, GENERAL_SCENE, MAX_SCENES, SCENE_MAX_TYPES,
   builtinTypeOf, decayDaysOf, draftOf, forgetMigrations, isBuiltinTypeEdited, isPresetEdited, isPresetScene, isPresetType, isPresetTypeEdited, keepMigrations,
   memoryCountOf, nextSceneId, pendingNames, presetSceneTypes, removeType, renameMigrations, renameType, restorePresetType,
   sceneTypes, scenesUsing, validateBuiltinTypeDraft, validateSceneDraft, validateTypeDraft, withBuiltinType,
-  type BuiltinTypeName, type CustomType, type CustomTypeDraft, type FilledTypeDraft, type MigrationAction, type Migrations, type Pool, type Scene, type SettingsFields,
+  type CustomTypeDraft, type FilledTypeDraft, type MigrationAction, type Migrations, type Pool, type Scene, type SettingsFields,
 } from './config.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { Dialog, TextField } from '../ui/controls.tsx'
