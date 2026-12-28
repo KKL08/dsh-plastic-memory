@@ -148,7 +148,7 @@ describe('走哪条路', () => {
     const coverage = { isComplete: false, progress: { state: 'indexing', counts: { indexed: 2, total: 9 } } } as const
     const { run } = world({}, { route: 'host', search: corpus => Object.assign(new CorpusSearch(corpus), { coverage }) })
     const { text } = await run('部署')
-    expect(text).toContain('宿主的会话索引还没建完，这次原话可能没查全。')
+    expect(text).toContain('DeepSeek Harness 的会话索引还没建完，这次原话可能没查全。')
     expect(text).not.toContain(DIALOGUE_NO_HIT)
   })
 })

@@ -214,12 +214,12 @@ export const DIALOGUE_REREAD_EMPTY_NOTE = '搜到的原话在读取时有变动�
 export const DIALOGUE_COVERAGE_PENDING = '对话记录库还没追完，覆盖时间暂不可用。'
 /** 宿主搜索这一路没查全时按原因各说一句；命中还没收进对话记录库的那种沿用上面两句。 */
 export const DIALOGUE_INCOMPLETE_NOTES: Record<Exclude<HostIncompleteReason, 'not-caught-up'>, string> = {
-  'index-incomplete': '宿主的会话索引还没建完，这次原话可能没查全。',
+  'index-incomplete': 'DeepSeek Harness 的会话索引还没建完，这次原话可能没查全。',
   'session-incomplete': '有会话这次没能查到，原话可能没查全。',
   'timed-out': '这次原话检索没在时限内查完，结果可能不全。',
 }
 /** 开着工具输出检索，宿主却没给工具输出建索引：告诉用户在宿主配置里打开哪一项。 */
-export const DIALOGUE_TOOL_OUTPUT_UNINDEXED = '这次没有搜工具输出：宿主没给它建索引。要搜的话，请用户在 DeepSeek Harness 的配置里打开 session-search-sqlite 的 indexToolResults。'
+export const DIALOGUE_TOOL_OUTPUT_UNINDEXED = '这次没有搜工具输出：DeepSeek Harness 没给它建索引。要搜的话，请用户在 DeepSeek Harness 的配置里打开 session-search-sqlite 的 indexToolResults。'
 /** 整条消息的引用标注。节选标注自带同样的引用，两者在一行里只出一个。 */
 export function messageReferenceNote(ref: string): string { return `〔引用 ${ref}〕` }
 /** 会话头写宿主给的标题与真实日期；已归档的会话在标题后标出来。 */

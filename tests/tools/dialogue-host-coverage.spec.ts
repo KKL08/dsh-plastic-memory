@@ -20,7 +20,7 @@ import { event, SOURCE_TIME, sourceHost, user } from '../helpers/source-host.ts'
 // 用宿主搜索取候选时，没查全的几种原因各说各的：追库和对话记录库是真的，宿主搜索能力是假的
 
 const LOG = { info() {}, warn() {}, error() {} }
-const INDEX_NOTE = '宿主的会话索引还没建完，这次原话可能没查全。'
+const INDEX_NOTE = 'DeepSeek Harness 的会话索引还没建完，这次原话可能没查全。'
 const SESSION_NOTE = '有会话这次没能查到，原话可能没查全。'
 const TIMEOUT_NOTE = '这次原话检索没在时限内查完，结果可能不全。'
 const COVERED = coverageNote(SOURCE_TIME + 1)
@@ -103,7 +103,7 @@ it('几种原因都有时各说一句，记录库自己也没追完时不重复�
 it('要搜工具输出而宿主没给它建索引：说明要打开宿主的哪一项；不搜工具输出时不说', async () => {
   const notes = await notesOf(searchOf(), { includeTools: true })
   expect(notes).toHaveLength(2)
-  expect(notes[0]).toMatch(/工具输出.*session-search-sqlite.*indexToolResults/)
+  expect(notes[0]).toMatch(/^这次没有搜工具输出：DeepSeek Harness 没给它建索引。.*session-search-sqlite.*indexToolResults/)
   expect(notes[1]).toBe(DIALOGUE_NO_HIT)
   expect(await notesOf(searchOf())).toEqual([DIALOGUE_NO_HIT])
 })
