@@ -726,6 +726,8 @@ export function buildCheckupView(input: {
   lastCheckupAt: (scope: Scope) => number | null
   claim: (scope: Scope) => { by?: ClaimHolder } | undefined
   record: (scope: Scope) => CheckupRecord | undefined
+  /** 这个范围的设置或体检记录读不出，说不准到没到期：写成不到期、没有下次时间。缺省按都读得出。 */
+  isDueUnknown?: (scope: Scope) => boolean
   allRecord: CheckupRecord | undefined
   /** 设置页三个模型选择器的当前值（体检视图的 selections）。 */
   selections: NonNullable<CheckupView['selections']>
@@ -753,7 +755,7 @@ export function buildCheckupView(input: {
         ...(input.dreamsState?.isComplete === true ? { dreams: scopeDreams(input.dreamsState, scope, claim !== undefined) } : {}),
         scope, isCheckable, frequency, isOwn, lastCheckupAt,
         ...(record?.completed !== undefined && record.completed.completedAt === lastCheckupAt ? { lastCheckupBy: record.completed.by } : {}),
-        ...isCheckable ? autoCheckupDue(frequency, lastCheckupAt, input.now, record?.continueAt) : { nextCheckupAt: null, isDue: false },
+        ...isCheckable && input.isDueUnknown?.(scope) !== true ? autoCheckupDue(frequency, lastCheckupAt, input.now, record?.continueAt) : { nextCheckupAt: null, isDue: false },
         isInProgress: claim !== undefined,
         ...(claim?.by !== undefined ? { claimedBy: claim.by } : {}),
         // 重试时间按此刻的有效频率现算；仅手动时不会自动重试（不到期），按 0 天算，界面也不显示

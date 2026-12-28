@@ -1,7 +1,7 @@
 import type { MemoryLogger } from '../store.ts'
 import type { OpStep, OpStepHandler } from '../storage/table.ts'
 import { ledgerLabel, scopeOfMemory } from '../scope.ts'
-import { genId, type LinkIds, type PendingDecision } from './schema.ts'
+import { genId, type IndexReceipt, type LinkIds, type PendingDecision } from './schema.ts'
 import { isScopeLabel, type PendingDecisionsStore } from './decisions.ts'
 import { receiptOf, type ChangeOpKind, type ReceiptField } from './changeset.ts'
 import type { DreamsStore } from './dreams-records.ts'
@@ -25,6 +25,26 @@ interface IndexReceiptUndoneStep extends OpStep { kind: typeof INDEX_RECEIPT_UND
 
 export function indexReceiptStep(entryId: string): IndexReceiptStep {
   return { kind: INDEX_RECEIPT_STEP, entryId }
+}
+
+/** 一个索引操作的回执没记上（那次整理的条目读不出、已不在、写不进去）。没有回执就撤不回来，这个操作不做，索引没动。 */
+export class IndexReceiptUnrecorded extends Error {
+  constructor(entryId: string, cause?: unknown) {
+    super(`整理记录 ${entryId} 记不下这一步的撤销回执，主题索引没有接着改`, { cause })
+    this.name = 'IndexReceiptUnrecorded'
+  }
+}
+
+/** 一个索引操作写第一个文件之前记下它的回执（带撤销要用的改前数据），交回提交之后确认它的步骤。没记上抛 IndexReceiptUnrecorded。 */
+export async function recordIndexReceipt(decisions: Pick<PendingDecisionsStore, 'appendIndexReceipt'>, entryId: string, receipt: Pick<IndexReceipt, 'op' | 'plan'>): Promise<IndexReceiptStep[]> {
+  let isRecorded: boolean
+  try {
+    isRecorded = await decisions.appendIndexReceipt(entryId, receipt)
+  } catch (error) {
+    throw new IndexReceiptUnrecorded(entryId, error)
+  }
+  if (!isRecorded) throw new IndexReceiptUnrecorded(entryId)
+  return [indexReceiptStep(entryId)]
 }
 
 export function indexReceiptUndoneStep(entryId: string, receiptOp: string): IndexReceiptUndoneStep {
@@ -77,10 +97,12 @@ interface ChangeReceiptStep extends OpStep {
   snapshotId?: string
   links?: { added: LinkIds; removed: LinkIds }
   group?: string
+  /** 只有组里的最后一步带：前几步写成的那几次写入的操作 id。它们的回执都在，记这条回执的同一次写入里去掉组的「没做完」标记。 */
+  groupOps?: string[]
 }
 interface ChangeUndoneStep extends OpStep { kind: typeof CHANGE_UNDONE_STEP; entryId: string; receiptOp: string }
 
-export function changeReceiptStep(input: { entryId: string; opId: string; opKind: ChangeOpKind; fields: ReceiptField[]; snapshotId?: string; links?: { added: LinkIds; removed: LinkIds }; group?: string }): ChangeReceiptStep {
+export function changeReceiptStep(input: { entryId: string; opId: string; opKind: ChangeOpKind; fields: ReceiptField[]; snapshotId?: string; links?: { added: LinkIds; removed: LinkIds }; group?: string; groupOps?: string[] }): ChangeReceiptStep {
   return { kind: CHANGE_RECEIPT_STEP, ...input }
 }
 
@@ -212,7 +234,8 @@ export function ledgerSteps(decisions: PendingDecisionsStore, log: MemoryLogger 
         ...(step.snapshotId !== undefined ? { snapshotId: step.snapshotId } : {}), ...(step.links !== undefined ? { links: step.links } : {}),
         ...(step.group !== undefined ? { group: step.group } : {}),
       }, record)
-      if (!(await decisions.appendChange(step.entryId, receipt))) {
+      const mark = step.group !== undefined && Array.isArray(step.groupOps) ? { closeGroup: { group: step.group, ops: step.groupOps } } : {}
+      if (!(await decisions.appendChange(step.entryId, receipt, mark))) {
         log.warn(`[plastic-memory] 操作 ${op} 做成了，但它那次处理的记录已经不在，没有撤销入口`)
       }
     },

@@ -10,7 +10,7 @@ import { deriveFileId, GLOBAL_DIR, HISTORY_DIR, INDEX_FILE } from '../../src/sto
 import { STATE_CHANGE_VERSION, type HistoryVersion } from '../../src/storage/history.ts'
 import { encodeRecord } from '../../src/storage/frontmatter.ts'
 import { tarEntries } from '../../src/storage/tar-stream.ts'
-import { packScopeDirs, purgeScopePack, readScopePack } from '../../src/storage/scope-pack.ts'
+import { packScopeDirs, purgeScopePack, readScopePack, scopePackHolds } from '../../src/storage/scope-pack.ts'
 import type { RecallStats } from '../../src/storage/schema.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
 import { record } from '../helpers/record.ts'
@@ -363,6 +363,100 @@ describe('彻底删除后清包', () => {
     expect(read.foreignCount).toBe((await readPack(old)).size)
   })
 
+  /** 目录里再放一个文件拍一份新包，清掉 ids；返回有没有说没清全，和清完之后包里还有没有这个文件。 */
+  async function purgedWith(name: string, raw: (dir: string) => Promise<string>, ids: string[]) {
+    const { dest, dir } = await packed()
+    await writeFile(join(dir, name), await raw(dir))
+    await packScopeDirs([dir], dest, { scope: 'global' }, fn => fn())
+    const { isComplete } = await purgeScopePack(dest, new Set(ids), { scope: 'global' }, fn => fn())
+    const after = await readPack(dest)
+    return { isComplete, isKept: after.has(`${GLOBAL_DIR}/${name}`), hasOriginal: [...after].some(([p, text]) => p !== `${GLOBAL_DIR}/${name}` && text.includes('甲的原文')) }
+  }
+  const rawOf = (id: string) => encodeRecord(record({ id, name: '副本', content: '副本的原文', createdAt: T0, updatedAt: T0 }), {})
+
+  it.each([
+    ['一个字符写成转义', 'mem_a', '"mem_\\u0061"'],
+    ['单引号写成两个', "mem_it's", "'mem_it''s'"],
+    ['空格处折了行', 'mem a', 'mem\n  a'],
+  ])('文件里的 id %s，原文字节里搜不到它：照解析出的 id 认得出，清掉', async (_what, id, written) => {
+    const raw = rawOf('mem_x').replace(/^id: .*$/m, `id: ${written}`)
+    expect(raw).not.toContain(id)
+    expect(await purgedWith('副本.md', async () => raw, [id])).toMatchObject({ isComplete: true, isKept: false })
+  })
+
+  it.each([
+    ['id 行写的就是它', (s: string) => s.replace(/^type: .*$/m, 'type: [')],
+    ['id 用了转义', (s: string) => s.replace(/^id: .*$/m, 'id: "mem_\\u0061"').replace(/^type: .*$/m, 'type: [')],
+    ['id 行解释不了', (s: string) => s.replace(/^id: .*$/m, 'id: [')],
+    ['id 行写着 null', (s: string) => s.replace(/^id: .*$/m, 'id: null')],
+    ['没有 id 行', (s: string) => s.replace(/^id: .*\n/m, '').replace(/^type: .*$/m, 'type: [')],
+  ])('有一个 ._ 开头、解析不了的文件，%s：留着它，说没清全，读得出的照常清', async (_what, damage) => {
+    expect(await purgedWith('._甲.md', async () => damage(rawOf('mem_a')), ['mem_a'])).toEqual({ isComplete: false, isKept: true, hasOriginal: false })
+  })
+
+  it.each([
+    ['写的是别的 id，正文提到它', () => rawOf('mem_z').replace(/^type: .*$/m, 'type: [').replace('副本的原文', '见 mem_a')],
+    ['是系统自己放的，不是记忆', () => '\0\u0005\u0016\u0007 Mac OS X'],
+    ['是空的', () => ''],
+  ])('有一个 ._ 开头、解析不了的文件，%s：不算没清全', async (_what, raw) => {
+    expect(await purgedWith('._甲.md', async () => raw(), ['mem_a'])).toEqual({ isComplete: true, isKept: true, hasOriginal: false })
+  })
+
+  it('不带目录名前缀的旧格式包，认不出条目是什么、里面有它：说没清全', async () => {
+    const { dir } = await packed()
+    const old = join(root, 'old.tgz')
+    await packDirs([dir], old, { isPrefixed: false })
+    expect(await purgeScopePack(old, new Set(['mem_a']), { scope: 'global' }, fn => fn())).toEqual({ isComplete: false })
+    expect(await purgeScopePack(old, new Set(['mem_none']), { scope: 'global' }, fn => fn())).toEqual({ isComplete: true })
+  })
+
+  describe('表头里嵌套的对象顶格写着 id: other', () => {
+    const written = (ownId: string) => `---\n{ name: x, type: client, extra: {\nid: other }${ownId} }\n---\n假的原文\n`
+
+    it.each([
+      ['自己的 id 写成转义', written(', id: "mem_\\u0061"'), 'mem_a'],
+      ['自己没写 id，按路径派生', written(''), deriveFileId(`${GLOBAL_DIR}/x.md`)],
+    ])('%s：不当成是 other 的，看得出包里有它，清掉', async (_what, raw, id) => {
+      expect(raw).not.toContain(id)
+      const dir = join(root, GLOBAL_DIR)
+      const dest = join(root, 'pack.tgz')
+      await mkdir(dir)
+      await writeFile(join(dir, 'x.md'), raw)
+      await packScopeDirs([dir], dest, { scope: 'global' }, fn => fn())
+      expect((await readScopePack(dest, new Set([id]), { scope: 'global' }, GLOBAL_DIR)).records.has(id)).toBe(true)
+      expect(await scopePackHolds(dest, new Set([id]), { scope: 'global' })).toBe(true)
+      expect(await purgeScopePack(dest, new Set([id]), { scope: 'global' }, fn => fn())).toEqual({ isComplete: true })
+      expect(await readPack(dest)).toEqual(new Map())
+    })
+  })
+
+  describe('不带目录名前缀的旧格式包里，只有一个文件', () => {
+    const packOf = async (rel: string, raw: string) => {
+      const dir = join(root, 'alone')
+      await mkdir(join(dir, '.archive'), { recursive: true })
+      await writeFile(join(dir, rel), raw)
+      const dest = join(root, 'old.tgz')
+      await packDirs([dir], dest, { isPrefixed: false })
+      expect([...(await readPack(dest)).keys()]).toEqual([rel])
+      return { holds: await scopePackHolds(dest, new Set(['mem_a']), { scope: 'global' }), ...await purgeScopePack(dest, new Set(['mem_a']), { scope: 'global' }, fn => fn()) }
+    }
+
+    it('id 写成转义：说没清全', async () => {
+      expect(await packOf('x.md', rawOf('mem_x').replace(/^id: .*$/m, 'id: "mem_\\u0061"'))).toEqual({ holds: true, isComplete: false })
+    })
+
+    it.each(['x.md', '.archive/x.md'])('没写 id 的 %s：路径里少了目录名，派生不出它的 id，说没清全', async (rel) => {
+      expect(await packOf(rel, rawOf('mem_x').replace(/^id: .*\n/m, ''))).toEqual({ holds: true, isComplete: false })
+    })
+
+    it.each([
+      ['不带引号', 'mem_z'],
+      ['带引号', '"mem_z"'],
+    ])('id 是别的记忆的，%s：不算', async (_what, id) => {
+      expect(await packOf('x.md', rawOf('mem_x').replace(/^id: .*$/m, `id: ${id}`))).toEqual({ holds: false, isComplete: true })
+    })
+  })
+
   it('包里没有这几条：内容照旧', async () => {
     const { dest, before } = await packed()
     await purgeScopePack(dest, new Set(['mem_none']), { scope: 'global' }, fn => fn())
@@ -377,6 +471,16 @@ describe('彻底删除后清包', () => {
     await writeFile(join(root, 'junk.tgz'), '不是一份包')
     await purgeScopePack(join(root, 'junk.tgz'), new Set(['mem_a']), { scope: 'global' }, fn => fn())
     expect((await readdir(root)).filter(n => n.endsWith('.tgz') || n.includes('.tgz.'))).toEqual([])
+  })
+
+  it('包里有解析不了的同 id 文件、后半截又坏了：整份删掉了，算清全', async () => {
+    const { dest, dir } = await packed()
+    await writeFile(join(dir, '._甲.md'), '---\nid: mem_a\ntype: [\n---\n\n原文\n')
+    await packScopeDirs([dir], dest, { scope: 'global' }, fn => fn())
+    const tar = gunzipSync(await readFile(dest))
+    await writeFile(dest, gzipSync(tar.subarray(0, tar.length - 1024)))
+    expect(await purgeScopePack(dest, new Set(['mem_a']), { scope: 'global' }, fn => fn())).toEqual({ isComplete: true })
+    expect((await readdir(root)).filter(n => n.includes('.tgz'))).toEqual([])
   })
 
   it('gzip 完整、tar 半截的包：按读不出删掉，不报错', async () => {
@@ -405,7 +509,7 @@ describe('彻底删除后清包', () => {
 
   it('两次清包同一份包、读包期间对方先换上：两次清掉的都不写回', async () => {
     const { dest } = await packed()
-    const other = () => purgeScopePack(dest, new Set(['mem_c']), { scope: 'global' }, fn => fn())
+    const other = async () => { await purgeScopePack(dest, new Set(['mem_c']), { scope: 'global' }, fn => fn()) }
     await purgeScopePack(dest, new Set(['mem_a']), { scope: 'global' }, sectionAfter(other))
     const after = await readPack(dest)
     expect([...after.values()].some(text => text.includes('甲的原文') || text.includes('丙的原文'))).toBe(false)

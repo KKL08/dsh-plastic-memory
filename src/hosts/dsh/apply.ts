@@ -400,7 +400,7 @@ export async function apply(ctx: Context, config: Config) {
         config: () => dreamsConfig().config,
         isGovernanceEnabled: () => config.governance.enabled.get(),
         plan: dreamsPlan({
-          tidy: { store, checkups, maxTopics: () => config.index.maxTopics.get(), now: () => Date.now(), typeRecall: type => registry.get(type).recall },
+          tidy: { store, checkups, maxTopics: () => config.index.maxTopics.get(), now: () => Date.now(), typeRecall: type => registry.get(type).recall, log: ctx.logger },
           merge: { store, dreams },
           // 体检一步沿用梦境模型，不写体检完成记录（这一步不传 checkups）
           checkup: { scan: { store, registry, decisions, dreams, cache: scanCache, ignores, holds, instructions, ...incremental, log: ctx.logger } },
@@ -436,7 +436,7 @@ export async function apply(ctx: Context, config: Config) {
       profileName: () => (ctx.get('profileContext') as { name: string } | undefined)?.name,
     })
     // 三项工作共用宿主的五秒计时器，各自单飞。只查记忆也能回填，检索本身不触发回填。
-    const backfill = new VectorBackfill(store, vectors, { store: dialogueStore, noReview, isEnabled: isDialogueEnabled })
+    const backfill = new VectorBackfill(store, vectors, { store: dialogueStore, noReview, isEnabled: isDialogueEnabled }, ctx.logger)
     let isAdvancing = false
     const stopAdvancing = timer.interval(() => {
       void rootSync.run()

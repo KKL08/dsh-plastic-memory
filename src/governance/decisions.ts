@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import type { CasKvTable, CheckedGetKvTable, CheckedListKvTable, ClaimKvTable } from '../kv-table.ts'
+import type { CasKvTable, CheckedGetKvTable, CheckedReadMark, ClaimKvTable } from '../kv-table.ts'
 import type { RootLock } from '../root-lock.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { OverflowLevel, RuleEditBlockReason, RuleEditWriteFailure } from '../contract-codes.ts'
@@ -15,6 +15,7 @@ import { isUndoable, isUndoExpired } from './undo-rules.ts'
 import { isExpired } from '../record-freshness.ts'
 import type { CopyEvidence } from './premise-check.ts'
 import { RETENTION_MS } from '../retention.ts'
+import type { CheckedLocate } from '../storage/table.ts'
 import { copyKey, scanContentFingerprint, type ChangeReceipt } from './changeset.ts'
 import { editFingerprint } from './snapshots.ts'
 import { GLOBAL_SCOPE_KEY, ledgerLabel, scopeAt, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
@@ -549,13 +550,31 @@ export function reopenedOf(entry: PendingDecision): PendingDecision {
  */
 /** 账本用的表：带排他认领，清理用条件删除。 */
 export type PendingTable = ClaimKvTable<PendingDecision> & Pick<CasKvTable<PendingDecision>, 'deleteIf'> & Partial<Pick<CasKvTable<PendingDecision>, 'revision'>>
-  & Partial<CheckedListKvTable<PendingDecision>> & Partial<CheckedGetKvTable<PendingDecision>>
+  & CheckedGetKvTable<PendingDecision>
+
+declare const checkedLedger: unique symbol
+
+/** 账本的一次列举，带读没读全（见 listAllChecked、listSettledChecked）：只有账本给得出，随手拼的传不进据它删东西、放行还原的函数。 */
+export interface CheckedLedger extends CheckedReadMark<typeof checkedLedger> {
+  readonly entries: PendingDecision[]
+  readonly isComplete: boolean
+}
 
 /** 清账候选：列出时的整条条目和它的修订号（读修订号、读条目、再读修订号，两次相等才成立）。 */
 export type RuleEntrySnapshot = { entry: PendingDecision & { baselineTarget: BaselineTarget; workspaces: string[] }; revision: string }
 
 /** 不跨进程的表（内存表）用：认领段不另拿锁。 */
 const NO_ROOT_LOCK: RootLock = { run: fn => fn() }
+
+/** 条目记上、去掉一个没做完的组；已经是那样的原样返回同一个对象。 */
+const withGroup = (entry: PendingDecision, group: string): PendingDecision =>
+  (entry.openGroups?.includes(group) === true ? entry : { ...entry, openGroups: [...(entry.openGroups ?? []), group] })
+function withoutGroup(entry: PendingDecision, group: string): PendingDecision {
+  if (entry.openGroups?.includes(group) !== true) return entry
+  const { openGroups, ...rest } = entry
+  const left = openGroups.filter(g => g !== group)
+  return left.length > 0 ? { ...rest, openGroups: left } : rest
+}
 
 /** 批次条目还有记忆的回执等着补记：这次收不了尾（见 finishChangeRun）。 */
 export class RunReceiptsPending extends Error {
@@ -696,19 +715,17 @@ export class PendingDecisionsStore {
   }
 
   /** 已裁决条目，带账本读没读全（梦境报告用：有条目读不出时说没列全，不当成没有）。顺序同 listSettled。 */
-  async listSettledChecked(): Promise<{ entries: PendingDecision[]; isComplete: boolean }> {
-    // 表不带完整性读取的（只有测试里包一层的表）按读全了算
-    const { entries, isComplete } = await (this.table.listChecked?.() ?? this.table.list().then(all => ({ entries: all, isComplete: true })))
-    return { entries: entries.map(([, e]) => e).filter(e => e.settled).sort((a, b) => a.settled!.at - b.settled!.at), isComplete }
+  async listSettledChecked(): Promise<CheckedLedger> {
+    const { entries, isComplete } = await this.table.listChecked()
+    return { entries: entries.map(([, e]) => e).filter(e => e.settled).sort((a, b) => a.settled!.at - b.settled!.at), isComplete } as CheckedLedger
   }
 
   /**
-   * 全部条目（未决和已结清），带账本读没读全。表没有完整性读取能力时照样列出，但 isComplete 固定为假：
-   * 例外表据它整体重算，拿不到「读全了」的证据就不能把没列出的当成没有。
+   * 全部条目（未决和已结清），带账本读没读全：例外表据它整体重算，没读全就不能把没列出的当成没有。
    */
-  async listAllChecked(): Promise<{ entries: PendingDecision[]; isComplete: boolean }> {
-    const { entries, isComplete } = await (this.table.listChecked?.() ?? this.table.list().then(all => ({ entries: all, isComplete: false })))
-    return { entries: entries.map(([, e]) => e), isComplete }
+  async listAllChecked(): Promise<CheckedLedger> {
+    const { entries, isComplete } = await this.table.listChecked()
+    return { entries: entries.map(([, e]) => e), isComplete } as CheckedLedger
   }
 
   /** 按 id 读一条条目，已结清的也给（get 隐藏已结清的）。不重算指纹。 */
@@ -716,15 +733,8 @@ export class PendingDecisionsStore {
     return this.table.get(id)
   }
 
-  /**
-   * 按 id 读一条条目（含已结清），分开「确认没有」和「读不出」：文件在却读不了、解析不了算读不出。
-   * 表没有带可读性的单条读取时，读到就是有，读不到按读不出（不能当没有的证据）。
-   */
+  /** 按 id 读一条条目（含已结清），分开「确认没有」和「读不出」：文件在却读不了、解析不了算读不出。 */
   async getChecked(id: string): Promise<CheckedEntry> {
-    if (this.table.getChecked === undefined) {
-      const entry = await this.table.get(id)
-      return entry === undefined ? { kind: 'unreadable' } : { kind: 'found', entry }
-    }
     const { value, isReadable } = await this.table.getChecked(id)
     if (!isReadable) return { kind: 'unreadable' }
     return value === undefined ? { kind: 'absent' } : { kind: 'found', entry: value }
@@ -735,8 +745,7 @@ export class PendingDecisionsStore {
    * 不在 ids 里的不能当成已经收过或已经不在。
    */
   async listUnfinishedRuns(): Promise<{ ids: string[]; isComplete: boolean }> {
-    // 表不带完整性读取的（只有测试里包一层的表）按读全了算
-    const { entries, isComplete } = await (this.table.listChecked?.() ?? this.table.list().then(all => ({ entries: all, isComplete: true })))
+    const { entries, isComplete } = await this.table.listChecked()
     return { ids: entries.filter(([, e]) => e.settled !== undefined && e.changes !== undefined && e.receipts === undefined).map(([id]) => id), isComplete }
   }
 
@@ -955,14 +964,14 @@ export class PendingDecisionsStore {
   /**
    * 冲突按处理方案改写了记忆（融合、垂直改写）之后结清它（裁决值 plan-applied）：writes 是这次实际提交的每一项（按写入顺序，同整理所选），
    * 回执按它算，记进结清信息；另记改前快照、依据和结论代码、结清前的冲突指纹（撤销时还原），条目指纹换成改后的 fingerprint，
-   * 以后同一对（垂直的同一条）再被扫到时不再挂账。条目不存在或已结清返回 false。调用方持有条目认领。顺手清扫超出保留窗口的条目。
+   * 以后同一对（垂直的同一条）再被扫到时不再挂账。条目不存在或已结清返回 false，读不出时报错。调用方持有条目认领。顺手清扫超出保留窗口的条目。
    */
   async settlePlan(
     id: string,
     input: { writes: readonly PlanWrite[]; proposal: SettledProposal; snapshotId: string; fingerprint: string; memberScanFingerprints?: Record<string, string>; changes?: ChangeReceipt[] },
     now: number,
   ): Promise<boolean> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     if (entry === undefined || entry.settled !== undefined) return false
     await this.table.put(id, {
       ...entry, fingerprint: input.fingerprint,
@@ -1356,16 +1365,20 @@ export class PendingDecisionsStore {
    * 「留在本项目」过的指纹不变不再提示，内容改了旧结论作废、重新提示；已提升（promoted）的又成了本项目候选
    * （被快照恢复回来）回到待处理。未决条目的记忆不再是候选（已提升、标记被清、记忆没了）就移除；
    * 「留在本项目」的条目在记忆不再 active 时移除；promoted 留给撤销，由 sweep 按保留窗口清。
-   * 每条先认领、认领后重读（正被别人认领的跳过）；给了 read 时只在扫描数据与记忆此刻的状态一致时才动它
+   * 每条先认领、认领后重读（正被别人认领的跳过）；只在扫描数据与记忆此刻的状态一致时才动它
    * （期间被提升、撤销的这次不动，下次体检再说）。
+   * 「留在本项目」的结论删了补不回来：在用的那份可能就在读不出的地方时（locate 带着 unread，或 isUnverified：核实不了这个项目的记忆目录在哪）留着。
+   * 返回这样留下的条数。
    */
   async syncPromoteCandidates(
     scope: string,
     candidates: ReadonlyArray<{ id: string; summary: string; fingerprint: string }>,
     liveIds: ReadonlySet<string>,
     now: number,
-    read?: ReadMemory,
-  ): Promise<void> {
+    memories: { read: ReadMemory; locate: (id: string) => Promise<CheckedLocate<MemoryRecord>>; isUnverified?: boolean },
+  ): Promise<number> {
+    const { read } = memories
+    let unreadCount = 0
     const candidateIds = new Set(candidates.map(c => c.id))
     for (const [key, seen] of await this.table.list()) {
       if (kindOf(seen) !== 'promote-candidate' || seen.workspaces?.[0] !== scope) continue
@@ -1374,20 +1387,23 @@ export class PendingDecisionsStore {
         if (e === undefined) return
         const id = e.memoryIds[0]!
         const isCandidate = candidateIds.has(id)
-        const isCandidateFresh = read === undefined ? isCandidate : await isCandidateNow(id, scope, read)
+        const isCandidateFresh = await isCandidateNow(id, scope, read)
         if (e.settled?.verdict === 'promoted') {
           if (isCandidate && isCandidateFresh) await this.unsettle(key)
         } else if (e.settled === undefined) {
           if (!isCandidate && !isCandidateFresh) await this.table.delete(key)
         } else if (!liveIds.has(id)) {
-          const r = read === undefined ? undefined : await read(id)
-          if (r?.status !== 'active' || r.workspacePath !== scope) await this.table.delete(key)
+          const found = await memories.locate(id)
+          if (found.value?.status === 'active') return
+          if (found.unread.length > 0 || memories.isUnverified === true) unreadCount++
+          else await this.table.delete(key)
         }
       })
     }
     for (const c of candidates) {
       await this.upsert({ kind: 'promote-candidate', memoryIds: [c.id], summary: c.summary, workspaces: [scope], fingerprint: c.fingerprint }, now, read)
     }
+    return unreadCount
   }
 
   /**
@@ -1399,8 +1415,8 @@ export class PendingDecisionsStore {
     verdict: SettledVerdict, now: number,
     opts: { snapshotId?: string; isBornSettled?: true; misplacedIgnore?: MisplacedIgnore; id?: string; droppedLinks?: LinkIds } = {},
   ): Promise<PendingDecision> {
-    // 调用方定好 id 的（写入前就定下、中断后补记的）：已经记过就不再记
-    const existing = opts.id === undefined ? undefined : await this.table.get(opts.id)
+    // 调用方定好 id 的（写入前就定下、中断后补记的）：已经记过就不再记；读不出时报错，不拿新的一份盖掉已有的
+    const existing = opts.id === undefined ? undefined : await this.readForWrite(opts.id)
     if (existing !== undefined) return existing
     const settled = {
       verdict, at: now, ...(opts.snapshotId !== undefined ? { snapshotId: opts.snapshotId } : {}), ...(opts.isBornSettled ? { isBornSettled: true as const } : {}),
@@ -1454,18 +1470,18 @@ export class PendingDecisionsStore {
     return this.addSettled({ kind: 'index-organize', memoryIds: [], summary: input.summary, workspaces: [input.workspace], indexRun: { receipts: [] } }, 'index-organized', now, { id })
   }
 
-  /** 一个索引操作动手之前先记下它的回执（还没确认）；条目已不在（整批已撤销）返回 false。在写入段里调用。 */
+  /** 一个索引操作动手之前先记下它的回执（还没确认）；条目已不在（整批已撤销）返回 false，读不出时报错。在写入段里调用。 */
   async appendIndexReceipt(id: string, receipt: Pick<IndexReceipt, 'op' | 'plan'>): Promise<boolean> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     if (entry?.indexRun === undefined) return false
     if (entry.indexRun.receipts.some(r => r.op === receipt.op)) return true
     await this.table.put(id, { ...entry, indexRun: { ...entry.indexRun, receipts: [...entry.indexRun.receipts, { op: receipt.op, plan: receipt.plan }] } })
     return true
   }
 
-  /** 一个索引操作提交了：确认它的回执；条目或回执已不在返回 false。在写入段里调用。 */
+  /** 一个索引操作提交了：确认它的回执；条目或回执已不在返回 false，读不出时报错（确认的步骤留在操作日志里补做）。在写入段里调用。 */
   async confirmIndexReceipt(id: string, op: string): Promise<boolean> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     const receipt = entry?.indexRun?.receipts.find(r => r.op === op)
     if (entry?.indexRun === undefined || receipt === undefined) return false
     if (receipt.isConfirmed === true) return true
@@ -1492,10 +1508,10 @@ export class PendingDecisionsStore {
 
   /**
    * 交给用户的一份稿采纳了（采纳写入提交之后的一步，同一个操作日志行）：状态改成 adopted，记上回执 op 和那条记忆。
-   * 条目或稿已不在、稿已不是 open 时什么都不做。在写入段里调用。
+   * 条目或稿已不在、稿已不是 open 时什么都不做；条目读不出时报错。在写入段里调用。
    */
   async markReviewDraftAdopted(id: string, itemId: string, receiptOp: string, memoryId: string): Promise<void> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     const item = entry?.sessionReview?.items.find(x => x.id === itemId)
     if (entry?.sessionReview === undefined || item?.draftState !== 'open') return
     const items = entry.sessionReview.items.map(x => (x.id === itemId ? { ...x, draftState: 'adopted', receiptOp, memoryId } : x))
@@ -1525,21 +1541,21 @@ export class PendingDecisionsStore {
 
   /** 写之前读一条条目：文件在却读不出时报错（不能当成条目不在，否则调用方以为没东西可记、照常往下做）。 */
   private async readForWrite(id: string): Promise<PendingDecision | undefined> {
-    const checked = await this.table.getChecked?.(id)
-    if (checked?.isReadable === false) throw new Error(`pending decision ${id} is unreadable`)
-    return checked === undefined ? this.table.get(id) : checked.value
+    const checked = await this.table.getChecked(id)
+    if (!checked.isReadable) throw new Error(`pending decision ${id} is unreadable`)
+    return checked.value
   }
 
-  /** 一条回执对应的操作撤掉了：拿掉这条回执。在写入段里调用。 */
+  /** 一条回执对应的操作撤掉了：拿掉这条回执。读不出时报错。在写入段里调用。 */
   async dropIndexReceipt(id: string, op: string): Promise<void> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     if (entry?.indexRun === undefined || !entry.indexRun.receipts.some(r => r.op === op)) return
     await this.table.put(id, { ...entry, indexRun: { ...entry.indexRun, receipts: entry.indexRun.receipts.filter(r => r.op !== op) } })
   }
 
-  /** 一次整理收尾：清掉没确认的回执（没做成的操作留下的；isPending 说还在等补做的留着，补做时确认）；一个操作都没做成的整条移出账本。返回留下的条目。在写入段里调用。 */
+  /** 一次整理收尾：清掉没确认的回执（没做成的操作留下的；isPending 说还在等补做的留着，补做时确认）；一个操作都没做成的整条移出账本。返回留下的条目，读不出时报错。在写入段里调用。 */
   async finishIndexRun(id: string, isPending: (op: string) => boolean = () => false): Promise<PendingDecision | undefined> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     if (entry?.indexRun === undefined) return undefined
     const receipts = entry.indexRun.receipts.filter(r => r.isConfirmed === true || isPending(r.op))
     if (receipts.length === 0) {
@@ -1567,13 +1583,23 @@ export class PendingDecisionsStore {
     return this.addSettled({ kind: 'brewing-dreams-run', memoryIds: [], summary: input.summary, workspaces: [input.workspace], changes: [], indexRun: { receipts: [] } }, 'batch-edited', now, { id })
   }
 
-  /** 一个操作提交了：把它的回执记到条目上（同一次写入只记一次）。条目已不在返回 false，读不出时报错。在写入段里调用。 */
-  async appendChange(id: string, receipt: ChangeReceipt): Promise<boolean> {
+  /**
+   * 一个操作提交了：把它的回执记到条目上（同一次写入只记一次）。条目已不在返回 false，读不出时报错。在写入段里调用。
+   * 组的标记在同一次写入里改：
+   *  - closeGroup：这是组里最后一步，ops 是前几步的写入。记上回执这一组就做成了，去掉标记。补记时组可能已经撤回过，两种情形不动标记：
+   *    前几步的回执缺了（已经撤掉）；这条回执早就记过（没撤干净、标记是加回去的）。
+   *  - openGroup：撤回没撤干净，标记不在就加回去，下次再撤。
+   */
+  async appendChange(id: string, receipt: ChangeReceipt, mark: { closeGroup?: { group: string; ops: readonly string[] }; openGroup?: string } = {}): Promise<boolean> {
     const entry = await this.readForWrite(id)
     if (entry === undefined) return false
     const changes = entry.changes ?? []
-    if (changes.some(r => r.op === receipt.op)) return true
-    await this.table.put(id, { ...entry, changes: [...changes, receipt] })
+    const has = (op: string) => changes.some(r => r.op === op)
+    const isRecorded = has(receipt.op)
+    const marked = mark.openGroup !== undefined ? withGroup(entry, mark.openGroup)
+      : mark.closeGroup !== undefined && !isRecorded && mark.closeGroup.ops.every(has) ? withoutGroup(entry, mark.closeGroup.group) : entry
+    if (isRecorded && marked === entry) return true
+    await this.table.put(id, { ...marked, changes: isRecorded ? changes : [...changes, receipt] })
     return true
   }
 
@@ -1604,9 +1630,9 @@ export class PendingDecisionsStore {
     await this.table.put(id, { ...entry, recoveredVersions: entry.recoveredVersions.map(r => (r.op === receipt.op ? receipt : r)) })
   }
 
-  /** 记下这次运行的下钻报告（整份换掉 drillDown）。条目已不在、不是 brewing-dreams-run 返回 false。在写入段里调用。 */
+  /** 记下这次运行的下钻报告（整份换掉 drillDown）。条目已不在、不是 brewing-dreams-run 返回 false；读不出时报错。在写入段里调用。 */
   async recordDrillReport(id: string, report: DrillDownReport): Promise<boolean> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     if (entry === undefined || entry.kind !== 'brewing-dreams-run') return false
     await this.table.put(id, { ...entry, drillDown: report })
     return true
@@ -1636,33 +1662,45 @@ export class PendingDecisionsStore {
     return 'dismissed'
   }
 
-  /** 一条回执对应的操作撤掉了：拿掉这条回执。在写入段里调用。 */
+  /**
+   * 一条回执对应的操作撤掉了：拿掉这条回执。读不出时报错。在写入段里调用。
+   * 未决条目撤掉最后一条时整个字段去掉，回到没处理过的样子：留着空的，之后改选的裁决会被当成按回执撤销的（见 undo-rules.ts 的 undoRuleOf）。
+   * 已结清的留着空的：改动撤完了、只差账本收尾的，靠它认出来。
+   */
   async dropChange(id: string, op: string): Promise<void> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     if (entry?.changes === undefined || !entry.changes.some(r => r.op === op)) return
-    await this.table.put(id, { ...entry, changes: entry.changes.filter(r => r.op !== op) })
+    const { changes, ...rest } = entry
+    const left = changes.filter(r => r.op !== op)
+    await this.table.put(id, left.length === 0 && entry.settled === undefined ? rest : { ...entry, changes: left })
   }
 
-  /** 一个组开始做之前记上（重复记不多一条）。条目已不在返回 false。在写入段里调用。 */
+  /** 一个组开始做之前记上（重复记不多一条）。条目已不在返回 false，读不出时报错。在写入段里调用。 */
   async openGroup(id: string, group: string): Promise<boolean> {
-    const entry = await this.table.get(id)
+    const entry = await this.readForWrite(id)
     if (entry === undefined) return false
-    if (entry.openGroups?.includes(group) !== true) await this.table.put(id, { ...entry, openGroups: [...(entry.openGroups ?? []), group] })
+    const marked = withGroup(entry, group)
+    if (marked !== entry) await this.table.put(id, marked)
     return true
   }
 
-  /** 一个组做成了、或撤干净了：拿掉标记。在写入段里调用。 */
+  /** 一个组做成了、或撤干净了：拿掉标记（已经拿掉的什么都不做）。读不出时报错。在写入段里调用。 */
   async closeGroup(id: string, group: string): Promise<void> {
-    const entry = await this.table.get(id)
-    if (entry?.openGroups?.includes(group) !== true) return
-    const { openGroups, ...rest } = entry
-    const left = openGroups.filter(g => g !== group)
-    await this.table.put(id, left.length > 0 ? { ...rest, openGroups: left } : rest)
+    const entry = await this.readForWrite(id)
+    if (entry === undefined) return
+    const marked = withoutGroup(entry, group)
+    if (marked !== entry) await this.table.put(id, marked)
   }
 
   /** 带着没做完的组的条目（未决、已结清的都算）。 */
   async withOpenGroups(): Promise<PendingDecision[]> {
-    return (await this.table.list()).map(([, e]) => e).filter(e => (e.openGroups?.length ?? 0) > 0)
+    return (await this.withOpenGroupsChecked()).entries
+  }
+
+  /** 同 withOpenGroups，带账本读没读全：有条目读不出时，不在里面的不能当成没有没做完的组。 */
+  async withOpenGroupsChecked(): Promise<{ entries: PendingDecision[]; isComplete: boolean }> {
+    const { entries, isComplete } = await this.listAllChecked()
+    return { entries: entries.filter(e => (e.openGroups?.length ?? 0) > 0), isComplete }
   }
 
   /**
@@ -1683,13 +1721,14 @@ export class PendingDecisionsStore {
    * hasPendingChanges 为真：有记忆文件已提交、回执还等着补记，这时收尾会把它的撤销入口丢掉。条目原样留着，抛 RunReceiptsPending，
    * 调用方这次不算收尾完成、下次再收。不传按没有算。
    * dreamsEnd：记忆梦境这次运行的结局，和回执在同一次写入里记上，已有的直接覆盖；原样返回、移出账本、抛错时都不写。
+   * 条目读不出时报错，不当成已经不在。
    * 在写入段里调用：补做确认索引回执和这里的读改写不能交错。
    */
   async finishChangeRun(
     id: string, input: { writes: readonly PlanWrite[]; summary?: string; workspaces?: string[]; dreamsEnd?: DreamsEnd },
     isPending: (op: string) => boolean = () => false, hasPendingChanges: () => boolean = () => false,
   ): Promise<PendingDecision | undefined> {
-    const stored = await this.table.get(id)
+    const stored = await this.readForWrite(id)
     if (stored?.changes === undefined || stored.settled === undefined) return undefined
     // 补记由操作日志在每次进写入段时重做；同一个进程里连着失败到重试上限后就不再试，要等重启（或换一个存储实例）才补得上，
     // 在那之前每次收尾都停在这里，这个范围的梦境按出错收、不会往下跑

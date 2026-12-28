@@ -5,7 +5,7 @@ import { conflictFingerprint, entryCopies, isBaselineCurrent, isBasisCurrent, is
 import { baselineFor, isFileGone, ruleBasisFor, type ReadInstructions } from '../governance/instructions.ts'
 import { exceptionRowOf, exceptionSourceOf, exceptionSourceState, ruleState, type EvidenceState } from '../governance/rule-exceptions.ts'
 import type { CheckupCache } from '../storage/checkup-cache.ts'
-import { isCompleteRead } from '../storage/table.ts'
+import { isCompleteRead, type CheckedLocate } from '../storage/table.ts'
 import { FINDING_LEDGER_KINDS, resolveVerdictsOf, kindOf, verdictLoser, type PendingDecision, type ResolveVerdict, type SettledProposal, type SuggestionBasis } from '../governance/schema.ts'
 import { rulingsOf } from '../governance/memory-timeline.ts'
 import { editFingerprint, type SnapshotStore } from '../governance/snapshots.ts'
@@ -19,15 +19,17 @@ import { injectionText } from '../index-line.ts'
 import { charSimilarity } from '../text.ts'
 import type { QueryTokenizerOptions } from '../search/jieba-segmenter.ts'
 import { RecordNotFoundError } from '../errors.ts'
-import { copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, type CrossWorkspaceRejection, type GovernanceContext, type OtherWorkspaceMark } from './workspace-gate.ts'
+import { copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, locateCopyChecked, type CrossWorkspaceRejection, type GovernanceContext, type OtherWorkspaceMark } from './workspace-gate.ts'
 import { scopeOfLedger, scopeOfMemory, sessionScopeOf, visibleScope, writeTargetOf, type Scope } from '../scope.ts'
-import { executeForget, purgeDreamPacks, type DeletedCopy, type DreamPackPurgeDeps } from './forget.ts'
+import { unreadableTarget } from './unreadable-target.ts'
+import { executeForget, hardDeletionOutcome, purgeDreamPacks, type DeletedCopy, type DreamPackPurgeDeps } from './forget.ts'
+import type { Leftover } from './leftovers.ts'
 import { memberScanFingerprints } from '../governance/checkup-plan.ts'
 import { errorLogLine, hasCriticalSecret, hasSecret, logLine, maskSecretSurface } from '../secrets.ts'
 import { copyKey } from '../governance/changeset.ts'
 import { versionPlan } from '../governance/changeset-plans.ts'
 import { standardDreamsProposal } from '../governance/dreams-proposal.ts'
-import { applyChangeset } from './changeset.ts'
+import { applyChangeset, closeRuledGroups, settleOpenGroups } from './changeset.ts'
 
 export interface ConfirmToolDeps {
   store: MemoryStore
@@ -169,7 +171,8 @@ export interface ConfirmOptions {
 /**
  * otherWorkspaces：带参数放行、属于其他项目的记录；error 带 code 时 rejected 列出被拒记录。
  * isUnrecorded：两边都留，但条目没有指纹、也现算不出（垂直冲突取不到或没有这条记忆对应的指令文件），结论没记下，条目已移出账本。
- * isHardDeleted：败方含高危密钥，已物理删除、不可恢复，条目已移出账本，没有撤销。
+ * isHardDeleted：败方含高危密钥，已物理删除，条目已移出账本，没有撤销。
+ * isPartial：只和 isHardDeleted 一起出现，有快照、副本、历史版本或记忆梦境的快照没处理到，里面可能还有原文，在哪里写在 message 里。
  */
 export type ConfirmResult =
   | SettleResult
@@ -182,7 +185,7 @@ export type SettleResult =
   | { kind: 'refreshed'; memoryId: string; lastConfirmedAt: number; otherWorkspaces: OtherWorkspaceMark[]; message: string }
   | {
     kind: 'resolved'; decisionId: string; verdict: string; actions: string[]; alsoCleared: number; otherWorkspaces: OtherWorkspaceMark[]
-    isUnrecorded?: true; isHardDeleted?: true; message: string
+    isUnrecorded?: true; isHardDeleted?: true; isPartial?: true; message: string
   }
   | ConfirmError<GovernanceRejectCode | DecisionRejectCode>
 
@@ -239,16 +242,28 @@ export async function executeConfirm(
   }
 
   // 先认领条目再裁决：两条相反的裁决同时到（两个标签页、两个宿主进程），只让一条删败方，另一条什么都不动
-  const hardDeleted: DeletedCopy[] = []
-  const claimed = await deps.decisions.withClaim(args.decisionId, () => resolveClaimed(args, context, deps, now, options, hardDeleted))
+  const purged: HardDeletedLoser = { copies: [], leftovers: [] }
+  const claimed = await deps.decisions.withClaim(args.decisionId, () => resolveClaimed(args, context, deps, now, options, purged))
   if (!claimed.isClaimed) {
     return { kind: 'error', code: 'claimed', message: `待处理发现 ${args.decisionId} 正在被另一次裁决处理，未做任何改动。` }
   }
   // 认领在写锁里：清快照包放到释放之后
-  const dreamSnapshots = deps.dreamSnapshots
-  if (dreamSnapshots !== undefined) await purgeDreamPacks({ store: deps.store, dreamSnapshots, log: deps.log ?? console }, new Set(hardDeleted.map(c => c.id)), hardDeleted)
-  return claimed.value
+  const { value } = claimed
+  const { dreamSnapshots } = deps
+  if (dreamSnapshots === undefined) return value
+  const packs = await purgeDreamPacks({ store: deps.store, dreamSnapshots, log: deps.log ?? console }, new Set(purged.copies.map(c => c.id)), purged.copies)
+  if (packs.length === 0 || value.kind !== 'resolved') return value
+  // 裁决时还不知道包清没清成：那一句重写
+  const [before, after] = [purged.leftovers, [...purged.leftovers, ...packs]].map(hardDeletionOutcome) as [string, string]
+  const actions = value.actions.map(a => a.replace(before, () => after))
+  return { ...value, isPartial: true, actions, message: resolvedMessage({ ...value, actions }) }
 }
+
+/** 裁决物理删掉的败方：删掉的各份（认领释放之后按它清快照包），和没处理到的地方。 */
+interface HardDeletedLoser { copies: DeletedCopy[]; leftovers: Leftover[] }
+
+const resolvedMessage = (r: { verdict: string; actions: readonly string[]; otherWorkspaces: readonly OtherWorkspaceMark[] }) =>
+  `发现已处理（${r.verdict}）：${r.actions.join('；')}${crossWorkspaceNote([], r.otherWorkspaces)}`
 
 /** 锁内发现目标不是在用的待确认记录：不写盘，带着原因退出 store.update。 */
 class NotPendingError extends Error {}
@@ -462,11 +477,20 @@ async function resolveClaimed(
   deps: ConfirmToolDeps,
   now: number,
   options: ConfirmOptions,
-  hardDeleted: DeletedCopy[],
+  purged: HardDeletedLoser,
 ): Promise<ConfirmResult> {
   let entry = await deps.decisions.get(args.decisionId)
   if (!entry) {
     return { kind: 'error', code: 'not-found', message: `待处理发现不存在：${args.decisionId}（可能已被裁决或涉及的记忆已删除）` }
+  }
+
+  // 上一次裁决做到一半就中断的：先把那半组改动撤回，再按记忆原来的样子裁决。撤不回的这次不处理，不把两次的改动混在一起结清
+  if ((entry.openGroups?.length ?? 0) > 0) {
+    await settleOpenGroups(deps, { by: 'main', own: entry.id })
+    entry = await deps.decisions.get(entry.id)
+    if (entry === undefined || (entry.openGroups?.length ?? 0) > 0) {
+      return { kind: 'error', message: `待处理发现 ${args.decisionId} 上次没做完的改动还没能确认撤回，这次没有继续处理，条目保留。` }
+    }
   }
 
   // 提升候选、超限提醒不是冲突，不能按 memoryIds 位置裁决（否则可能删掉候选记忆）；条目不动
@@ -485,7 +509,13 @@ async function resolveClaimed(
     return dismissUnlocated(entry, now, deps)
   }
   const scopeOf = (id: string) => copies.members.find(m => m.memoryId === id)!.scope
-  const locate = (id: string) => locateCopy(deps.store, id, scopeOf(id))
+  // 每个成员最近一次定位的结果：没找到时据它分开「确认没有」和「读不出」
+  const reads = new Map<string, CheckedLocate<MemoryRecord>>()
+  const locate = async (id: string) => {
+    const found = await locateCopyChecked(deps.store, id, scopeOf(id))
+    reads.set(id, found)
+    return found.value
+  }
   if (args.verdict === 'adopt') return adoptDreams(entry, args, context, deps, now)
   // 仅在内存里按原发现分流；失败时账本仍保留待确认状态，结清时由 settle 转换种类。
   if (kindOf(entry) === 'important-pending' && entry.dreamsHold !== undefined) entry = { ...entry, kind: entry.dreamsHold.fromKind }
@@ -499,10 +529,10 @@ async function resolveClaimed(
     return paired.value
   }
 
-  if (verdictLoser(entry, args.verdict) === undefined) return resolveEntry(entry, args, context, deps, now, locate, scopeOf, options, hardDeleted)
+  if (verdictLoser(entry, args.verdict) === undefined) return resolveEntry(entry, args, context, deps, now, locate, scopeOf, reads, options, purged)
   // 要删一方的裁决再认领冲突身份：账本里同一对有两条条目时（旧版本并发挂账留下的，下次体检才收拢），两条相反的裁决
   // 各认领各的条目、都读到双方在用，会各删一方。认领之后才定位双方，后到的一条什么都不动
-  const paired = await deps.decisions.withPairClaim(entry, () => resolveEntry(entry, args, context, deps, now, locate, scopeOf, options, hardDeleted))
+  const paired = await deps.decisions.withPairClaim(entry, () => resolveEntry(entry, args, context, deps, now, locate, scopeOf, reads, options, purged))
   if (!paired.isClaimed) {
     return { kind: 'error', code: 'claimed', message: `待处理发现 ${entry.id} 的这一对记忆正在被另一次操作处理，未做任何改动。` }
   }
@@ -531,6 +561,18 @@ export async function updateRuling(
   }
 }
 
+/**
+ * 按组落盘的裁决结清，再去掉组的标记。条目这一刻读不出、没结清的返回错误：标记留着，下次整组撤回（见 settleOpenGroups）。
+ * 条目已经不在的照旧往下走：没有可记的地方。
+ */
+async function settleRuled(entry: PendingDecision, verdict: 'adopt' | 'as-versions', now: number, deps: ConfirmToolDeps): Promise<ConfirmResult | undefined> {
+  if (!(await deps.decisions.settle(entry.id, verdict, now)) && (await deps.decisions.getChecked(entry.id)).kind !== 'absent') {
+    return { kind: 'error', message: `待处理发现 ${entry.id} 的处理结果没有记上；下次处理前会先尝试撤回对记忆的改动。` }
+  }
+  await closeRuledGroups(entry.id, deps)
+  return undefined
+}
+
 /** 采纳梦境方案时精确读取所有参与副本，跨项目许可通过后再交给变更集核对依据。 */
 async function adoptDreams(
   entry: PendingDecision,
@@ -557,7 +599,8 @@ async function adoptDreams(
       { entryId: entry.id, by: 'main', at: now, isSecretChecked: false, isSecret: hasCriticalSecret,
         ...(entry.change === 'correct' ? { asOf: { from: now, to: now, by: 'gui' } } : {}) }, deps)
     if (result.groups?.[0]?.state !== 'applied') return { kind: 'error', code: 'stale', message: '梦境方案的依据已失效，保留条目，请重新体检。' }
-    await deps.decisions.settle(entry.id, 'adopt', now)
+    const unsettled = await settleRuled(entry, 'adopt', now, deps)
+    if (unsettled !== undefined) return unsettled
     if (entry.change === 'state-change') await updateRuling(deps, copyRefOf(records.find(r => r.id === proposal.newer)!), now, 'keep')
     const older = entry.memoryIds.find(id => id !== proposal.newer)!
     // 旧的一方按方案里它的那一份副本清
@@ -599,7 +642,8 @@ async function resolveVersions(
     }
     return { kind: 'error', code: 'stale', message: '用新的替换旧的：依据已失效，保留条目，请重新体检。' }
   }
-  await deps.decisions.settle(entry.id, 'as-versions', now)
+  const unsettled = await settleRuled(entry, 'as-versions', now, deps)
+  if (unsettled !== undefined) return unsettled
   await updateRuling(deps, copyRefOf(current), now, 'keep')
   const alsoCleared = await clearDeleted([copyRefOf(old)], entry.id, deps)
   // 含疑似密钥的旧条目只进最近删除、物理删除时那一版不留（高危的上面已拒绝）：回执照实说，模型转告用户时不说成历史版本。
@@ -637,8 +681,9 @@ async function resolveEntry(
   now: number,
   locate: (id: string) => Promise<MemoryRecord | undefined>,
   scopeOf: (id: string) => Scope,
+  reads: ReadonlyMap<string, CheckedLocate<MemoryRecord>>,
   { adopt }: ConfirmOptions,
-  hardDeleted: DeletedCopy[],
+  purged: HardDeletedLoser,
 ): Promise<ConfirmResult> {
   const vertical = entry.baselineRef !== undefined
   // 账本里的条目也要过基数校验：跨项目重复至少两个不同 id，其余横向恰好两个，垂直恰好一个。旧版本写入的或
@@ -691,12 +736,19 @@ async function resolveEntry(
   // 垂直：left=记忆 right=基线，keep-right = 基线胜、记忆删除；横向：left=memoryIds[0]、right=memoryIds[1]
   const loserId = verdictLoser(entry, args.verdict)
   const toDelete = loserId === undefined ? undefined : members.get(loserId)
+  // 不在用、也可能是读不出：读不出的什么都不删，条目留着等它读得出，不提 dismiss
+  const problemOf = (id: string) => (members.get(id)?.status === 'active' ? undefined : unreadableTarget(id, reads.get(id)!, true))
+  const loserProblem = loserId === undefined ? undefined : problemOf(loserId)
+  if (loserProblem !== undefined) return { kind: 'error', message: `${loserProblem.text}待处理发现 ${entry.id} 保留在账本里。` }
   if (loserId !== undefined && toDelete === undefined) {
     return { kind: 'error', message: `定位不到败方记忆 ${loserId}，未做任何删除，待处理发现 ${entry.id} 保留在账本里。可确认 id 后重试，或用 dismiss 清除该条目。` }
   }
   // 横向删一方前核对保留方仍在用：挂账之后它可能已被别处删掉或取代（另一条同一对的裁决、遗忘、替代），
   // 这时再删败方，两条就都没了。垂直冲突的保留方是基线，不用核对
   const winnerId = loserId === undefined || vertical ? undefined : entry.memoryIds.find(id => id !== loserId)
+  if (winnerId !== undefined && problemOf(winnerId) !== undefined) {
+    return { kind: 'error', message: `保留方记忆 ${winnerId} 的文件或所在目录读不出，说不准它还在不在，两条都没有删除。恢复可读后再重试，待处理发现 ${entry.id} 保留在账本里。` }
+  }
   if (winnerId !== undefined && members.get(winnerId)?.status !== 'active') {
     return { kind: 'error', message: `保留方记忆 ${winnerId} 已不在用（已删除、已被取代或定位不到），未做任何删除，待处理发现 ${entry.id} 保留在账本里。可用 dismiss 清除该条目。` }
   }
@@ -720,6 +772,7 @@ async function resolveEntry(
         ...(basisFingerprint !== undefined ? { isChanged: (cur: MemoryRecord) => cur.status !== 'active' || editFingerprint(cur) !== basisFingerprint } : {}),
       },
     )
+    if (forgot.unreadable.length > 0) return { kind: 'error', message: `${forgot.unreadable[0]!.text}待处理发现 ${entry.id} 保留在账本里，可以重试。` }
     if (!forgot.forgotten.includes(toDelete.id) && plan !== undefined) {
       return { kind: 'error', code: 'stale', message: `败方记忆 ${toDelete.id} 在方案生成后被改过，没有删除，待处理发现 ${entry.id} 保留在账本里。` }
     }
@@ -731,9 +784,10 @@ async function resolveEntry(
       // 物理删除撤不回来：条目不留，界面上也不给撤销
       isHardDeleted = true
       // 物理删掉的各份（败方那一份和存储连带删掉的）：认领释放之后按它清快照包
-      hardDeleted.push(...forgot.hardDeletedCopies)
+      purged.copies.push(...forgot.hardDeletedCopies)
+      purged.leftovers.push(...forgot.leftovers)
       await deps.decisions.remove(entry.id)
-      actions.push(`败方记忆 ${toDelete.id} 含高危密钥，已物理删除，不进最近删除、不可恢复，快照里的副本已脱敏；请轮换泄漏的凭证`)
+      actions.push(`败方记忆 ${toDelete.id} 含高危密钥，${hardDeletionOutcome(forgot.leftovers)}`)
     } else {
       actions.push(`已删除败方记忆 ${toDelete.id}（快照 ${forgot.snapshotId}）`)
       // 条目标 settled 留在账本里并记下快照 id，供撤销（撤销 = 去掉 settled、按快照恢复败方）
@@ -766,7 +820,8 @@ async function resolveEntry(
   return {
     kind: 'resolved', decisionId: entry.id, verdict: args.verdict, actions, alsoCleared, otherWorkspaces,
     ...(isUnrecorded ? { isUnrecorded: true as const } : {}), ...(isHardDeleted ? { isHardDeleted: true as const } : {}),
-    message: `发现已处理（${args.verdict}）：${actions.join('；')}${crossWorkspaceNote([], otherWorkspaces)}`,
+    ...(purged.leftovers.length > 0 ? { isPartial: true as const } : {}),
+    message: resolvedMessage({ verdict: args.verdict, actions, otherWorkspaces }),
   }
 }
 

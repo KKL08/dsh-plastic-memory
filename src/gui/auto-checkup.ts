@@ -3,6 +3,7 @@ import type { SemanticLlm } from '../governance/semantic-scan.ts'
 import { ModelSelectionUnreadable, type ResolvedLlm } from '../governance/background-llm.ts'
 import { scopeKey, type Scope } from '../scope.ts'
 import { maskDiagnostic } from '../secrets.ts'
+import { UnreadableEntryError } from '../errors.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import type { CheckupCause, CheckupResult, CheckupView, ModelUnavailableCause } from './contract.ts'
 import { CheckupDutyChanged, runCheckup, type CheckupRunDeps, type IntervalTimer } from './checkup-run.ts'
@@ -205,7 +206,14 @@ export class AutoCheckupScheduler {
       for (const scope of scopes) {
         const duties = await readCheckupDuties(this.deps.dreams)
         if (!duties.isComplete) return
-        if (checkupDuty(duties, scope) === 'full') await this.deps.checkups.recordRoundModelUnavailable(scope, cause, since)
+        if (checkupDuty(duties, scope) !== 'full') continue
+        try {
+          await this.deps.checkups.recordRoundModelUnavailable(scope, cause, since)
+        } catch (err) {
+          // 这个范围的体检记录读不出：只跳过它，后面的照记
+          if (!(err instanceof UnreadableEntryError)) throw err
+          this.log.warn('[plastic-memory] 记不下「模型用不了」，下次检查再试', err)
+        }
       }
     } catch (err) {
       this.log.warn('[plastic-memory] 记不下「模型用不了」，下次检查再试', err)
@@ -253,6 +261,8 @@ export class AutoCheckupScheduler {
   /** 迟到的完成记录盖不住更新的失败；重试时间仍按当前频率计算。 */
   private async isDue(status: CheckupView['scopes'][number], now: number): Promise<boolean> {
     if (!status.isCheckable || status.frequency === 'manual') return false
+    // 会自动体检的范围要么有下次时间、要么没体检过就到期；两样都没有的是设置或体检记录读不出（见 collectCheckupView），失败的重试也先不做
+    if (!status.isDue && status.nextCheckupAt === null) return false
     const retryAt = await this.deps.checkups.retryAtAfterCompletion(status.scope, status.frequency)
     return retryAt !== undefined ? retryAt <= now : status.isDue && (status.failure === null || status.failure.retryAt <= now)
   }

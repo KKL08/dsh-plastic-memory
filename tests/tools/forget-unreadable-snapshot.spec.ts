@@ -17,7 +17,6 @@ import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 import { corruptFile } from '../helpers/read-faults.ts'
 
 // 遗忘含密钥的记忆时有一份快照读不出：读得出的照样脱敏、记忆照删，结果要说清还有一份没处理。真实目录。
-// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
 
 const quiet = { info() {}, warn() {}, error() {} }
 
@@ -60,16 +59,22 @@ describe('遗忘含密钥的记忆时，两份旧快照里有一份读不出', (
     expect(isMemoryLeft).toBe(false)
   })
 
-  it.fails('结果不说快照里的副本已脱敏', () => {
+  it('结果不说快照里的副本已脱敏', () => {
     expect(result.message).not.toContain('快照里的副本已脱敏')
   })
 
+  it('没脱敏的快照还能把它恢复回来：只说记忆文件已删除，不说不可恢复，仍提醒轮换凭证', () => {
+    expect(result.message).not.toContain('不可恢复')
+    expect(result.message).toContain('已删除记忆文件，不进最近删除')
+    expect(result.message).toContain('请轮换泄漏的凭证')
+  })
+
   // 不管整句怎么措辞：同一句里要有份数和否定，只说「1 份已处理」不算
-  it.fails('结果说有 1 份没处理', () => {
+  it('结果说有 1 份没处理', () => {
     expect(result.message.split(/[。；\n]/)).toContainEqual(expect.stringMatching(/^(?=.*(?<!\d)1 份)(?=.*(没|未|失败))/))
   })
 
-  it.fails('结果说没处理的在哪个目录', () => {
+  it('结果说没处理的在哪个目录', () => {
     expect(result.message).toContain(SNAPSHOTS_DIR)
   })
 })

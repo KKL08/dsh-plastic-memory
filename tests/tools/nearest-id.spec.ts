@@ -242,11 +242,11 @@ describe('这次读不全', () => {
     ['有解析不了的文件进了隔离区', () => writeFile(join(root, GLOBAL_DIR, '坏掉的.md'), '---\nid: [没有闭合\n---\n正文\n')],
     ['有列得出、读不成的文件', () => symlink(join(outside, 'gone.md'), join(root, GLOBAL_DIR, '断链.md'))],
   ]
-  it.each(unreadable)('忘记时%s：定位不到的 id 不给候选，说明有记忆没读出来', async (_name, breakOne) => {
+  it.each(unreadable)('忘记时%s：定位不到的 id 不给候选，说明有记忆读不出、不说没找到', async (_name, breakOne) => {
     const { store } = await fileEnv()
     await breakOne()
     const text = await forgetEnvOf(store).forget({ ids: [TYPO], reason: '过时' })
-    expect(text).toBe(`没有找到可遗忘的记忆（${TYPO}），可能 id 有误或已删除。${TYPO}：${UNREAD}。`)
+    expect(text).toBe(`有记忆文件读不出，无法确认 ${TYPO} 是否还在。这次没有删除。`)
     expect((await store.get(RIGHT))?.status).toBe('active')
   })
 })

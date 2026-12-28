@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
@@ -10,6 +10,8 @@ import { ARCHIVE_DIR, GLOBAL_DIR, HISTORY_DIR, workspaceDirName } from '../../sr
 import { SidecarStore } from '../../src/storage/sidecar.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { executeForget } from '../../src/tools/forget.ts'
+import { leftoverSentences, type Leftover } from '../../src/tools/leftovers.ts'
+import { SECRET_MASK } from '../../src/secrets.ts'
 import { goneCopies } from '../../src/tools/workspace-gate.ts'
 import { record } from '../helpers/record.ts'
 import { FAKE_SECRET } from '../helpers/secrets.ts'
@@ -17,7 +19,6 @@ import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 import { breakDirectory, clearReadFaults, corruptFile, type ReadFault } from '../helpers/read-faults.ts'
 
 // 遗忘含密钥的记忆是物理删除，同 id 的其余副本和以前住过的目录里的历史版本一并删。有一处读不到时，里面的明文还在，结果要说出来。真实目录。
-// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
 
 const quiet = { info() {}, warn() {}, error() {} }
 const WS = '/projects/demo'
@@ -32,10 +33,10 @@ afterAll(async () => {
 
 interface World { table: FileTable; globalDir: string; wsDir: string }
 /** 造好要一并删的那一处，返回里面放明文的文件、它所在位置的目录名，和怎么让它读不到。 */
-type Leftover = (w: World) => Promise<{ path: string; place: string; breaking: () => Promise<ReadFault> }>
+type LeftoverMaker = (w: World) => Promise<{ path: string; place: string; breaking: () => Promise<ReadFault> }>
 
 /** 在 WS 的会话里遗忘 mem_s。leftover 那一处读不到（isHealthy 时读得到）；恢复之后看明文还在不在。 */
-async function forgotten(partial: object, leftover: Leftover, isHealthy = false) {
+async function forgotten(partial: object, leftover: LeftoverMaker, isHealthy = false) {
   const root = await mkdtemp(join(tmpdir(), 'pm-forget-copy-'))
   roots.push(root)
   const sidecar = new SidecarStore({ root, schemas: sidecarSchemas, log: quiet })
@@ -55,19 +56,19 @@ async function forgotten(partial: object, leftover: Leftover, isHealthy = false)
 }
 type Outcome = Awaited<ReturnType<typeof forgotten>>
 
-const copyInGlobal: Leftover = async ({ table }) => {
+const copyInGlobal: LeftoverMaker = async ({ table }) => {
   await table.create(record({ ...SECRET, name: '全局的那份' }))
   const { filePath } = (await table.locate('mem_s', { kind: 'global' }))!
   return { path: filePath, place: GLOBAL_DIR, breaking: () => corruptFile(filePath, s => s.replace(/^type: .*$/m, 'type: [')) }
 }
-const copyInArchive: Leftover = async ({ table, globalDir }) => {
+const copyInArchive: LeftoverMaker = async ({ table, globalDir }) => {
   await table.create(record({ ...SECRET, name: '最近删除里的那份', status: 'deleted', deletedAt: Date.now() }))
   const { filePath } = (await table.locate('mem_s', { kind: 'global' }))!
   const archive = join(globalDir, ARCHIVE_DIR)
   if (dirname(filePath) !== archive) throw new Error('已删的那份该在归档目录里')
   return { path: filePath, place: ARCHIVE_DIR, breaking: () => breakDirectory(archive) }
 }
-const historyInProject: Leftover = async ({ table, wsDir }) => {
+const historyInProject: LeftoverMaker = async ({ table, wsDir }) => {
   // 目录和标记由项目里的另一条记忆建出来；mem_s 以前住过这里，搬走时历史留下了
   await table.create(record({ id: 'mem_b', ...IN_WS }))
   const versionId = '20231114T221320000Z'
@@ -77,7 +78,7 @@ const historyInProject: Leftover = async ({ table, wsDir }) => {
   return { path: join(wsDir, HISTORY_DIR, 'mem_s', `${versionId}.md`), place: basename(wsDir), breaking: () => breakDirectory(wsDir) }
 }
 
-describe.each<[string, object, Leftover]>([
+describe.each<[string, object, LeftoverMaker]>([
   ['全局的同 id 副本解析不了', IN_WS, copyInGlobal],
   ['全局的归档目录列不出，里面有同 id 的已删副本', IN_WS, copyInArchive],
   ['以前住过的项目目录是断掉的链接，里面有历史版本', {}, historyInProject],
@@ -98,11 +99,53 @@ describe.each<[string, object, Leftover]>([
   })
 
   // 不管整句怎么措辞：同一句里要有数量和否定，只说「全部处理成功」不算
-  it.fails('结果说有 1 处没处理', () => {
+  it('结果说有 1 处没处理', () => {
     expect(broken.result.message.split(/[。；\n]/)).toContainEqual(expect.stringMatching(/^(?=.*(?<!\d)1(?!\d))(?=.*(没|未|失败))/))
   })
 
-  it.fails('结果说没处理的在哪个目录', () => {
+  it('结果说没处理的在哪个目录', () => {
     expect(broken.result.message).toContain(broken.place)
   })
+})
+
+describe('没处理到的目录名里带着密钥', () => {
+  const history = (path: string) => ({ what: 'history', path, dir: path }) as const
+
+  it('记忆根下有名字含密钥的断链：结果说有这一处，目录名里的密钥遮掉', async () => {
+    const { result } = await forgotten({}, async (w) => {
+      const place = await historyInProject(w)
+      return { ...place, breaking: async () => {
+        await symlink(join(dirname(w.wsDir), 'nowhere'), join(dirname(w.wsDir), `demo-${FAKE_SECRET.github}`))
+        return { restore: async () => {} }
+      } }
+    })
+    expect(result.leftovers.map(l => basename(l.dir))).toContain(`demo-${FAKE_SECRET.github}`)
+    expect(result.message).toContain('有 1 个位置的历史版本')
+    expect(result.message).toContain(SECRET_MASK)
+    expect(result.message).not.toContain(FAKE_SECRET.github)
+  })
+
+  it('两个目录遮完一样：仍按 2 处数', () => {
+    const [text] = leftoverSentences([history(`/r/demo-${FAKE_SECRET.github}`), history(`/r/demo-${FAKE_SECRET.github}1`)])
+    expect(text).toContain('2 ')
+    expect(text).not.toContain(FAKE_SECRET.github)
+  })
+
+  it('目录名里有换行：折成一行，日志里伪造不出新的一行', () => {
+    expect(leftoverSentences([history('/r/a\n[plastic-memory] 假的一行')]).join('')).not.toContain('\n')
+  })
+})
+
+it('每类没处理到的地方各说一句：分不清归属的不说成没脱敏，还原记录不说成快照', () => {
+  const at = (what: Leftover['what'], path: string) => ({ what, path, dir: `/r/${what}` })
+  expect(leftoverSentences([
+    at('snapshot', '1'), at('snapshot', '2'), at('snapshot-dir', '3'), at('copy', '4'), at('history', '5'), at('dream-pack', '6'), at('dream-dir', '7'),
+  ])).toEqual([
+    '有 2 份快照未能确认脱敏，里面可能还有原文，在 /r/snapshot',
+    '快照目录列不出，里面的快照没能确认脱敏，在 /r/snapshot-dir',
+    '有 1 处读不出，可能还有同 id 的副本未删除，在 /r/copy',
+    '有 1 个位置的历史版本未能核实或清理，在 /r/history',
+    '记忆梦境有 1 份快照或还原记录未能清理，里面可能还有原文，在 /r/dream-pack',
+    '记忆梦境的快照没有查全，里面可能还有原文，在 /r/dream-dir',
+  ])
 })

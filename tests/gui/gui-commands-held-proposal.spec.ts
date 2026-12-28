@@ -211,7 +211,7 @@ describe('apply-proposal：「重要、等你定」的融合方案', () => {
 
   it.each(FROM_KINDS)('原是 %s、结账写不进去：两条按快照退回，错误照常报出，原条目不结清', async (fromKind) => {
     const failing = (table: PendingTable): PendingTable => ({
-      get: k => table.get(k), list: () => table.list(), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
+      get: k => table.get(k), list: () => table.list(), listChecked: () => table.listChecked(), getChecked: k => table.getChecked(k), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
       put: async (k, v) => {
         if (v.settled?.verdict === 'plan-applied') throw new Error('账本写不进去')
         await table.put(k, v)

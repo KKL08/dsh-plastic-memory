@@ -89,6 +89,14 @@ export function isCompleteRead(read: Pick<ScopeReadResult, 'quarantined' | 'dire
   return read.quarantined.length === 0 && (read.listedUnread?.length ?? 0) === 0 && !read.directoryNotes.some(isIncompleteNote)
 }
 
+/** 一次读取里没读到的地方（isCompleteRead 为假的原因）：文件带所在的那一层，目录就是它自己；同一处只算一次。 */
+export function unreadPlacesOf(read: Pick<ScopeReadResult, 'quarantined' | 'directoryNotes' | 'listedUnread'>): Array<Pick<UnreadPlace, 'path' | 'dir'>> {
+  const files = [...read.quarantined.map(q => q.path), ...read.listedUnread ?? []]
+  return [...new Map([
+    ...read.directoryNotes.filter(isIncompleteNote).map(n => [n.path, n.path] as const), ...files.map(path => [path, dirname(path)] as const),
+  ])].map(([path, dir]) => ({ path, dir }))
+}
+
 /** 一次按范围读取里的一条记录：带实际文件路径与所在目录，索引行与注入尾注用它，不再从 name 重算。 */
 export interface LocatedRecord { record: MemoryRecord; filePath: string; dir: string }
 /** 定位结果：比 LocatedRecord 多带 extras（未知 frontmatter 键，写回时保留）。 */
@@ -205,6 +213,7 @@ export interface SessionTarget {
 /**
  * 按 id 操作的目标。给 Scope 只认这一份：只看那一个作用域，写与删只清那一个作用域里的同 id 副本（GUI 按页面上那一份操作）。
  * 给 SessionTarget 按会话定位：写清全局加写入目标作用域里的副本，删清全局加定位到的那份所在作用域里的；其他项目的副本都不动。
+ * 一个项目有几个目录时（见 MemoryTable.workspaceDirs），写只清写入的那个目录，删清这个项目的全部目录。
  */
 export type LocateTarget = Scope | SessionTarget
 
@@ -216,6 +225,50 @@ export interface LocateOptions {
 
 export function isScopeTarget(target: LocateTarget): target is Scope {
   return target.kind !== undefined
+}
+
+/**
+ * 按 id 找一条记忆时读不出的一处。
+ *  - same-id：文件认得出就是这个 id（id 行写着它；没有 id 行的按路径派生），却读不成记录。只影响这一个 id。
+ *  - unidentified：认不出是谁的，可能和这个 id 无关：文件的内容读不出，或根下有个目录分不出属于哪个项目。
+ *  - unlisted：要看的目录列不出来（目录读不了、是断掉的链接、记忆根读不了）。
+ * 清理类的动作（清账、删孤立数据）见到哪一种都停手；搬过来、写进去的动作只被 same-id 和 unlisted 挡住，unidentified 不挡。
+ */
+export interface UnreadPlace {
+  readonly reason: 'same-id' | 'unidentified' | 'unlisted'
+  /** 读不出的那个文件或目录。文件名由记忆名生成、可能带密钥，给人看的文字只用 dir。 */
+  readonly path: string
+  /** 所在目录：文件所在的那一层（顶层或 .archive/）；读不出的就是目录时是它自己。 */
+  readonly dir: string
+}
+
+/** 操作日志里有没有等着补做的步骤：有、没有、此刻读不出（见 MemoryTable.hasPendingStepChecked）。 */
+export type PendingStepState = 'pending' | 'none' | 'unreadable'
+
+declare const checkedLocate: unique symbol
+
+/** 三值定位结果的标记：只有定位的一方造得出，随手拼的、拿别种带完整性的结果拼的，传不进只收它的函数。 */
+interface CheckedLocateMark {
+  readonly [checkedLocate]: true
+}
+
+/**
+ * 三值的按 id 定位（见 MemoryTable.locateChecked），写法同 CheckedGet：找到（value 有值）、确认没有（value 为空、isReadable 为真）、
+ * 读不出（isReadable 为假，unread 至少一处）。找到的不在用（归档里的）时 unread 也可能有值：它在用的那一份可能就在读不出的地方。
+ */
+export type CheckedLocate<T> = CheckedLocateMark & { readonly unread: readonly UnreadPlace[] } & (
+  | { readonly value: T; readonly isReadable: true }
+  | { readonly value: undefined; readonly isReadable: true }
+  | { readonly value: undefined; readonly isReadable: false }
+)
+
+/**
+ * 彻底删除时没处理的一处，原样留着没动。
+ *  - copy：可能有同 id 副本的文件或目录。
+ *  - history：可能留着它历史版本的目录（path、dir 都是它）。目录核实不了，或里面有读不出的文件、分不出那里的历史是不是它的，原因见 reason。
+ */
+export interface UnprocessedPlace extends UnreadPlace {
+  readonly what: 'copy' | 'history'
 }
 
 export interface WorkspaceDirEntry {
@@ -235,6 +288,19 @@ export interface WorkspaceDirListing {
    * 体检把它们算进清单、按没读全查（见 tools/scope-preread.ts checkupScanWorkspaces）。缺省没有。
    */
   unreadable?: Array<{ workspacePath: string; dir: string }>
+  /**
+   * 根下核实不了、可能就是项目目录的条目的路径：断掉的链接、打不开的、链接指向的文件夹缺标记。清单不收它们，也没有说明；
+   * 要说清这一次漏没漏项目的调用方看它。指向普通文件的链接不算。缺省没有。
+   */
+  unverifiedDirs?: string[]
+  /** 根下核实不了的条目里，之前认出过是哪个项目的：这个项目还在，只是这一次没列出来。进程起来之后还没认出过的不在其中。缺省没有。 */
+  unverifiedProjects?: Array<{ workspacePath: string; dir: string }>
+  /**
+   * 列出这份清单的同一次分类把记忆根看全了：根目录列得出、没有核实不了的条目，没有缺标记、读不了的目录（点开头的没有标记、却放着记忆的也算）。
+   * 要拿「清单里没有这个项目」当「项目不在了」、据此清东西的地方，清之前看它；只管清单全不全，不管之后按项目读文件读没读全。
+   * 缺省（记忆根不在、不是真实目录的表）按没看全算。
+   */
+  isRootSeen?: boolean
 }
 
 /**
@@ -252,6 +318,14 @@ export interface RootCensus {
   unverified: string[]
   /** 伴生文件形态的名字、内容却以 frontmatter 开围栏起头的文件：可能是记忆，调用方要核对它确实被读成了记忆。 */
   fencedCompanions: string[]
+  /**
+   * 扫到的记忆文件（各目录顶层和 .archive/，不含伴生文件形态的名字）和历史版本（一条记忆的历史目录一项）。调用方另外列目录、读内容时，
+   * 根下的一个项目可能有一次认不出来（链接的标记一时读不出），那一次不报错、只是少了它：要拿「没读到」当「没有」的，核对这里列的都读到了。
+   */
+  memoryFiles: string[]
+  histories: Array<{ dir: string; memoryId: string; versionIds: string[] }>
+  /** 侧表目录下的快照文件。放侧表的盘短暂断开时，读快照表可能答「没有快照、读全了」：同样要核对这里列的都读到了。 */
+  snapshotFiles: string[]
 }
 
 /**
@@ -264,12 +338,19 @@ export interface MemoryTable {
   readonly globalDir: string
   /** 历史版本（状态变化前的整条记录）：和记忆文件放在同一层，不进记忆表。读写在调用方的写入段里做。 */
   readonly history: VersionHistory
-  /** 某个 workspace 的目录：确定性目录名的标记匹配就用它，否则经清单找（手工改名的目录）；还没有目录时为空。
-   *  经清单找时，清单里读不出的目录（记忆根、标记读不出的目录）带回 dir-unreadable 说明：这个项目的记忆可能就在里面。 */
+  /** 某个 workspace 的目录：确定性目录名的标记匹配时它排第一，后面跟标着同一个项目的其他目录；否则经清单找（手工改名的目录）；还没有目录时为空。
+   *  经清单找时，清单里读不出的目录（记忆根、标记读不出的目录）带回 dir-unreadable 说明：这个项目的记忆可能就在里面。
+   *  标准目录匹配时只说和这个项目有关的：记忆根列不出、之前认出过是它的目录这一刻核实不了。 */
   workspaceDirs(workspacePath: string): Promise<{ dirs: string[]; directoryNotes: DirectoryNote[] }>
   readScope(dirs: string[], opts?: ScopeReadOptions): Promise<ScopeReadResult>
   /** 按 id 定位。别的写入正在挪这个文件时锁外扫描可能新旧两处都看不到：实现在这种情况下到写锁内再确认，见 LocateOptions。 */
   locate(id: string, target: LocateTarget, opts?: LocateOptions): Promise<LocatedFile | undefined>
+  /**
+   * 同 locate，但分开「确认没有」和「读不出」，给要拿「没有」去删、清、盖、放行的判断用（locate 把两种都答成 undefined）。在写锁内扫（理由同 locate）。
+   * 只看和 target 有关的地方：id 行写着别的 id 的坏文件、标着别的项目的目录都不算读不出。根下核实不了的条目（见 RootCensus）不在内，要看它的另查。
+   * 找到在用的一份就不再看别处，unread 为空。没找到、或只找到归档里的，要把范围里的文件逐个读一遍。
+   */
+  locateChecked(id: string, target: LocateTarget): Promise<CheckedLocate<LocatedFile>>
   listWorkspaceDirs(): Promise<WorkspaceDirListing>
   /** 给一个还没存过记忆的项目建好目录和 .workspace 标记；已经有目录就什么都不做。 */
   ensureWorkspaceDir(workspacePath: string): Promise<void>
@@ -286,8 +367,9 @@ export interface MemoryTable {
    *  fn 拿到的当前记录按位置看（同 byPosition、MemoryStore.get）：.archive/ 里 status 仍写着 active 的交给 fn 时是 deleted。
    *  有没有变都和这一份比（put 同）：稳定字段、召回统计都相同就不写文件、不记操作日志、不补 deletedAt，返回 fn 的返回值；
    *  只有召回统计变了只写召回统计。op.topic 只在这一份在用时生效（内容没变也照样挪主题），归档的不挪。
-   *  removedCopies：给了就记进这次写入连带物理删掉的同 id 其余副本所在的作用域（被写的那一份本身不算）。 */
-  update(id: string, from: LocateTarget, fn: (current: MemoryRecord) => MemoryRecord, op?: WriteOp, removedCopies?: Scope[]): Promise<MemoryRecord>
+   *  removedCopies：给了就记进这次写入连带物理删掉的同 id 其余副本所在的作用域（被写的那一份本身不算）。
+   *  unread：给了、又没找到时，记进这次定位读不出的地方；还是空的才是确实没有。 */
+  update(id: string, from: LocateTarget, fn: (current: MemoryRecord) => MemoryRecord, op?: WriteOp, removedCopies?: Scope[], unread?: UnreadPlace[]): Promise<MemoryRecord>
   /** 物理删除（含 .archive/ 里的文件）；at 同 update，清副本见 LocateTarget。
    *  召回统计行只在哪个作用域都没有这个 id 了才清。skipIf：对锁内定位到的当前文件求值，为真就不删、返回 false。 */
   delete(id: string, at: LocateTarget, skipIf?: (current: LocatedFile) => boolean, op?: WriteOp, opts?: {
@@ -295,6 +377,10 @@ export interface MemoryTable {
     isHistoryCarried?: boolean
     /** 给了就记进这次连带物理删掉的同 id 其余副本所在的作用域（同 update 的 removedCopies）。 */
     removedCopies?: Scope[]
+    /** 给了就记进这次没处理的地方：要清副本的目录里读不出的，和可能留着它历史版本、却核实不了或分不出是不是它的目录。读得出的照删，不因它们拒绝。 */
+    unprocessed?: UnprocessedPlace[]
+    /** 给了、又没找到时（返回 false），记进这次定位读不出的地方；还是空的才是确实没有。 */
+    unread?: UnreadPlace[]
   }): Promise<boolean>
   /** 这个 id 在哪些作用域有副本（任何状态，含只在 .archive/ 里的）：全局在前，项目按路径排序，同一作用域只算一次。在写锁内扫（理由同 locate）。 */
   copiesOf(id: string): Promise<Scope[]>
@@ -345,10 +431,12 @@ export interface MemoryTable {
   replaceIndex?(dir: string, files: IndexFiles): Promise<void>
   /** 撤销一个做过的索引操作：这一步写下的效果还在才撤，不在了返回 stale、什么都不动。 */
   undoIndexPlan?(dir: string, plan: IndexPlan, opts?: { steps?: (op: string) => readonly OpStep[] }): Promise<IndexUndoOutcome>
-  /** 这个操作是不是提交了、还有步骤等着补做。 */
+  /** 这个操作是不是提交了、还有步骤等着补做。收尾据它决定清不清没确认的回执：操作日志此刻读不出时答是，回执先留着。 */
   isOpPending?(op: string): boolean
-  /** 操作日志里还等着补做的步骤有没有一个对得上 match。 */
+  /** 操作日志里还等着补做的步骤有没有一个对得上 match。读不出时答没有，只给显示和预检用。 */
   hasPendingStep?(match: (step: OpStep) => boolean): boolean
+  /** 同 hasPendingStep，分开「没有」和「操作日志此刻读不出」：收尾据「没有」关组、删条目。 */
+  hasPendingStepChecked?(match: (step: OpStep) => boolean): PendingStepState
   /**
    * 带着 op 的那次写入里，文件表自己的 kind 那一步当场没做成（留给下一次进写入段补做）。按这一步自己的结果判，
    * 不看整条日志行；没有操作日志时同样记得。调用方在写入返回之后、finishOp 之前问；finishOp 之后不再记得。

@@ -250,7 +250,7 @@ describe('P 的提升候选不动 Q 的「留在本项目」', () => {
     const settledBefore = await decisions.listSettled()
 
     const px = copy('mem_x', P, 'P x', { globalCandidate: true })
-    await decisions.syncPromoteCandidates(P, [{ id: 'mem_x', summary: 'P', fingerprint: 'fp-p' }], new Set(['mem_x']), 3, readOf([px]))
+    await decisions.syncPromoteCandidates(P, [{ id: 'mem_x', summary: 'P', fingerprint: 'fp-p' }], new Set(['mem_x']), 3, { read: readOf([px]), locate: async () => { throw new Error('这个项目没有已结清的条目，不该走到这里') } })
 
     expect(await decisions.listSettled()).toEqual(settledBefore)
     expect((await decisions.list()).map(e => [e.kind, e.workspaces])).toEqual([['promote-candidate', [P]]])

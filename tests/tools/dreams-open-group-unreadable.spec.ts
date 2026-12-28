@@ -18,7 +18,6 @@ import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 import { breakMidway, clearReadFaults, corruptFile, failRead, type FailingRead, type MidwayFault } from '../helpers/read-faults.ts'
 
 // 账本里带着没做完的组的条目此刻读不出：看不见不等于没有没做完的组。真实目录。
-// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} }
@@ -88,7 +87,7 @@ describe('上次中断留下半个组，记着它的条目读不出时启动记�
     expect(await w.contentOf('mem_a')).toBe('新正文')
   })
 
-  it.fails('梦境的步骤一步都不做', () => {
+  it('梦境的步骤一步都不做', () => {
     expect(stepRuns).toBe(0)
   })
 })
@@ -141,7 +140,7 @@ describe('一组已经做成，拿掉标记时条目读不出', () => {
     expect(reads?.failed).toBe(1)
   })
 
-  it.fails('做成的改动不被当成没做完撤回', async () => {
+  it('做成的改动不被当成没做完撤回', async () => {
     expect(await w.contentOf('mem_a')).toBe('新正文')
   })
 })

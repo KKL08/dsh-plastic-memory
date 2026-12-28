@@ -7,7 +7,7 @@ import type { AdviceIgnoreStore } from '../governance/advice-ignores.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import type { PendingHoldStore } from '../governance/pending-holds.ts'
 import type { ScopeCopies, ScopePreread } from '../governance/scope-health.ts'
-import { scopeCacheKey, type Scope } from '../scope.ts'
+import { scopeCacheKey, scopeOfMemory, type Scope } from '../scope.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { dirname, isAbsolute, join } from 'node:path'
 import { SECRET_MASK, exposedPath, maskSecrets } from '../secrets.ts'
@@ -67,9 +67,10 @@ export async function prereadScopes(
   const kept = new Map(chosen.map(l => [l.record.id, l]))
   const shadowed = read.filter(l => l.record.status !== 'active' && kept.get(l.record.id)?.record.status === 'active')
   directoryNotes.push(...duplicateNotes(read.filter(l => !shadowed.includes(l)), chosen))
-  // 在用 = 作用域目录顶层的 active（同按 id 定位的 pickLiveFirst）
-  const liveDirs = new Set(read.filter(l => l.record.status === 'active' && dirname(l.filePath) === l.dir).map(l => `${l.record.id}\n${l.dir}`))
-  const shadowedDeleted = resolveDuplicates(shadowed.filter(l => l.record.status === 'deleted' && !liveDirs.has(`${l.record.id}\n${l.dir}`)), hint)
+  // 在用 = 作用域目录顶层的 active（同按 id 定位的 pickLiveFirst）。按作用域比，不按目录：一个项目可以有几个目录
+  const placeOf = (l: LocatedRecord) => { const scope = scopeOfMemory(l.record); return `${l.record.id}\n${scope === undefined ? l.dir : scopeCacheKey(scope)}` }
+  const live = new Set(read.filter(l => l.record.status === 'active' && dirname(l.filePath) === l.dir).map(placeOf))
+  const shadowedDeleted = resolveDuplicates(shadowed.filter(l => l.record.status === 'deleted' && !live.has(placeOf(l))), hint)
   const byId = new Map<string, MemoryRecord>(chosen.map(l => [l.record.id, l.record]))
   const filePaths = new Map<string, string>(chosen.map(l => [l.record.id, l.filePath]))
   const cache = new Map(await deps.cache.list())

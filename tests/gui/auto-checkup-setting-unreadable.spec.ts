@@ -10,7 +10,6 @@ import { corruptFile } from '../helpers/read-faults.ts'
 
 // 「全部」开着自动体检、一个项目单独设成仅手动，这份设置此刻读不出：不能当成没设、跟着「全部」跑。
 // 调度器按体检视图里的频率和到期决定查哪些范围。真实目录。
-// it.fails 的那条断言的是该有的行为，现在还做不到；做到之后它会变红，改成普通用例。
 
 const MANUAL: Scope = { kind: 'workspace', workspacePath: SESSION_WS }
 const FOLLOWING: Scope = { kind: 'workspace', workspacePath: OTHER_WS }
@@ -44,7 +43,7 @@ describe('一个项目「仅手动」的自动体检设置读不出', () => {
     expect(statusOf(after, FOLLOWING)).toMatchObject({ frequency: 3, isDue: true })
   })
 
-  it.fails('这个项目不到期，不自动体检', async () => {
+  it('这个项目不到期，不自动体检', async () => {
     const { after } = await scenario()
     expect(statusOf(after, MANUAL)?.isDue).toBe(false)
   })

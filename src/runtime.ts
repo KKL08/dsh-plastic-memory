@@ -373,8 +373,7 @@ export class SnapshotCache {
     const generation = this.thinGeneration
     try {
       const listChecked = this.deps.snapshots?.listChecked?.bind(this.deps.snapshots)
-      const snapshots: ThinSnapshots = { listChecked: listChecked ?? (async () => ({ snapshots: [], isComplete: false })) }
-      const outcome = await thinHistory({ store: this.deps.store, snapshots, shouldStop: () => this.isDisposed }, scope, resolved.retention, now, this.log)
+      const outcome = await thinHistory({ store: this.deps.store, ...(listChecked !== undefined ? { snapshots: { listChecked } } : {}), shouldStop: () => this.isDisposed }, scope, resolved.retention, now, this.log)
       if (generation === this.thinGeneration && outcome.deferred.every(d => d.reason === 'remove-failed')) this.thinnedAt.set(key, now)
     } finally {
       this.thinningScopes.delete(key)
@@ -580,10 +579,12 @@ export class SnapshotCache {
  * 1) cwd（realpath 规范化后）精确命中注册 workspace，归属该 workspace；
  * 2) 逐级向上探测祖先目录——registry.resolveByPath 只做精确规范路径匹配、不解析子树，
  *    没有这步，在项目子目录里开的会话会解析不到所属 workspace；
- * 3) 都不中则用规范化后的 cwd 本身当目录作用域。dsh 的 Ungrouped 会话（cwd 不属任何注册
+ * 3) 都没注册则用规范化后的 cwd 本身当目录作用域。dsh 的 Ungrouped 会话（cwd 不属任何注册
  *    workspace）是一等状态，没注册不等于没有项目边界——落 global 会跨项目污染，还会让
  *    global 直写闸（依赖 workspacePath 存在才降级为候选）随之蒸发。将来该目录注册成
  *    workspace，realpath 一致，记忆自动接上。
+ * 登记表有一级问不出来（查询抛错）不等于那一级没注册：cwd 的上级里有问不出来的，更远的上级命中、或 cwd 自己答了没注册时，
+ * 都说不准归哪，抛出那次查询的错，不记到外层项目，也不把子目录当成单独的项目。cwd 自己那一级问不出来时照常往上问，没命中就用 cwd。
  * 返回 undefined 仅当 cwd 缺失或目录已不存在（此时 memory_save 拒存，见 pipeline）。
  * onRegistered：归属的是注册 workspace（前两级）时调一次，给命中的那个；返回的路径本身分不出是不是命中的。
  */
@@ -603,15 +604,25 @@ export async function resolveWorkspacePath(
     | { resolveByPath(path: string): Promise<{ id: string; path?: string } | undefined> }
     | undefined
   if (registry) {
+    let isCwdUnknown = false
+    let failure: { error: unknown } | undefined
     for (let dir = canonical; ; dir = dirname(dir)) {
-      const workspace = await registry.resolveByPath(dir).catch(() => undefined)
+      let workspace: { id: string; path?: string } | undefined
+      try {
+        workspace = await registry.resolveByPath(dir)
+      } catch (error) {
+        if (dir === canonical) isCwdUnknown = true
+        else failure ??= { error }
+      }
       if (workspace) {
+        if (failure !== undefined) throw failure.error
         onRegistered?.(workspace)
         // 0.4.0 起宿主的工作区不带 path；它按工作区的主目录精确匹配，命中的 dir 就是主目录
         return workspace.path ?? dir
       }
       if (dirname(dir) === dir) break
     }
+    if (failure !== undefined && !isCwdUnknown) throw failure.error
   }
   return canonical
 }

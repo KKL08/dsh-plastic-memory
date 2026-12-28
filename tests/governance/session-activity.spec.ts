@@ -5,6 +5,7 @@ import {
 } from '../../src/governance/session-activity.ts'
 import type { ActivityEntry } from '../../src/storage/schema.ts'
 import { InMemoryKvTable } from '../helpers/in-memory-kv.ts'
+import { FAKE_SECRET } from '../helpers/secrets.ts'
 
 // 活动表：各进程记下哪些工作目录有会话在跑，记忆梦境据此判空闲和让路
 
@@ -353,4 +354,25 @@ describe('合并时的开始时刻', () => {
     expect(view.workspaces.get(A)).toEqual({ isRunning: true, lastActiveAt: NOW - MIN, lastStartedAt: NOW - 60 * MIN })
     expect(isAnyRunning(view, wsA, NOW - 10 * MIN)).toBe(false)
   })
+})
+
+it('会话的工作目录解析出错、错误文字里带密钥：按没有工作目录记，日志里遮掉密钥', async () => {
+  const warnings: string[] = []
+  const listeners = new Set<(agent: object, status: string) => void>()
+  const board = new ActivityBoard({
+    table: new InMemoryKvTable<ActivityEntry>(), processId: 'me', now: () => NOW,
+    source: {
+      onStatus: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
+      list: () => [],
+      workspaceKeyOf: async () => { throw new Error(`ENOENT: realpath '/work/${FAKE_SECRET.sk}/repo'`) },
+    },
+    log: { info() {}, warn: (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) }, error() {} },
+    interval: () => () => {},
+  })
+  await board.start()
+  for (const listener of listeners) listener({}, 'running')
+  await new Promise(resolve => setImmediate(resolve))
+  await board.whenWritten()
+  expect(warnings).toEqual([expect.stringContaining('会话的工作目录解析不出，按没有工作目录记')])
+  expect(warnings.join('\n')).not.toContain(FAKE_SECRET.sk)
 })

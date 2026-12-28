@@ -2,7 +2,8 @@ import { lstat, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import type { ZodType } from 'zod'
-import type { BatchKvTable, CasKvTable, CheckedGetKvTable, CheckedListKvTable, ClaimKvTable, KvTable, RefreshableClaim, RefreshableClaimKvTable } from '../kv-table.ts'
+import type { BatchKvTable, CasKvTable, CheckedGet, CheckedGetKvTable, CheckedList, CheckedListKvTable, ClaimKvTable, RefreshableClaim, RefreshableClaimKvTable } from '../kv-table.ts'
+import { UnreadableEntryError } from '../errors.ts'
 import type { MemoryLogger } from './table.ts'
 import {
   activityEntrySchema, autoCheckupSettingSchema, checkupRecordSchema, dreamMarksSchema, dreamsRecordSchema, modelSelectionRowSchema, pendingHoldSchema, recallStatsSchema,
@@ -18,6 +19,10 @@ import { defaultRootLock } from './root-lock.ts'
 
 /** 目录项在不在（不跟随链接，悬空链接也算在）；查不出的也当在。 */
 const hasEntry = (path: string): Promise<boolean> => lstat(path).then(() => true, err => errnoCode(err) !== 'ENOENT')
+
+/** 目录里的这个文件还在不在：目录本身是断掉的链接时，里面的文件也报不存在，这种看不到里面，当还在。 */
+const hasEntryIn = async (dir: string, path: string): Promise<boolean> =>
+  await hasEntry(path) || (await hasEntry(dir) && await stat(dir).then(() => false, err => errnoCode(err) === 'ENOENT'))
 
 /**
  * 侧表文件存储：快照、待决账本、扫描缓存、
@@ -44,7 +49,7 @@ const hasEntry = (path: string): Promise<boolean> => lstat(path).then(() => true
  * 写都是 tmp + rename 原子写，进程内经一条 Promise 链串行，轮到了再拿记忆根写锁（排队期间不占写锁）；读不加锁。
  * 旧 KV 导入另用锁文件跨进程串行，裁决用条目旁的认领文件跨进程互斥（同一条待决项同时只许一次裁决），
  * 体检同样按范围认领（同一个范围同时只体检一次）。认领的快速路径不进写入段：排他创建、发现被占都不拿写锁，只有清残留、刷新、释放各自进写锁。
- * 坏文件跳过并记日志，不抛。快照、账本、扫描缓存、建议忽略表的条目 schema 由接线层注入（storage 不 import governance）；
+ * 读碰到坏文件跳过并记日志，不抛；读改写碰到一时读不出的文件抛错、不覆盖（见 kv-table.ts）。快照、账本、扫描缓存、建议忽略表的条目 schema 由接线层注入（storage 不 import governance）；
  * 体检记录表、自动体检设置表、模型选择表、搁置表的 schema 是存储层自己的（storage/schema.ts），不经注入。
  *
  * 导入屏障：snapshots / pending / scan-cache 的每个读写方法先 await 一次旧 KV 导入（legacy-kv-import.ts）。
@@ -98,8 +103,11 @@ interface TableEnv {
   now: () => number
 }
 
+/** 读一个条目文件的结果；reason 是没读到的缘由，文件不存在也算在 read-failed 里，要不要当成「没有」由 hasEntryIn 定。 */
+type EntryRead<T> = { value: T; reason?: undefined } | { value: undefined; reason: 'read-failed' | 'corrupt' }
+
 /** 每条一个 JSON 文件的表。键从文件内容的 id 还原，所以 put 要求键等于值的 id。 */
-class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKvTable<T>, RefreshableClaimKvTable<T>, CheckedListKvTable<T>, CheckedGetKvTable<T> {
+class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKvTable<T>, RefreshableClaimKvTable<T>, CheckedGetKvTable<T> {
   private readonly dir: string
   private readonly fileNameOf: (key: string) => string | undefined
   private readonly schema: ZodType<T>
@@ -107,8 +115,8 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
   private readonly keepsUnreadable: boolean
 
   /**
-   * keepsUnreadable：读改写碰到读不出的条目（文件在，读不了或解析不了）时抛错、不覆盖。给「读不出不等于没有」的表用
-   * （记忆梦境的开关和运行记录）；缺省照旧把读不出的当成没有、写一份新的。
+   * keepsUnreadable：读改写碰到解析不了的条目时也抛错、不覆盖。给「读不出不等于没有」的表用（记忆梦境的开关和运行记录）；
+   * 缺省把解析不了的当成没有、写一份新的。文件一时读不出的，不管给没给都抛错。
    */
   constructor(dir: string, fileNameOf: (key: string) => string | undefined, schema: ZodType<T>, env: TableEnv, opts: { keepsUnreadable?: boolean } = {}) {
     this.dir = dir
@@ -123,34 +131,36 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
     return name === undefined ? undefined : join(this.dir, `${name}.json`)
   }
 
-  private async read(path: string): Promise<T | undefined> {
+  private async read(path: string): Promise<EntryRead<T>> {
     let text: string
     try {
       text = await readFile(path, 'utf8')
     } catch (err) {
       if (errnoCode(err) !== 'ENOENT') this.env.log.warn(`[plastic-memory] 侧表文件不可读，跳过：${path}（${describeError(err)}）`)
-      return undefined
+      return { value: undefined, reason: 'read-failed' }
     }
     try {
-      return this.schema.parse(JSON.parse(text))
+      return { value: this.schema.parse(JSON.parse(text)) }
     } catch (err) {
       this.env.log.warn(`[plastic-memory] 侧表文件解析失败，跳过：${path}（${describeError(err)}）`)
-      return undefined
+      return { value: undefined, reason: 'corrupt' }
     }
   }
 
   async get(key: string): Promise<T | undefined> {
     await this.env.ready()
     const path = this.pathOf(key)
-    return path === undefined ? undefined : this.read(path)
+    return path === undefined ? undefined : (await this.read(path)).value
   }
 
-  async getChecked(key: string): Promise<{ value: T | undefined; isReadable: boolean }> {
-    const value = await this.get(key)
-    if (value !== undefined) return { value, isReadable: true }
+  async getChecked(key: string): Promise<CheckedGet<T>> {
+    await this.env.ready()
     const path = this.pathOf(key)
-    // 读不出的：目录项还在（含指向不存在目标的链接）、或连有没有都查不出（同 listChecked）；读完之后刚被删掉的算没有
-    return { value: undefined, isReadable: path === undefined || !(await hasEntry(path)) }
+    if (path === undefined) return { value: undefined, isReadable: true } as CheckedGet<T>
+    const { value, reason } = await this.read(path)
+    // 读不出的：目录项还在（含指向不存在目标的链接）、表目录是断链、或连有没有都查不出（同 listChecked）；读完之后刚被删掉的算没有
+    if (reason !== undefined && await hasEntryIn(this.dir, path)) return { value: undefined, isReadable: false, reason } as CheckedGet<T>
+    return { value, isReadable: true } as CheckedGet<T>
   }
 
   /** 文件签名：写入都是换文件（原子改名），换过 inode 就变；同一文件被就地改写看大小和时间。文件不在或 stat 不了为 undefined。 */
@@ -170,31 +180,32 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
     return (await this.listChecked()).entries
   }
 
-  async listChecked(): Promise<{ entries: Array<[string, T]>; isComplete: boolean; hasMisnamed?: true }> {
+  async listChecked(): Promise<CheckedList<T>> {
     await this.env.ready()
+    const entries: Array<[string, T]> = []
+    const unread: string[] = []
     let names: string[]
     try {
       names = await readdir(this.dir)
     } catch (err) {
-      if (errnoCode(err) === 'ENOENT') return { entries: [], isComplete: true }
+      // 目录本身是指向不存在目标的链接时，列目录同样报不存在；目录项还在就不是「没有这张表」
+      if (errnoCode(err) === 'ENOENT' && !(await hasEntry(this.dir))) return { entries, isComplete: true, unread } as CheckedList<T>
       this.env.log.warn(`[plastic-memory] 侧表目录不可读，按空读：${this.dir}（${describeError(err)}）`)
-      return { entries: [], isComplete: false }
+      return { entries, isComplete: false, unread } as CheckedList<T>
     }
-    const entries: Array<[string, T]> = []
-    let isComplete = true
-    let hasMisnamed = false
+    const misnamed = new Map<T, string>()
     // 只认 .json 结尾：在途 tmp（<名>.json.tmp-<pid>-<rand>）不是条目
     for (const name of names.filter(n => n.endsWith('.json')).sort()) {
       const path = join(this.dir, name)
-      const value = await this.read(path)
+      const { value } = await this.read(path)
       if (value !== undefined) {
         entries.push([value.id, value])
-        if (name !== `${this.fileNameOf(value.id)}.json`) hasMisnamed = true
+        if (name !== `${this.fileNameOf(value.id)}.json`) misnamed.set(value, name)
       }
       // 读不出的：文件刚好被删掉的不算（列目录之后才删）；目录项还在的（含悬空链接）、连有没有都查不出的，都是读不出的条目
-      else if (await hasEntry(path)) isComplete = false
+      else if (await hasEntryIn(this.dir, path)) unread.push(name)
     }
-    return { entries, isComplete, ...(hasMisnamed ? { hasMisnamed: true as const } : {}) }
+    return { entries, isComplete: unread.length === 0, unread, ...(misnamed.size > 0 ? { misnamed } : {}) } as CheckedList<T>
   }
 
   async put(key: string, value: T): Promise<void> {
@@ -230,7 +241,7 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
     await this.env.ready()
     if (path === undefined) return false
     return this.env.locked(async () => {
-      const cur = await this.read(path)
+      const { value: cur } = await this.read(path)
       if (cur === undefined || !isStill(cur)) return false
       try {
         await rm(path)
@@ -249,10 +260,8 @@ class EntryFileTable<T extends { id: string }> implements ClaimKvTable<T>, CasKv
     if (path === undefined) throw new Error(`侧表键不能当文件名：${key}`)
     await this.env.ready()
     return this.env.locked(async () => {
-      const current = await this.read(path)
-      if (current === undefined && this.keepsUnreadable && await hasEntry(path)) {
-        throw new Error(`侧表条目读不出，不覆盖：${path}`)
-      }
+      const { value: current, reason } = await this.read(path)
+      if ((reason === 'read-failed' || (reason === 'corrupt' && this.keepsUnreadable)) && await hasEntryIn(this.dir, path)) throw new UnreadableEntryError(path)
       const next = fn(current)
       if (next === undefined) return false
       if (next.id !== key) throw new Error(`侧表键必须等于值的 id：key=${key} id=${next.id}`)
@@ -420,22 +429,37 @@ class MapFileTable<T> implements BatchKvTable<T> {
     this.env = env
   }
 
+  /** 只读的一侧：没读出来的按空表读。 */
   private async readAll(): Promise<ReadonlyMap<string, T>> {
+    return await this.load() ?? new Map()
+  }
+
+  /** 读改写用：没读出来就抛错，不能拿空表去盖。 */
+  private async readForWrite(): Promise<ReadonlyMap<string, T>> {
+    const entries = await this.load()
+    if (entries === undefined) throw new UnreadableEntryError(this.path)
+    return entries
+  }
+
+  /** 读整张表：文件不存在为空表，内容解析不了也按空表（记日志）；文件在却没读出来为 undefined，不进缓存，下次重新读。 */
+  private async load(): Promise<ReadonlyMap<string, T> | undefined> {
     let sig: string
+    let text: string
     try {
       const s = await stat(this.path)
       sig = `${s.ino}:${s.mtimeMs}:${s.size}`
+      if (this.cache?.sig === sig) return this.cache.entries
+      text = await readFile(this.path, 'utf8')
     } catch (err) {
-      if (errnoCode(err) !== 'ENOENT') this.env.log.warn(`[plastic-memory] 侧表文件不可读，按空表读：${this.path}（${describeError(err)}）`)
-      return new Map()
+      if (errnoCode(err) === 'ENOENT' && !(await hasEntry(this.path))) return new Map()
+      this.env.log.warn(`[plastic-memory] 侧表文件不可读，按空表读：${this.path}（${describeError(err)}）`)
+      return undefined
     }
-    if (this.cache?.sig === sig) return this.cache.entries
     const entries = new Map<string, T>()
     let raw: unknown
     try {
-      raw = JSON.parse(await readFile(this.path, 'utf8'))
+      raw = JSON.parse(text)
     } catch (err) {
-      if (errnoCode(err) === 'ENOENT') return entries // stat 之后被换掉/删掉：竞态，不缓存
       this.env.log.warn(`[plastic-memory] 侧表文件解析失败，按空表读：${this.path}（${describeError(err)}）`)
       raw = {}
     }
@@ -474,7 +498,7 @@ class MapFileTable<T> implements BatchKvTable<T> {
   async putMany(entries: ReadonlyArray<[string, T]>): Promise<void> {
     if (entries.length === 0) return
     await this.env.locked(async () => {
-      const next = new Map(await this.readAll())
+      const next = new Map(await this.readForWrite())
       for (const [key, value] of entries) next.set(key, value)
       await this.writeAll(next)
     })
@@ -484,7 +508,7 @@ class MapFileTable<T> implements BatchKvTable<T> {
   async mergeMany(ids: readonly string[], fn: (current: T | undefined, key: string) => T): Promise<void> {
     if (ids.length === 0) return
     await this.env.locked(async () => {
-      const next = new Map(await this.readAll())
+      const next = new Map(await this.readForWrite())
       for (const id of ids) next.set(id, fn(next.get(id), id))
       await this.writeAll(next)
     })
@@ -505,19 +529,19 @@ class MapFileTable<T> implements BatchKvTable<T> {
 }
 
 export class SidecarStore<S extends { id: string }, P extends { id: string }, C extends { id: string }, I extends { id: string }> {
-  readonly snapshots: CasKvTable<S>
-  readonly pending: ClaimKvTable<P> & CasKvTable<P> & CheckedListKvTable<P>
+  readonly snapshots: CasKvTable<S> & CheckedGetKvTable<S>
+  readonly pending: ClaimKvTable<P> & CasKvTable<P> & CheckedGetKvTable<P>
   readonly scanCache: CasKvTable<C> & CheckedGetKvTable<C>
   readonly recallStats: BatchKvTable<RecallStats>
-  readonly adviceIgnores: CasKvTable<I>
-  readonly checkups: CasKvTable<CheckupRecord> & RefreshableClaimKvTable<CheckupRecord>
-  readonly autoCheckups: KvTable<AutoCheckupSetting>
-  readonly modelSelections: CheckedGetKvTable<ModelSelectionRow>
-  readonly dreams: CasKvTable<DreamsRecord> & CheckedListKvTable<DreamsRecord>
-  readonly dreamMarks: CasKvTable<DreamMarks> & CheckedListKvTable<DreamMarks>
+  readonly adviceIgnores: CasKvTable<I> & CheckedGetKvTable<I>
+  readonly checkups: CasKvTable<CheckupRecord> & RefreshableClaimKvTable<CheckupRecord> & CheckedGetKvTable<CheckupRecord>
+  readonly autoCheckups: CheckedListKvTable<AutoCheckupSetting> & CheckedGetKvTable<AutoCheckupSetting>
+  readonly modelSelections: CheckedListKvTable<ModelSelectionRow> & CheckedGetKvTable<ModelSelectionRow>
+  readonly dreams: CasKvTable<DreamsRecord> & CheckedGetKvTable<DreamsRecord>
+  readonly dreamMarks: CasKvTable<DreamMarks> & CheckedGetKvTable<DreamMarks>
   readonly workspaceBindings: WorkspaceBindingTable
-  readonly activity: CasKvTable<ActivityEntry> & CheckedListKvTable<ActivityEntry>
-  readonly pendingHolds: CasKvTable<PendingHold>
+  readonly activity: CasKvTable<ActivityEntry> & CheckedGetKvTable<ActivityEntry>
+  readonly pendingHolds: CasKvTable<PendingHold> & CheckedGetKvTable<PendingHold>
 
   private readonly stateDir: string
   private readonly opts: SidecarOptions<S, P, C, I>

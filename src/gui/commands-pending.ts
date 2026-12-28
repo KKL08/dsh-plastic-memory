@@ -17,15 +17,15 @@ import { isHoldCurrent } from '../governance/dreams-proposal.ts'
 import { executeConfirm, updateRuling, type ConfirmOptions } from '../tools/confirm.ts'
 import { executePromote, type PromoteResult } from '../tools/promote.ts'
 import { hasDropped, linksOutside, withoutLinks } from '../links.ts'
-import { receiptsOfEntry, rollBackEntry } from '../tools/changeset.ts'
-import { copyRefOf, crossWorkspaceNote, gateRecords, locateCopy, readCopyEvidenceForDeletion } from '../tools/workspace-gate.ts'
+import { recordedReceiptsOf, rollBackEntry } from '../tools/changeset.ts'
+import { copyRefOf, crossWorkspaceNote, gateRecords, locateCopy, locateCopyChecked, readCopyEvidenceForDeletion, targetStateOf } from '../tools/workspace-gate.ts'
 import { conflictModelActions, mergeKeeperIndex, verdictOfAction, type MemoryCommandResult, type ProposalSource, type RequestedProposal, type ResolveVerdict } from './contract.ts'
 import { contradictionText, generateProposal, generateSuggestion, generateVerticalProposal, generateVerticalSuggestion } from './model-suggestion.ts'
 import { readSuggestionSources } from './suggestion-source.ts'
 import { ledgerLabel, scopeAt, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { adoptReviewDraft, dismissReviewDraft } from '../tools/dreams-review.ts'
 import { adoptDrillProposal, dismissDrillProposal } from '../tools/dreams-drill.ts'
-import { type CommandContext, type CommandOf, type Err, type Ok, type BatchWrite, clearDeleted, commandTools, droppedField, fail, fileNameOf, isRunRestoredOf, isStale, runBatch, settleBatch } from './commands-shared.ts'
+import { type CommandContext, type CommandOf, type Err, type Ok, type BatchWrite, clearDeleted, commandTools, dropEmptyRun, droppedField, fail, fileNameOf, isRunRestoredOf, isStale, runBatch, settleBatch } from './commands-shared.ts'
 
 /** 提升候选所在项目的那一份（同 id 在会话项目里另有一份时不动错）；旧条目没记项目时按会话定位。 */
 function candidateCopy(entry: PendingDecision): { target?: Scope } {
@@ -264,7 +264,11 @@ export function pendingCommands(context: CommandContext) {
     if (r.dismissed.length === 0) return fail(cmd, 'failed', r.message)
     // 只认刚清掉标记的那一层：别层同 id 的副本不算它
     const current = await deps.store.get(memoryId, scopeAt(workspacePath))
-    const written = current === undefined ? undefined : await deps.ignores.ignoreIfAbsent('misplaced', [current], now)
+    // 候选标记已经清掉，忽略没写成也要接着结清：按没写忽略算，之后可能再提醒一次放错层
+    const written = current === undefined ? undefined : await deps.ignores.ignoreIfAbsent('misplaced', [current], now).catch((error: unknown) => {
+      ;(deps.log ?? console).warn(`[plastic-memory] 留在本项目时没能忽略放错层的提醒：${errorLogLine(error)}`)
+      return undefined
+    })
     const decisionId = await settle('keep-local', current === undefined ? {} : {
       fingerprint: candidateFingerprint(current),
       ...(written !== undefined ? { misplacedIgnore: { ignoredAt: written.ignoredAt, fingerprint: written.fingerprints[0]! } } : {}),
@@ -274,7 +278,7 @@ export function pendingCommands(context: CommandContext) {
 
   /**
    * 裁决一条体检挂的待处理项（冲突直接选、采纳建议 adopt；四种新发现按种类能用的裁决，服务端核对）。as-versions 带 current（留作当前的那条）。
-   * 结果同一种形状：败方含高危密钥已物理删除时 isHardDeleted，结论没记下时 isUnrecorded，
+   * 结果同一种形状：败方含高危密钥已物理删除时 isHardDeleted（有没处理到的地方时另带 isPartial），结论没记下时 isUnrecorded，
    * 记了快照的带 snapshotId 供撤销。
    */
   const resolveConflict = async (
@@ -295,7 +299,7 @@ export function pendingCommands(context: CommandContext) {
       return fail(cmd, r.code ?? 'failed', r.message)
     }
     if (r.kind === 'resolved' && r.isUnrecorded) return { ok: true, cmd, decisionId, isUnrecorded: true }
-    if (r.kind === 'resolved' && r.isHardDeleted) return { ok: true, cmd, decisionId, isHardDeleted: true }
+    if (r.kind === 'resolved' && r.isHardDeleted) return { ok: true, cmd, decisionId, isHardDeleted: true, ...(r.isPartial ? { isPartial: true as const } : {}) }
     const snapshotId = (await settledEntry(decisionId))?.settled?.snapshotId
     return { ok: true, cmd, decisionId, ...(snapshotId !== undefined ? { snapshotId } : {}) }
   }
@@ -386,7 +390,7 @@ export function pendingCommands(context: CommandContext) {
     } else {
       left = ran
       if (left.kept.length === 0 && left.unrecorded.length === 0) {
-        await deps.decisions.finishChangeRun(ran.runId, { writes: [] }).catch(() => {})
+        await dropEmptyRun(ran.runId, deps)
         const { failure } = ran
         if (failure.kind === 'thrown') throw failure.error
         if (failure.kind === 'has-secret') return fail(cmd, 'has-secret', `记忆 ${failure.memoryId} 刚被写进密钥，没有删除；${draftName}已退回`)
@@ -410,15 +414,18 @@ export function pendingCommands(context: CommandContext) {
    * 按方案改写的结账：冲突条目结清为 plan-applied，这次的逐操作回执从整理记录挪到它上面（撤销按它们逐个还原），改后指纹按写下的那几份算
    * （垂直改写再加这条记忆对应的指令文件，同体检）；结清之后才清掉引用被删那条的其他条目（冲突条目自己留着；垂直改写没有被删的），
    * 结清不成时那些条目原样留着。结清之后重读被删的那条：已被别处彻底删除就把这条结清也撤掉（彻底删除的连带清理可能正好落在结清的读写之间）；
-   * 改写的那条被别处删掉同理。任一步抛错时重读账本：已结清就算记上了；没有就按回执撤回，撤干净了把错误抛出去，没撤干净的交回调用方如实报「部分完成」。
+   * 改写的那条被别处删掉同理；这一刻读不出、确认不了被删掉的不清，记一条日志。任一步抛错时重读账本：已结清就算记上了；没有就按回执撤回，撤干净了把错误抛出去，没撤干净的（回执读不出、还等着补记、一条都没撤的也算）
+   * 交回调用方如实报「部分完成」。
    * 结清了返回 undefined。
    */
   const settlePlanned = async (
     entry: PendingDecision, plan: RewritePlan, runId: string, writes: readonly BatchWrite[], baseline: readonly string[] | undefined,
   ): Promise<{ kept: BatchWrite[]; unrecorded: string[] } | undefined> => {
-    const changes = await receiptsOfEntry(deps.decisions, runId)
-    const snapshotId = changes.find(c => c.snapshotId !== undefined)?.snapshotId ?? ''
+    let snapshotId = ''
+    const warnUnread = (memoryId: string) => (deps.log ?? console).warn(`[plastic-memory] 无法确认记忆 ${memoryId} 是否已彻底删除，相关撤销记录先留着`)
     try {
+      const changes = await recordedReceiptsOf(deps, runId)
+      snapshotId = changes.find(c => c.snapshotId !== undefined)?.snapshotId ?? ''
       const written = new Map(writes.map(w => [w.memoryId, w.written]))
       const isSettled = await deps.decisions.settlePlan(entry.id, {
         writes, changes,
@@ -431,7 +438,9 @@ export function pendingCommands(context: CommandContext) {
       await deps.decisions.remove(runId).catch(() => {})
       for (const w of writes.filter(w => w.op === 'forget')) {
         const scope = scopeOfMemory(w.written)
-        if (scope !== undefined && (await locateCopy(deps.store, w.memoryId, scope)) === undefined) {
+        const found = scope === undefined ? undefined : await locateCopyChecked(deps.store, w.memoryId, scope)
+        if (found?.isReadable === false) warnUnread(w.memoryId)
+        if (found?.isReadable === true && found.value === undefined) {
           await deps.decisions.dropDependingOn(new Set(changes.flatMap(c => (c.snapshotId !== undefined ? [c.snapshotId] : []))), w.memoryId)
         }
       }
@@ -442,7 +451,13 @@ export function pendingCommands(context: CommandContext) {
       const softDropped: CopyRef[] = []
       for (const w of writes.filter(w => w.op === 'edit')) {
         const scope = scopeOfMemory(w.written)
-        const status = scope === undefined ? 'active' : (await locateCopy(deps.store, w.memoryId, scope))?.status
+        const found = scope === undefined ? undefined : await locateCopyChecked(deps.store, w.memoryId, scope)
+        // 在用的那份可能就在读不出的地方：不当成被删掉
+        if (found !== undefined && found.unread.length > 0) {
+          warnUnread(w.memoryId)
+          continue
+        }
+        const status = found === undefined ? 'active' : found.value?.status
         if (status === 'deleted') softDropped.push(copyRefOf(w.written))
         else if (status !== 'active') dropped.push(copyRefOf(w.written))
       }
@@ -456,9 +471,10 @@ export function pendingCommands(context: CommandContext) {
         await deps.decisions.remove(runId).catch(() => {})
         return undefined
       }
-      const left = await rollBackEntry(runId, { by: 'gui' }, deps)
+      // 整理记录读不出、或还有回执等着补记：不知道有哪些回执，一条都没退，写下的都还在
+      const left = await rollBackEntry(runId, { by: 'gui' }, deps).catch(() => ({ kept: writes.map(w => w.memoryId), unrecorded: undefined }))
       if (left.kept === undefined && left.unrecorded === undefined) {
-        await deps.decisions.finishChangeRun(runId, { writes: [] }).catch(() => {})
+        await dropEmptyRun(runId, deps)
         throw error
       }
       return { kept: writes.filter(w => left.kept?.includes(w.memoryId) === true), unrecorded: left.unrecorded ?? [] }
@@ -582,10 +598,10 @@ export function pendingCommands(context: CommandContext) {
       // 跨项目门按目标项目判：移过去之后它就是那个项目的记忆
       const { rejected } = gateRecords([{ id: rec.id, scope: 'workspace', workspacePath }], gov, command.allowCrossWorkspace)
       if (rejected.length > 0) return fail(cmd, 'cross-workspace', crossWorkspaceNote(rejected, []), rejected)
-      // 目标项目里已有这个 id（在用的或最近删除里的）：搬过去会盖掉或撞上它
-      if ((await locateCopy(deps.store, rec.id, { kind: 'workspace', workspacePath })) !== undefined) {
-        return fail(cmd, 'target-taken', `${workspacePath} 里已有记忆 ${rec.id}，未做任何改动`)
-      }
+      // 目标项目里已有这个 id（在用的或最近删除里的）：搬过去会盖掉或撞上它；目录列不出、看不出有没有的也不搬
+      const state = await targetStateOf(deps.store, rec.id, { kind: 'workspace', workspacePath })
+      if (state === 'taken') return fail(cmd, 'target-taken', `${workspacePath} 里已有记忆 ${rec.id}，未做任何改动`)
+      if (state === 'unlisted') return fail(cmd, 'failed', `${workspacePath} 的记忆目录读不出，看不出那里有没有记忆 ${rec.id}，未做任何改动`)
       const snapshot = await deps.snapshots.capture({ operation: 'pre-update', description: `把记忆 ${rec.id} 从全局移到 ${workspacePath} 前`, records: [rec] }, now)
       // 只搬全局这一份（只认层）：内容、id、出处、时间戳不动；撞名由文件表按规则换文件名。
       // 在写入段里按目标项目重验关联和前提：指向别的项目的（手改出来的）去掉。

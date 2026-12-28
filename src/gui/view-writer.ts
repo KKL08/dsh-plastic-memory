@@ -1,12 +1,12 @@
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { MemoryStore, MemoryLogger } from '../store.ts'
-import type { KvTable } from '../kv-table.ts'
+import type { CheckedGet, CheckedList, KvTable } from '../kv-table.ts'
 import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import type { RootLock } from '../root-lock.ts'
 import { isWorkspaceGone, type ProjectGoneCheck } from '../storage/project-folder.ts'
 import { renameFile } from '../rename-file.ts'
-import { byPosition, type LocatedRecord } from '../storage/table.ts'
+import { byPosition, isIncompleteNote, type LocatedRecord } from '../storage/table.ts'
 import type { TypeRegistry } from '../type-registry.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import { isModelChange } from '../governance/undo-rules.ts'
@@ -67,11 +67,15 @@ export interface ViewSourceDeps {
   dreamSnapshots?: Pick<DreamSnapshots, 'runChains'>
 }
 
+/** 上一次生成视图时停手的说明：每次重写视图都会走到清理，和上次一样就不再记日志。 */
+const lastHeld = new WeakMap<MemoryStore, string>()
+
 /**
  * 预读 → 四个全局视图。读 global + 全部 workspace 目录（含 .archive/；只剩归档的项目也读，最近删除要用），
  * 健康只列 global + 体检清单，与 memory_health 体检同一批作用域、同一个预读函数。
  * 顺带是建议忽略表的清理点：读的是全部作用域，引用的记忆已不在用（删除、归档、彻底删除）或内容变了的记录在这里删掉；
  * 也是体检记录表、自动体检设置表的清理点：项目真正删掉了（记忆根下没有它的目录，项目文件夹本身也不在了，也没有工作区对照占着它），它的记录和设置在这里删掉。
+ * 取清单的那一次没把记忆根看全（有核实不了的链接、读不了或缺标记的目录）时，这几样都先留着，记一条日志。
  * 还没有自己记忆的项目（记忆根下没有目录、项目文件夹还在）不算，单独设的自动体检留着，有了记忆就照它体检。
  */
 export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalViews> {
@@ -137,26 +141,34 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
     if (at !== undefined) await readCopy(e.id, memoryId, at)
   }
   const notes = listingNotes(listing, { includeEmpty: false })
-  // 有缺标记或读不出的目录时，项目可能只是这次没认出来，不按「目录不在了」清它的体检记录
-  const isListingComplete = !notes.some(n => n.code === 'marker-missing' || n.code === 'dir-unreadable')
-  if (isListingComplete) {
-    const present = new Set(listing.entries.map(e => e.workspacePath))
-    const isGone = (workspacePath: string) => (deps.isProjectGone ?? isWorkspaceGone)(present, workspacePath)
-    try {
-      await deps.checkups?.removeMissingWorkspaces(isGone)
-    } catch (err) {
-      log.warn('[plastic-memory] 体检记录表清理失败，下次生成视图再试', err)
-    }
-    try {
-      await deps.autoCheckups?.removeMissingWorkspaces(isGone)
-    } catch (err) {
-      log.warn('[plastic-memory] 自动体检设置表清理失败，下次生成视图再试', err)
-    }
+  // 取清单的那一次没把记忆根看全时，项目可能只是没认出来，不按「目录不在了」清它的体检记录和自动体检设置
+  const isRootSeen = listing.isRootSeen === true
+  const present = new Set([...listing.entries, ...(listing.unreadable ?? [])].map(e => e.workspacePath))
+  const heldProjects = new Set<string>()
+  const isGone = async (workspacePath: string) => {
+    if (!(await (deps.isProjectGone ?? isWorkspaceGone)(present, workspacePath))) return false
+    if (!isRootSeen) heldProjects.add(workspacePath)
+    return isRootSeen
   }
+  try {
+    await deps.checkups?.removeMissingWorkspaces(isGone)
+  } catch (err) {
+    log.warn('[plastic-memory] 体检记录表清理失败，下次生成视图再试', err)
+  }
+  try {
+    await deps.autoCheckups?.removeMissingWorkspaces(isGone)
+  } catch (err) {
+    log.warn('[plastic-memory] 自动体检设置表清理失败，下次生成视图再试', err)
+  }
+  const held = heldProjects.size === 0 ? [] : [`记忆根下有核实不了的目录或链接，清单里没有的 ${heldProjects.size} 个项目的体检记录、自动体检设置先留着`]
   if (deps.ignores !== undefined) {
-    // 有读不出的文件或目录时，记下的那份可能就在没读到的地方，这次一条都不清
-    const isComplete = readScopes.every(s => (data.quarantined.get(scopeCacheKey(s)) ?? []).length === 0)
-      && ![...notes, ...data.directoryNotes].some(n => n.code === 'marker-missing' || n.code === 'dir-unreadable')
+    // 有读不出的文件或目录、记忆根没看全时，记下的那份可能就在没读到的地方，这次一条都不清
+    const isComplete = isRootSeen && readScopes.every(s => (data.quarantined.get(scopeCacheKey(s)) ?? []).length === 0)
+      && !data.directoryNotes.some(isIncompleteNote)
+    if (!isComplete) {
+      const count = staleIgnores(data.ignores, data.copiesOf, { isComplete: true, before: now }).length
+      if (count > 0) held.push(`记忆没读全，${count} 条对不上记忆的建议忽略先留着`)
+    }
     // 清理是顺带的：出错只记日志，不挡视图写出（没清掉的记录指纹对不上，本来就不起作用）
     try {
       await deps.ignores.remove(staleIgnores(data.ignores, data.copiesOf, { isComplete, before: now }))
@@ -164,6 +176,8 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
       log.warn('[plastic-memory] 建议忽略表清理失败，下次生成视图再试', err)
     }
   }
+  if (held.join() !== (lastHeld.get(deps.store) ?? '')) for (const text of held) log.warn(`[plastic-memory] ${text}`)
+  lastHeld.set(deps.store, held.join())
   const restoredRuns = new Set([...(await deps.dreamSnapshots?.runChains() ?? [])].flatMap(([runId, c]) => (c.restoredAt !== undefined ? [runId] : [])))
   const views = buildGlobalViews({
     now, memoryRoot: deps.memoryRoot, registry: deps.registry, data, readScopes, healthScopes, open, settled,
@@ -188,8 +202,8 @@ export interface CheckupSourceDeps {
   /** 运行前快照的开关（用时读配置 brewingDreams.restoreSnapshots）；缺省视为开着。 */
   isRestoreSnapshotsOn?: () => boolean
   store: Pick<MemoryStore, 'listWorkspaceDirs'>
-  checkups: Pick<CheckupRecordStore, 'list' | 'claimOf'>
-  autoCheckups: Pick<AutoCheckupSettingStore, 'read'>
+  checkups: Pick<CheckupRecordStore, 'listChecked' | 'getChecked' | 'claimOf'>
+  autoCheckups: Pick<AutoCheckupSettingStore, 'listChecked' | 'getChecked'>
   /** 后台模型的选择表：体检视图写出自动体检、梦境选的模型；缺省当没选。 */
   selections?: Pick<ModelSelectionStore, 'read'>
   /** 语义缓存：还没有完成记录（升级前体检过）的范围，上次体检暂取缓存的时间。 */
@@ -200,22 +214,46 @@ export interface CheckupSourceDeps {
 }
 
 /**
+ * 一张小侧表里这几个键的值。整张表读全了就用那一次；没读全时漏掉的各再读一次，读到的补上，还读不出的连同原因记进 unread：
+ * 它们有没有值不知道，不能当成没有。
+ */
+async function readKeys<T>(
+  table: { getChecked(key: string): Promise<CheckedGet<T>> }, listed: CheckedList<T>, keys: readonly string[],
+): Promise<{ values: Map<string, T>; unread: Map<string, 'read-failed' | 'corrupt'> }> {
+  const values = new Map(listed.entries)
+  const unread = new Map<string, 'read-failed' | 'corrupt'>()
+  if (listed.isComplete) return { values, unread }
+  for (const key of keys) {
+    if (values.has(key)) continue
+    const got = await table.getChecked(key)
+    if (!got.isReadable) unread.set(key, got.reason)
+    else if (got.value !== undefined) values.set(key, got.value)
+  }
+  return { values, unread }
+}
+
+/**
  * 体检视图：只读目录清单、两张小侧表、各范围的认领文件和缓存的时间，不读记忆文件，调度器每次检查都可以读。
  * 列目录里的全部项目（同全局视图的读取范围）和记忆目录列不出的项目，加上还没有自己记忆、单独设了自动体检、记忆梦境或回看补记的项目（菜单才显示得出它的设置）；
  * 可不可体检同体检的口径（checkupScanWorkspaces）：列不出的项目不当成没有记忆，其余体检清单之外的标成不可体检。
+ * 自己的设置读不出（可能设的是仅手动）、体检记录读取失败（可能刚体检过）的范围算不到期，别的范围照常；
+ * 体检记录解析不了的当没体检过：内容已经坏了，体检做完会写一份新的。
  */
 export async function collectCheckupView(deps: CheckupSourceDeps): Promise<CheckupView> {
   const now = deps.now?.() ?? Date.now()
   const listing = await deps.store.listWorkspaceDirs()
   const checkable = new Set(checkupScanWorkspaces(listing))
-  const [settings, records, checkup, dreamsModel, dreamsState] = await Promise.all([
-    deps.autoCheckups.read(), deps.checkups.list(), deps.selections?.read('checkup') ?? null,
+  const [listedSettings, listedRecords, checkup, dreamsModel, dreamsState] = await Promise.all([
+    deps.autoCheckups.listChecked(), deps.checkups.listChecked(), deps.selections?.read('checkup') ?? null,
     deps.selections?.read('dreams') ?? null, deps.dreams === undefined ? undefined : readCheckupDuties(deps.dreams),
   ])
   // 单独设了记忆梦境或回看补记的项目也列上（还没有记忆时界面才看得到它的开关）
   const dreamsKeys = dreamsState === undefined ? [] : [...dreamsState.settings.keys(), ...(dreamsState.reviewSettings?.keys() ?? [])]
-  const scopes = scheduledScopes([...listing.entries.map(e => e.workspacePath), ...checkable], [...settings.keys(), ...dreamsKeys])
-  const byKey = new Map(records.map(r => [r.id, r]))
+  const scopes = scheduledScopes([...listing.entries.map(e => e.workspacePath), ...checkable], [...listedSettings.entries.map(([key]) => key), ...dreamsKeys])
+  const keys = [SCOPE_KEYS.all, ...scopes.map(checkupKey)]
+  const own = await readKeys(deps.autoCheckups, listedSettings, keys)
+  const settings = new Map([...own.values].map(([key, s]) => [key, s.frequency]))
+  const { values: byKey, unread: unreadRecords } = await readKeys(deps.checkups, listedRecords, keys)
   const last = new Map<Scope, number | null>()
   const claims = new Map<Scope, Awaited<ReturnType<CheckupRecordStore['claimOf']>>>()
   for (const scope of scopes) {
@@ -229,6 +267,7 @@ export async function collectCheckupView(deps: CheckupSourceDeps): Promise<Check
     now, governanceEnabled: deps.isGovernanceEnabled?.() ?? true, settings, scopes,
     isCheckable: scope => scope.kind === 'global' || checkable.has(scope.workspacePath),
     lastCheckupAt: scope => last.get(scope) ?? null, claim: scope => claims.get(scope), record: scope => byKey.get(checkupKey(scope)),
+    isDueUnknown: scope => own.unread.has(checkupKey(scope)) || unreadRecords.get(checkupKey(scope)) === 'read-failed',
     // 扩查一项照旧写 null：上一个发布版的进程读同一份视图，要求它在（contract.ts checkupViewSchema）
     allRecord: byKey.get(SCOPE_KEYS.all), selections: { checkup, expansion: null, dreams: dreamsModel },
   })

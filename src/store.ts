@@ -3,19 +3,19 @@ import type { MemoryRecord, MergedInto } from './record-schema.ts'
 import { RecordNotFoundError } from './errors.ts'
 import { expandQueryTerms, matchScore } from './text.ts'
 import {
-  byPosition, isIncompleteNote, newWriteOp, outgoingLinks, resolveLiveFirst, sortLinkRefs,
-  type LinkQuery, type MemoryLogger, type MemoryTable, type LocateTarget, type LocateOptions, type ScopeReadOptions, type ScopeReadResult, type KeywordMatch,
-  type DirectoryNote, type QuarantineEntry, type OpStep, type OpStepHandler, type WriteOp, type IndexOpOptions, type IndexOpOutcome, type IndexUndoOutcome, type RootCensus, type TopicIntent,
+  byPosition, isIncompleteNote, newWriteOp, outgoingLinks, resolveLiveFirst, sortLinkRefs, unreadPlacesOf,
+  type LinkQuery, type LocatedFile, type MemoryLogger, type MemoryTable, type LocateTarget, type LocateOptions, type ScopeReadOptions, type ScopeReadResult, type KeywordMatch,
+  type DirectoryNote, type QuarantineEntry, type OpStep, type OpStepHandler, type PendingStepState, type WriteOp, type IndexOpOptions, type IndexOpOutcome, type IndexUndoOutcome, type RootCensus, type TopicIntent, type UnprocessedPlace, type UnreadPlace,
 } from './storage/table.ts'
 import type { BatchKvTable } from './kv-table.ts'
 import type { RecallStats } from './storage/schema.ts'
 import type { UsageSignalCounts, UsageSignalKind, UsageSignalLog } from './storage/usage-signals.ts'
-import { hasSecret } from './secrets.ts'
+import { hasSecret, maskDiagnostic } from './secrets.ts'
 import { scopeKey, scopeOfMemory, type Scope, type SessionScope } from './scope.ts'
 import type { IndexFiles } from './topic-index.ts'
 import type { IndexOp, IndexPlan } from './topic-ops.ts'
 import { RETENTION_MS } from './retention.ts'
-import { packEntries, packScopeDirs, purgeScopePack, readScopePack, type PackEntry, type ScopePackRead } from './storage/scope-pack.ts'
+import { packEntries, packScopeDirs, purgeScopePack, readScopePack, scopePackHolds, type PackEntry, type ScopePackRead } from './storage/scope-pack.ts'
 import { cleanStaleTmp, isAbandonedTmp } from './storage/stale-tmp.ts'
 import type { FileLocation } from './storage/frontmatter.ts'
 
@@ -51,6 +51,8 @@ export interface DeleteOptions {
   now?: number
   /** 物理删除带去向的记忆时，并成版本的先把它那一版放到去向那条名下（最近删除里的彻底删除）。密钥硬删不给。 */
   isHistoryCarried?: boolean
+  /** 给了、又没找到要动的那一份时，记进动手的那次定位读不出的地方；还是空的才是确实没有（见 MemoryTable.delete）。 */
+  unread?: UnreadPlace[]
 }
 
 /**
@@ -104,6 +106,12 @@ export class MemoryStore {
     return found === undefined ? undefined : byPosition(found)
   }
   locate(id: string, target: LocateTarget = {}, opts?: LocateOptions) { return this.table.locate(id, target, opts) }
+  /** 定位到的这一份此刻的记录，位置即作用域（同 get）。 */
+  recordAt(found: LocatedFile): MemoryRecord { return byPosition(found) }
+  /** 一次读取里没读到的地方，读全了是空的（见 unreadPlacesOf）。 */
+  unreadPlaces(read: Parameters<typeof unreadPlacesOf>[0]) { return unreadPlacesOf(read) }
+  /** 同 locate，分开「确认没有」和「读不出」（见 MemoryTable.locateChecked）。 */
+  locateChecked(id: string, target: LocateTarget = {}) { return this.table.locateChecked(id, target) }
   /** 这个 id 在哪些作用域有副本（任何状态，含只在 .archive/ 里的）：全局在前，项目按路径排序。 */
   copiesOf(id: string): Promise<Scope[]> { return this.table.copiesOf(id) }
   /** 同 copiesOf，读不全时为 undefined（见 MemoryTable.completeCopiesOf）。 */
@@ -127,9 +135,10 @@ export class MemoryStore {
     return this.table.put(record, from, skipIf, op)
   }
   /** 读改写：锁内按调用方读到的那条记录定位（定位约定同 put），对磁盘上的当前内容套 fn；
-   *  调用方读到之后被别处改过的字段不丢。只改几个字段的写回都该走这里，整条替换才用 put。 */
-  update(record: Pick<MemoryRecord, 'id' | 'workspacePath'>, fn: (current: MemoryRecord) => MemoryRecord, from: LocateTarget = { workspacePath: record.workspacePath }, op?: WriteOp) {
-    return this.table.update(record.id, from, fn, op)
+   *  调用方读到之后被别处改过的字段不丢。只改几个字段的写回都该走这里，整条替换才用 put。
+   *  unread：给了、又没找到时，记进这次定位读不出的地方；还是空的才是确实没有。 */
+  update(record: Pick<MemoryRecord, 'id' | 'workspacePath'>, fn: (current: MemoryRecord) => MemoryRecord, from: LocateTarget = { workspacePath: record.workspacePath }, op?: WriteOp, unread?: UnreadPlace[]) {
+    return this.table.update(record.id, from, fn, op, undefined, unread)
   }
 
   /** 这次写入落没落盘：作用域里有没有提交标记等于 op 的那一份（见 MemoryTable.locateWrittenBy）。 */
@@ -183,21 +192,29 @@ export class MemoryStore {
    * hardDelete 物理删除文件（不进 .archive/，不可恢复）：给密钥硬删（tools/forget.ts）和最近删除里的彻底删除（gui/commands-memory.ts）用。
    * opts.at：只认这个作用域里的那一份（见 LocateTarget），可见集合里别的作用域的副本更新也不改到它头上。
    * skipIf：锁内对将被删的那份求值（位置即作用域，同 get），为真就不删、返回 false。
+   * removedCopies、unprocessed：给了就记进连带删掉的副本、没处理的地方（见 MemoryTable.delete）。
    */
   hardDelete(
-    record: Pick<MemoryRecord, 'id' | 'workspacePath'>, opts: DeleteOptions & { removedCopies?: Scope[] } = {}, skipIf?: (current: MemoryRecord) => boolean,
+    record: Pick<MemoryRecord, 'id' | 'workspacePath'>, opts: DeleteOptions & { removedCopies?: Scope[]; unprocessed?: UnprocessedPlace[] } = {}, skipIf?: (current: MemoryRecord) => boolean,
   ): Promise<boolean> {
     return this.table.delete(record.id, deleteTarget(record, opts), skipIf && (found => skipIf(byPosition(found))), undefined, {
       ...(opts.isHistoryCarried === true ? { isHistoryCarried: true } : {}), ...(opts.removedCopies !== undefined ? { removedCopies: opts.removedCopies } : {}),
+      ...(opts.unprocessed !== undefined ? { unprocessed: opts.unprocessed } : {}), ...(opts.unread !== undefined ? { unread: opts.unread } : {}),
     })
   }
 
   async softDelete(record: Pick<MemoryRecord, 'id' | 'workspacePath'>, opts: DeleteOptions = {}): Promise<boolean> {
     const target = deleteTarget(record, opts)
-    // 没找到要在锁内确认：调用方读到过它，锁外这一眼可能正夹在别的写入挪它的中间（见 LocateOptions）
-    if (!(await this.table.locate(record.id, target, { isMissRechecked: true }))) return false
+    // 没找到要在锁内确认：调用方读到过它，锁外这一眼可能正夹在别的写入挪它的中间（见 LocateOptions）。还没有再分是读不出还是确实没有
+    if (!(await this.table.locate(record.id, target, { isMissRechecked: true }))) {
+      const found = await this.table.locateChecked(record.id, target)
+      if (found.value === undefined) {
+        opts.unread?.push(...found.unread)
+        return false
+      }
+    }
     try {
-      await this.table.update(record.id, target, r => markDeleted(r, opts.now))
+      await this.table.update(record.id, target, r => markDeleted(r, opts.now), undefined, undefined, opts.unread)
     } catch (err) {
       if (err instanceof RecordNotFoundError) return false   // 定位之后被别处删掉
       throw err
@@ -217,7 +234,7 @@ export class MemoryStore {
         // 过了保留期的归档文件等维护点来清，清之前也不能复活：恢复的资格不看文件清没清
         if (deletedAt !== undefined && deletedAt < cutoff) throw new RecordNotFoundError(r.id)
         return { ...r, status: 'active', updatedAt: now }
-      })
+      }, undefined, undefined, opts.unread)
     } catch (err) {
       if (err instanceof RecordNotFoundError) return false   // 定位之后被别处删掉
       throw err
@@ -240,14 +257,18 @@ export class MemoryStore {
     } = {},
   ): Promise<'deleted' | 'has-secret' | 'changed' | 'missing'> {
     const target = deleteTarget(record, opts)
-    if (!(await this.table.locate(record.id, target, { isMissRechecked: true }))) return 'missing'
+    const found = await this.table.locateChecked(record.id, target)
+    if (found.value === undefined) {
+      opts.unread?.push(...found.unread)
+      return 'missing'
+    }
     try {
       // 走 update 的读改写：写盘前又被改就在新内容上重判，判密钥看的始终是将被覆盖的那份
       let outcome: 'deleted' | 'has-secret' | 'changed' = 'deleted'
       await this.table.update(record.id, target, (r) => {
         outcome = opts.isChanged?.(r) === true ? 'changed' : (opts.isSecret ?? hasSecret)(r) ? 'has-secret' : 'deleted'
         return outcome === 'deleted' ? { ...markDeleted(r, opts.now), ...(opts.mergedInto !== undefined ? { mergedInto: opts.mergedInto } : {}) } : r
-      }, opts.op, opts.removedCopies)
+      }, opts.op, opts.removedCopies, opts.unread)
       return outcome
     } catch (err) {
       if (err instanceof RecordNotFoundError) return 'missing'   // 定位之后被别处删掉
@@ -282,7 +303,7 @@ export class MemoryStore {
    * 项目还没写过、还没有目录时写一份空包。返回包里的记忆文件数。beforeReplace 在换上新包的同一个写入段里、换上之前做。
    */
   async packScope(scope: Scope, dest: string, beforeReplace?: () => Promise<void>): Promise<{ count: number }> {
-    const { dirs } = await this.dirsOf(scope)
+    const dirs = await this.scopeDirs(scope)
     return packScopeDirs(dirs, dest, locOfScope(scope), fn => this.writeSection(fn), beforeReplace)
   }
 
@@ -314,15 +335,26 @@ export class MemoryStore {
 
   /**
    * 彻底删除、密钥硬删之后，从一份 packScope 拍的包里去掉这几条记忆的原文（见 storage/scope-pack.ts 的 purgeScopePack）：
-   * 读包、写临时文件在段外，核对这份包没变之后换上新包（格式坏了的删掉）在写入段里做。
+   * 读包、写临时文件在段外，核对这份包没变之后换上新包（格式坏了的删掉）在写入段里做。isComplete 为假：留着分不清是不是它们的条目。
    */
-  async purgePack(scope: Scope, path: string, ids: ReadonlySet<string>): Promise<void> {
-    await purgeScopePack(path, ids, locOfScope(scope), fn => this.writeSection(fn))
+  async purgePack(scope: Scope, path: string, ids: ReadonlySet<string>): Promise<{ isComplete: boolean }> {
+    return purgeScopePack(path, ids, locOfScope(scope), fn => this.writeSection(fn))
   }
 
-  /** 一个作用域的记忆目录（同 readRaw、packScope 的取法）：按目录换历史版本时，包里的目录名对回这里的目录。 */
+  /** 一份 packScope 拍的包里还有没有这几条记忆的原文，分不清的也算（见 storage/scope-pack.ts 的 scopePackHolds）；只看不清。 */
+  async packHolds(scope: Scope, path: string, ids: ReadonlySet<string>): Promise<boolean> {
+    return scopePackHolds(path, ids, locOfScope(scope))
+  }
+
+  /**
+   * 一个作用域的记忆目录（同 readRaw 的取法）：拍包按它列，按目录换历史版本时包里的目录名对回这里的目录。
+   * 有目录读不出、认不全时抛错：少了一个，拍出来的包就缺一块，历史版本也没处放回。
+   */
   async scopeDirs(scope: Scope): Promise<string[]> {
-    return (await this.dirsOf(scope)).dirs
+    const { dirs, directoryNotes } = await this.dirsOf(scope)
+    const unread = directoryNotes.find(isIncompleteNote)
+    if (unread !== undefined) throw new Error(`记忆目录读不出：${maskDiagnostic(unread.path)}`)
+    return dirs
   }
 
   /** 把一个作用域的主题索引整份换成 files（见 MemoryTable.replaceIndex）；没有主题索引的实现什么都不做。 */
@@ -380,6 +412,11 @@ export class MemoryStore {
     return this.table.hasPendingStep?.(match) ?? false
   }
 
+  /** 同 hasPendingStep，分开「没有」和「读不出」（见 MemoryTable.hasPendingStepChecked）。 */
+  hasPendingStepChecked(match: (step: OpStep) => boolean): PendingStepState {
+    return this.table.hasPendingStepChecked?.(match) ?? 'none'
+  }
+
   /** 这次写入里文件表自己的 kind 那一步当场没做成（见 MemoryTable.hasUnfinishedOwnStep）；表不支持时为否。 */
   hasUnfinishedOwnStep(op: string, kind: string): boolean {
     return this.table.hasUnfinishedOwnStep?.(op, kind) ?? false
@@ -407,11 +444,11 @@ export class MemoryStore {
     return isListed ? found : { ...found, isComplete: false }
   }
 
-  /** 反向查询看的目录：全局记忆看全局和所有项目，项目记忆看本项目。列项目目录有读不全的（读不了、缺标记）时 isListed 为假。 */
+  /** 反向查询看的目录：全局记忆看全局和所有项目，项目记忆看本项目。列项目目录有读不全的（读不了、缺标记，之前认出过的项目这次核实不了）时 isListed 为假。 */
   private async linkDirsOf(scope: Scope): Promise<{ dirs: string[]; isListed: boolean }> {
     if (scope.kind === 'global') {
       const listing = await this.table.listWorkspaceDirs()
-      return { dirs: [this.table.globalDir, ...listing.entries.map(e => e.dir)], isListed: !listing.directoryNotes.some(isIncompleteNote) }
+      return { dirs: [this.table.globalDir, ...listing.entries.map(e => e.dir)], isListed: listing.unverifiedProjects === undefined && !listing.directoryNotes.some(isIncompleteNote) }
     }
     const own = await this.table.workspaceDirs(scope.workspacePath)
     return { dirs: own.dirs, isListed: own.directoryNotes.length === 0 }

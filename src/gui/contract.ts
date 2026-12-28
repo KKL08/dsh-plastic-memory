@@ -1456,6 +1456,9 @@ const commandResultShapes = z.discriminatedUnion('ok', [
     /**
      * apply-edits：只应用了一部分（中途失败、已写的没能全部退回）。memoryIds 只列仍是这次写下、记进账本可撤销的；
      * 回退之前已被别处接着改过的停在别处的版本，不进账本、不可撤销，列在 unrecordedIds。两者之外的都已退回或没写。
+     * hard-delete、resolve 和 apply-proposal 删一方（和 isHardDeleted 一起给）：记忆已经彻底删除，但有快照、同 id 的副本、历史版本或记忆梦境的快照没处理到（读不出、写不进去、分不清是谁的），
+     * 里面可能还有原文。
+     * set-dreams、set-session-review 改「全部」：默认设置已经写下、已经生效，有项目没能跟着更新，同一个设置再提交一次就补齐。
      */
     isPartial: z.literal(true).optional(),
     unrecordedIds: z.array(z.string()).optional(),
@@ -1620,7 +1623,7 @@ const commandResultShapes = z.discriminatedUnion('ok', [
      * undo 被挡住时挡在哪条记忆、为什么（所有撤销入口都带，界面按 reason 选说法）。changed 之后又改过，expired 改前版本过了保留期，
      * kept-third-party 逐条还原到它时被别处抢先改了，deleted 这条此刻在最近删除里（恢复后才能撤），member-deleted 记忆梦境的这一组
      * 有记忆已彻底删除（整批撤销时是剩下的组都这样，一组都撤不了），premise 有在用的记忆把它现在这一版记成了依据、撤销会让那些记忆的依据对不上
-     * （dependents 点名前几条、dependentCount 是总数），unreadable 有记忆文件读不出、查不全有没有这样的记忆（path 是读不出的目录或文件）。
+     * （dependents 点名前几条、dependentCount 是总数），unreadable 有记忆文件读不出、查不全有没有这样的记忆（path 是读不出的目录、或读不出的文件所在的目录，不带文件名，目录名里的密钥遮掉）。
      * op 是挡住的那条回执，按回执撤的（记忆梦境、变更集）才有：记忆梦境的界面据此说明卡在哪一项、可以先逐项撤其余的。
      */
     undoBlock: z.object({

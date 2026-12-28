@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rename, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, sep } from 'node:path'
@@ -10,7 +10,10 @@ import { ARCHIVE_DIR, GLOBAL_DIR, INDEX_FILE, WORKSPACE_MARKER, workspaceDirName
 import type { RecallStats } from '../../src/storage/schema.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
 import { record as baseRecord } from '../helpers/record.ts'
-import { InMemoryKvTable } from '../helpers/in-memory-kv.ts'
+import { MemoryStore } from '../../src/store.ts'
+import { SnapshotStore } from '../../src/governance/snapshots.ts'
+import type { MemorySnapshot } from '../../src/governance/schema.ts'
+import { InMemoryBatchKvTable, InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { writesDuring } from '../helpers/fs-writes.ts'
 import { indexText, indexTree, indexedIds, indexedIdsMatchDisk, isIndexPath, projectedCount } from '../helpers/topic-index.ts'
 import { INDEX_DIR, INDEX_TOPICS_DIR } from '../../src/storage/index-store.ts'
@@ -19,10 +22,12 @@ import { posixPath } from '../helpers/posix-path.ts'
 
 // 写入路径的开销：写完不做整目录维护，也不碰主题索引和 MEMORY.md（留到维护点）；按 id 找文件先看派生库的提示。
 // 真文件系统、真 node:sqlite。reads：tracing 期间记下 readFile 读过的路径（看定位读了哪些文件的内容）。
-const { reads, unlistable, hooks } = vi.hoisted(() => ({
+const { reads, unlistable, unreadable, hooks } = vi.hoisted(() => ({
   reads: { tracing: false, paths: [] as string[], listed: [] as string[] },
   // 列目录时抛 EACCES 的目录（精确到这一层）
   unlistable: new Set<string>(),
+  // 读内容时抛 EIO 的文件
+  unreadable: new Set<string>(),
   // afterRename：插件把一个文件改名落盘之后、接着往下做之前插进来的「别人的改动」（只触发一次）
   hooks: { afterRename: undefined as undefined | ((to: string) => Promise<void>) },
 }))
@@ -30,6 +35,7 @@ vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
   const readFile = vi.fn(async (...args: Parameters<typeof actual.readFile>) => {
     if (reads.tracing) reads.paths.push(String(args[0]))
+    if (unreadable.has(String(args[0]))) throw Object.assign(new Error('读取失败'), { code: 'EIO' })
     return actual.readFile(...args)
   })
   const readdir = vi.fn(async (...args: Parameters<typeof actual.readdir>) => {
@@ -64,6 +70,7 @@ afterEach(async () => {
   reads.listed = []
   hooks.afterRename = undefined
   unlistable.clear()
+  unreadable.clear()
   for (const index of indexes.splice(0)) index.close()
   await rm(root, { recursive: true, force: true })
   await rm(stateDir, { recursive: true, force: true })
@@ -525,7 +532,8 @@ describe('索引里的文字跟着记忆走，彻底删除后不留', () => {
 })
 
 describe('写入读的文件数不随目录大小增长', () => {
-  async function filesReadPerWrite(n: number): Promise<string[]> {
+  /** 预热过派生库的 n 条的目录里做一次 act，读了哪些记忆文件。 */
+  async function filesReadBy(n: number, act: (t: FileTable, target: { workspacePath: string }) => Promise<unknown>): Promise<string[]> {
     const ws = `/tmp/proj-size-${n}`
     const dir = join(root, workspaceDirName(ws))
     await mkdir(dir, { recursive: true })
@@ -540,13 +548,14 @@ describe('写入读的文件数不随目录大小增长', () => {
     const t = new FileTable({ root, stats: new InMemoryKvTable<RecallStats>(), now: () => NOW, log: quietLog, index: newIndex() })
     const target = { workspacePath: ws }
     await t.update(`mem_${n}_0`, target, r => ({ ...r, content: '预热', updatedAt: NOW }))   // 第一次：逐个读一遍记提示
-    const read = await contentReads(async () => {
-      await t.update(`mem_${n}_1`, target, r => ({ ...r, content: '改一次', updatedAt: NOW }))
-      await t.create(record({ id: `mem_${n}_new`, name: '新条目', scope: 'workspace', workspacePath: ws }))
-    })
-    expect((await readdir(dir)).filter(f => f.endsWith('.md')).length).toBe(n + 1 + 1)
+    const read = await contentReads(() => act(t, target))
     return read.map(p => p.slice(p.indexOf('/') + 1))
   }
+  const filesReadPerWrite = (n: number) => filesReadBy(n, async (t, target) => {
+    await t.update(`mem_${n}_1`, target, r => ({ ...r, content: '改一次', updatedAt: NOW }))
+    await t.create(record({ id: `mem_${n}_new`, name: '新条目', scope: 'workspace', ...target }))
+    expect((await readdir(join(root, workspaceDirName(target.workspacePath)))).filter(f => f.endsWith('.md')).length).toBe(n + 1 + 1)
+  })
 
   it('300 条的目录里改一条加建一条，读的记忆文件和 30 条的目录一样，只有自己动到的', async () => {
     const small = await filesReadPerWrite(30)
@@ -555,5 +564,110 @@ describe('写入读的文件数不随目录大小增长', () => {
     expect(large).toEqual(small)
     // 改的那条先读一遍；写下的两条各回读一遍，链接反向索引按回读到的内容记
     expect(new Set(large)).toEqual(new Set(['m1.md', '新条目.md']))
+  })
+
+  it('软删一条：去掉它的索引行之前要确认没有漏读的副本，也只读自己动到的文件', async () => {
+    const forget = (n: number) => filesReadBy(n, (t, target) => t.update(`mem_${n}_1`, target, r => ({ ...r, status: 'deleted' })))
+    const large = await forget(300)
+    expect(large).toEqual(await forget(30))
+    expect(new Set(large)).toEqual(new Set(['m1.md', `${ARCHIVE_DIR}/条目-00001.md`]))
+  })
+})
+
+describe('按快照恢复最近删除里的记忆，读的文件数不随目录大小增长', () => {
+  const HINT = { target: 'hint', session: { workspacePath: undefined, usesGlobal: true }, overwrite: false, now: () => NOW } as const
+  function open(index = newIndex()) {
+    const table = new FileTable({ root, stats: new InMemoryKvTable<RecallStats>(), now: () => NOW, log: quietLog, index, hintRacyMs: -60_000 })
+    return { table, store: new MemoryStore(table, quietLog, new InMemoryBatchKvTable<RecallStats>()), snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()) }
+  }
+  /** 目录里 n 条在用的，删掉其中 5 条再按快照一起恢复，数读过几次记忆文件的内容。 */
+  async function readsOfRestore(n: number) {
+    for (let i = 0; i < n; i++) await seed(globalDir(), `m${i}.md`, record({ id: `mem_${i}`, name: `条目${i}` }))
+    const { table: t, store, snapshots } = open()
+    await t.maintain([globalDir()])
+    const targets = await Promise.all([0, 1, 2, 3, 4].map(async i => (await store.get(`mem_${i}`))!))
+    const snapshot = await snapshots.capture({ operation: 'pre-forget', description: '遗忘前', records: targets }, NOW)
+    for (const r of targets) await store.softDelete(r, { now: NOW })
+    await t.maintain([globalDir()])
+    let restored: string[] = []
+    const paths = await contentReads(async () => {
+      ({ restored } = await snapshots.restore(snapshot, undefined, store, HINT))
+    })
+    expect(restored).toEqual(targets.map(r => r.id))
+    return paths.length
+  }
+
+  it('30 条的目录和 150 条的目录一样', async () => {
+    const small = await readsOfRestore(30)
+    for (const index of indexes.splice(0)) index.close()
+    await rm(root, { recursive: true, force: true })
+    await rm(indexPath(), { force: true })
+    const large = await readsOfRestore(150)
+    expect(large).toBe(small)
+  })
+
+  // 提示说不全的时候不能省：归档里找得到，在用目录里还有一份读不出的，照样要查出来、不写回
+  const keepIdLine = (text: string) => text.replace(/^type: .*$/m, 'type: [')
+  /** 删进最近删除之后，在用目录里又有同 id、解析不了的一份；按快照恢复，返回结果和在用目录里的文件名。 */
+  async function restoredWithTwin(index: DerivedIndex, prepare: (twin: string, t: FileTable) => Promise<unknown>) {
+    for (const id of ['mem_a', 'mem_b']) await seed(globalDir(), `${id}.md`, record({ id, name: id }))
+    const { table, store, snapshots } = open(index)
+    await table.maintain([globalDir()])
+    const target = (await store.get('mem_a'))!
+    const snapshot = await snapshots.capture({ operation: 'pre-forget', description: '遗忘前', records: [target] }, NOW)
+    await store.softDelete(target, { now: NOW })
+    await table.maintain([globalDir()])
+    const twin = join(globalDir(), 'twin.md')
+    await prepare(twin, table)
+    const result = await snapshots.restore(snapshot, undefined, store, HINT)
+    return { restored: result.restored, unreadable: result.unreadable, files: (await readdir(globalDir())).filter(f => /^(mem_|twin)/.test(f)).sort() }
+  }
+  const kept = { restored: [], unreadable: ['mem_a'], files: ['mem_b.md', 'twin.md'] }
+  const badTwin = keepIdLine(encodeRecord(record({ id: 'mem_a', name: '在用的' }), {}))
+
+  it('维护重记提示时那一份读取失败、没记下是谁的：照样整层查，不写回', async () => {
+    const result = await restoredWithTwin(newIndex(), async (twin, t) => {
+      await writeFile(twin, badTwin)
+      unreadable.add(twin)
+      await t.maintain([globalDir()])
+      unreadable.clear()
+    })
+    expect(result).toEqual(kept)
+  })
+
+  it('查在用目录那一层的提示失败：不当成没有，照样整层查，不写回', async () => {
+    class FailingIndex extends DerivedIndex {
+      isFailing = false
+      override filesOf(level: string, id: string) { return this.isFailing && level === globalDir() ? undefined : super.filesOf(level, id) }
+    }
+    const index = new FailingIndex({ path: indexPath(), log: quietLog })
+    indexes.push(index)
+    expect(await restoredWithTwin(index, async (twin) => {
+      await writeFile(twin, badTwin)
+      index.isFailing = true
+    })).toEqual(kept)
+  })
+
+  it('提示没有记全整层（说不清记了哪些文件）：照样整层查，不写回', async () => {
+    const index = newIndex()
+    expect(await restoredWithTwin(index, async (twin) => {
+      await writeFile(twin, badTwin)
+      const { mtimeMs, ino } = await stat(globalDir())
+      expect(index.replaceLevel(globalDir(), { mtimeMs, ino, scannedAt: Date.now(), listing: '' }, [], index.levelScan(globalDir())?.rev)).toBe(true)
+    })).toEqual(kept)
+  })
+
+  it('全局那份提示里找得到、读得出，项目里那份读不出：不写进项目，两份都不动', async () => {
+    const own = join(wsDir(), 'own.md')
+    await seed(globalDir(), 'mem_a.md', record({ id: 'mem_a', name: '甲' }))
+    await seed(wsDir(), 'own.md', record({ id: 'mem_a', name: '甲', scope: 'workspace', workspacePath: WS }))
+    const { table, store, snapshots } = open()
+    await table.maintain([globalDir(), wsDir()])
+    const snapshot = await snapshots.capture({ operation: 'manual', description: '改之前', records: [(await store.get('mem_a', { kind: 'workspace', workspacePath: WS }))!] }, NOW)
+    await writeFile(own, keepIdLine(await readFile(own, 'utf8')))
+    await table.maintain([globalDir(), wsDir()])
+    expect(await snapshots.restore(snapshot, undefined, store, { ...HINT, session: { workspacePath: WS, usesGlobal: true }, overwrite: true })).toMatchObject({ restored: [], unreadable: ['mem_a'] })
+    expect((await readdir(wsDir())).filter(f => f.endsWith('.md') && f !== INDEX_FILE)).toEqual(['own.md'])
+    expect(existsSync(join(globalDir(), 'mem_a.md'))).toBe(true)
   })
 })

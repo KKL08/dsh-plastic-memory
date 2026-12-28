@@ -1,4 +1,4 @@
-import type { CasKvTable, CheckedListKvTable } from '../kv-table.ts'
+import type { CasKvTable, CheckedGetKvTable, CheckedListKvTable } from '../kv-table.ts'
 import type { RootLock } from '../root-lock.ts'
 import type { DreamMarks, DreamsRecord, DreamsCheckup } from '../storage/schema.ts'
 import { scopeKey, type Scope } from '../scope.ts'
@@ -54,8 +54,11 @@ export interface DreamsState {
   reviewSwitchRev?: number
 }
 
-/** 写开关的结果：written 写下了；unknown 开关表读不全，什么都没写（读不出的那条可能就是默认值或这个范围自己的设置）。 */
-export type SwitchWriteOutcome = 'written' | 'unknown'
+/**
+ * 写开关的结果：written 写下了；unknown 开关表读不全，什么都没写（读不出的那条可能就是默认值或这个范围自己的设置）；
+ * partial 默认值写下了、已经生效，failures 里的范围（键是范围键）没能跟着推进开关代次，同一个设置再写一次就补齐。
+ */
+export type SwitchWriteOutcome = 'written' | 'unknown' | { kind: 'partial'; failures: Array<{ key: string; error: unknown }> }
 
 /**
  * 推回看补记水位的结果：written 写下了；lost 记录里的没做完已不是这次运行；off 补记已不生效或换了开启期；
@@ -76,7 +79,7 @@ export function isRunUnstopped(record: Pick<DreamsRecord, 'unfinished'> | undefi
 export type DreamsBaseline = { kind: 'none' } | { kind: 'unavailable' } | { kind: 'ok'; marks: Record<string, string> }
 
 export class DreamsStore {
-  private readonly records: CasKvTable<DreamsRecord> & CheckedListKvTable<DreamsRecord>
+  private readonly records: CasKvTable<DreamsRecord> & CheckedGetKvTable<DreamsRecord>
   private readonly marks: CasKvTable<DreamMarks> & CheckedListKvTable<DreamMarks>
   private readonly now: () => number
   private readonly lock: Pick<RootLock, 'run'>
@@ -85,7 +88,7 @@ export class DreamsStore {
    * now：开关由关变开时记下回看补记的开启时刻用。lock：侧表那把写锁（接线层注入；表自己的读改写也在它里面，段内再进不等待）：
    * 开关写入（默认值连同各项目的代次）和推回看补记水位各在一段里做，推水位时读到的默认值和项目值是同一时刻的。不给时不加锁。
    */
-  constructor(records: CasKvTable<DreamsRecord> & CheckedListKvTable<DreamsRecord>, marks: CasKvTable<DreamMarks> & CheckedListKvTable<DreamMarks>, now: () => number = () => Date.now(), lock: Pick<RootLock, 'run'> = { run: fn => fn() }) {
+  constructor(records: CasKvTable<DreamsRecord> & CheckedGetKvTable<DreamsRecord>, marks: CasKvTable<DreamMarks> & CheckedListKvTable<DreamMarks>, now: () => number = () => Date.now(), lock: Pick<RootLock, 'run'> = { run: fn => fn() }) {
     this.records = records
     this.marks = marks
     this.now = now
@@ -93,7 +96,7 @@ export class DreamsStore {
   }
 
   async read(): Promise<DreamsState> {
-    const { entries, isComplete, hasMisnamed } = await this.records.listChecked()
+    const { entries, isComplete, misnamed } = await this.records.listChecked()
     const settings = new Map<string, boolean>()
     const records = new Map<string, DreamsRecord>()
     const reviewSettings = new Map<string, boolean>()
@@ -110,7 +113,7 @@ export class DreamsStore {
     }
     return {
       isComplete, settings, records, usageRuns, reviewSettings, reviewEpochs,
-      ...(reviewSwitchRev !== undefined ? { reviewSwitchRev } : {}), ...(hasMisnamed === true ? { hasMisnamedRecords: true as const } : {}),
+      ...(reviewSwitchRev !== undefined ? { reviewSwitchRev } : {}), ...(misnamed !== undefined ? { hasMisnamedRecords: true as const } : {}),
     }
   }
 
@@ -140,13 +143,20 @@ export class DreamsStore {
    * 项目的代次记着对齐到的改动次数（allRev）：后面逐条推进写到一半失败时，没跟上的项目对不上，生效判定按没生效（见 resolveSessionReview）；
    * 下一次开关写入（含重试）对齐它时按改前是关算，开着就开新的开启期，不把中间可能关着的那段读进来（见 withEpoch）。
    * 开关表读不全时什么都不写、回 unknown：读不出的默认值会被当成没有，项目就会接上默认值的旧开启期，把关着那段的消息读进来。
-   * 核对和写入在同一段里，段内别的开关写入插不进来。
+   * 核对和写入在同一段里，段内别的开关写入插不进来。要推进哪些项目按核对时读全的那份清单，不另列一遍：再列时漏读一条，
+   * 那个项目就没推进，却答 written。默认值写下之后有一条没改成（读不出、写不进）时，其余的照常推进，最后回 partial：停在那一条的话，
+   * 后面一直开着的项目也对不齐，重试时会开新的开启期，漏掉中间那段消息。
    */
   private async writeSwitch(key: string, change: (cur: DreamsRecord) => DreamsRecord): Promise<SwitchWriteOutcome> {
     return this.lock.run(async () => {
-      if (!(await this.records.listChecked()).isComplete) return 'unknown'
+      const { entries, isComplete } = await this.records.listChecked()
+      if (!isComplete) return 'unknown'
+      const all = await this.records.getChecked(DREAMS_ALL_KEY)
+      if (!all.isReadable) return 'unknown'
+      // 清单里没有默认值、单独读却读到了：列的那一刻整张表看不见（放它的盘短暂断开），清单里没有的项目也不能当成没有
+      if (all.value !== undefined && !entries.some(([k]) => k === DREAMS_ALL_KEY)) return 'unknown'
       const now = this.now()
-      const allBefore = await this.records.get(DREAMS_ALL_KEY)
+      const allBefore = all.value
       if (key !== DREAMS_ALL_KEY) {
         const rev = allBefore?.reviewSwitchRev ?? 0
         await this.records.update(key, (cur) => {
@@ -167,15 +177,19 @@ export class DreamsStore {
       })
       const revBefore = allBefore?.reviewSwitchRev ?? 0
       const revAfter = allAfter?.reviewSwitchRev ?? 0
-      const { entries } = await this.records.listChecked()
+      const failures: Array<{ key: string; error: unknown }> = []
       for (const [k, rec] of entries) {
         if (k === DREAMS_ALL_KEY || k === DREAMS_USAGE_KEY) continue
         if (rec.enabled === undefined && rec.sessionReview?.enabled === undefined && rec.reviewEpoch === undefined) continue
-        await this.records.update(k, cur => (cur === undefined
-          ? undefined
-          : withEpoch(cur, allBefore?.reviewEpoch, isAligned(cur, revBefore) && isReviewSwitchOn(cur, allBefore), isReviewSwitchOn(cur, allAfter), now, revAfter)))
+        try {
+          await this.records.update(k, cur => (cur === undefined
+            ? undefined
+            : withEpoch(cur, allBefore?.reviewEpoch, isAligned(cur, revBefore) && isReviewSwitchOn(cur, allBefore), isReviewSwitchOn(cur, allAfter), now, revAfter)))
+        } catch (error) {
+          failures.push({ key: k, error })
+        }
       }
-      return 'written'
+      return failures.length === 0 ? 'written' : { kind: 'partial', failures }
     })
   }
 

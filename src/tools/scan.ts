@@ -28,7 +28,7 @@ import {
 } from '../governance/checkup-plan.ts'
 import { fitsCheckupBatch, packCheckupRound, planCheckupRun, type CheckupBatch } from '../governance/checkup-batches.ts'
 import { checkupCandidates, prepareCheckupPairs, type CandidateInput, type CheckupCandidate } from '../governance/checkup-candidates.ts'
-import { currentRuleDigests, evidenceOf, ruleKey, rulesToCarry, type Evidence, type EvidenceInput } from '../governance/checkup-evidence.ts'
+import { currentRuleDigests, evidenceOf, hitResults, ruleKey, rulesToCarry, type Evidence, type EvidenceInput } from '../governance/checkup-evidence.ts'
 import { compatRules, hasMissedRules, prepareRoundRules, rulePrompt, type BatchRules } from '../governance/rule-routing.ts'
 import type { CheckupCache, RuleExceptionRow } from '../storage/checkup-cache.ts'
 import { exceptionRows, exceptionSourceOf, ruleState } from '../governance/rule-exceptions.ts'
@@ -45,10 +45,10 @@ import { applyIgnores, type AdviceIgnoreStore } from '../governance/advice-ignor
 import { dropMisreportedSecrets, type PendingHoldStore } from '../governance/pending-holds.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import { prereadScopes, listingNotes, requestedProjects, checkupScanWorkspaces, isScopeUnread as isScopeUnreadIn, renderDirectoryNotes, uniqueNotes } from './scope-preread.ts'
-import { isIncompleteNote, type DirectoryNote, type WorkspaceDirListing } from '../storage/table.ts'
+import type { DirectoryNote, WorkspaceDirListing } from '../storage/table.ts'
 import { isWorkspaceGone, type ProjectGoneCheck } from '../storage/project-folder.ts'
 import { buildCrossWsPrompt, runCrossWsScan, findEntityDuplicates, summaryLine, CROSS_WS_PROMPT_VERSION, type CrossWsDuplicate } from '../governance/cross-ws.ts'
-import { decisionWorkspaces, decisionWorkspacesNote, locateCopy, locateCopyEvidence, readCopyEvidenceForDeletion, readScopeEvidence, workspaceLabel } from './workspace-gate.ts'
+import { decisionWorkspaces, decisionWorkspacesNote, locateCopy, locateCopyChecked, locateCopyEvidence, readCopyEvidenceForDeletion, readScopeEvidence, workspaceLabel } from './workspace-gate.ts'
 import { syncGlobalDefaults } from './global-defaults.ts'
 import { ledgerLabel, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, GLOBAL_SCOPE_KEY, type Scope } from '../scope.ts'
 import { createFindingSourceCheck, type FindingSourceDeps } from './finding-sources.ts'
@@ -583,7 +583,9 @@ function prepareCrossWs(
   const prompt = buildCrossWsPrompt(admitted, global)
   const read = resultsDb?.readRound(CROSS_WS_ROUND)
   const recheckBefore = Math.max(read?.recheckBefore ?? 0, recheckAt)
-  const row = crossWsRows(read?.rows ?? []).find(r => r.key === key)
+  const rows = crossWsRows(read?.rows ?? [])
+  // 只认最近比过的那一行：有读不出的文件时旧行不清，恢复之后键又对上的可能是较早的结论。行里分不出是哪条记忆的结论，不能像普通轮那样逐条取新的
+  const row = rows.find(r => r.key === key && !rows.some(newer => newer.checkedAt > r.checkedAt))
   return {
     byWorkspace: admitted, global, members, key,
     cost: estimateTokens(prompt.system) + estimateTokens(prompt.user),
@@ -612,15 +614,22 @@ function baselineOf(round: SemanticRound, checked: Evidence | undefined): Checku
   return 'read'
 }
 
-// 整轮一批只认整批命中。多批轮把这次成功的行和历史行一起核对，写库失败也用内存中的结论。
+// 整轮一批只认整批命中，命中的行之后又单独查过的记忆以更新的为准。多批轮把这次成功的行和历史行一起核对，写库失败也用内存中的结论。
 function roundResults(round: SemanticRound) {
   const { batches, related } = round
   if (!related) {
     const keys = new Set(batches.map(b => b.key))
     const missingSelf = new Map(batches.filter(b => !isBatchValid(b)).flatMap(b => b.members))
     const used = batches.flatMap(b => b.hit && !b.written ? [b.hit] : [])
-    const valid = batches.filter(isBatchValid).map(b => (b.written ?? b.hit)!.result.findings)
-    return { missingSelf, unresolved: new Set(missingSelf.keys()), used, valid, keys, keep: keys }
+    const { history = [], current, recheckBefore } = round
+    const keep = new Set(keys)
+    const valid = batches.filter(isBatchValid).map((b) => {
+      if (b.written) return b.written.result.findings
+      const known = hitResults({ hit: b.hit!, rows: history, current, recheckBefore, rules: currentRuleDigests(round.files) })
+      for (const key of known.keep) keep.add(key)
+      return known.findings
+    })
+    return { missingSelf, unresolved: new Set(missingSelf.keys()), used, valid, keys, keep }
   }
   const written = batches.flatMap(b => b.written ? [b.written] : [])
   // 同键写入会覆盖旧行，内存里的证据也只取新行。
@@ -889,28 +898,32 @@ async function clearRuleEntries(input: {
 }
 
 /**
- * 全库体检收尾：归属的项目不在了的未决对规则条条目清掉（已结清的不动）。目录清单读全（没有缺标记、读不了的目录）、记忆根的名单快照没有核实不了的路径，
- * 项目按 isProjectGone 判为不在，才清；锁内重新取目录清单、名单快照再判一次。不看这一轮输入里有没有这份记忆。
+ * 全库体检收尾：归属的项目不在了的未决对规则条条目清掉（已结清的不动）。取清单的那一次把记忆根看全了（WorkspaceDirListing.isRootSeen），
+ * 项目按 isProjectGone 判为不在，才清；锁内重新取目录清单再判一次。没看全时留着，记一条日志。不看这一轮输入里有没有这份记忆。
  */
 async function dropGoneProjectEntries(deps: Pick<ScanCoreDeps, 'store' | 'decisions' | 'isProjectGone'>, listing: WorkspaceDirListing, checkpoint: () => void, log: MemoryLogger): Promise<void> {
   const listedOf = (l: WorkspaceDirListing) => new Set([...l.entries.map(e => e.workspacePath), ...(l.unreadable ?? []).map(e => e.workspacePath)])
-  const isRootSeen = async (l: WorkspaceDirListing) => {
-    if (l.directoryNotes.some(isIncompleteNote)) return false
-    const census = await deps.store.census()
-    return census !== undefined && census.unverified.length === 0
-  }
-  if (!(await isRootSeen(listing))) return
   const isGone = deps.isProjectGone ?? isWorkspaceGone
   const ownerOf = (e: RuleEntrySnapshot['entry']) => verticalOwner(e.workspaces[0]!, e.baselineTarget.layer)
+  let heldCount = 0
   for (const snap of await deps.decisions.ruleEntrySnapshots(e => ownerOf(e) !== GLOBAL_SCOPE_KEY)) {
     const ws = ownerOf(snap.entry)
     if (!(await isGone(listedOf(listing), ws))) continue
+    if (listing.isRootSeen !== true) {
+      heldCount++
+      continue
+    }
+    let isHeldInside = false
     const isDropped = await deps.decisions.dropRuleEntry(snap, async () => {
       const fresh = await deps.store.listWorkspaceDirs()
-      return await isRootSeen(fresh) && await isGone(listedOf(fresh), ws)
+      if (!(await isGone(listedOf(fresh), ws))) return false
+      isHeldInside = fresh.isRootSeen !== true
+      return !isHeldInside
     }, checkpoint)
-    if (isDropped) log.info(`[plastic-memory] 体检清掉了一条规则条冲突 ${snap.entry.id}：项目 ${ws} 已不在`)
+    if (isHeldInside) heldCount++
+    if (isDropped) log.info(`[plastic-memory] 体检清掉了一条规则条冲突 ${snap.entry.id}：项目 ${logLine(ws)} 已不在`)
   }
+  if (heldCount > 0) log.warn(`[plastic-memory] 记忆根下有核实不了的目录或链接，清单里没有的项目还有 ${heldCount} 条规则条冲突没处理，先留着`)
 }
 
 /**
@@ -977,20 +990,25 @@ function instructionNotes(files: InstructionFiles, baseline: CheckupCoverage['ba
  * 只看规则数据、不调模型，所以 layers=rule 也做；只动本次扫到的项目，别的项目的条目等扫到它再说。
  * 语义层可能跑几十秒，期间用户可能在 GUI 里点了「提升」或撤销，所以不用扫描开头预读的数据，写账本前按项目重读一次。
  * 一个项目读不出或写不进：记日志，接着同步后面的项目。
+ * listing 是体检开头那份目录清单：项目不在里面、那一次又没把记忆根看全（WorkspaceDirListing.isRootSeen）时，它的目录可能就是核实不了的那一处，
+ * 新候选照登记，「留在本项目」的结论一条都不去掉。
  */
 async function syncPromoteCandidates(
   deps: Pick<ScanCoreDeps, 'store' | 'decisions'>,
+  listing: WorkspaceDirListing,
   workspaces: readonly string[],
   now: number,
   log: MemoryLogger,
   shouldStop: () => boolean,
 ): Promise<void> {
+  const listed = new Set([...listing.entries, ...listing.unreadable ?? []].map(e => e.workspacePath))
   for (const ws of workspaces) {
+    const isUnverified = !listed.has(ws) && listing.isRootSeen !== true
     try {
       const fresh = await deps.store.readRaw({ kind: 'workspace', workspacePath: ws })
       // 目录读不了：读到的不全，不能据它移除候选，下次体检再同步
       if (fresh.directoryNotes.some(n => n.code === 'dir-unreadable')) {
-        log.warn(`[plastic-memory] ${ws} 的记忆目录读不全，这次不同步它的提升候选`)
+        log.warn(`[plastic-memory] ${logLine(ws)} 的记忆目录读不全，这次不同步它的提升候选`)
         continue
       }
       const own = new Map<string, MemoryRecord>()
@@ -999,10 +1017,15 @@ async function syncPromoteCandidates(
       }
       const candidates = [...own.values()].filter(r => r.globalCandidate).map(r => ({ id: r.id, summary: r.summary, fingerprint: candidateFingerprint(r) }))
       if (shouldStop()) throw stopped()
-      await deps.decisions.syncPromoteCandidates(ws, candidates, new Set(own.keys()), now, id => deps.store.get(id, { workspacePath: ws }))
+      const unreadCount = await deps.decisions.syncPromoteCandidates(ws, candidates, new Set(own.keys()), now, {
+        read: id => deps.store.get(id, { workspacePath: ws }),
+        locate: id => locateCopyChecked(deps.store, id, { kind: 'workspace', workspacePath: ws }),
+        isUnverified,
+      })
+      if (unreadCount > 0) log.warn(`[plastic-memory] ${logLine(ws)} ${isUnverified ? '的记忆目录核实不了' : '有记忆文件读不出'}，${unreadCount} 条「留在本项目」的结论先留着，下次体检再核对`)
     } catch (err) {
       if (err instanceof ScanStopped) throw err
-      log.warn(`[plastic-memory] 同步 ${ws} 的提升候选失败，下次体检再补`, err)
+      log.warn(`[plastic-memory] 同步 ${logLine(ws)} 的提升候选失败，下次体检再补（${errorLogLine(err)}）`)
     }
   }
 }
@@ -1419,6 +1442,8 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     const commit = commits.get(round.round)
     return commit !== undefined && commit.isCommitted && !commit.isSuperseded
   }
+  /** 这个范围的输入（项目连同全局）里有读不出的文件：不影响体检算不算做完，但查过的结论可能就是关于它的，不能当成没用了删。 */
+  const hasUnreadFiles = (scope: Scope): boolean => quarantinedIn(scope).length > 0 || (scope.kind === 'workspace' && quarantinedIn({ kind: 'global' }).length > 0)
   for (const round of rounds) {
     if (shouldStop()) throw stopped()
     const commit = commits.get(round.round)!
@@ -1427,6 +1452,10 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     const { coverage } = results.get(round.round)!
     // 指令文件取不到时应带为空，不带规则的行也算查过，不能当成全部重查做完（和清规则旧账同一条件）
     if (round.related ? !coverage.isReadComplete || round.files.kind === 'unavailable' || uncheckedCount(coverage) > 0 : !isFullyCovered(coverage)) continue
+    if (hasUnreadFiles(round.scope)) {
+      log.warn(`[plastic-memory] ${logLine(round.round)} 有读不出的记忆文件，体检结果库里它的旧结论这次不清`)
+      continue
+    }
     resultsDb?.prune(round.round, commit.keep, round.recheckBefore, now)
   }
   // 前提修好之后收掉已挂的依据已变：只在规则层跑了、这个范围读全了、没有读不出的文件（项目连同全局）时收，
@@ -1457,8 +1486,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     }
     for (const scope of scopes) {
       if (shouldStop()) throw stopped()
-      const hasQuarantined = quarantinedIn(scope).length > 0 || (scope.kind === 'workspace' && quarantinedIn({ kind: 'global' }).length > 0)
-      if (!isReadCompleteFor(scope) || hasQuarantined) continue
+      if (!isReadCompleteFor(scope) || hasUnreadFiles(scope)) continue
       await afterCommit('收掉前提已修好的依据已变', () => deps.decisions.dropFixedPremiseChanges(ledgerLabel(scope), isTouched, confirmFixed, onDropped))
     }
   }
@@ -1476,7 +1504,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     await afterCommit('清掉已不成立的规则条冲突', () => clearRuleEntries({ deps, round, checked: commits.get(round.round)!.checked, byId: viewOf(round.scope).byId, skippedPairs, checkpoint, log }))
   }
   if (shouldStop()) throw stopped()
-  await afterCommit('同步提升候选', () => syncPromoteCandidates(deps, checkup ? wsList : wsPath !== undefined ? [wsPath] : [], now, log, shouldStop))
+  await afterCommit('同步提升候选', () => syncPromoteCandidates(deps, listing, checkup ? wsList : wsPath !== undefined ? [wsPath] : [], now, log, shouldStop))
   if (shouldStop()) throw stopped()
   if (deps.isRelatedRecheckEnabled?.() === false) {
     await afterCommit('清理沿关联发的复查信号', () => dropRelatedRechecks(deps.decisions))
@@ -1557,7 +1585,8 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
         isCrossWsSkipped = true
       }
       if (cross?.hit !== undefined && isCrossDbWritten && rounds.every(r => r.isReadComplete && isPublished(r))) {
-        resultsDb?.prune(CROSS_WS_ROUND, new Set([cross.key]), cross.recheckBefore, now)
+        if (rounds.some(r => hasUnreadFiles(r.scope))) log.warn('[plastic-memory] 有读不出的记忆文件，体检结果库里跨项目比较的旧结论这次不清')
+        else resultsDb?.prune(CROSS_WS_ROUND, new Set([cross.key]), cross.recheckBefore, now)
       }
     }
 
@@ -1588,25 +1617,28 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
       if (r.created) created++
       else existing++
     }
-    // 只在成员所在范围读全时认定它已不在用；未读的项目保留待决项。
+    // 只在确认成员已不在用时收卡；所在范围没读全、在用的那份可能读不出的，保留待决项。
     for (const entry of await deps.decisions.list()) {
       if (kindOf(entry) !== 'cross-duplicate') continue
       await deps.decisions.withClaim(entry.id, async () => {
         const current = await deps.decisions.get(entry.id)
         if (current === undefined || current.settled !== undefined) return
+        const unread: string[] = []
         for (const [i, id] of current.memoryIds.entries()) {
           const label = current.workspaces?.[i]
           const scope = readScopes.find(s => scopeKey(s) === label)
           if (scope === undefined || isScopeUnread(scope)) continue
           // 认领之后按原作用域重读，恢复的成员或别处的同 id 副本都不能被预读快照误判。
-          // 定位接口会把目录不可读折成未找到；删除前先核对当前目录确实读全。
-          const read = await deps.store.readRaw(scope, { includeArchive: true })
-          if (read.directoryNotes.some(n => n.code === 'dir-unreadable')) continue
-          const member = await locateCopy(deps.store, id, scope)
-          if (member?.status === 'active') continue
+          const member = await locateCopyChecked(deps.store, id, scope)
+          if (member.value?.status === 'active') continue
+          if (member.unread.length > 0) {
+            unread.push(id)
+            continue
+          }
           await deps.decisions.remove(current.id)
-          break
+          return
         }
+        if (unread.length > 0) log.warn(`[plastic-memory] 有读不出的记忆文件或目录，说不准 ${unread.map(logLine).join('、')} 还在不在用，跨项目重复的卡 ${logLine(current.id)} 先留着`)
       })
     }
 
@@ -1641,21 +1673,28 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
 
     // 体检收尾：清理孤儿语义缓存条目和体检结果库里的轮（真正删掉的项目的、历史遗留键）——体检本就是全库视角，天然的清扫时机，
     // 不受本次 scopes 子集影响。项目键按「真正删掉」判断（同体检记录、自动体检设置的清理口径）：在这次目录清单里、或项目文件夹判为还在，就留——
-    // 记忆全在最近删除、还没有自己记忆、列完目录才建的项目都留着；不是项目路径的历史遗留键照旧清
+    // 记忆全在最近删除、还没有自己记忆、列完目录才建的项目都留着；不是项目路径的历史遗留键照旧清。
+    // 取清单的那一次没把记忆根看全（WorkspaceDirListing.isRootSeen）时，清单里没有的可能只是没认出来，先留着
     signal?.throwIfAborted()
     const listed = new Set([...listing.entries.map(e => e.workspacePath), ...unlistedWs])
-    const isGone = deps.isProjectGone ?? isWorkspaceGone
+    const heldProjects = new Set<string>()
+    const isGone = async (workspacePath: string) => {
+      if (!(await (deps.isProjectGone ?? isWorkspaceGone)(listed, workspacePath))) return false
+      if (listing.isRootSeen !== true) heldProjects.add(workspacePath)
+      return listing.isRootSeen === true
+    }
     for (const key of scored.cache.keys()) {
       if (key === GLOBAL_CACHE_KEY) continue
       const workspacePath = key.slice(scopeCacheKey({ kind: 'workspace', workspacePath: '' }).length)
       const isProjectKey = isAbsolute(workspacePath) && scopeCacheKey({ kind: 'workspace', workspacePath }) === key
-      if (!isProjectKey || await isGone(listed, workspacePath)) await deps.cache.delete(key)
+      if (!isProjectKey || await isGone(workspacePath)) await deps.cache.delete(key)
     }
     // layers=rule 不碰体检结果库（同单个作用域）
     for (const round of (layers !== 'rule' ? resultsDb?.rounds() : undefined) ?? []) {
       if (round === GLOBAL_SCOPE_KEY || round === CROSS_WS_ROUND) continue
-      if (!isAbsolute(round) || await isGone(listed, round)) resultsDb?.dropRound(round)
+      if (!isAbsolute(round) || await isGone(round)) resultsDb?.dropRound(round)
     }
+    if (heldProjects.size > 0) log.warn(`[plastic-memory] 记忆根下有核实不了的目录或链接，清单里没有的 ${heldProjects.size} 个项目的体检视图和查过的结论先留着`)
 
     signal?.throwIfAborted()
     return {

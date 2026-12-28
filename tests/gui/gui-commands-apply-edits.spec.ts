@@ -377,7 +377,7 @@ describe('apply-edits（整理所选：应用全部）', () => {
 
     /** 包一层账本侧表：写进新的整批条目时出错（写进去之前、或写进去之后）。 */
     const ledgerFailing = (when: 'before' | 'after-create' | 'after-finish', fault = { isFired: false }) => (table: PendingTable): PendingTable => ({
-      get: k => table.get(k), list: () => table.list(), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
+      get: k => table.get(k), list: () => table.list(), listChecked: () => table.listChecked(), getChecked: k => table.getChecked(k), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
       put: async (k, v) => {
         const isBatch = v.settled?.verdict === 'batch-edited'
         if (isBatch && when === 'before') throw new Error('账本写不进去')
@@ -414,7 +414,7 @@ describe('apply-edits（整理所选：应用全部）', () => {
     it('一项写成之后记账报错、这时文件又被手改（提交标记还在）：退回不盖掉手改，这一项列进没记上账的', async () => {
       const fault = { isFired: false }
       const e: ReturnType<typeof env> = env({ wrapPending: table => ({
-        get: k => table.get(k), list: () => table.list(), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
+        get: k => table.get(k), list: () => table.list(), listChecked: () => table.listChecked(), getChecked: k => table.getChecked(k), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
         put: async (k, v) => {
           if (v.changes?.length === 1 && !fault.isFired) {
             fault.isFired = true
@@ -437,7 +437,7 @@ describe('apply-edits（整理所选：应用全部）', () => {
     it('版本核对过了、第一项还没写，别的会话给其中一条补了证：和进来之前补的一样按被改过算，什么都不写', async () => {
       const fault = { isFired: false }
       const e: ReturnType<typeof env> = env({ wrapPending: table => ({
-        get: k => table.get(k), list: () => table.list(), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
+        get: k => table.get(k), list: () => table.list(), listChecked: () => table.listChecked(), getChecked: k => table.getChecked(k), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
         put: async (k, v) => {
           await table.put(k, v)
           if (v.changes?.length === 0 && !fault.isFired) {
@@ -460,7 +460,7 @@ describe('apply-edits（整理所选：应用全部）', () => {
     it('一批还在逐项写，另一个标签页这时撤销它：撤销不动，说正在处理；写完之后照常能撤', async () => {
       let undoing: Promise<MemoryCommandResult> | undefined
       const e: ReturnType<typeof env> = env({ wrapPending: table => ({
-        get: k => table.get(k), list: () => table.list(), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
+        get: k => table.get(k), list: () => table.list(), listChecked: () => table.listChecked(), getChecked: k => table.getChecked(k), delete: k => table.delete(k), deleteIf: (k, isStill) => table.deleteIf(k, isStill), claim: k => table.claim(k),
         put: async (k, v) => {
           await table.put(k, v)
           if (v.changes?.length === 1 && undoing === undefined) undoing = e.run({ cmd: 'undo', decisionId: k })

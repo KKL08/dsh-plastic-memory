@@ -9,7 +9,7 @@ import type { CasKvTable } from '../kv-table.ts'
 import type { TypeRegistry } from '../type-registry.ts'
 import type { AgentsMdWriter } from '../storage/agents-md.ts'
 import type { MemoryRecord } from '../record-schema.ts'
-import { detectSecrets } from '../secrets.ts'
+import { detectSecrets, errorLogLine } from '../secrets.ts'
 import type { CopyRef, PendingDecisionsStore } from '../governance/decisions.ts'
 import { editFingerprint, type SnapshotStore } from '../governance/snapshots.ts'
 import { genId, type PendingDecision, type ScanCacheEntry } from '../governance/schema.ts'
@@ -21,10 +21,10 @@ import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
 import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import type { ModelSelectionStore, ResolvedLlm } from '../governance/background-llm.ts'
-import { applyChangeset } from '../tools/changeset.ts'
+import { applyChangeset, hasPendingReceiptsForFinish, isReceiptsUnsettled } from '../tools/changeset.ts'
 import type { RelatedRecheckHook } from '../commit-change.ts'
 import { basisOf, scopeKeyOf, type ChangeOp } from '../governance/changeset.ts'
-import { copyRefOf, legacyIdsOf, locateCopy, workspaceLabel, type CrossWorkspaceRejection, type GovernanceContext } from '../tools/workspace-gate.ts'
+import { copyRefOf, legacyIdsOf, locateCopy, locateCopyChecked, workspaceLabel, type CrossWorkspaceRejection, type GovernanceContext } from '../tools/workspace-gate.ts'
 import type { ApplyEditOp, DroppedLinksEntry, GuiErrorCode, MemoryCommand, MemoryCommandResult } from './contract.ts'
 import type { ViewWriter } from './view-writer.ts'
 import type { ReadEventFn } from '../tools/source.ts'
@@ -103,7 +103,7 @@ export interface MemoryCommandDeps {
   /** 记忆梦境的运行前快照：运行报告按它标出每次运行属于哪一串、能不能还原、还原了没有；还原的两条命令用它；彻底删除之后按它清包；体检、整理主题前按它查有没有做到一半的还原。缺省不标，两条命令回 failed，不清包，体检、整理不查。 */
   dreamSnapshots?: Pick<DreamSnapshots,
     'runChains' | 'isRunRestored' | 'restorableChains' | 'interruptedRestore' | 'interruptedUndo' | 'undoableRestore' | 'isRestoring' | 'planRestore' | 'restore' | 'continueRestore' | 'rollbackRestore'
-    | 'undoCounts' | 'undoRestore' | 'packScopes' | 'purge'>
+    | 'undoCounts' | 'undoRestore' | 'packScopes' | 'packsWith' | 'purge'>
   dreamsConfig?: () => DreamsConfig
   /** 记忆梦境的开关（set-dreams、set-session-review 写它）；缺省时这两条命令回 failed。 */
   dreamsSwitches?: Pick<DreamsStore, 'setEnabled' | 'setSessionReview'>
@@ -265,21 +265,37 @@ export async function clearDeleted(
   await deps.decisions.removeByCopies(deleted, { legacyIdsAmong: ids => legacyIdsOf(deps.store, deleted.filter(d => ids.includes(d.memoryId))), ...(keep !== undefined ? { keep } : {}), isSoftDelete })
 }
 
+/** 整理记录收尾：先把等着补记的回执补上；还补不上、或操作日志读不出时抛错，整理记录不动（见 isReceiptsUnsettled）。 */
+const finishRun = (runId: string, input: Parameters<PendingDecisionsStore['finishChangeRun']>[1], deps: Pick<MemoryCommandDeps, 'decisions' | 'store'>) =>
+  deps.store.writeSection(() => deps.decisions.finishChangeRun(runId, input, undefined, () => hasPendingReceiptsForFinish(deps.store, runId)))
+
+/** 一批全退回之后把整理记录移出账本。移不掉的（还有回执等着补记、读不出、写不进）记一条日志、留着，命令照原来的结果答。 */
+export async function dropEmptyRun(runId: string, deps: Pick<MemoryCommandDeps, 'decisions' | 'store' | 'log'>): Promise<void> {
+  await finishRun(runId, { writes: [] }, deps).catch((error: unknown) => {
+    (deps.log ?? console).warn(`[plastic-memory] 整理记录 ${runId} 没有移出账本：${errorLogLine(error)}`)
+  })
+}
+
 /**
  * 一批的结账：删除项按实际删掉的副本清掉指向它们的账本条目（同 forget，keepId 那条留着），再把那条整理记录收尾（补上给旧版本读的整条回执）。
- * 一项都没留下的，整理记录移出账本，返回 undefined。
+ * 一项都没留下的，整理记录移出账本，返回 undefined。整理记录此刻读不出、或回执一条都还没补记上的也返回 undefined：
+ * 改动已经写下，整理记录和上面的回执没动，只是这次给不出撤销入口。
  */
 export async function settleBatch(
-  runId: string, writes: readonly BatchWrite[], deps: Pick<MemoryCommandDeps, 'decisions' | 'store'>, keepId?: string,
+  runId: string, writes: readonly BatchWrite[], deps: Pick<MemoryCommandDeps, 'decisions' | 'store' | 'log'>, keepId?: string,
 ): Promise<PendingDecision | undefined> {
   try {
     const forgotten = writes.filter(w => w.op === 'forget').map(w => copyRefOf(w.written))
     if (forgotten.length > 0) await clearDeleted(deps, forgotten, keepId === undefined ? runId : [runId, keepId], true)
-    return await deps.decisions.finishChangeRun(runId, { writes, summary: `整理所选 ${writes.length} 条`, workspaces: writes.map(w => workspaceLabel(w.written)) })
+    return await finishRun(runId, { writes, summary: `整理所选 ${writes.length} 条`, workspaces: writes.map(w => workspaceLabel(w.written)) }, deps)
   } catch (error) {
     // 收尾抛错时重读账本：整理记录在、回执也在，就算记上了（撤销按回执做，不靠收尾补的那几项）
     const recorded = (await deps.decisions.listSettled().catch(() => [])).find(d => d.id === runId)
     if (recorded?.changes !== undefined && recorded.changes.length > 0) return recorded
+    if (isReceiptsUnsettled(error) || (await deps.decisions.getChecked(runId).catch(() => undefined))?.kind === 'unreadable') {
+      ;(deps.log ?? console).warn(`[plastic-memory] 整理记录 ${runId} 没有收尾，这次给不出撤销入口：${errorLogLine(error)}`)
+      return undefined
+    }
     throw error
   }
 }
@@ -289,6 +305,9 @@ export const isOneScope = (records: readonly MemoryRecord[]) => new Set(records.
 
 /** 某几条命令解析后的参数。 */
 export type CommandOf<K extends MemoryCommand['cmd']> = Extract<MemoryCommand, { cmd: K }>
+
+/** 写入段结束后才做的后续：返回的字段并进成功的结果。 */
+export type AfterSectionJob = () => Promise<Pick<Ok, 'isPartial'>>
 
 /** 过了各道门之后，一次命令执行的上下文：各组的处理函数都从它取。now 是命令开头的时刻。 */
 export interface CommandContext {
@@ -320,6 +339,8 @@ export function commandTools({ deps, cmd, gov, now }: CommandContext) {
   /** 命令带了作用域就只认那一份，否则按借来的会话定位（当前项目优先）。 */
   const locate = (memoryId: string, scope: Scope | undefined) =>
     scope === undefined ? deps.store.get(memoryId, { workspacePath: gov.workspacePath }) : locateCopy(deps.store, memoryId, scope)
+  /** 同 locate，分开「确认没有」和「读不出」：删除入口用，读不出的不能说成不存在。 */
+  const locateToDelete = (memoryId: string, scope: Scope | undefined) => locateCopyChecked(deps.store, memoryId, scope ?? { workspacePath: gov.workspacePath })
   /**
    * 「整理所选」各命令的定位与核对：按页面上那一份定位，都还在用（否则 not-found）、在同一个作用域（否则 invalid-args）、
    * 版本和卡片对得上（否则 stale）；not-found、stale 带上是哪几条。都过了返回定位到的记忆，顺序同 refs。
@@ -335,5 +356,5 @@ export function commandTools({ deps, cmd, gov, now }: CommandContext) {
     return records
   }
 
-  return { executorDeps, notFound, behind, editSecretsProblem, isErr, locate, locateBatch }
+  return { executorDeps, notFound, behind, editSecretsProblem, isErr, locate, locateToDelete, locateBatch }
 }

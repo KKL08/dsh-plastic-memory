@@ -12,7 +12,7 @@ import { anchorRangeOf, type AnchorFacts } from './session-log.ts'
 import type { MemoryStore, QueryScope } from './store.ts'
 import { newWriteOp, type TopicIntent } from './storage/table.ts'
 import { isQuickCorrection } from './storage/usage-signals.ts'
-import { INDEX_RECEIPT_STEP, indexReceiptStep, LINK_CHANGE_STEP, MODEL_CHANGE_STEP, ledgerSteps, linkChangeStep, modelChangeStep } from './governance/op-steps.ts'
+import { INDEX_RECEIPT_STEP, IndexReceiptUnrecorded, LINK_CHANGE_STEP, MODEL_CHANGE_STEP, ledgerSteps, linkChangeStep, modelChangeStep, recordIndexReceipt } from './governance/op-steps.ts'
 import { linkShapeProblem, mergeLinks, resolveLinks, type ResolvedLinks } from './links.ts'
 import { nearestIdHint } from './nearest-id.ts'
 import { isGlobalHidden, ledgerLabel, scopeAt, scopeOfMemory, sessionScopeOf, visibleScope, writeTargetOf, type Scope } from './scope.ts'
@@ -649,14 +649,20 @@ async function runTopicOnly(input: SaveInput, deps: PipelineDeps, now: number): 
     }
     try {
       const outcome = await store.applyIndexOp(scope, { kind: 'assign', memoryIds: [current.id], from: maskSecrets(from?.name ?? UNSORTED_TITLE), to: input.topic!, ...(resolved.kind === 'new' ? { about: input.topicAbout } : {}) }, {
-        maxTopics, ...(decisions ? { prepare: async (id: string, plan: IndexPlan) => {
-          await decisions.appendIndexReceipt(entry!.id, { op: id, plan })
-          return [indexReceiptStep(entry!.id)]
-        } } : {}),
+        maxTopics, ...(decisions ? { prepare: (id: string, plan: IndexPlan) => recordIndexReceipt(decisions, entry!.id, { op: id, plan }) } : {}),
       })
       return result(outcome.kind === 'skipped' ? topicNote('topic-skipped') : warnings)
+    } catch (err) {
+      // 回执没记上，索引没动：说主题没换成，不把整次保存报成失败
+      if (!(err instanceof IndexReceiptUnrecorded)) throw err
+      console.warn('[plastic-memory] 换主题没有做：这一步的回执没记上', err)
+      return result(topicNote('topic-skipped'))
     } finally {
-      if (decisions) await decisions.finishIndexRun(entry!.id, op => store.isOpPending(op))
+      // 主题换没换成已经定了，收尾没做成只记日志，记录和回执都还在
+      if (decisions) {
+        await decisions.finishIndexRun(entry!.id, op => store.isOpPending(op))
+          .catch((err: unknown) => console.warn('[plastic-memory] 换主题的记录没收尾', err))
+      }
     }
   })
 }

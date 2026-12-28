@@ -8,7 +8,7 @@ import { classifyRootEntries, type RootEntry } from './root-entries.ts'
 import { errnoCode } from './state-files.ts'
 import type { RootCensus } from './table.ts'
 
-interface Tally { unverified: string[]; fencedCompanions: string[] }
+type Tally = Omit<RootCensus, 'fingerprint'>
 
 /**
  * 取一份记忆根的名单快照（见 RootCensus）。根下条目按 classifyRootEntries 归类，和清单同一套：
@@ -18,7 +18,7 @@ interface Tally { unverified: string[]; fencedCompanions: string[] }
  * 链接改指向、删掉再照原样建回、标记改内容、链接断开都会让指纹变。
  */
 export async function takeRootCensus(root: string): Promise<RootCensus> {
-  const tally: Tally = { unverified: [], fencedCompanions: [] }
+  const tally: Tally = { unverified: [], fencedCompanions: [], memoryFiles: [], histories: [], snapshotFiles: [] }
   const parts: string[] = []
   let entries: RootEntry[]
   try {
@@ -43,7 +43,7 @@ export async function takeRootCensus(root: string): Promise<RootCensus> {
     if (entry.kind === 'directory') parts.push(`/${name}\t${await markerPart(path)}`)
     const top = await levelPart(path, tally)
     const archive = await levelPart(join(path, ARCHIVE_DIR), tally)
-    const history = await historyPart(join(path, HISTORY_DIR), tally)
+    const history = await historyPart(path, tally)
     parts.push(top.part, archive.part, history.part)
     // 没有标记、却放着记忆文件或历史的目录（点开头的目录不报缺标记）：认不出它是不是项目，里面的引用就查不到。
     // 项目候选的链接已经读到了标记
@@ -99,20 +99,25 @@ async function listed(dir: string, tally: Tally): Promise<{ names: string[] } | 
 
 /**
  * 一层（顶层或 .archive/）的名单：记忆文件名加签名。伴生文件形态的名字读一遍内容：读不出的记进 unverified；
- * 以 frontmatter 开围栏起头的记进 fencedCompanions（它可能是记忆，调用方要核对它确实被读成了记忆）。
+ * 以 frontmatter 开围栏起头的记进 fencedCompanions（它可能是记忆，调用方要核对它确实被读成了记忆）。其余名字的记进 memoryFiles。
  */
 async function levelPart(level: string, tally: Tally): Promise<{ part: string; hasMemoryFiles: boolean }> {
   const read = await listed(level, tally)
   if ('part' in read) return { part: read.part, hasMemoryFiles: false }
   const names = read.names.filter(isMemoryFileName)
   const sigs = await sigsOf(level, names, tally, async (path, name) => {
-    if (isCompanionLikeFileName(name) && hasFrontmatterFence(await readFile(path, 'utf8'))) tally.fencedCompanions.push(path)
+    if (!isCompanionLikeFileName(name)) tally.memoryFiles.push(path)
+    else if (hasFrontmatterFence(await readFile(path, 'utf8'))) tally.fencedCompanions.push(path)
   })
   return { part: `${level}\t${sigs}`, hasMemoryFiles: names.length > 0 }
 }
 
-/** `.history/` 的名单：每条记忆的历史目录名，加里面版本文件的名字与签名。解码不了的目录名、不是版本 id 的 .md 文件记进 unverified。 */
-async function historyPart(history: string, tally: Tally): Promise<{ part: string; exists: boolean }> {
+/**
+ * 一个记忆目录里 `.history/` 的名单：每条记忆的历史目录名，加里面版本文件的名字与签名。有版本的记进 histories；
+ * 解码不了的目录名、不是版本 id 的 .md 文件记进 unverified。
+ */
+async function historyPart(layerDir: string, tally: Tally): Promise<{ part: string; exists: boolean }> {
+  const history = join(layerDir, HISTORY_DIR)
   let entries: Array<{ name: string; isDirectory: boolean }>
   try {
     entries = (await readdir(history, { withFileTypes: true })).map(e => ({ name: e.name, isDirectory: e.isDirectory() }))
@@ -124,7 +129,8 @@ async function historyPart(history: string, tally: Tally): Promise<{ part: strin
   const parts = [history]
   for (const entry of entries.filter(e => e.isDirectory).sort((a, b) => (a.name < b.name ? -1 : 1))) {
     const dir = join(history, entry.name)
-    if (!isDecodable(entry.name)) tally.unverified.push(dir)
+    const memoryId = decoded(entry.name)
+    if (memoryId === undefined) tally.unverified.push(dir)
     const read = await listed(dir, tally)
     if ('part' in read) {
       parts.push(read.part)
@@ -132,23 +138,24 @@ async function historyPart(history: string, tally: Tally): Promise<{ part: strin
     }
     const names = read.names.filter(n => n.endsWith('.md'))
     for (const name of names) if (!isVersionFileName(name)) tally.unverified.push(join(dir, name))
+    const versionIds = names.filter(isVersionFileName).map(name => name.slice(0, -'.md'.length))
+    if (memoryId !== undefined && versionIds.length > 0) tally.histories.push({ dir: layerDir, memoryId, versionIds })
     parts.push(`${entry.name}\t${await sigsOf(dir, names, tally)}`)
   }
   return { part: parts.join('\n'), exists: true }
 }
 
-/** 快照表目录的名单：快照文件名加签名。 */
+/** 快照表目录的名单：快照文件名加签名，文件记进 snapshotFiles。 */
 async function snapshotsPart(dir: string, tally: Tally): Promise<string> {
   const read = await listed(dir, tally)
   if ('part' in read) return read.part
-  return `${dir}\t${await sigsOf(dir, read.names.filter(n => n.endsWith('.json')), tally)}`
+  return `${dir}\t${await sigsOf(dir, read.names.filter(n => n.endsWith('.json')), tally, async path => { tally.snapshotFiles.push(path) })}`
 }
 
-function isDecodable(name: string): boolean {
+function decoded(name: string): string | undefined {
   try {
-    decodeURIComponent(name)
-    return true
+    return decodeURIComponent(name)
   } catch {
-    return false
+    return undefined
   }
 }

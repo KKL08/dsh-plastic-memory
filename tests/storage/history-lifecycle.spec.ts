@@ -177,8 +177,9 @@ describe('物理删除连目录一起删', () => {
     const order: string[] = []
     const redact = e.snapshots.redact.bind(e.snapshots)
     vi.spyOn(e.snapshots, 'redact').mockImplementation(async (ids, isCopy) => {
-      await redact(ids, isCopy)
+      const skipped = await redact(ids, isCopy)
       order.push('快照脱敏')
+      return skipped
     })
     const removeAll = e.table.history.removeAll.bind(e.table.history)
     vi.spyOn(e.table.history, 'removeAll').mockImplementation(async (dir, id) => {

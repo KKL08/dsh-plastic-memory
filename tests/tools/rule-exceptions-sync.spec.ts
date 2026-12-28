@@ -348,16 +348,6 @@ describe('账本读不全', () => {
     await w.scan(ws(W))
     expect(w.rows(W)).toHaveLength(2)
   })
-
-  it('账本表没有完整性读取能力：项目一行都没有', async () => {
-    const { w, W, g, target } = await setup()
-    await w.entry(ruleEntryOf('rule-conflict', g, target, settledAs('exception')))
-    await w.scan(ws(W))
-    expect(w.rows(W)).toHaveLength(1)
-    Object.defineProperty(w.e.pending, 'listChecked', { value: undefined })
-    await w.scan(ws(W))
-    expect(w.rows(W)).toEqual([])
-  })
 })
 
 describe('范围', () => {

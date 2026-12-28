@@ -7,7 +7,6 @@ import { record } from '../helpers/record.ts'
 import { corruptFile } from '../helpers/read-faults.ts'
 
 // 用户把一条提升候选定为「留在本项目」之后，体检时它的记忆文件读不出：不能当成记忆不在了，把结论删掉。真实目录。
-// it.fails 的那条断言的是该有的行为，现在还做不到；做到之后它会变红，改成普通用例。
 
 const P = '/proj/a'
 const SCOPE: Scope = { kind: 'workspace', workspacePath: P }
@@ -50,7 +49,7 @@ describe('体检时，定为「留在本项目」的那条记忆的文件解析�
     expect(isCompleted).toBe(true)
   })
 
-  it.fails('「留在本项目」的结论还在', () => {
+  it('「留在本项目」的结论还在', () => {
     expect(ledger.find(d => d.id === kept?.id)?.settled?.verdict).toBe('keep-local')
   })
 })

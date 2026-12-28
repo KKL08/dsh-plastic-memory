@@ -140,7 +140,8 @@ export function hasDropped(dropped: DroppedLinks): boolean {
 }
 
 /**
- * 这条记忆搬到 target 之后越界的关联和前提：指向的记忆只在 target 够不着的作用域里有。哪里都找不到的（悬空）留着，交给体检。
+ * 这条记忆搬到 target 之后越界的关联和前提：指向的记忆只在 target 够不着的作用域里有。哪里都找不到的（悬空）留着，交给体检；
+ * target 够得着的地方有文件或目录读不出、说不准有没有它的，同样留着。
  * movingAlong：和它同一批搬到 target 的 id，按已经在 target 算。
  * 调用方在写入段里调，落盘前用 withoutLinks 去掉。
  */
@@ -152,7 +153,13 @@ export async function linksOutside(
     // 同一批一起搬过去的：搬完就在 target 里，不算越界（不然结果取决于先处理哪一条）
     if (opts.movingAlong?.has(id) === true) return false
     const copies = await store.copiesOf(id)
-    return copies.length > 0 && !copies.some(s => reachable.has(scopeKey(s)))
+    if (copies.length === 0 || copies.some(s => reachable.has(scopeKey(s)))) return false
+    // 上面的枚举略过读不出的文件：够得着的几层逐层确认真没有它，有一层看不清就留着
+    for (const scope of reachableScopes(target)) {
+      const found = await store.locateChecked(id, scope)
+      if (found.value !== undefined || !found.isReadable) return false
+    }
+    return true
   }
   const dropped: DroppedLinks = { related: [], premises: [] }
   for (const id of new Set(record.related ?? [])) if (await isOutside(id)) dropped.related.push(id)

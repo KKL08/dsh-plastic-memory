@@ -1,5 +1,6 @@
+import { dirname } from 'node:path'
 import type { MemoryRecord } from '../record-schema.ts'
-import { isCompleteRead, pickLiveFirst, type ScopeReadResult } from '../storage/table.ts'
+import { byPosition, isCompleteRead, isScopeTarget, pickLiveFirst, type CheckedLocate, type LocateTarget, type ScopeReadResult, type UnreadPlace } from '../storage/table.ts'
 import type { GovernanceRejectCode } from '../contract-codes.ts'
 import type { LocateOptions, MemoryStore } from '../store.ts'
 import { isGlobalHidden, ledgerLabel, scopeAt, scopeKey, scopeOfMemory, sessionScopeOf, type Scope } from '../scope.ts'
@@ -64,6 +65,31 @@ export async function locateCopy(store: Pick<MemoryStore, 'get'>, id: string, ta
 }
 
 /**
+ * 同 locateCopy，分开「确认没有」和「读不出」：要拿「没有」去删、清、盖、放行的判断用（见 MemoryTable.locateChecked）。
+ * 有这个 id、却没记在 target 这个作用域（读的途中目录的标记被改过）算读不出。
+ * target 给会话视角的目标时按会话定位，找到哪一份就是哪一份。找到时带上文件路径 filePath（带记忆名，不给人看）。
+ */
+export async function locateCopyChecked(store: Pick<MemoryStore, 'locateChecked'>, id: string, target: LocateTarget): Promise<CheckedLocate<MemoryRecord> & { readonly filePath?: string }> {
+  const found = await store.locateChecked(id, target)
+  if (found.value === undefined) return found
+  const { filePath } = found.value
+  const value = byPosition(found.value)
+  if (!isScopeTarget(target) || isCopyOf(value, target)) return { value, isReadable: true, unread: found.unread, filePath } as CheckedLocate<MemoryRecord> & { filePath: string }
+  const unread: readonly UnreadPlace[] = [...found.unread, { reason: 'same-id', path: filePath, dir: dirname(filePath) }]
+  return { value: undefined, isReadable: false, unread } as CheckedLocate<MemoryRecord>
+}
+
+/**
+ * 把一条记忆搬到 target 之前，那里能不能放它：free 没有同 id 的；taken 已有同 id 的一份（在用的、最近删除里的，解析不了但 id 行还在的也算）；
+ * unlisted 目录列不出，看不出有没有。连内容都读不出、认不出是谁的文件不挡搬家。
+ */
+export async function targetStateOf(store: Pick<MemoryStore, 'locateChecked'>, id: string, target: Scope): Promise<'free' | 'taken' | 'unlisted'> {
+  const { value, unread } = await locateCopyChecked(store, id, target)
+  if (value !== undefined || unread.some(u => u.reason === 'same-id')) return 'taken'
+  return unread.some(u => u.reason === 'unlisted') ? 'unlisted' : 'free'
+}
+
+/**
  * 按副本现读一份成员，给出在不在的证据（见 CopyEvidence），据此删除的地方用这一个：每次把这个作用域连同归档整读一遍，读全了才下结论（见 readScopeEvidence）。
  */
 export async function readCopyEvidenceForDeletion(store: Pick<MemoryStore, 'readRaw' | 'listWorkspaceDirs'>, scope: Scope, id: string): Promise<CopyEvidence> {
@@ -87,9 +113,10 @@ async function readEvidence(
 ): Promise<(id: string) => CopyEvidence> {
   const unknown = (): CopyEvidence => ({ kind: 'unknown' })
   try {
+    // 先看清单、后读：清单认出过这个项目的目录，读的那一次没认出来就会带说明，不会当成读到了一个空的项目
+    if (scope.kind === 'workspace' && !(await store.listWorkspaceDirs()).entries.some(e => e.workspacePath === scope.workspacePath)) return unknown
     const raw = await store.readRaw(scope, { includeArchive: true })
-    const isListed = scope.kind === 'global' || (await store.listWorkspaceDirs()).entries.some(e => e.workspacePath === scope.workspacePath)
-    if (!isListed || !isComplete(raw)) return unknown
+    if (!isComplete(raw)) return unknown
     return (id) => {
       const copies = raw.records.filter(l => l.record.id === id)
       if (copies.length === 0) return { kind: 'absent' }
@@ -202,9 +229,10 @@ async function isMovedElsewhere(store: Pick<MemoryStore, 'get' | 'copiesOf'>, r:
  * 别的作用域还定位得到这个 id 的，是那一份自己的历史，不算；说不准的（项目不在目录清单里、整读不全、整读出错，以及读全了有这个 id
  * 却没有一份记在这个作用域——一次整读当中目录标记被改到别的项目名下）也不算，原样留着。
  * 每个别的作用域先按 id 定位，定位不到才整读，每个作用域只整读一次。
+ * unsure：给了就记下说不准、原样留着的那些（每个「作用域 + id」一条）：彻底删除据此说还有哪里没处理。
  */
 export async function copyHistory(
-  store: Pick<MemoryStore, 'get' | 'readRaw' | 'listWorkspaceDirs'>, records: Iterable<Located>, ids: ReadonlySet<string>, target: Scope | undefined,
+  store: Pick<MemoryStore, 'get' | 'readRaw' | 'listWorkspaceDirs'>, records: Iterable<Located>, ids: ReadonlySet<string>, target: Scope | undefined, unsure?: Located[],
 ): Promise<(record: Located) => boolean> {
   const key = (r: Located) => `${r.id}\0${workspaceLabel(r)}`
   const kept = new Set<string>()
@@ -227,7 +255,9 @@ export async function copyHistory(
       evidenceOf = await readEvidence(store, scope, isCompleteRead)
       evidence.set(label, evidenceOf)
     }
-    if (evidenceOf(r.id).kind !== 'absent') kept.add(key(r))
+    const { kind } = evidenceOf(r.id)
+    if (kind !== 'absent') kept.add(key(r))
+    if (kind === 'unknown') unsure?.push(r)
   }
   return r => ids.has(r.id) && !kept.has(key(r))
 }

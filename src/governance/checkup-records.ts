@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path'
-import type { CasKvTable, CheckedGetKvTable, RefreshableClaim, RefreshableClaimKvTable } from '../kv-table.ts'
+import type { CasKvTable, CheckedGet, CheckedGetKvTable, CheckedList, RefreshableClaim, RefreshableClaimKvTable } from '../kv-table.ts'
+import { UnreadableEntryError } from '../errors.ts'
 import type { CheckupCompletion, CheckupRecord } from '../storage/schema.ts'
 import type { ScanCacheEntry } from './schema.ts'
 import { scopeCacheKey, type Scope } from '../scope.ts'
@@ -33,10 +34,10 @@ export interface CheckupStateGuard {
 }
 
 export class CheckupRecordStore {
-  private readonly table: CasKvTable<CheckupRecord> & RefreshableClaimKvTable<CheckupRecord>
+  private readonly table: CasKvTable<CheckupRecord> & RefreshableClaimKvTable<CheckupRecord> & CheckedGetKvTable<CheckupRecord>
   private readonly guard: CheckupStateGuard | undefined
 
-  constructor(table: CasKvTable<CheckupRecord> & RefreshableClaimKvTable<CheckupRecord>, guard?: CheckupStateGuard) {
+  constructor(table: CasKvTable<CheckupRecord> & RefreshableClaimKvTable<CheckupRecord> & CheckedGetKvTable<CheckupRecord>, guard?: CheckupStateGuard) {
     this.table = table
     this.guard = guard
   }
@@ -72,6 +73,15 @@ export class CheckupRecordStore {
 
   async list(): Promise<CheckupRecord[]> {
     return (await this.table.list()).map(([, r]) => r)
+  }
+
+  /** 同 list，带读没读全；没读全时按键用 getChecked 再问。判断到不到期用这两个：读不出不等于没体检过。 */
+  listChecked(): Promise<CheckedList<CheckupRecord>> {
+    return this.table.listChecked()
+  }
+
+  getChecked(key: string): Promise<CheckedGet<CheckupRecord>> {
+    return this.table.getChecked(key)
   }
 
   /** 失败晚于完成记录所属体检的开始时刻时，按失败重试；没有这类记录或读不出时，不改变原来的到期判断。 */
@@ -156,9 +166,19 @@ export class CheckupRecordStore {
   /**
    * 界面手动体检、自动体检结束时记下最近一次结果（键 → 结果，见 gui/views.ts checkupResults），换掉这个键上一次的结果，
    * 记录里的其他内容不动。键 all 的那条只有结果：没有完成记录、不参与到期、没有失败计数。持有这些范围的认领时调用。
+   * 有一个键读不出时别的键照记，记完再抛。
    */
   async recordResults(results: ReadonlyArray<{ key: string; result: CheckupResult }>): Promise<void> {
-    for (const { key, result } of results) await this.table.update(key, cur => ({ ...cur, id: key, lastResult: result }))
+    let unreadable: UnreadableEntryError | undefined
+    for (const { key, result } of results) {
+      try {
+        await this.table.update(key, cur => ({ ...cur, id: key, lastResult: result }))
+      } catch (err) {
+        if (!(err instanceof UnreadableEntryError)) throw err
+        unreadable ??= err
+      }
+    }
+    if (unreadable !== undefined) throw unreadable
   }
 
   /** 这个范围整理了一次索引：记下做完的时刻，记录里的其他内容不动。持有这个范围的认领时调用。 */

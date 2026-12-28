@@ -230,6 +230,8 @@ it('按操作 id 查落没落盘：提交了、文件这一刻读不出时报错
   const p = await seedCommitted()
   scope().fault.unreadable = p.path
   await expect(p.table.locateWrittenBy('mem_a', global, p.op.id)).rejects.toThrow('已经提交')
+  // 日志里没有这个操作已提交的记号时同样分不出来：写下之后、记上之前就出了错的也是这样
+  await expect(p.table.locateWrittenBy('mem_a', global, 'op_never')).rejects.toThrow('写成了没有')
   scope().fault.unreadable = ''
   expect((await p.table.locateWrittenBy('mem_a', global, p.op.id))?.record.content).toBe('第二版')
   expect(await p.table.locateWrittenBy('mem_a', global, 'op_never')).toBeUndefined()

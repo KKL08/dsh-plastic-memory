@@ -8,7 +8,7 @@ import { hasSecret } from '../secrets.ts'
 import { mergeLinks, resolveLinks } from '../links.ts'
 import { newWriteOp, type OpStep } from '../storage/table.ts'
 import { layerOf } from '../storage/history.ts'
-import type { PendingDecisionsStore } from '../governance/decisions.ts'
+import { RunReceiptsPending, type PendingDecisionsStore } from '../governance/decisions.ts'
 import { kindOf, type SnapshotRecord } from '../governance/schema.ts'
 import type { SnapshotStore } from '../governance/snapshots.ts'
 import { CHANGE_RECEIPT_STEP, changeReceiptStep, changeUndoneStep, ledgerSteps } from '../governance/op-steps.ts'
@@ -19,7 +19,7 @@ import {
   CREATE_RECEIPT_FIELDS, advance, changeKindOf, checkOp, copyKey, createdFrom, newProgress, receiptOf, revertBlock, reverted,
   type BatchProgress, type ChangeOp, type ChangeOpKind, type ChangeReceipt, type UndoRevertCheck, type PatchField, type ReceiptField, type RevertBlock, type SkipReason,
 } from '../governance/changeset.ts'
-import { locateCopy } from './workspace-gate.ts'
+import { locateCopy, locateCopyChecked } from './workspace-gate.ts'
 import { withdrawRelatedRechecks } from './related-recheck.ts'
 
 /**
@@ -164,11 +164,11 @@ export async function applyChangeset(ops: readonly ChangeOp[], opts: ApplyOption
     if (outcome !== undefined) outcomes.push(outcome)
     if (thrown !== undefined) {
       if (opts.isAllOrNothing !== true) throw thrown.error
-      return { outcomes, isRolledBack: true, thrown: thrown.error, ...(await rollBack(receiptsOfOutcomes(outcomes), opts, deps)) }
+      return { outcomes, isRolledBack: true, thrown: thrown.error, ...(await rollBack(receiptsOfOutcomes(outcomes), opts, deps)).left }
     }
     if (outcome?.kind === 'applied') advance(progress, op!, outcome.written, opts.fingerprint)
     if (outcome?.kind === 'skipped' && outcome.reason !== 'no-change' && opts.isAllOrNothing === true) {
-      return { outcomes, isRolledBack: true, ...(await rollBack(receiptsOfOutcomes(outcomes), opts, deps)) }
+      return { outcomes, isRolledBack: true, ...(await rollBack(receiptsOfOutcomes(outcomes), opts, deps)).left }
     }
   }
   return done()
@@ -208,7 +208,8 @@ const cloneProgress = (p: BatchProgress): BatchProgress => ({
   written: new Map([...p.written].map(([key, fields]) => [key, new Map(fields)])), fingerprints: new Map(p.fingerprints), forgotten: new Set(p.forgotten),
 })
 
-type SegmentOptions = ApplyOptions & { groupTargets?: ReadonlySet<string> }
+/** groupOps：只有在已结清的条目上做一组的最后一步时给，前几步写成的那几次写入的操作 id（见 PendingDecisionsStore.appendChange）。 */
+type SegmentOptions = ApplyOptions & { groupTargets?: ReadonlySet<string>; groupOps?: string[] }
 
 /** 做一组。第一步之前的核对没过：整组跳过，什么都不写。做到一半不成：撤回组内已做的，批内进度放回组开始之前。 */
 async function applyGroup(
@@ -218,31 +219,46 @@ async function applyGroup(
     ? failed
     : { kind: 'skipped', opId: op.id, memoryId: op.memoryId, reason: failed === undefined ? 'unsupported' : 'group' }))
   if (isBroken) return { outcomes: allSkipped(), result: { group, state: 'skipped' } }
-  const opts = { ...batchOpts, groupTargets: new Set(ops.map(copyKey)) }
+  const opts: SegmentOptions = { ...batchOpts, groupTargets: new Set(ops.map(copyKey)) }
   const failed = await precheck(ops, opts, deps, progress)
   if (failed !== undefined) return { outcomes: allSkipped(failed), result: { group, state: 'skipped' } }
-  if (!(await deps.store.writeSection(() => deps.decisions.openGroup(opts.entryId, group)))) throw new Error(`变更集的条目 ${opts.entryId} 不在账本里，这一组没有做`)
+  // 先读条目再记标记：读不出就分不清它结清没有，这一组不开始
+  const isSettled = await deps.store.writeSection(async () => {
+    const read = await deps.decisions.getChecked(opts.entryId)
+    if (read.kind === 'unreadable') throw new Error(`变更集的条目 ${opts.entryId} 读不出，这一组没有做`)
+    return read.kind === 'found' && (await deps.decisions.openGroup(opts.entryId, group)) ? read.entry.settled !== undefined : undefined
+  })
+  if (isSettled === undefined) throw new Error(`变更集的条目 ${opts.entryId} 不在账本里，这一组没有做`)
+  // 还没结清的条目（裁决途中）：改动做成了、裁决还没记上就中断的，要整组撤回、卡照旧等处理，不能留下改动却没有撤销入口。
+  // 标记留到裁决结清之后由调用方去掉（closeRuledGroups）
+  const isHeldOpen = !isSettled
   const before = cloneProgress(progress)
   const outcomes: OpOutcome[] = []
   let thrown: { error: unknown } | undefined
   let isFailed = false
+  let isUnsure = false
   for (const op of ops) {
-    const r = await applyOne(op, opts, deps, progress)
+    const groupOps = !isHeldOpen && op === ops.at(-1) ? { groupOps: outcomes.flatMap(o => (o.kind === 'applied' ? [o.writeOp] : [])) } : {}
+    const r = await applyOne(op, { ...opts, ...groupOps }, deps, progress)
     if (r.outcome !== undefined) outcomes.push(r.outcome)
     if (r.outcome?.kind === 'applied') advance(progress, op, r.outcome.written, opts.fingerprint)
     thrown = r.thrown
+    isUnsure = r.isUnsure === true
     isFailed = thrown !== undefined || (r.outcome?.kind === 'skipped' && r.outcome.reason !== 'no-change')
     if (isFailed) break
   }
-  const close = () => deps.store.writeSection(() => deps.decisions.closeGroup(opts.entryId, group)).catch(() => {})
+  const mark = (change: () => Promise<unknown>) => deps.store.writeSection(change)
+    .catch((err: unknown) => (deps.log ?? console).warn(`[plastic-memory] 条目 ${opts.entryId} 上一组改动的「没做完」标记有没有改成没能确认`, err))
   if (!isFailed) {
-    // 没拿掉标记只会让下次把这一组当没做完撤回：不丢数据，不为它另加状态
-    await close()
+    // 最后一步写了文件的，标记随它的回执去掉了，这里没有要做的；最后一步不用写的在这里去掉。没去掉的下次会把这一组当没做完撤回
+    if (!isHeldOpen) await mark(() => deps.decisions.closeGroup(opts.entryId, group))
     return { outcomes, result: { group, state: 'applied' } }
   }
-  const left = await rollBack(receiptsOfOutcomes(outcomes, group), opts, deps)
+  const { left, isClean } = await rollBack(receiptsOfOutcomes(outcomes, group), { ...opts, group }, deps)
   Object.assign(progress, before)
-  if (left.kept === undefined) await close()
+  // 分不出出错的那一步写成了没有：标记留着（撤回时补做可能刚补上它的回执、把标记去掉了），下次读得出时再撤
+  if (isUnsure) await mark(() => deps.decisions.openGroup(opts.entryId, group))
+  else if (isClean) await mark(() => deps.decisions.closeGroup(opts.entryId, group))
   // 没做的几步也交代一句：同组的另一步没过
   const rest: OpOutcome[] = ops.filter(op => !outcomes.some(o => o.opId === op.id)).map(op => ({ kind: 'skipped', opId: op.id, memoryId: op.memoryId, reason: 'group' }))
   return { outcomes: [...outcomes, ...rest], result: { group, state: 'rolled-back', ...left }, ...(thrown !== undefined ? { thrown } : {}) }
@@ -308,24 +324,37 @@ async function readAndCheck(op: ChangeOp, opts: ApplyOptions, deps: ChangesetDep
  * 把以前中断留下的半个组撤掉：进写入段（操作日志的补做先跑完，提交了的那一步的回执补齐），带着没做完的组的条目逐条占住
  * （占不到的是别人正在跑，不碰），把组内已做的按回执逆序撤回，撤干净的拿掉标记。own 是调用方自己已经占着的那条。
  * 组里还有回执等着补记的（文件已提交、补做还没成）不动、标记留着：手里的回执不全，撤了也撤不干净，等补记之后再撤。
- * 撤回出错的同样留着标记。调用方要知道还剩哪些，之后读 withOpenGroups。
+ * 裁决已经结清的，组是做成了的（见 isRuledByGroup），只拿掉标记。
+ * 撤回出错的、这一刻回执或操作日志读不出的同样留着标记，记一条日志，别的组、别的条目照常撤。
+ * 调用方要知道还剩哪些，之后读 withOpenGroupsChecked。
  * 每次应用变更集之前、条目撤销之前、记忆梦境每次运行开头调用。
  */
 export async function settleOpenGroups(deps: ChangesetDeps, opts: { by: string; own?: string }): Promise<void> {
   ensureSteps(deps)
+  const log = deps.log ?? console
   await deps.store.writeSection(async () => {
     for (const entry of await deps.decisions.withOpenGroups()) {
       const release = entry.id === opts.own ? async () => {} : await deps.decisions.hold(entry.id)
       if (release === undefined) continue
       try {
         for (const group of entry.openGroups ?? []) {
-          if (hasPendingReceipts(deps.store, entry.id, group)) continue
-          const receipts = (await receiptsOfEntry(deps.decisions, entry.id)).filter(r => r.group === group)
-          const left = await rollBack(receipts, { entryId: entry.id, by: opts.by }, deps)
-          if (left.kept === undefined) await deps.decisions.closeGroup(entry.id, group)
+          try {
+            if (isRuledByGroup(entry)) {
+              await deps.decisions.closeGroup(entry.id, group)
+              continue
+            }
+            if (hasPendingReceiptsForFinish(deps.store, entry.id, group)) continue
+            const receipts = (await receiptsOfEntry(deps.decisions, entry.id)).filter(r => r.group === group)
+            const { isClean } = await rollBack(receipts, { entryId: entry.id, by: opts.by, group }, deps)
+            if (isClean) await deps.decisions.closeGroup(entry.id, group)
+          } catch (err) {
+            log.warn(`[plastic-memory] 条目 ${entry.id} 上次没做完的一组改动这次没收掉，留到下次`, err)
+          }
         }
         // 记忆梦境的批次：还有记忆的回执等着补记（文件已提交）时条目留着，不然那次改动就没了撤销入口
-        if (entry.id !== opts.own) await deps.decisions.removeEmptyRun(entry.id, kindOf(entry) === 'brewing-dreams-run' ? () => hasPendingReceipts(deps.store, entry.id) : undefined)
+        if (entry.id !== opts.own) await deps.decisions.removeEmptyRun(entry.id, kindOf(entry) === 'brewing-dreams-run' ? () => hasPendingReceiptsForFinish(deps.store, entry.id) : undefined)
+      } catch (err) {
+        log.warn(`[plastic-memory] 条目 ${entry.id} 上次没做完的改动撤掉之后条目没收掉，留到下次`, err)
       } finally {
         await release().catch(() => {})
       }
@@ -333,26 +362,75 @@ export async function settleOpenGroups(deps: ChangesetDeps, opts: { by: string; 
   })
 }
 
+/** 按组落盘的两种裁决（采纳梦境的方案、用新的替换旧的）只在整组做成之后才结清：结清了还带着标记，是结清之后没来得及拿掉。 */
+const isRuledByGroup = (entry: { settled?: { verdict: string } | undefined }): boolean =>
+  entry.settled?.verdict === 'adopt' || entry.settled?.verdict === 'as-versions'
+
+/** 裁决结清之后去掉这条条目上组的标记。没去掉的不影响结果：下次碰到时按做成了处理（见 isRuledByGroup）。 */
+export async function closeRuledGroups(entryId: string, deps: ChangesetDeps): Promise<void> {
+  await deps.store.writeSection(async () => {
+    const read = await deps.decisions.getChecked(entryId)
+    if (read.kind === 'unreadable') throw new Error(`账本条目 ${entryId} 读不出`)
+    for (const group of read.kind === 'found' ? read.entry.openGroups ?? [] : []) await deps.decisions.closeGroup(entryId, group)
+  }).catch((err: unknown) => (deps.log ?? console).warn(`[plastic-memory] 条目 ${entryId} 的裁决已经记上，「没做完」标记有没有去掉没能确认`, err))
+}
+
 /**
  * 收掉半个组之后这条条目上剩下的回执，只算不写（详情的预检用，和撤销路径先 settleOpenGroups 再按剩下的回执算对齐）：
  * 收的组同 settleOpenGroups，还有回执等着补记的组不收；收的组按都撤得掉算，它的回执全部拿掉。
  */
-export function receiptsAfterOpenGroups(entry: { id: string; changes?: readonly ChangeReceipt[]; openGroups?: readonly string[] }, store: Pick<MemoryStore, 'hasPendingStep'>): ChangeReceipt[] {
+export function receiptsAfterOpenGroups(entry: { id: string; changes?: readonly ChangeReceipt[]; openGroups?: readonly string[]; settled?: { verdict: string } | undefined }, store: Pick<MemoryStore, 'hasPendingStep'>): ChangeReceipt[] {
+  if (isRuledByGroup(entry)) return [...(entry.changes ?? [])]
   const settling = new Set((entry.openGroups ?? []).filter(group => !hasPendingReceipts(store, entry.id, group)))
   return (entry.changes ?? []).filter(r => r.group === undefined || !settling.has(r.group))
 }
 
-/** 这条条目（给了 group 就只看这一组）还有记忆的回执等着补记：操作日志里有记它回执的步骤没做完（文件提交了，记账失败）。 */
+/** 记这条条目（给了 group 就只看这一组）的记忆回执的步骤。 */
+const isReceiptStepOf = (entryId: string, group: string | undefined) => (step: OpStep): boolean => {
+  const s = step as { entryId?: unknown; group?: unknown }
+  return step.kind === CHANGE_RECEIPT_STEP && s.entryId === entryId && (group === undefined || s.group === group)
+}
+
+/**
+ * 这条条目（给了 group 就只看这一组）还有记忆的回执等着补记：操作日志里有记它回执的步骤没做完（文件提交了，记账失败）。
+ * 日志读不出时答没有：给显示和预检用，要据「没有」收尾的用 hasPendingReceiptsForFinish。
+ */
 export function hasPendingReceipts(store: Pick<MemoryStore, 'hasPendingStep'>, entryId: string, group?: string): boolean {
-  return store.hasPendingStep((step) => {
-    const s = step as { entryId?: unknown; group?: unknown }
-    return step.kind === CHANGE_RECEIPT_STEP && s.entryId === entryId && (group === undefined || s.group === group)
+  return store.hasPendingStep(isReceiptStepOf(entryId, group))
+}
+
+/** 操作日志此刻读不出，看不出条目还有没有回执等着补记。 */
+class ReceiptsUnverified extends Error {
+  constructor(id: string) {
+    super(`操作日志这一刻读不出，看不出条目 ${id} 还有没有回执等着补记，先不收尾`)
+    this.name = 'ReceiptsUnverified'
+  }
+}
+
+/** 没有收尾是因为回执还没补记齐、或看不出齐没齐：条目和上面的回执都没动。 */
+export const isReceiptsUnsettled = (error: unknown): boolean => error instanceof RunReceiptsPending || error instanceof ReceiptsUnverified
+
+/** 同 hasPendingReceipts，给收尾（关组、删条目、清回执）用：操作日志此刻读不出时抛错，这次不收。 */
+export function hasPendingReceiptsForFinish(store: Pick<MemoryStore, 'hasPendingStepChecked'>, entryId: string, group?: string): boolean {
+  const state = store.hasPendingStepChecked(isReceiptStepOf(entryId, group))
+  if (state === 'unreadable') throw new ReceiptsUnverified(entryId)
+  return state === 'pending'
+}
+
+/**
+ * 条目上齐全的回执，要据它结清、撤完或移走条目时用：进写入段（等着补记的先补上）再读。还补不上的、操作日志或条目读不出的抛错：
+ * 按不全的回执收了尾，没补上的那处改动就再也没有撤销入口。
+ */
+export async function recordedReceiptsOf(deps: Pick<ChangesetDeps, 'store' | 'decisions'>, entryId: string): Promise<ChangeReceipt[]> {
+  return deps.store.writeSection(async () => {
+    if (hasPendingReceiptsForFinish(deps.store, entryId)) throw new RunReceiptsPending(entryId)
+    return receiptsOfEntry(deps.decisions, entryId)
   })
 }
 
-/** 把一条条目上的回执全部按逆序撤掉（调用方结账没成时用）。分类同整批退。 */
+/** 把一条条目上的回执全部按逆序撤掉（调用方结账没成时用）。分类同整批退。条目读不出、回执还没补记齐时抛错，一条都没撤。 */
 export async function rollBackEntry(entryId: string, opts: { by: string }, deps: ChangesetDeps): Promise<{ kept?: string[]; unrecorded?: string[] }> {
-  return rollBack(await receiptsOfEntry(deps.decisions, entryId), { entryId, by: opts.by }, deps)
+  return (await rollBack(await recordedReceiptsOf(deps, entryId), { entryId, by: opts.by }, deps)).left
 }
 
 /** 这批写成的各项的回执，按做的先后。按手里写下的那份现算，不等账本：账本一时写不进去时照样退得回去。 */
@@ -363,10 +441,17 @@ function receiptsOfOutcomes(outcomes: readonly OpOutcome[], group?: string): Cha
   }, o.written)]))
 }
 
-/** 按回执逆序撤掉这批已做的。 */
-async function rollBack(receipts: readonly ChangeReceipt[], opts: Pick<ApplyOptions, 'entryId' | 'by'>, deps: ChangesetDeps): Promise<{ kept?: string[]; unrecorded?: string[] }> {
+/**
+ * 按回执逆序撤掉这批已做的。给了 group（撤的是一组）：有没撤回的，组的标记不在了就在补记回执时加回去。
+ * isClean：没有要下次再撤的，该拿掉的回执也都拿掉了，这一组可以关。
+ */
+async function rollBack(
+  receipts: readonly ChangeReceipt[], opts: Pick<ApplyOptions, 'entryId' | 'by'> & { group?: string }, deps: ChangesetDeps,
+): Promise<{ left: { kept?: string[]; unrecorded?: string[] }; isClean: boolean }> {
   const kept: string[] = []
   const unrecorded: string[] = []
+  const log = deps.log ?? console
+  let isDropped = true
   for (const receipt of [...receipts].reverse()) {
     try {
       const r = await revertChange(opts.entryId, receipt, { by: opts.by }, deps)
@@ -374,25 +459,30 @@ async function rollBack(receipts: readonly ChangeReceipt[], opts: Pick<ApplyOpti
         // 整批退回的这一项当没发生过：它那份改前快照不留，它沿关联挂上的复查信号收回（收不回只记 warn，用户自己忽略）
         if (receipt.snapshotId !== undefined) await deps.snapshots.discard(receipt.snapshotId).catch(() => {})
         await deps.store.writeSection(() => withdrawRelatedRechecks(deps.decisions, { pageId: receipt.memoryId, op: receipt.op }))
-          .catch((err: unknown) => (deps.log ?? console).warn('[plastic-memory] 收回沿关联发的复查信号失败，撤回照常完成', err))
+          .catch((err: unknown) => log.warn('[plastic-memory] 收回沿关联发的复查信号失败，撤回照常完成', err))
         continue
       }
       // 已被别处接着改过：撤不回，也不再算这次写下的，回执拿掉
-      await deps.store.writeSection(() => deps.decisions.dropChange(opts.entryId, receipt.op)).catch(() => {})
+      await deps.store.writeSection(() => deps.decisions.dropChange(opts.entryId, receipt.op)).catch((err: unknown) => {
+        isDropped = false
+        log.warn(`[plastic-memory] 记忆 ${receipt.memoryId} 已被别处接着改过、撤不回，它的回执没拿掉`, err)
+      })
       unrecorded.push(receipt.memoryId)
-    } catch {
+    } catch (err) {
+      log.warn(`[plastic-memory] 记忆 ${receipt.memoryId} 的改动没撤回，回执留着`, err)
       // 没撤回、仍是这次写下的：回执要在账上，之后才撤得了（写完就抛错的那一项，记回执的步骤可能还没做；重复记不会多一条）
-      await deps.store.writeSection(() => deps.decisions.appendChange(opts.entryId, receipt)).catch(() => {})
+      await deps.store.writeSection(() => deps.decisions.appendChange(opts.entryId, receipt, opts.group !== undefined ? { openGroup: opts.group } : {})).catch(() => {})
       kept.push(receipt.memoryId)
     }
   }
-  return { ...(kept.length > 0 ? { kept } : {}), ...(unrecorded.length > 0 ? { unrecorded } : {}) }
+  return { left: { ...(kept.length > 0 ? { kept } : {}), ...(unrecorded.length > 0 ? { unrecorded } : {}) }, isClean: kept.length === 0 && isDropped }
 }
 
-/** 条目上现有的回执（未决、已结清的都读）。 */
+/** 条目上现有的回执（未决、已结清的都读），条目已不在为空。条目读不出时抛错：当成一条回执都没有，调用方会把撤销入口清掉。 */
 export async function receiptsOfEntry(decisions: PendingDecisionsStore, entryId: string): Promise<ChangeReceipt[]> {
-  const entry = (await decisions.get(entryId)) ?? (await decisions.listSettled()).find(d => d.id === entryId)
-  return entry?.changes ?? []
+  const read = await decisions.getChecked(entryId)
+  if (read.kind === 'unreadable') throw new Error(`账本条目 ${entryId} 读不出，它的回执没有动`)
+  return read.kind === 'found' ? read.entry.changes ?? [] : []
 }
 
 /** 一个操作动手过程中攒下的：写方法抛错时凭它判断落没落盘、补出回执。 */
@@ -402,10 +492,11 @@ interface Landed { target?: MemoryRecord; /** 这次要写下的那一版，落�
  * 做一个操作。写入抛错时（文件写完之后维护目录、记账出错）不知道落没落盘：按这次写入的操作 id 找文件上的提交标记，
  * 找到就是写下了，照样当写成的交回，连同错误。交回的是落盘之前定好的那一版，不是这时重读到的：提交标记只说明这次写过，
  * 文件此刻可能已被手改，按重读的算回执会让退回把手改盖掉。
+ * isUnsure：抛了错，又分不出写成了没有（文件或操作日志这一刻读不出）；写成了的话，回执由操作日志补记。
  */
 async function applyOne(
   op: ChangeOp, opts: SegmentOptions, deps: ChangesetDeps, progress: ReturnType<typeof newProgress>,
-): Promise<{ outcome?: OpOutcome; thrown?: { error: unknown } }> {
+): Promise<{ outcome?: OpOutcome; thrown?: { error: unknown }; isUnsure?: true }> {
   const landed: Landed = {}
   return deps.store.writeSection(async () => {
     // 拍了改前快照却没写成的（落盘前发现被别处改过、写盘报错）：那份快照没有对应的写入，不留
@@ -427,7 +518,7 @@ async function applyOne(
       if (found === undefined || writeOp === undefined) {
         // 查不出落没落盘（读出错）时快照留着：万一写下了，之后补记的回执还要靠它撤
         if (isSureUnwritten) await dropSnapshot()
-        return { thrown: { error } }
+        return { thrown: { error }, ...(isSureUnwritten ? {} : { isUnsure: true as const }) }
       }
       return {
         thrown: { error },
@@ -512,7 +603,7 @@ async function applyInSection(
       onOp: (opId, planned) => Object.assign(landed, { writeOp: opId, planned }),
       steps: (snapshotId) => {
         Object.assign(landed, { fields, snapshotId, ...(links !== undefined ? { links } : {}) })
-        return [changeReceiptStep({ entryId: opts.entryId, opId: op.id, opKind, fields, snapshotId, ...(links !== undefined ? { links } : {}), ...groupOf(op) }), ...(opts.afterCommit?.(op) ?? [])]
+        return [changeReceiptStep({ entryId: opts.entryId, opId: op.id, opKind, fields, snapshotId, ...(links !== undefined ? { links } : {}), ...groupOf(op, opts) }), ...(opts.afterCommit?.(op) ?? [])]
       },
     }, deps)
     if (r.kind === 'stopped') return r.stop
@@ -525,20 +616,21 @@ async function applyInSection(
   })
 }
 
-const groupOf = (op: ChangeOp) => (op.group !== undefined ? { group: op.group } : {})
+const groupOf = (op: ChangeOp, opts: SegmentOptions) =>
+  (op.group !== undefined ? { group: op.group, ...(opts.groupOps !== undefined ? { groupOps: opts.groupOps } : {}) } : {})
 
 /**
  * 新建（拆分出的一条）：内容是稿里的，其余从 from 继承。id 是操作里定好的：落盘那一刻那个作用域已经有它就不写。
  * 回执记内容字段的摘要，撤销时凭它判断还是不是这次写下的样子。
  */
 async function create(
-  op: ChangeOp, from: MemoryRecord, opts: ApplyOptions, deps: ChangesetDeps, skipped: (reason: ApplySkipReason, memoryId?: string, detail?: string) => OpOutcome, landed: Landed,
+  op: ChangeOp, from: MemoryRecord, opts: SegmentOptions, deps: ChangesetDeps, skipped: (reason: ApplySkipReason, memoryId?: string, detail?: string) => OpOutcome, landed: Landed,
 ): Promise<OpOutcome> {
   const record = createdFrom(from, op.draft!, op.memoryId, opts.at)
   const parsed = memoryRecordSchema.safeParse(record)
   if (!parsed.success) return skipped('invalid', op.memoryId, parsed.error.issues.map(i => i.message).join('；'))
   const fields: ReceiptField[] = [...CREATE_RECEIPT_FIELDS]
-  const writeOp = newWriteOp({ initiator: opts.by, steps: [changeReceiptStep({ entryId: opts.entryId, opId: op.id, opKind: 'create', fields, ...groupOf(op) }), ...(opts.afterCommit?.(op) ?? [])] })
+  const writeOp = newWriteOp({ initiator: opts.by, steps: [changeReceiptStep({ entryId: opts.entryId, opId: op.id, opKind: 'create', fields, ...groupOf(op, opts) }), ...(opts.afterCommit?.(op) ?? [])] })
   Object.assign(landed, { target: record, opKind: 'create', writeOp: writeOp.id, planned: record, fields })
   const written = await deps.store.put(record, scopeOfLedger(op.scopeKey), current => current !== undefined, writeOp)
   if (written === undefined) return skipped('id-taken')
@@ -548,7 +640,7 @@ async function create(
 
 /** 软删：含密钥的不删（由调用方先问用户）；改前那一版拍进快照，撤销时修改时间从它取。带去向的（并进另一条）记在软删的这一版上。 */
 async function forget(
-  op: ChangeOp, target: MemoryRecord, basis: ReadonlyMap<string, MemoryRecord>, opts: ApplyOptions, deps: ChangesetDeps, skipped: (reason: ApplySkipReason) => OpOutcome, landed: Landed,
+  op: ChangeOp, target: MemoryRecord, basis: ReadonlyMap<string, MemoryRecord>, opts: SegmentOptions, deps: ChangesetDeps, skipped: (reason: ApplySkipReason) => OpOutcome, landed: Landed,
 ): Promise<OpOutcome> {
   const { store } = deps
   if ((opts.isSecret ?? hasSecret)(target)) return skipped('has-secret')
@@ -556,7 +648,7 @@ async function forget(
   const mergedInto = mergedIntoFor(op, target, basis)
   const snapshot = await deps.snapshots.capture({ operation: 'pre-forget', description: `删除记忆 ${target.id} 前`, records: [target] }, at)
   landed.snapshotId = snapshot.id
-  const writeOp = newWriteOp({ initiator: opts.by, steps: [changeReceiptStep({ entryId: opts.entryId, opId: op.id, opKind: 'forget', fields: [], snapshotId: snapshot.id, ...groupOf(op) }), ...(opts.afterCommit?.(op) ?? [])] })
+  const writeOp = newWriteOp({ initiator: opts.by, steps: [changeReceiptStep({ entryId: opts.entryId, opId: op.id, opKind: 'forget', fields: [], snapshotId: snapshot.id, ...groupOf(op, opts) }), ...(opts.afterCommit?.(op) ?? [])] })
   const written = { ...markDeleted(target, at), ...(mergedInto !== undefined ? { mergedInto } : {}) }
   Object.assign(landed, { writeOp: writeOp.id, planned: written })
   const outcome = await store.softDeleteUnlessSecret(target, {
@@ -614,6 +706,7 @@ export type RevertResult =
  * （同一个操作里的提交后步骤，中断后补上）。不够资格什么都不动。撤销本身照常写新的提交标记。
  * 回执要是调用方刚拿到的：这次运行自己写下的，或在条目的认领里从账本读的。撤过的回执不能留着再用（建关联的回执只看它加的 id 在不在，
  * 撤过之后别人重新挂上的同一个 id 会被它去掉）。
+ * 那条记忆或它的改前快照这一刻读不出时抛错：不能当成被别处改过、快照过期，那样回执会被拿掉，改动从此撤不了。
  * undoCheck 是撤销路径另加的判定（firstRevertBlock 同一个），premiseCheck 是撤销路径的前提复核（拿段内读到的现状问），都和读现状、写回在同一个写入段里；
  * 收拾中断的半个组不传，照旧撤回去。
  */
@@ -626,10 +719,16 @@ export async function revertChange(
   const { store } = deps
   return store.writeSection(async (): Promise<RevertResult> => {
     const scope = scopeOfLedger(receipt.scopeKey)
-    const current = await locateCopy(store, receipt.memoryId, scope)
-    const snapshot = receipt.snapshotId === undefined ? undefined : await deps.snapshots.get(receipt.snapshotId)
-    const before = snapshot?.data.find(r => r.id === receipt.memoryId && r.redacted !== true)
+    const found = await locateCopyChecked(store, receipt.memoryId, scope)
+    const current = found.value
+    const snapshot = receipt.snapshotId === undefined ? undefined : await deps.snapshots.getChecked(receipt.snapshotId)
+    // 写回去也要先看得清：同 id 的另一份或这一层读不出，写回会多出一份。认不出是谁的坏文件不挡
+    if (!found.isReadable || found.unread.some(u => u.reason !== 'unidentified')) throw new Error(`记忆 ${receipt.memoryId} 这一刻读不出，没有撤回`)
+    if (snapshot?.isReadable === false) throw new Error(`记忆 ${receipt.memoryId} 的改前快照 ${receipt.snapshotId} 这一刻读不出，没有撤回`)
+    const before = snapshot?.value?.data.find(r => r.id === receipt.memoryId && r.redacted !== true)
     const block = revertBlock(receipt, current, before) ?? (current === undefined ? undefined : opts.undoCheck?.(receipt, current, before))
+    // 撤不了是按归档里那份的现状判的，在用的那份可能就是读不出的那个文件；改前快照过期、回执认不得和现状无关
+    if (block !== undefined && block !== 'expired' && block !== 'unsupported' && found.unread.length > 0) throw new Error(`记忆 ${receipt.memoryId} 所在的目录里有读不出的文件，没有撤回`)
     if (block !== undefined || current === undefined) return { kind: 'blocked', block: block ?? 'gone' }
     const premise = await opts.premiseCheck?.(current)
     if (premise !== undefined) return { kind: 'blocked', block: 'premise', premise }
@@ -643,8 +742,14 @@ export async function revertChange(
       ? markDeleted(current, Math.max(opts.at ?? Date.now(), current.updatedAt))
       : reverted(receipt, current, before === undefined ? undefined : plain as MemoryRecord)
     const op = newWriteOp({ ...(opts.by !== undefined ? { initiator: opts.by } : {}), steps: [changeUndoneStep(entryId, receipt.op)] })
+    let isMissing = false
     try {
-      const written = await store.put(next, scope, latest => latest === undefined || !isSameRecord(latest, current), op)
+      const written = await store.put(next, scope, (latest) => {
+        isMissing = latest === undefined
+        return latest === undefined || !isSameRecord(latest, current)
+      }, op)
+      // 段里刚读到过它，写之前却找不到了：多半是这一刻读不出，不当成被别处改过
+      if (written === undefined && isMissing) throw new Error(`记忆 ${receipt.memoryId} 这一刻读不出，没有撤回`)
       if (written === undefined) {
         await putVersionBack()
         return { kind: 'blocked', block: 'changed' }

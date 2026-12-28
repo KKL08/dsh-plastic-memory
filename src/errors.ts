@@ -20,6 +20,16 @@ export class ConcurrentModificationError extends Error {
   }
 }
 
+/** 侧表文件在、这一次却没读出来：读改写不往下做，免得拿空的盖掉读不出的内容。文件原样没动，读得出之后再做就行。 */
+export class UnreadableEntryError extends Error {
+  readonly path: string
+  constructor(path: string) {
+    super(`侧表条目读不出，不覆盖：${path}`)
+    this.name = 'UnreadableEntryError'
+    this.path = path
+  }
+}
+
 /** 记忆文件的 frontmatter 解析/校验失败，code 说明是哪一类。 */
 export class FrontmatterError extends Error {
   readonly code: FrontmatterErrorCode

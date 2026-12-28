@@ -11,7 +11,7 @@ import type { MemoryLogger } from '../../../src/storage/table.ts'
 import { PendingDecisionsStore } from '../../../src/governance/decisions.ts'
 import { SnapshotStore } from '../../../src/governance/snapshots.ts'
 import type { MemorySnapshot, PendingDecision } from '../../../src/governance/schema.ts'
-import { type CasKvTable } from '../../../src/kv-table.ts'
+import { type CasKvTable, type CheckedGetKvTable } from '../../../src/kv-table.ts'
 import type { MemoryRecord } from '../../../src/record-schema.ts'
 import { record } from '../../helpers/record.ts'
 import { FAKE_SECRET } from '../../helpers/secrets.ts'
@@ -121,10 +121,12 @@ describe('按 id 定位先挑在用副本：一层在用、另一层有更新的
 
 describe('快照脱敏串行化：两次 redact 同时进行，互不把对方的明文写回', () => {
   /** list 之后让出一次事件循环再 put：模拟侧表文件读写之间的间隙，让两次读改写交错。 */
-  class SlowKv<T> implements CasKvTable<T> {
+  class SlowKv<T> implements CasKvTable<T>, CheckedGetKvTable<T> {
     private inner = new InMemoryKvTable<T>()
     get(key: string) { return this.inner.get(key) }
     async list() { const r = await this.inner.list(); await new Promise(res => setTimeout(res, 0)); return r }
+    async listChecked() { const r = await this.inner.listChecked(); await new Promise(res => setTimeout(res, 0)); return r }
+    getChecked(key: string) { return this.inner.getChecked(key) }
     put(key: string, value: T) { return this.inner.put(key, value) }
     delete(key: string) { return this.inner.delete(key) }
     deleteIf(key: string, isStill: (current: T) => boolean) { return this.inner.deleteIf(key, isStill) }

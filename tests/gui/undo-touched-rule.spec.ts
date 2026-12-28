@@ -257,10 +257,8 @@ describe('收拾中断的半个组不受「动过」口径影响', () => {
     const [k, l] = [(await e.store.get('mem_k', G))!, (await e.store.get('mem_l', G))!]
     const [keeperEdit] = mergePlan({ group: 'g1', keeper: k, merged: [l], fused: { name: '合起来的', summary: '合起来的摘要', content: '合起来的正文', tags: [] } })
     // 做完保留方那一步就断了：组的标记和这一步的回执留在条目上
-    const closeGroup = e.decisions.closeGroup.bind(e.decisions)
-    e.decisions.closeGroup = async () => {}
     await dreamsRun(e, [keeperEdit!])
-    e.decisions.closeGroup = closeGroup
+    await e.decisions.openGroup('pd_run', 'g1')
     expect((await e.store.get('mem_k', G))!.content).toBe('合起来的正文')
     await change(e)
 

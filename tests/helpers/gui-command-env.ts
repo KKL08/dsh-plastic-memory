@@ -148,7 +148,7 @@ function env(opts: EnvOpts = {}) {
   // 本进程梦境调度器收到的「开关改了」通知次数
   const dreamsChanges = { count: 0 }
   const instructions = opts.readInstructions ?? instructionsOf(opts.instructions)
-  if (opts.withSuggestions === true) suggestions = new CheckupSuggestions({ store, decisions, checkups, views, instructions, now: () => clock.now, log: { info() {}, warn() {}, error() {} } })
+  if (opts.withSuggestions === true) suggestions = new CheckupSuggestions({ store, decisions, checkups, views, instructions, now: () => clock.now, log: opts.log ?? { info() {}, warn() {}, error() {} } })
   const dreamSnapshots = opts.dreamSnapshots === undefined ? undefined : new DreamSnapshots({
     dir: join(root, STATE_DIR, DREAM_SNAPSHOTS_DIR),
     store, decisions, atomicWrite,

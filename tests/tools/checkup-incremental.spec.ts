@@ -540,7 +540,7 @@ describe('库', () => {
     expect((await e.checkups.list())[0]!.completed).toEqual(completed)
   })
 
-  it('有读不出的记忆文件（坏文件）：不算没读全，照常全覆盖、清库、写完成记录；规则层报坏文件', async () => {
+  it('有读不出的记忆文件（坏文件）：照常全覆盖、写完成记录，规则层报坏文件；库里的旧结论先不清，坏文件没了再清', async () => {
     const e = await env()
     const [, b2] = await threeBatches(e)
     await e.scan({ llm: stubModel() })
@@ -550,9 +550,13 @@ describe('库', () => {
     const r = single(await e.scan({ llm: stubModel() }))
     expect(r.rounds![0]!.closing).toBe('complete')
     expect(isFullyCovered(coverageOf(r))).toBe(true)
-    expect(e.db.readRound('global')!.rows).toHaveLength(2)
+    expect(e.db.readRound('global')!.rows).toHaveLength(3)
     expect((await e.checkups.list())[0]!.completed?.startedAt).toBe(e.clock.now)
     expect(r.findings.map(f => f.type)).toContain('malformed')
+    await rm(join(e.memoryRoot, GLOBAL_DIR, 'broken.md'))
+    e.clock.now += 1000
+    await e.scan({ llm: stubModel() })
+    expect(e.db.readRound('global')!.rows).toHaveLength(2)
   })
 
   it('全库体检时一个项目读取抛错：体检照常结束，那个项目记没读全，别的范围的结果都在', async () => {

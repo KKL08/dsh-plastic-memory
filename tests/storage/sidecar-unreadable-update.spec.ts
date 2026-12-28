@@ -2,10 +2,11 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { mkdtemp, mkdir, rm, symlink, lstat, writeFile, readFile, readlink } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { SidecarStore, STATE_DIR } from '../../src/storage/sidecar.ts'
 import { DreamsStore } from '../../src/governance/dreams-records.ts'
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
+import { breakDirectory, clearReadFaults } from '../helpers/read-faults.ts'
 
 const fault = vi.hoisted(() => ({ path: '' }))
 vi.mock('node:fs/promises', async original => {
@@ -19,6 +20,7 @@ const quiet = { info() {}, warn() {}, error() {} }
 const roots: string[] = []
 afterEach(async () => {
   fault.path = ''
+  await clearReadFaults()
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 async function setup() {
@@ -41,6 +43,17 @@ it.each(['update', 'begin'] as const)('%s 遇到悬空链接时拒绝写入并�
   expect.soft((await lstat(path)).isSymbolicLink()).toBe(true)
   if ((await lstat(path)).isSymbolicLink()) expect(await readlink(path)).toBe(target)
   await expect(readFile(target, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('整个表目录是断掉的链接时拒绝更新，不当成没有这条记录', async () => {
+  const { sidecar, path } = await setup()
+  await writeFile(path, JSON.stringify({ id: 'global', enabled: true }))
+  const fault = await breakDirectory(dirname(path))
+  const revise = vi.fn(() => ({ id: 'global' }))
+  await expect(sidecar.dreams.update('global', revise)).rejects.toThrow('侧表条目读不出，不覆盖')
+  expect(revise).not.toHaveBeenCalled()
+  await fault.restore()
+  expect(await sidecar.dreams.get('global')).toEqual({ id: 'global', enabled: true })
 })
 
 it('坏 JSON 拒绝更新并保留原文，不调用更新函数', async () => {

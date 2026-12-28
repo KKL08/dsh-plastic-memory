@@ -9,9 +9,8 @@ import { InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { record } from '../helpers/record.ts'
 import { breakDirectory, clearReadFaults, failRead, type ReadFault } from '../helpers/read-faults.ts'
 
-// 用户给项目的记忆目录改过名，靠里面的标记认。存新记忆时这个目录一时认不出，不能另建一个标准名字的目录：
-// 建了之后按项目读只认标准目录，改名目录里原有的记忆就看不见了。真实目录。
-// it.fails 的几条断言的是该有的行为，现在还做不到；做到之后它们会变红，改成普通用例。
+// 用户给项目的记忆目录改过名，靠里面的标记认。存新记忆时这个目录一时认不出，新记忆存进另建的标准名字的目录；
+// 恢复之后按项目读两个目录都看，改名目录里原有的记忆照样看得见。真实目录。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
 const quiet = { info() {}, warn() {}, error() {} }
@@ -40,8 +39,7 @@ async function saved(breaking?: (dir: string) => ReadFault | Promise<ReadFault>)
   const before = await visible()
   const fault = await breaking?.(renamed)
   const during = await visible()
-  // 认不出目录时拒绝写入也可以，只要不把旧的弄丢
-  await open().create(record({ id: 'mem_new', name: '新的', scope: 'workspace', workspacePath: WS })).catch(() => undefined)
+  await open().create(record({ id: 'mem_new', name: '新的', scope: 'workspace', workspacePath: WS }))
   await fault?.restore()
   return { before, during, after: await visible(), isOldLocated: (await open().locate('mem_old', IN_WS)) !== undefined }
 }
@@ -61,7 +59,11 @@ describe.each([
     expect(outcome).toMatchObject({ before: ['mem_old'], during: [] })
   })
 
-  it.fails('恢复之后，按项目读还看得到旧记忆', () => {
+  it('恢复之后，按项目读还看得到旧记忆', () => {
     expect(outcome.after).toContain('mem_old')
+  })
+
+  it('新存的也看得到，按 id 都找得到', () => {
+    expect(outcome).toMatchObject({ after: ['mem_new', 'mem_old'], isOldLocated: true })
   })
 })

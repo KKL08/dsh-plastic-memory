@@ -7,7 +7,7 @@ import type { GovernanceContext } from '../tools/workspace-gate.ts'
 import { MEMORY_COMMAND_NAME, RULE_EDIT_COMMANDS, isViewRewrittenAfterFailure, parseMemoryCommand, type MemoryCommand, type MemoryCommandResult } from './contract.ts'
 import { createCommandJobs, type CommandJobs } from './command-jobs.ts'
 import { scopeKey } from '../scope.ts'
-import { type CommandContext, type Err, type MemoryCommandDeps, fail, relativeScopeFailure } from './commands-shared.ts'
+import { type AfterSectionJob, type CommandContext, type Err, type MemoryCommandDeps, fail, relativeScopeFailure } from './commands-shared.ts'
 import { checkupCommands, type RuleEditGrants } from './commands-checkup.ts'
 import { dreamsCommands, dreamsReport, listSessionsToReview, noFullOnGlobal, restoreRefusal, restoreResult } from './commands-dreams.ts'
 import { memoryCommands } from './commands-memory.ts'
@@ -159,6 +159,11 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   const command = parsed.command
   // 取任务的结果：在业务门禁、写入段和视图处理之前分流
   if (command.cmd === 'await-job') return await jobs.await(command.jobId)
+  // 只读，和借来的会话、当前项目无关：子 agent 会话也能列，认不出对话归哪个项目时也照常答
+  if (command.cmd === 'list-models') return await listModels(deps, command)
+  if (command.cmd === 'dialogue-records-state') return dialogueRecordsState(deps.dialogueRecords)
+  // 设置页的语义检索：只读、和借来的会话无关，不受体检开关影响
+  if (command.cmd === 'semantic-test' || command.cmd === 'semantic-ollama' || command.cmd === 'semantic-state') return await semanticCommand(deps.semantic, command)
   const exec: CallHandle & { agent: unknown } = { agent: invocation.agent }
   let context: Awaited<ReturnType<typeof deps.host.commandContextOf>>
   try {
@@ -173,11 +178,6 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   }
   if (command.cmd === 'info') return await info(deps, context.session.id)
   if (command.cmd === 'model-info') return await modelInfo(deps, command, exec)
-  // 只读，和借来的会话无关：子 agent 会话也能列
-  if (command.cmd === 'list-models') return await listModels(deps, command)
-  if (command.cmd === 'dialogue-records-state') return dialogueRecordsState(deps.dialogueRecords)
-  // 设置页的语义检索：只读、和借来的会话无关，不受体检开关影响
-  if (command.cmd === 'semantic-test' || command.cmd === 'semantic-ollama' || command.cmd === 'semantic-state') return await semanticCommand(deps.semantic, command)
   // 会改宿主内存里的裁剪阈值，不动记忆；子 agent 会话也能查，不受体检开关影响
   if (command.cmd === 'search-output-state') return searchOutputState(deps, exec)
   // 记忆详情：只读、打开时现取，和借来的会话无关，不受体检开关影响
@@ -226,8 +226,8 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   if (context.delegationDepth > 0) return await refusedEarly(fail(command.cmd, 'subagent-readonly', '借用的会话是子 agent，记忆只读'))
   const now = deps.now?.() ?? Date.now()
   const gov = context
-  // 写入段之外才做的后续（彻底删除之后清快照包）：命令在段里登记，段结束后按登记的先后做
-  const afterSection: Array<() => Promise<void>> = []
+  // 写入段之外才做的后续（彻底删除之后清快照包）：命令在段里登记，段结束后按登记的先后做，返回的并进成功结果
+  const afterSection: AfterSectionJob[] = []
   let result: MemoryCommandResult
   if ('decisionId' in command && rule.run === 'claim') {
     // 两个标签页或两个宿主进程同时处理同一条（提升与留在本项目）：只让一条执行，另一条什么都不动
@@ -254,7 +254,10 @@ async function run(deps: MemoryCommandDeps, invocation: MemoryCommandInvocation,
   } else {
     result = await dispatch(deps, command, gov, exec, now, grants, afterSection)
   }
-  for (const job of afterSection) await job()
+  for (const job of afterSection) {
+    const patch = await job()
+    if (result.ok) result = { ...result, ...patch }
+  }
   // 改指令文件那一句、手动指出的矛盾的结果已经定了：视图重写出错不把它变成失败
   if (RULE_EDIT_COMMANDS.has(command.cmd) || command.cmd === 'raise-conflict' || (command.cmd === 'undo' && command.operationId !== undefined)) {
     if (result.ok ? command.cmd !== 'prepare-rule-edit' : isViewRewrittenAfterFailure(command.cmd, result.code)) await requestViewsSafely(deps)
@@ -289,7 +292,7 @@ async function dispatch(
   exec: CallHandle,
   now: number,
   grants: RuleEditGrants,
-  afterSection: Array<() => Promise<void>>,
+  afterSection: AfterSectionJob[],
 ): Promise<MemoryCommandResult> {
   const context: CommandContext = { deps, cmd: command.cmd, gov, exec, now }
   const pending = pendingCommands(context)

@@ -76,6 +76,31 @@ export function hasFrontmatterFence(raw: string): boolean {
   return OPEN_FENCE_RE.test(raw)
 }
 
+/** frontmatter 里顶格写的 id 行，键可以带引号；连同后面缩进的续行（YAML 允许值写到下一行）。 */
+const ID_ENTRY_RE = /^(["']?)id\1[ \t]*:.*(?:\r?\n[ \t]+\S.*)*/gm
+/** id 行最常见的写法：插件生成的 id，可以带引号。认得出就不必交给 YAML 解析。 */
+const PLAIN_ID_RE = /^id:[ \t]*["']?([A-Za-z]\w*_[\w-]*)["']?[ \t]*$/
+
+/**
+ * 原文的 id 行写的是哪个 id，值按 YAML 读（引号、行尾注释同正式解析）；别的字段写坏了也认得出。
+ * undefined：没写，或值是空的。null：写了，但解释不了（值写坏、不是文字，或几行写得不一样）。
+ */
+export function writtenIdOf(raw: string): string | null | undefined {
+  const closeAt = raw.indexOf('\n---', 3)
+  const entries = (closeAt < 0 ? raw : raw.slice(0, closeAt)).match(ID_ENTRY_RE) ?? []
+  const values = new Set(entries.map(entry => {
+    const plain = PLAIN_ID_RE.exec(entry)?.[1]
+    if (plain !== undefined) return plain
+    try {
+      const { id } = parseYaml(entry) as { id?: unknown }
+      return id === null || id === '' ? undefined : typeof id === 'string' ? id : null
+    } catch {
+      return null
+    }
+  }))
+  return values.size > 1 ? null : [...values][0]
+}
+
 export function splitFrontmatter(raw: string): ParsedMemoryFile {
   const open = OPEN_FENCE_RE.exec(raw)
   if (!open) throw new FrontmatterError('missing-fence', '缺少 frontmatter 围栏')

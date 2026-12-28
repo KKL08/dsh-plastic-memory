@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,6 +16,7 @@ import { createRootLock } from '../../src/storage/root-lock.ts'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { record } from '../helpers/record.ts'
+import { FAKE_SECRET } from '../helpers/secrets.ts'
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
 import { spawnWorker } from '../helpers/spawn-worker.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
@@ -719,5 +720,297 @@ describe('保护集合：引用扫描里没有被吞掉的失败', () => {
     expect(isTriggered).toBe(true)
     expect(outcome.deferred).toEqual([])
     expect(await left(e, 'mem_s')).toEqual(CLEANED_LEFT)
+  })
+})
+
+describe('核对途中有一次没认出一个项目，名单快照前后都认得出', () => {
+  const inWs = { scope: 'workspace', workspacePath: WS } as const
+  const RENAMED = 'renamed-project'
+  /** 引用旧版的决定放在哪：项目目录里的记忆、归档里的记忆、只剩历史版本里还引用着。 */
+  const CITES = {
+    记忆: (dir: string) => placeDecision(dir, 'decision.md', citedPremise(), inWs),
+    归档: (dir: string) => placeDecision(join(dir, '.archive'), 'decision.md', citedPremise(), { ...inWs, status: 'deleted', deletedAt: NOW }),
+    历史版本: async (dir: string) => {
+      const e = env()
+      await e.store.history.write({ dir, loc: inWs }, { versionId: 'decision-old', record: decisionOf(citedPremise(), inWs), extras: {}, startedAt: at(900), endedAt: at(1000), kind: STATE_CHANGE_VERSION, writes: [] })
+    },
+  }
+  /** 项目目录在根外，根下是指向它的改名链接。返回链接路径。 */
+  async function linkedProject(e: Env, ws = WS, name = RENAMED) {
+    await withProject(e, ws)
+    const moved = join(outside, name)
+    await rename(wsDir(ws), moved)
+    const link = join(root, name)
+    await symlink(moved, link, 'dir')
+    return link
+  }
+  /** 从此刻起数，第 n 次读这个文件时报一次权限错。 */
+  const failNth = (path: string, n: number) => {
+    fault.readCounts.clear()
+    fault.readOnce.set(path, n)
+  }
+
+  // 标记依次被读：名单快照、列项目目录、读全部记忆（认项目一次、读目录一次）、删前的名单快照
+  it.each((['记忆', '归档', '历史版本'] as const).flatMap(where => [1, 2, 3, 4, 5].map(n => [where, n] as const)))(
+    '改名链接的项目里%s引用着旧版，标记第 %i 次读时报一次权限错：被引用的版本留着', async (where, n) => {
+      const e = env()
+      await withChain(e, 'mem_s')
+      const link = await linkedProject(e)
+      await CITES[where](link)
+      // 另一条没有引用的记忆也要清：标记第 5 次读在删前那次名单快照里，有要删的才会取
+      await withChain(e, 'mem_free')
+      failNth(join(link, '.workspace'), n)
+      const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+      expect(fault.denied).toEqual([join(link, '.workspace')])
+      expect(outcome.removed).toEqual([])
+      expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+      expect(new Set(deferredReasons(outcome))).toEqual(new Set([n === 5 ? 'changed-during-scan' : 'links-incomplete']))
+      expect(thinWarns()).toHaveLength(1)
+      // 恢复可读后再清一次：没有引用的清掉，被引用的照样留着
+      const again = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+      expect(again.removed.map(r => r.memoryId)).toEqual(['mem_free'])
+      expect(again.deferred).toEqual([])
+      expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+    })
+
+  it.each([2, 3, 4])('实体项目目录里只有历史版本引用着旧版，标记第 %i 次读时报一次权限错：被引用的版本留着', async n => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withProject(e)
+    await CITES.历史版本(wsDir())
+    failNth(join(wsDir(), '.workspace'), n)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(fault.denied).toEqual([join(wsDir(), '.workspace')])
+    expect(outcome.removed).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+  })
+
+  it('改名链接的项目里只剩历史版本、没有记忆文件，列项目目录时没认出它：被引用的版本留着', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const link = await linkedProject(e)
+    for (const name of await readdir(link)) if (name.endsWith('.md')) await rm(join(link, name))
+    await CITES.历史版本(link)
+    failNth(join(link, '.workspace'), 2)
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(fault.denied).toEqual([join(link, '.workspace')])
+    expect(outcome.removed).toEqual([])
+    expect(deferredReasons(outcome)).toEqual(['links-incomplete'])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+  })
+
+  it('读历史版本时项目的历史目录有一次报不存在（链接指向的盘短暂断开）：被引用的版本留着', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const link = await linkedProject(e)
+    await CITES.历史版本(link)
+    let listed = 0
+    fault.afterList = async path => {
+      if (path === join(link, HISTORY_DIR) && ++listed === 2) throw Object.assign(new Error('注入的不存在'), { code: 'ENOENT' })
+    }
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(listed).toBeGreaterThanOrEqual(2)
+    expect(outcome.removed).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+  })
+
+  it('读全部记忆时漏了项目二：只有全局记忆这次不疏化，项目一照常', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withChain(e, 'mem_p', wsLayer(), inWs)
+    const link = await linkedProject(e, WS2)
+    // 预筛按项目一读时也看一眼它的标记，排在名单快照、列项目目录之前
+    failNth(join(link, '.workspace'), 4)
+    const outcome = await thinHistory(e.deps, { kind: 'visible', workspacePath: WS, usesGlobal: true }, CLEANUP, NOW, log)
+    expect(fault.denied).toEqual([join(link, '.workspace')])
+    expect(outcome.deferred).toEqual([{ dir: globalDir(), memoryId: 'mem_s', reason: 'links-incomplete' }])
+    expect(await left(e, 'mem_p', wsLayer())).toEqual(CLEANED_LEFT)
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+  })
+
+  it('都读得出：改名链接、标准目录、归档、历史版本、名字像记忆文件的目录都在时照常疏化，不推迟', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withChain(e, 'mem_p', wsLayer(), inWs)
+    const link = await linkedProject(e, WS2)
+    const elsewhere = { id: 'mem_else', digest: citedPremise().digest }
+    await placeDecision(join(link, '.archive'), 'decision.md', elsewhere, { scope: 'workspace', workspacePath: WS2, status: 'deleted', deletedAt: NOW })
+    await e.store.history.write({ dir: link, loc: { scope: 'workspace', workspacePath: WS2 } }, { versionId: 'gone-old', record: decisionOf(elsewhere, { scope: 'workspace', workspacePath: WS2 }), extras: {}, startedAt: at(900), endedAt: at(1000), kind: STATE_CHANGE_VERSION, writes: [] })
+    await mkdir(join(link, 'folder.md'))
+    const outcome = await thinHistory(e.deps, { kind: 'visible', workspacePath: WS, usesGlobal: true }, CLEANUP, NOW, log)
+    expect(outcome.deferred).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(CLEANED_LEFT)
+    expect(await left(e, 'mem_p', wsLayer())).toEqual(CLEANED_LEFT)
+    expect(warns).toEqual([])
+  })
+})
+
+describe('放侧表的盘在读快照表那一刻短暂断开，名单快照前后都看得见', () => {
+  /** 把一个目录换成指向根外的链接；hide、show 让链接指向的目录消失、回来，链接本身不动（inode 和 ctime 不变）。 */
+  async function linkedAway(dir: string) {
+    const target = join(outside, 'mounted')
+    await rename(dir, target)
+    await symlink(target, dir, 'dir')
+    return { hide: () => rename(target, `${target}-away`), show: () => rename(`${target}-away`, target) }
+  }
+  const stateDir = () => join(root, STATE_DIR)
+  const shotsDir = () => join(stateDir(), 'snapshots')
+  const missing = () => Object.assign(new Error('注入的不存在'), { code: 'ENOENT' })
+
+  /** 旧版只被一份快照里的决定引用着；另有一条没有引用的记忆也要清。reading：读快照表那一刻做的事，返回读完之后的恢复。 */
+  async function thinWhile(reading: () => Promise<() => Promise<void>>) {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withChain(e, 'mem_free')
+    const shot = await e.snapshots.capture({ operation: 'manual', description: '决定', records: [decisionOf(citedPremise())] }, NOW)
+    const begin = await reading()
+    const listChecked = async () => {
+      await begin()
+      try {
+        return await e.snapshots.listChecked()
+      } finally {
+        fault.afterList = undefined
+        await finish?.()
+        finish = undefined
+      }
+    }
+    const outcome = await thinHistory({ ...e.deps, snapshots: { listChecked } }, GLOBAL, CLEANUP, NOW, log)
+    return { e, shot, outcome }
+  }
+  /** 读完快照表之后要做的恢复，由故障自己登记。 */
+  let finish: (() => Promise<void>) | undefined
+
+  it.each<[string, () => Promise<() => Promise<void>>]>([
+    ['快照目录列一次报不存在，查它本身还在', async () => async () => {
+      fault.afterList = async path => { if (path === shotsDir()) throw missing() }
+    }],
+    ['侧表目录是链接，列快照目录前它指向的目录不见了', async () => {
+      const { hide, show } = await linkedAway(stateDir())
+      return async () => {
+        await hide()
+        finish = show
+      }
+    }],
+    ['侧表目录是链接，列完快照目录、读文件之前它指向的目录不见了', async () => {
+      const { hide, show } = await linkedAway(stateDir())
+      return async () => {
+        fault.afterList = async path => {
+          if (path !== shotsDir()) return
+          fault.afterList = undefined
+          await hide()
+          finish = show
+        }
+      }
+    }],
+    ['快照目录自己是链接，它指向的目录不见了', async () => {
+      const { hide, show } = await linkedAway(shotsDir())
+      return async () => {
+        await hide()
+        finish = show
+      }
+    }],
+  ])('%s：全部推迟，快照引用的版本留着；恢复后再清，只清没有引用的', async (_label, reading) => {
+    const { e, shot, outcome } = await thinWhile(reading)
+    expect(outcome.removed).toEqual([])
+    expect(new Set(deferredReasons(outcome))).toEqual(new Set(['snapshots-incomplete']))
+    expect(await left(e, 'mem_s')).toEqual(UNTOUCHED)
+    expect(thinWarns()).toHaveLength(1)
+    expect((await e.snapshots.get(shot.id))?.data).toHaveLength(1)
+    const again = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(again.removed.map(r => r.memoryId)).toEqual(['mem_free'])
+    expect(again.deferred).toEqual([])
+  })
+
+  it('快照文件有同步冲突留下的副本、旁边有别的文件：照常疏化', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const shot = await e.snapshots.capture({ operation: 'manual', description: '一份', records: [pageAt('mem_else', '现在')] }, NOW)
+    await writeFile(join(shotsDir(), `${shot.id} (冲突副本).json`), await readFile(join(shotsDir(), `${shot.id}.json`)))
+    await writeFile(join(shotsDir(), '.DS_Store'), 'x')
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(outcome.deferred).toEqual([])
+    expect(await left(e, 'mem_s')).toEqual(CLEANED_LEFT)
+    expect(warns).toEqual([])
+  })
+})
+
+describe('推迟时的那条 warn 点名第一个挡路的目录和原因', () => {
+  const inWs = { scope: 'workspace', workspacePath: WS } as const
+  const brokenMemory = '---\nid: mem_broken\nname: [没闭合\n---\n'
+  it.each<[string, () => Promise<[dir: string, reason: string]>]>([
+    ['点开头的目录标记是空的，里面有记忆', async () => {
+      const dir = join(root, '.synced')
+      await placeDecision(dir)
+      await writeFile(join(dir, '.workspace'), '\n')
+      return [dir, '目录读不了或缺标记']
+    }],
+    ['根目录里有一条断链', async () => {
+      const link = join(root, 'away-project')
+      await symlink(join(outside, 'away'), link, 'dir')
+      return [link, '核实不了：断链、读不了、缺标记或名字认不出']
+    }],
+    ['项目里有解析不了的记忆文件', async () => {
+      await mkdir(join(wsDir(), '.archive'), { recursive: true })
+      await writeFile(join(wsDir(), '.archive', 'broken.md'), brokenMemory)
+      return [join(wsDir(), '.archive'), '有记忆文件读不出或解析不了']
+    }],
+    ['全局这一层有解析不了的记忆文件', async () => {
+      await writeFile(join(globalDir(), 'broken.md'), brokenMemory)
+      return [globalDir(), '有记忆文件读不出或解析不了']
+    }],
+    ['项目目录缺标记', async () => {
+      await rm(join(wsDir(), '.workspace'))
+      return [wsDir(), '目录读不了或缺标记']
+    }],
+    ['别的记忆的历史版本解析不了', async () => {
+      const dir = join(wsDir(), HISTORY_DIR, 'mem_other')
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, 'broken.md'), brokenMemory)
+      return [dir, '有历史版本读不出或解析不了']
+    }],
+    ['自己的历史版本解析不了', async () => {
+      const dir = join(globalDir(), HISTORY_DIR, 'mem_s')
+      await writeFile(join(dir, 'broken.md'), brokenMemory)
+      return [dir, '有历史版本读不出或解析不了']
+    }],
+    ['快照文件解析不了', async () => {
+      const dir = join(root, STATE_DIR, 'snapshots')
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, 'snap_broken.json'), '{ 没写完')
+      return [dir, '快照没有都读到']
+    }],
+  ])('%s', async (_label, block) => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    await withProject(e)
+    const [dir, reason] = await block()
+    const outcome = await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    expect(outcome.removed).toEqual([])
+    expect(thinWarns().filter(w => w.includes('没疏化'))).toEqual([expect.stringContaining(`第一个挡路的目录：${dir}（${reason}）`)])
+  })
+
+  it('点名的是真挡住它的：别的项目也读不全时，说的是这个项目自己的', async () => {
+    const e = env()
+    await withChain(e, 'mem_p', wsLayer(), inWs)
+    await withProject(e, WS2)
+    await writeFile(join(wsDir(WS2), 'broken.md'), brokenMemory)
+    const own = join(wsDir(), HISTORY_DIR, 'mem_other')
+    await mkdir(own, { recursive: true })
+    await writeFile(join(own, 'broken.md'), brokenMemory)
+    await thinHistory(e.deps, IN_WS, CLEANUP, NOW, log)
+    expect(thinWarns().filter(w => w.includes('没疏化'))).toEqual([expect.stringContaining(`第一个挡路的目录：${own}（`)])
+  })
+
+  // Windows 的文件名里不能有换行
+  it.skipIf(process.platform === 'win32')('目录名里的密钥遮掉，换行折成一行', async () => {
+    const e = env()
+    await withChain(e, 'mem_s')
+    const link = join(root, `away\n${FAKE_SECRET.sk}`)
+    await symlink(join(outside, 'away'), link, 'dir')
+    await thinHistory(e.deps, GLOBAL, CLEANUP, NOW, log)
+    const [warned] = thinWarns()
+    expect(warned).toContain('第一个挡路的目录：')
+    expect(warned).not.toContain(FAKE_SECRET.sk)
+    expect(warned).not.toContain('\n')
   })
 })
