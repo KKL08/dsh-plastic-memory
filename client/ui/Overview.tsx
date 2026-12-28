@@ -28,7 +28,7 @@ export function Overview({ label, cells }: { label: string; cells: readonly Over
 }
 
 export const overviewCss = `
-.pm-overview { display: flex; gap: 16px; padding: 12px 16px; border-radius: var(--dsw-radius-lg, 16px); background: var(--pm-bg-block); }
+.pm-overview { display: flex; gap: 16px; padding: 12px 16px; border-radius: var(--pm-radius-lg); background: var(--pm-bg-block); }
 /* 各格按内容宽度起算、余下的平分：内容短的一格不占走长的一格要的宽度 */
 .pm-overview-cell { flex: 1 1 auto; min-width: 0; }
 .pm-overview-cell + .pm-overview-cell { padding-left: 16px; box-shadow: inset .5px 0 0 var(--pm-line); }

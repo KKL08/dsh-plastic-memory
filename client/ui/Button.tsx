@@ -32,7 +32,7 @@ export const buttonCss = `
 .pm-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex-shrink: 0;
   font: inherit; font-size: 13px; line-height: 1.5; white-space: nowrap;
-  padding: 5px 14px; border-radius: var(--dsw-radius-md, 12px);
+  padding: 5px 14px; border-radius: var(--pm-radius-md);
   border: 0.5px solid var(--pm-line-input); background: var(--pm-bg); color: var(--pm-text);
   cursor: pointer;
 }
@@ -44,12 +44,12 @@ export const buttonCss = `
 .pm-btn--sm { padding: 2px 10px; font-size: 12px; }
 .pm-btn--quiet {
   height: 24px; padding: 0 8px; font-size: 12px; border: 0;
-  border-radius: var(--dsw-radius-sm, 8px); background: var(--pm-hover); color: var(--pm-text-2);
+  border-radius: var(--pm-radius-sm); background: var(--pm-hover); color: var(--pm-text-2);
 }
 .pm-btn--quiet:hover:not(:disabled):not([aria-disabled='true']) { background: var(--pm-pressed); color: var(--pm-text); }
 .pm-btn--danger { color: var(--pm-error); border-color: color-mix(in srgb, var(--pm-error) 35%, transparent); }
 .pm-btn--ghost { border-color: transparent; background: transparent; color: var(--pm-text-2); }
-.pm-btn.pm-btn--icon { width: 24px; height: 24px; padding: 0; border-color: transparent; border-radius: var(--dsw-radius-sm, 8px); background: transparent; color: var(--pm-text-2); }
+.pm-btn.pm-btn--icon { width: 24px; height: 24px; padding: 0; border-color: transparent; border-radius: var(--pm-radius-sm); background: transparent; color: var(--pm-text-2); }
 .pm-btn--icon:hover:not(:disabled):not([aria-disabled='true']) { color: var(--pm-text); }
 .pm-btn:disabled, .pm-btn[aria-disabled='true'] { opacity: .4; cursor: default; }
 /* 键盘聚焦到不可用的按钮：整颗变淡会把焦点框一起淡掉。这时按钮恢复不透明，文字、图标按各自的颜色调到四成，

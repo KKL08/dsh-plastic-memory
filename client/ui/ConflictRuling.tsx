@@ -202,12 +202,12 @@ export const conflictRulingCss = `
   flex-shrink: 0; min-width: 10px;
   font-size: 13px; font-weight: 600; line-height: 22px; color: var(--pm-text-2);
 }
-.pm-conflict--wide .pm-conflict-side { padding: 12px 14px; border: .5px solid var(--pm-line-card); border-radius: var(--dsw-radius-lg, 16px); }
+.pm-conflict--wide .pm-conflict-side { padding: 12px 14px; border: .5px solid var(--pm-line-card); border-radius: var(--pm-radius-lg); }
 /* A / B 改成上下排：记忆页窄屏（pm-page 720px 以下），或主区（pm-main，不含左栏）内容宽 640px 以下 */
 @container pm-page (max-width: 720px) { .pm-conflict--wide .pm-conflict-sides { grid-template-columns: minmax(0, 1fr); } }
 @container pm-main (max-width: 640px) { .pm-conflict--wide .pm-conflict-sides { grid-template-columns: minmax(0, 1fr); } }
 .pm-conflict-single { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.pm-conflict--wide .pm-conflict-single { margin-left: 22px; padding: 12px 14px; border: .5px solid var(--pm-line-card); border-radius: var(--dsw-radius-lg, 16px); }
+.pm-conflict--wide .pm-conflict-single { margin-left: 22px; padding: 12px 14px; border: .5px solid var(--pm-line-card); border-radius: var(--pm-radius-lg); }
 .pm-conflict-baseline { margin: 0; padding-left: 14px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); overflow-wrap: anywhere; }
 .pm-conflict-footer { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
 .pm-conflict--wide .pm-conflict-footer { padding-left: 22px; }

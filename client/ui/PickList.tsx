@@ -59,12 +59,12 @@ export function PickedRow({ option }: { option: PickOption }) {
 }
 
 export const pickListCss = `
-.pm-pick { display: flex; flex-direction: column; min-width: 0; border-radius: var(--dsw-radius-md, 12px); background: var(--pm-bg-block); }
+.pm-pick { display: flex; flex-direction: column; min-width: 0; border-radius: var(--pm-radius-md); background: var(--pm-bg-block); }
 .pm-pick-row { display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 10px 12px; }
 .pm-pick-row + .pm-pick-row { box-shadow: inset 0 .5px 0 var(--pm-line); }
 .pm-pick-row--choice { cursor: pointer; }
 .pm-pick-row input { flex: none; margin: 0; accent-color: var(--pm-text); transform: translateY(3px); }
-.pm-pick-row input:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--pm-focus); outline-offset: 2px; }
+.pm-pick-row input:focus-visible { outline: var(--pm-focus-width) solid var(--pm-focus); outline-offset: 2px; }
 .pm-pick-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .pm-pick-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); }
 .pm-pick-name { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }

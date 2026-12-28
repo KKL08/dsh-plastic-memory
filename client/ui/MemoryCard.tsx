@@ -163,13 +163,13 @@ export const memoryCardCss = `
 .pm-mc { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .pm-mc-text {
   margin: 0; padding-left: 12px; border-left: 2px solid var(--pm-accent);
-  font-size: var(--dsh-content-font-size, 14px); line-height: 1.6; color: var(--pm-text);
+  font-size: var(--pm-content-size); line-height: 1.6; color: var(--pm-text);
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .pm-mc--expired .pm-mc-text { color: var(--pm-text-2); }
 /* 待处理卡的描边记忆卡：原文区最多 12 行（行高 1.6），超出在区内滚；没滚到底时底边 24px 渐隐 */
 .pm-mc-text--scroll { max-height: calc(12 * 1.6em); overflow-y: auto; overscroll-behavior: contain; }
-.pm-mc-text--scroll:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+.pm-mc-text--scroll:focus-visible { outline: var(--pm-focus-width) solid var(--pm-focus); outline-offset: 2px; }
 .pm-mc-text--more { -webkit-mask-image: linear-gradient(to bottom, currentColor calc(100% - 24px), transparent); mask-image: linear-gradient(to bottom, currentColor calc(100% - 24px), transparent); }
 /* 遮罩连同元素外的焦点框一起遮：键盘聚焦时去掉渐隐，焦点框完整可见 */
 .pm-mc-text--more:focus-visible { -webkit-mask-image: none; mask-image: none; }

@@ -9,6 +9,9 @@ import { createFakeConfigForm, DEFAULT_SECTION, type FakeConfigForm } from './co
 import { BUILTIN_TYPE_NAMES, PRESET_TYPE_NAMES, TYPE_DEFINITIONS } from '../../../memory-types.ts'
 import { nextSceneId } from './config.ts'
 import { controlsCss } from '../../../ui/controls.tsx'
+import { themeCss } from '../../../ui/theme.ts'
+import { expandStyles } from '../test-styles.ts'
+import { dshThemeCss } from '../theme.ts'
 import { SettingsPage } from './SettingsPage.tsx'
 import { createTranslator } from '../../../i18n.tsx'
 import { en, zh } from '../../../locales.ts'
@@ -547,9 +550,15 @@ describe('通用、预设类型', () => {
   })
 
   it('只读框的字用正常颜色、底色调淡，禁用框仍是灰字；说明类多行框按内容撑高、最多约 8 行', () => {
-    expect(controlsCss).toMatch(/\.pm-input:read-only:not\(:disabled\) \{[^}]*color: var\(--pm-text\);[^}]*background: var\(--pm-bg-block\)/)
+    const readonlyInput = (dark: boolean) => {
+      const { rules, tokens } = expandStyles(dshThemeCss + themeCss + controlsCss, { dark, accent: 'ella' })
+      return { tokens, decls: rules.find(rule => rule.selector === '.pm-input:read-only:not(:disabled)')!.decls }
+    }
+    const light = readonlyInput(false)
+    expect(light.decls).toEqual(expect.arrayContaining([`color: ${light.tokens['--pm-text']}`, `background: ${light.tokens['--pm-bg-block']}`]))
     // 暗色下可编辑框的底（layer-3）和平台灰块同色，只读框换成比弹层底更深一档的 layer-1
-    expect(controlsCss).toMatch(/body\[data-ds-dark-theme\] \.pm-input:read-only:not\(:disabled\) \{[^}]*background: var\(--pm-bg\)/)
+    const dark = readonlyInput(true)
+    expect(dark.decls).toContain(`background: ${dark.tokens['--pm-bg']}`)
     expect(controlsCss).toMatch(/\.pm-input:disabled \{[^}]*color: var\(--pm-text-3\)/)
     expect(controlsCss).toMatch(/\.pm-input--multiline \{[^}]*field-sizing: content;/)
     expect(controlsCss).toMatch(/\.pm-input--multiline \{[^}]*max-height: calc\(8 \* 1\.5em/)
