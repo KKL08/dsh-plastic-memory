@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { mkdtemp, rm, symlink } from 'node:fs/promises'
+import { mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SESSION_WS, env as openEnv, ok, root } from '../helpers/gui-command-env.ts'
+import { WORKSPACE_MARKER, workspaceDirName } from '../../src/storage/paths.ts'
 import { linkProjectOutside } from '../helpers/linked-project.ts'
 import { breakDirectory, clearReadFaults } from '../helpers/read-faults.ts'
 import { record } from '../helpers/record.ts'
@@ -44,6 +45,28 @@ it.each([['同一个进程里认出过它', false], ['进程刚启动、还没�
   await fault.restore()
   expect(ok(await e.run({ cmd: 'undo', decisionId })).memoryIds).toEqual(['mem_c'])
   expect((await e.store.get('mem_c', IN_WS))?.globalCandidate).toBe(true)
+})
+
+it.each([['清空了', ''], ['删掉了', undefined]])('改过名的目录认出过之后，标记被%s：体检时结论留着，标记放回后能撤销', async (_name, damaged) => {
+  const e = env()
+  await e.store.create(record({ id: 'mem_c', name: '戊', scope: 'workspace', workspacePath: SESSION_WS, globalCandidate: true }))
+  const [renamed, away] = [join(root, 'my-project'), join(outside, 'away')]
+  await rename(join(root, workspaceDirName(SESSION_WS)), renamed)
+  // 改名目录一时不在，这期间存的新记忆落在另建的标准目录里
+  await rename(renamed, away)
+  await e.store.create(record({ id: 'mem_new', name: '己', scope: 'workspace', workspacePath: SESSION_WS }))
+  await rename(away, renamed)
+  ok(await e.run({ cmd: 'scan', workspacePath: SESSION_WS }))
+  const [open] = await e.decisions.list()
+  ok(await e.run({ cmd: 'keep-local', decisionId: open!.id }))
+
+  const marker = join(renamed, WORKSPACE_MARKER)
+  const text = await readFile(marker, 'utf8')
+  await (damaged === undefined ? rm(marker) : writeFile(marker, damaged))
+  ok(await e.run({ cmd: 'scan', workspacePath: SESSION_WS }))
+  expect((await e.decisions.listSettled()).map(d => [d.id, d.settled?.verdict])).toEqual([[open!.id, 'keep-local']])
+  await writeFile(marker, text)
+  expect(ok(await e.run({ cmd: 'undo', decisionId: open!.id })).memoryIds).toEqual(['mem_c'])
 })
 
 it('项目的目录认得出、根下另有一条不相干的断链：记忆确实不在了，结论照常去掉', async () => {

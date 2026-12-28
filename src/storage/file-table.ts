@@ -708,7 +708,7 @@ export class FileTable implements MemoryTable {
 
   /**
    * 标准目录的标记对得上时，标着同一个项目的其他目录：用户改过名的目录一时读不出，存新记忆时另建了标准目录，恢复之后两个都是它的。
-   * 只读根下各条目的标记，不列里面的文件；指向同一个真实目录的只算一次。lost：之前认出过是它的、这次核实不了的，根列不出来时是根。
+   * 只读根下各条目的标记，不列里面的文件；指向同一个真实目录的只算一次。lost：之前认出过是它的、这次核实不了的（读不出，或标记没了），根列不出来时是根。
    * 别的项目的、看不出是谁的目录读不出都不管。
    */
   private async otherDirs(workspacePath: string, standard: string): Promise<{ dirs: string[]; lost: string[] }> {
@@ -723,7 +723,9 @@ export class FileTable implements MemoryTable {
       try {
         if (e.kind === 'unverified') throw new Error(e.reason)
         const marker = e.kind === 'linked-project' ? e.workspacePath : await this.readMarker(e.path)
-        if (marker !== undefined) this.knownDirs.set(e.path, marker)
+        // 认出过是它的，这次标记没了或成了空的：和标记读不出一样核实不了
+        if (marker === undefined) throw new Error('标记没有了')
+        this.knownDirs.set(e.path, marker)
         return marker === workspacePath ? [e.path] : []
       } catch {
         if (this.knownDirs.get(e.path) === workspacePath) lost.push(e.path)
