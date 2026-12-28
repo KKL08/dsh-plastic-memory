@@ -394,7 +394,9 @@ export class FileTable implements MemoryTable {
       } catch (err) {
         if (errnoCode(err) !== 'ENOENT') throw err
         const probe = await this.probeDir(dir)
-        return 'note' in probe ? probe : undefined
+        if ('note' in probe) return probe
+        // 再看一眼时又在了（目标刚回来）：这次没读到它的标记，照缺标记报，不当成空目录
+        if (probe.kind === 'missing') return undefined
       }
       return { note: this.note('marker-missing', dir, `目录缺少有效的 ${WORKSPACE_MARKER} 标记，其中的记忆文件未读取：${dir}`) }
     } catch (err) {
