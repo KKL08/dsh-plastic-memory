@@ -114,14 +114,20 @@ describe('memory_save 绑定', () => {
     for (const rule of ['正文、name、summary 里没有', '同义词', '缩写']) expect(describedParam('tags'), rule).toContain(rule)
   })
 
-  it('参数表里不列 confidence、force、confirmGlobal，列 allowSecret', () => {
-    const names = Object.keys((schemaOf(makeTool()) as { properties: object }).properties)
-    for (const hidden of ['confidence', 'force', 'confirmGlobal']) expect(names, hidden).not.toContain(hidden)
-    expect(names).toContain('allowSecret')
-    expect(names).toHaveLength(22) // 原话检索关着；开着时多 messageRef
+  it('参数表里不列 confidence；被拦下后要填的 allowSecret、force、confirmGlobal 都列，都不是必填', () => {
+    const { properties, required } = schemaOf(makeTool()) as { properties: Record<string, { type?: string }>; required: string[] }
+    expect(Object.keys(properties)).not.toContain('confidence')
+    expect(properties).toMatchObject({ allowSecret: { type: 'boolean' }, force: { type: 'boolean' }, confirmGlobal: { type: 'string' } })
+    for (const name of ['allowSecret', 'force', 'confirmGlobal']) expect(required, name).not.toContain(name)
+    expect(Object.keys(properties)).toHaveLength(24) // 原话检索关着；开着时多 messageRef
   })
 
-  it('没列出的三个参数传了照样生效：把握按给的存，几乎一样的按 force 存下，全局记忆按确认码改', async () => {
+  it('force、confirmGlobal 的参数说明：被拦下之后才用，填什么', () => {
+    for (const part of ['拦下', 'true']) expect(describedParam('force'), part).toContain(part)
+    for (const part of ['拦下', '确认码']) expect(describedParam('confirmGlobal'), part).toContain(part)
+  })
+
+  it('confidence、force、confirmGlobal 传了生效：把握按给的存，几乎一样的按 force 存下，全局记忆按确认码改', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     const tool = makeTool(store)
     const args = { ...legal, scope: 'workspace', name: '提交语言', content: '提交信息用英文', summary: '提交用英文' }
@@ -135,7 +141,7 @@ describe('memory_save 绑定', () => {
     expect(await tool.execute({ ...update, confirmGlobal: confirmCodeOf(guided) }, exec)).toMatchObject({ kind: 'updated', record: { content: '端口 8080' } })
   })
 
-  it.each([['confidence', '0.4'], ['force', 'yes'], ['confirmGlobal', 1234]])('没列出的参数类型填错照旧报类型错：%s', async (name, value) => {
+  it.each([['confidence', '0.4'], ['force', 'yes'], ['confirmGlobal', 1234]])('参数类型填错报类型错：%s', async (name, value) => {
     await expect(makeTool().execute({ ...legal, [name]: value }, exec)).rejects.toThrow(name)
   })
 
