@@ -372,7 +372,7 @@ describe('单个范围：还没有做完的体检', () => {
 describe('单个范围：正在跑', () => {
   it('体检：标题写在查谁，小字说结果会写在这里', () => {
     openApp({ isInProgress: true, lastResult: result({ added: added(1, 0) }) })
-    expect(title()).toBe('正在体检 app 的记忆')
+    expect(title()).toBe('正在体检「app」的记忆')
     expect(lines()).toEqual(['可以先做别的，做完在这里写结果。'])
   })
 
@@ -383,9 +383,9 @@ describe('单个范围：正在跑', () => {
   })
 
   it.each([
-    ['项目在整理', APP, '/w/app', 'organize', '正在整理 app 的主题索引'],
+    ['项目在整理', APP, '/w/app', 'organize', '正在整理「app」的主题索引'],
     ['全局在整理', GLOBAL, 'global', 'organize', '正在整理全局记忆的主题索引'],
-    ['项目在处理还原', APP, '/w/app', 'restore', '正在处理 app 的梦境还原'],
+    ['项目在处理还原', APP, '/w/app', 'restore', '正在处理「app」的梦境还原'],
     ['全局在处理还原', GLOBAL, 'global', 'restore', '正在处理全局记忆的梦境还原'],
   ] as const)('视图写着%s：标题照着写，不说结果会写在这里；「总览」另起一行写同一句', (_, scope, key, claimedBy, text) => {
     const { nav } = open(scope, { views: { checkups: checkups({ scopes: { [key]: { isInProgress: true, claimedBy } } }) } })
@@ -398,7 +398,7 @@ describe('单个范围：正在跑', () => {
 
   it('处理还原时梦境同时被认成正在运行：仍写还原', () => {
     openApp({ isInProgress: true, claimedBy: 'restore', checkupDuty: 'dreams', dreams: { enabled: true, isOwn: false, run: { state: 'running', at: NOW } } })
-    expect(title()).toBe('正在处理 app 的梦境还原')
+    expect(title()).toBe('正在处理「app」的梦境还原')
     expect(lines()).toEqual(['可以先做别的。'])
   })
 
@@ -414,7 +414,7 @@ describe('单个范围：正在跑', () => {
     const { gateway } = openApp({}, {}, failing({ ok: false, code: 'outcome-unknown' }))
     await act(async () => { runNow() })
     act(() => { gateway.setView('checkups', checkups({ scopes: { '/w/app': { isInProgress: true } } })) })
-    expect(title()).toBe('正在体检 app 的记忆')
+    expect(title()).toBe('正在体检「app」的记忆')
     expect(lines()).toEqual(['可以先做别的，做完在这里写结果。', '连接中断，这次操作可能已经完成，以页面上显示的为准。'])
   })
 })
@@ -587,8 +587,8 @@ describe('总览', () => {
 
   it('只有一处在体检：标题照旧说总体情况，另起一行写是哪一处', () => {
     openAll(checkups({ scopes: every(auto('a'), { '/w/app': { failure }, '/w/blog': { ...auto('b'), isInProgress: true } }) }))
-    expect(title()).toBe('app 的自动体检没做完')
-    expect(lines()).toEqual(['正在体检 blog 的记忆', EACH])
+    expect(title()).toBe('「app」的自动体检没做完')
+    expect(lines()).toEqual(['正在体检「blog」的记忆', EACH])
   })
 
   it('「全部」结果不明：标题照旧，另起一行', async () => {
@@ -668,7 +668,7 @@ describe('总览', () => {
   })
 
   it.each<[string, Partial<Record<Key, Partial<Entry>>>, string]>([
-    ['一处项目', { '/w/app': { failure } }, 'app 的自动体检没做完'],
+    ['一处项目', { '/w/app': { failure } }, '「app」的自动体检没做完'],
     ['只有全局', { global: { modelUnavailable: { kind: 'no-default-model' } } }, '全局记忆的自动体检没做完'],
     ['几处', { 'global': { failure }, '/w/app': { modelUnavailable: { kind: 'no-default-model' } } }, '2 处的自动体检没做完'],
   ])('自动体检没做完或停了：%s', (_name, own, expected) => {
@@ -701,14 +701,14 @@ describe('总览', () => {
   it('有自动体检没查完：一处写名字，几处写个数', () => {
     const cut = (id: string) => auto(id, { coverage: coverage({ changed: 1 }) })
     const { gateway } = openAll(checkups({ scopes: every(auto('a'), { '/w/app': cut('b') }) }))
-    expect(title()).toBe('app 的自动体检没查完')
+    expect(title()).toBe('「app」的自动体检没查完')
     act(() => { gateway.setView('checkups', checkups({ scopes: every(auto('a'), { '/w/app': cut('b'), '/w/blog': cut('c') }) })) })
     expect(title()).toBe('2 处的自动体检没查完')
   })
 
   it('有的没查完、有的还没体检过：先说没查完', () => {
     openAll(checkups({ scopes: every(auto('a'), { '/w/app': auto('b', { coverage: coverage({ changed: 1 }) }), '/w/blog': { lastCheckupAt: null, lastResult: null } }) }))
-    expect(title()).toBe('app 的自动体检没查完')
+    expect(title()).toBe('「app」的自动体检没查完')
   })
 
   it('自动体检没查完之后助手又查过：最近一次不是自动体检，不说没查完', () => {
@@ -786,7 +786,7 @@ describe('读屏与英文', () => {
   it('状态变了读屏能听到：标题和小字在同一块实时区域里', () => {
     const { gateway } = openApp({ isInProgress: true })
     const region = card().querySelector<HTMLElement>('[aria-live="polite"]')!
-    expect(region).toHaveTextContent('正在体检 app 的记忆')
+    expect(region).toHaveTextContent('正在体检「app」的记忆')
     act(() => { gateway.setView('checkups', checkups({ scopes: { '/w/app': { lastResult: result() } } })) })
     expect(region).toHaveTextContent('自动体检完成')
     expect(region).toHaveTextContent('没有发现新问题')

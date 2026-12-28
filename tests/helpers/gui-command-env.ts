@@ -12,7 +12,7 @@ import { SidecarStore } from '../../src/storage/sidecar.ts'
 import type { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import type { LegacyKvTables } from '../../src/storage/legacy-kv-import.ts'
 import { createAgentsMdWriter } from '../../src/storage/agents-md.ts'
-import { DREAM_SNAPSHOTS_DIR, STATE_DIR } from '../../src/storage/paths.ts'
+import { DREAM_SNAPSHOTS_DIR, STATE_DIR, localStateDir } from '../../src/storage/paths.ts'
 import { DreamSnapshots } from '../../src/governance/dream-snapshots.ts'
 import { atomicWrite } from '../../src/storage/state-files.ts'
 import { type MemoryLogger, type MemoryStore, type MemoryTable } from '../../src/store.ts'
@@ -28,10 +28,14 @@ import { relatedRecheckHook } from '../../src/tools/related-recheck.ts'
 import { CheckupSuggestions } from '../../src/gui/checkup-suggestions.ts'
 import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, MEMORY_COMMAND_NAME, encodeMemoryCommand, checkupViewSchema, memoryCommandResultSchema, type MemoryCommand, type MemoryCommandResult, type PendingItem } from '../../src/gui/contract.ts'
 import type { ReadEventFn } from '../../src/tools/source.ts'
+import { RegistryManifest } from '../../src/hosts/dsh/registry-manifest.ts'
+import { createWorkspaceBindings } from '../../src/hosts/dsh/workspace-bindings.ts'
+import { createDshWorkspaces } from '../../src/hosts/dsh/workspaces.ts'
 import { record } from './record.ts'
 import { instructionsOf } from './instructions.ts'
 import type { ReadInstructions } from '../../src/governance/instructions.ts'
 import { posixPath } from './posix-path.ts'
+import type { FakeWorkspaceHost } from './workspace-host.ts'
 
 // /memory 命令处理器：真实临时目录（FileTable + .state 侧表 + 视图文件），只把宿主那一侧
 // （借来的会话：workspace、子 agent 深度、模型、基线）换成测试桩。断言账本、记忆文件、快照与视图的终态。
@@ -110,6 +114,12 @@ interface EnvOpts {
    * isEnabled 是开关 brewingDreams.restoreSnapshots，缺省开着。
    */
   dreamSnapshots?: { isEnabled?: () => boolean }
+  /** 接上这个假宿主的工作区和真的工作区对照；用例要把 DSH_HOME 指到临时目录。缺省不接，没有工作区可换。 */
+  workspaceHost?: Pick<FakeWorkspaceHost, 'ctx'>
+  /** 用户的家目录，同名项目写上级目录时用；缺省不给。 */
+  homeDir?: string
+  /** 一个工作区换了项目时报的换下、换上两份；缺省不接。 */
+  onProjectReplaced?: MemoryCommandDeps['onProjectReplaced']
 }
 
 function env(opts: EnvOpts = {}) {
@@ -127,12 +137,20 @@ function env(opts: EnvOpts = {}) {
   if (dreamsStore !== undefined) store.registerSteps(reviewSteps(dreamsStore, decisions))
   const dreamsSource = dreamsStore ?? opts.dreams
   const sessionTitleOf = async (id: string) => opts.sessionTitles?.[id]
+  const workspaces = opts.workspaceHost && createDshWorkspaces(opts.workspaceHost.ctx)
+  const bindings = workspaces && createWorkspaceBindings({
+    workspaces, registryManifest: new RegistryManifest({ memoryRoot: root, localStateDir: localStateDir(root), workspaces }), table: sidecar.workspaceBindings, store, lock: sidecar.lock,
+    log: { info() {}, warn() {}, error() {} }, now: () => clock.now,
+  })
+  const workspaceProjects = bindings === undefined ? {} : { workspaceProjects: bindings }
   let suggestions: CheckupSuggestions | undefined
   const views = new ViewWriter({
     memoryRoot: root,
     // 两份收集和命令接的是同一份梦境侧表（同接线层）：待处理卡的梦境说明、健康视图和体检视图各范围的职责都读它
     collect: () => collectGlobalViews({
-      store, decisions, snapshots, cache, checkups, autoCheckups, holds, registry, memoryRoot: root, now: () => clock.now,
+      store, decisions, snapshots, cache, checkups, autoCheckups, holds, registry, memoryRoot: root, now: () => clock.now, ...workspaceProjects,
+      ...(opts.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
+      ...(opts.governanceEnabled !== undefined ? { isGovernanceEnabled: () => opts.governanceEnabled! } : {}), ...(opts.workspaceHost !== undefined && opts.log !== undefined ? { log: opts.log } : {}),
       ...(dreamsSource !== undefined ? { dreams: dreamsSource } : {}),
       ...(suggestions !== undefined ? { generatingSuggestions: () => suggestions!.generatingIds() } : {}),
     }),
@@ -155,6 +173,8 @@ function env(opts: EnvOpts = {}) {
     retentionMs: () => RETENTION_MS, isEnabled: opts.dreamSnapshots.isEnabled ?? (() => true), now: () => clock.now, log: opts.log ?? { warn() {} },
   })
   const command = createMemoryCommand({
+    ...workspaceProjects,
+    ...(opts.onProjectReplaced === undefined ? {} : { onProjectReplaced: opts.onProjectReplaced }),
     ...(dreamSnapshots === undefined ? {} : { dreamSnapshots }),
     ...(opts.dreams === undefined ? {} : { dreams: opts.dreams }),
     ...(dreamsStore === undefined ? {} : { dreams: dreamsStore, dreamsSwitches: dreamsStore }),
@@ -203,7 +223,7 @@ function env(opts: EnvOpts = {}) {
   const run = (c: MemoryCommand) => runRaw(encodeMemoryCommand(c).slice(`/${MEMORY_COMMAND_NAME}`.length))
   const readView = async (name: keyof typeof GUI_VIEW_FILES) => JSON.parse(await readFile(join(root, GUI_VIEW_DIR, GUI_VIEW_FILES[name]), 'utf8')) as unknown
   const readCheckupView = async () => checkupViewSchema.parse(JSON.parse(await readFile(join(root, GUI_VIEW_DIR, GUI_CHECKUP_VIEW_FILE), 'utf8')))
-  return { dreamSnapshots, sidecar, store, decisions, snapshots, cache, checkups, autoCheckups, selections, autoCheckupChanges, dreams: dreamsStore, dreamsChanges, stats: sidecar.recallStats, command, run, runRaw, readView, readCheckupView, clock, suggestions }
+  return { bindings, dreamSnapshots, sidecar, store, decisions, snapshots, cache, checkups, autoCheckups, selections, autoCheckupChanges, dreams: dreamsStore, dreamsChanges, stats: sidecar.recallStats, command, run, runRaw, readView, readCheckupView, clock, suggestions }
 }
 
 type Ok = Extract<MemoryCommandResult, { ok: true }>

@@ -9,8 +9,9 @@
 import { createContext, useContext, useId, useState } from 'react'
 import { dreamDraftKey, type MemoryCard as MemoryCardData, type MemoryCommandResult, type PendingItem, type RevisedDraft, type ReviewDraftOutcome, type Scope } from '../../src/gui/contract.ts'
 import { nameIn } from '../dreams/names.ts'
-import { baseName, formatCalendarDay, useT, type Translate } from '../i18n.tsx'
+import { formatCalendarDay, useT, type Translate } from '../i18n.tsx'
 import type { NavStore } from '../nav.ts'
+import { projectLabel } from '../project-name.tsx'
 import { Button } from '../ui/Button.tsx'
 import { RulingSide } from '../ui/ConflictRuling.tsx'
 import { DismissButton } from '../ui/DismissButton.tsx'
@@ -213,7 +214,7 @@ export function draftName(t: Translate, item: Draft): string {
 function targetName(t: Translate, { target }: Draft): string {
   if (target?.name !== undefined) return target.name
   if (target === undefined || target.isGone === true) return t('dreams.runs.gone')
-  return target.scope.kind === 'global' ? t('dreams.runs.nameUnreadable.global') : t('dreams.runs.nameUnreadable.workspace', { scope: baseName(target.scope.workspacePath) })
+  return target.scope.kind === 'global' ? t('dreams.runs.nameUnreadable.global') : t('dreams.runs.nameUnreadable.workspace', { scope: projectLabel(target.scope.workspacePath, t) })
 }
 
 /**

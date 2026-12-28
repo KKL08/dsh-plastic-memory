@@ -343,7 +343,7 @@ describe('全部记忆', () => {
     renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={{ kind: 'workspace', workspacePath: '/w/blog' }} session={session} now={NOW} />, gateway)
     await remove(screen.getByRole('listitem'))
     expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'forget', memoryId: 'b1', layer: blog }])
-    expect(screen.getByText('这条记忆属于 blog 项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
+    expect(screen.getByText('这条记忆属于「blog」项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '删除' })).toHaveAttribute('aria-disabled', 'true')
     expect(screen.queryByRole('status')).toBeNull()
 
@@ -352,7 +352,7 @@ describe('全部记忆', () => {
       { cmd: 'forget', memoryId: 'b1', layer: blog },
       { cmd: 'forget', memoryId: 'b1', layer: blog, allowCrossWorkspace: true },
     ])
-    expect(screen.queryByText(/属于 blog 项目/)).toBeNull()
+    expect(screen.queryByText(/属于「blog」项目/)).toBeNull()
     expect(within(screen.getByRole('listitem')).getByRole('alert')).toHaveTextContent('没有成功：记忆 b1 不存在')
   })
 
@@ -368,7 +368,7 @@ describe('全部记忆', () => {
     renderInShell(<LibraryTab grouping={byType()} nav={createNavStore()} scope={{ kind: 'workspace', workspacePath: '/w/blog' }} session={session} now={NOW} />, gateway)
     await remove(screen.getByRole('listitem'))
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '彻底删除' })) })
-    expect(screen.getByText('这条记忆属于 blog 项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
+    expect(screen.getByText('这条记忆属于「blog」项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '继续处理' })) })
     expect(gateway.executed.map(e => e.command)).toEqual([
       { cmd: 'forget', memoryId: 'b1', layer: blog },

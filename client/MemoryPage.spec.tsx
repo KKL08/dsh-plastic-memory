@@ -8,7 +8,7 @@ import { MemoryPage } from './MemoryPage.tsx'
 import { createNavStore, openMemoryPage, PANEL_ID } from './nav.ts'
 import { slotCss } from './styles.ts'
 import { memory, NOW, renderInShell } from './test-utils.tsx'
-import { healthLayer, healthView, libraryView, pendingView } from './test-views.ts'
+import { healthLayer, healthView, libraryView, pendingView, projectSwitch } from './test-views.ts'
 import { PanelShell } from './ui/PanelShell.tsx'
 import { BLOG, checkups, draftItem, reportResult, reviewOf, run, scopeDreams } from './dreams/test-fixtures.tsx'
 
@@ -86,6 +86,20 @@ describe('左栏范围', () => {
     open()
     const names = rail().getAllByRole('button').map(b => rowParts(b).name)
     expect(names).toEqual(['总览', '全局记忆', 'app', 'blog', 'zeta'])
+  })
+
+  it('工作区的切换卡算一件待处理：归在工作区现在用的项目，那个项目还没有记忆也列出；页签、总览、别的范围各算各的', () => {
+    const card = projectSwitch({ projectKey: '/w/new', memoryCount: 0 })
+    open({ view: 'todo', scope: { kind: 'all' } }, createFakeGateway({ views: { ...views, pending: pendingView({ extraItems: [card] }) } }))
+    expect(rail().getAllByRole('button').map(b => { const { name, badge } = rowParts(b); return [name, badge] })).toEqual([
+      ['总览', '1，1 件待处理'], ['全局记忆', ''], ['app', ''], ['blog', ''], ['new', '1，1 件待处理'], ['zeta', ''],
+    ])
+    expect(tab(/^待处理/)).toHaveTextContent('待处理1')
+    fireEvent.click(railRow('app'))
+    expect(tab(/^待处理/)).toHaveTextContent('待处理0')
+    fireEvent.click(railRow('new'))
+    expect(tab(/^待处理/)).toHaveTextContent('待处理1')
+    expect(cardTitles()).toEqual(['这个文件夹以前留下了一份记忆，要切换吗？'])
   })
 
   it('每行副行写条数和分数，有密钥写「暂不打分」；「总览」写「N 个项目和全局记忆」', () => {
@@ -315,7 +329,7 @@ describe('视图切换与按范围筛选', () => {
     })
     open({ view: 'dreams', scope: APP }, gateway)
     const dreamsStatus = () => document.querySelectorAll('.pm-summary p')[1]!
-    const QUEUED = '排队中：一次只运行一个范围。blog 正在运行，轮到这里时自动开始。'
+    const QUEUED = '排队中：一次只运行一个范围。「blog」正在运行，轮到这里时自动开始。'
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
     expect(screen.getByRole('button', { name: '排队中…' })).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(railRow('全局记忆'))

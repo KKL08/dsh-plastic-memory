@@ -9,7 +9,7 @@ import { conflictModelActions, HORIZONTAL_PROPOSAL_ACTIONS, type ProposalAction,
 import { composeRuleEdit, type RuleLine } from '../governance/rule-edit.ts'
 import type { RuleEditSuggestion } from '../governance/schema.ts'
 import { maskSecrets } from '../secrets.ts'
-import { mergeKeeperIndex, type MemoryDraft } from './contract.ts'
+import { mergeKeeperIndex, withoutForkSuffix, type MemoryDraft } from './contract.ts'
 import { readJsonObject } from '../json-reply.ts'
 import { draftOutputSchema, toMemoryDraft } from './model-draft.ts'
 import type { SourceExcerpt } from './suggestion-source.ts'
@@ -117,7 +117,7 @@ export interface SuggestionInput {
 
 /** 一条记忆写进提示词的样子：JSON 编码，多一个修改日期（供判断哪边更新）和生效范围（全局，或哪个项目）。 */
 function memoryJson(r: MemoryRecord): string {
-  const scope = r.scope === 'workspace' ? `项目 ${basename(r.workspacePath ?? '')}` : '全局'
+  const scope = r.scope === 'workspace' ? `项目 ${basename(withoutForkSuffix(r.workspacePath ?? ''))}` : '全局'
   return JSON.stringify({ name: r.name, summary: r.summary, tags: r.tags, content: r.content, scope, updatedAt: new Date(r.updatedAt).toISOString().slice(0, 10) }, null, 2)
 }
 

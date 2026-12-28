@@ -10,7 +10,8 @@ import {
 } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { belongsTo } from '../session-pick.ts'
-import { baseName, formatCalendarDay, formatDay, formatNumber, useT, type Translate } from '../i18n.tsx'
+import { formatCalendarDay, formatDay, formatNumber, useT, type Translate } from '../i18n.tsx'
+import { projectLabel } from '../project-name.tsx'
 import type { LocaleKey } from '../locales.ts'
 import type { Intent } from '../library/intents.ts'
 import { isMac } from '../path.ts'
@@ -29,6 +30,7 @@ import { BatchEdit, toBatchItems, type BatchApplication } from '../library/batch
 import { useReturnFocus } from '../ui/focus-return.ts'
 import { Dialog } from '../settings/controls.tsx'
 import { baseOf, canHandToModel, draftOf, isEditable } from './card-edit.ts'
+import type { TodoItem } from './items.ts'
 import { ModelEditPanel } from './model-edit.tsx'
 import { MovePanel } from './move.tsx'
 import { conflictRequestsOf, DIRECT_LABEL, ProposalRequest, useRequestSlot, verdictOption, type DirectVerdict } from './proposal.tsx'
@@ -92,6 +94,8 @@ export type Outcome =
   | { kind: 'draft-adopted'; receiptOp?: string; memoryId?: string; revised?: RevisedDraft }
   /** 记忆梦境的稿忽略了：没有撤销。 */
   | { kind: 'draft-dismissed' }
+  /** 工作区换用了以前留下的记忆：没有撤销。 */
+  | { kind: 'switched'; projectKey: string }
 
 /** 只完成了一部分的结果：融合、改写、整理所选各自的部分完成标记。 */
 export function isPartialOutcome(outcome: Outcome): boolean {
@@ -180,14 +184,14 @@ function directOfAdopted(adopted: ResolveVerdict | undefined): ResolveVerdict | 
 /** 记忆在别的项目里（相对借来的会话所在项目）时返回项目路径。 */
 function otherProject(memory: MemoryCardData | null, session: BorrowedSession): string | undefined {
   if (memory?.workspacePath === undefined) return undefined
-  return session.kind === 'ready' && belongsTo(session.cwd, memory.workspacePath, session.workspaces ?? {}) ? undefined : memory.workspacePath
+  return session.kind === 'ready' && belongsTo(session, memory.workspacePath) ? undefined : memory.workspacePath
 }
 
 /** 记忆卡上的作用域：在别的项目里写项目名，在本项目里照常写「本项目」。 */
-export function projectNameOf(session: BorrowedSession): (memory: MemoryCardData) => string | undefined {
+export function projectNameOf(session: BorrowedSession, t: Translate): (memory: MemoryCardData) => string | undefined {
   return (memory) => {
     const other = otherProject(memory, session)
-    return other === undefined ? undefined : baseName(other)
+    return other === undefined ? undefined : projectLabel(other, t)
   }
 }
 
@@ -203,7 +207,7 @@ export const ItemScopeNames = createContext<readonly string[]>([])
 /** 这张卡是最近一次体检新增、这一趟还算「新」的：标题后先跟「新」胶囊。由列表按行给出。 */
 export const ItemIsNew = createContext(false)
 
-/** 这张卡来自哪里（「体检」「记忆梦境」）：两种来源都有、来源选着「全部」时才给，其余为 undefined、不画。由列表按行给出。 */
+/** 这张卡来自哪里（「体检」「记忆梦境」「工作区」）：不止一种来源、来源选着「全部」时才给，其余为 undefined、不画。由列表按行给出。 */
 export const ItemSourceName = createContext<string | undefined>(undefined)
 
 /**
@@ -296,18 +300,20 @@ export function MemoryOf({ memory, session, now, typeLabel, collapsible = false,
   /** 跟在原文末尾的标注（「建议留作当前」）。 */
   badge?: ReactNode
 }) {
-  return <MemoryCard memory={memory} now={now} typeLabel={typeLabel(memory.type)} projectName={projectName ?? projectNameOf(session)(memory)} collapsible={collapsible} badge={badge} />
+  const t = useT()
+  return <MemoryCard memory={memory} now={now} typeLabel={typeLabel(memory.type)} projectName={projectName ?? projectNameOf(session, t)(memory)} collapsible={collapsible} badge={badge} />
 }
 
 /** 卡片标题；处理前的卡和处理后的结果卡共用，别的项目里的提升候选两处都写项目名。 */
-export function titleOf(item: PendingItem, t: Translate, session: BorrowedSession): string {
+export function titleOf(item: TodoItem, t: Translate, session: BorrowedSession): string {
   switch (item.kind) {
+    case 'project-switch': return item.candidates.length === 1 ? t('pending.switch.title.one') : t('pending.switch.title', { n: formatNumber(item.candidates.length) })
     case 'secret': return t('pending.secret.title')
     case 'conflict-horizontal': return item.summary || t('conflict.title')
     case 'conflict-vertical': return item.summary || t('conflict.title')
     case 'promote-candidate': {
       const other = otherProject(item.memory, session)
-      return other !== undefined ? t('pending.promote.titleIn', { name: baseName(other) }) : t('pending.promote.title')
+      return other !== undefined ? t('pending.promote.titleIn', { name: projectLabel(other, t) }) : t('pending.promote.title')
     }
     case 'overflow': return t('pending.overflow.title')
     case 'unreadable-file': return t('pending.unreadable.title')
@@ -497,7 +503,7 @@ export function HorizontalCard({ item, session, now, typeLabel, onDone, onRefuse
         detail={detail}
         isMemberUnlocated={item.isMemberUnlocated === true}
         typeLabel={typeLabel}
-        projectName={projectNameOf(session)}
+        projectName={projectNameOf(session, t)}
         headExtra={<>{item.isUserRaised === true ? <span className="pm-pending-scope"><Chip variant="neutral">{t('pending.raised.marker')}</Chip></span> : null}<ScopeChips /><SourceCheckChip value={item.sourceCheck} /></>}
         metaEndOf={m => openMemory(m, bump)}
         aside={later.cross}
@@ -908,7 +914,7 @@ export function VerticalCard({ item, session, now, typeLabel, onDone, onRefused 
         title={titleOf(item, t, session)}
         isMemberUnlocated={item.isMemberUnlocated === true}
         typeLabel={typeLabel}
-        projectName={projectNameOf(session)}
+        projectName={projectNameOf(session, t)}
         headExtra={<ScopeChips />}
         metaEndOf={m => openMemory(m, bump)}
         baselineNote={ruleEditFile === undefined ? undefined : t('pending.ruleEdit.cardNote', { file: ruleEditFile })}
@@ -1292,7 +1298,7 @@ export function PromoteCard({ item, session, now, typeLabel, onDone, onRefused, 
     <Card title={titleOf(item, t, session)} aside={<TierDismiss unavailable={action.unavailable} onClick={keepLocal} />}>
       {memory === null
         ? <p className="pm-pending-text">{t('conflict.missing')}</p>
-        : <SingleBox memory={memory} now={now} typeLabel={typeLabel} projectName={projectNameOf(session)} onOpenFail={() => { action.fail(t('pending.openFailed')) }} />}
+        : <SingleBox memory={memory} now={now} typeLabel={typeLabel} projectName={projectNameOf(session, t)} onOpenFail={() => { action.fail(t('pending.openFailed')) }} />}
       <PlanBlock
         suggestion={promoteTarget === undefined ? t('pending.promote.configLoading') : t(promoteTarget === 'agents-md' ? 'pending.unified.promote.agentsMd' : 'pending.unified.promote.global')}
       />
@@ -1580,7 +1586,7 @@ function SingleAdviceCard({ item, memory, session, now, typeLabel, action, proje
   const remove = () => { setMode('idle'); setAskingDelete(true) }
   const confirm = () => { action.run({ cmd: 'confirm', memoryId: memory.id, layer: scope }) }
   const keepQuiet: Option = { id: 'keep-quiet', text: t('pending.unified.keepQuiet'), onPick: () => { const command = ignoreCommandOf(item); setMode('idle'); if (command !== undefined) action.run(command) } }
-  const project = memory.workspacePath === undefined ? undefined : baseName(memory.workspacePath)
+  const project = memory.workspacePath === undefined ? undefined : projectLabel(memory.workspacePath, t)
   const onlyProject = projects.length === 1 ? projects[0] : undefined
 
   let plan: string
@@ -1623,7 +1629,7 @@ function SingleAdviceCard({ item, memory, session, now, typeLabel, action, proje
     case 'misplaced':
       options = [keepQuiet]
       if (isToProject) {
-        plan = onlyProject === undefined ? t('pending.unified.misplaced.toProjectPlanPick') : t('pending.unified.misplaced.toProjectPlan', { project: baseName(onlyProject) })
+        plan = onlyProject === undefined ? t('pending.unified.misplaced.toProjectPlanPick') : t('pending.unified.misplaced.toProjectPlan', { project: projectLabel(onlyProject, t) })
         after = t(onlyProject === undefined ? 'pending.unified.misplaced.toProjectPickAfter' : 'pending.unified.misplaced.toProjectAfter')
         why = reasonOr(item.reason, t('pending.unified.misplaced.toProjectWhy'))
         primary = {
@@ -1682,8 +1688,8 @@ function SingleAdviceCard({ item, memory, session, now, typeLabel, action, proje
   return (
     <Card title={adviceTitle(item.type, item.memories.length, t)} aside={item.type === 'stale' || mode !== 'idle' ? undefined : <IgnoreButton item={item} action={action} />}>
       {item.baseline !== undefined
-        ? <PairBox left={shown} missing={t('conflict.missing')} baseline={item.baseline} now={now} typeLabel={typeLabel} projectName={projectNameOf(session)} onOpenFail={onOpenFail} onBaselineOpenFail={onOpenFail} />
-        : <SingleBox memory={shown} now={now} typeLabel={typeLabel} projectName={projectNameOf(session)} onOpenFail={onOpenFail} />}
+        ? <PairBox left={shown} missing={t('conflict.missing')} baseline={item.baseline} now={now} typeLabel={typeLabel} projectName={projectNameOf(session, t)} onOpenFail={onOpenFail} onBaselineOpenFail={onOpenFail} />
+        : <SingleBox memory={shown} now={now} typeLabel={typeLabel} projectName={projectNameOf(session, t)} onOpenFail={onOpenFail} />}
       {busy ? null : <PlanBlock suggestion={plan} reason={why} />}
       {batchNotice !== undefined ? <AdviceNote label="note">{batchNotice}</AdviceNote> : null}
       {mode === 'idle' && !isAskingDelete && primary?.unavailable !== undefined ? <AdviceNote label="note">{primary.unavailable}</AdviceNote> : null}
@@ -1865,10 +1871,10 @@ function AdviceGroupCard({ item, session, now, typeLabel, action, onApplyMany }:
   return (
     <Card title={t('pending.advice.redundancy.title')} aside={isBusy || isOther ? undefined : <IgnoreButton item={item} action={action} />}>
       {pair !== undefined
-        ? <PairBox left={merging?.[0] ?? pair[0]} right={merging?.[1] ?? pair[1]} missing={t('conflict.missing')} now={now} typeLabel={typeLabel} projectName={projectNameOf(session)} onOpenFail={onOpenFail} />
+        ? <PairBox left={merging?.[0] ?? pair[0]} right={merging?.[1] ?? pair[1]} missing={t('conflict.missing')} now={now} typeLabel={typeLabel} projectName={projectNameOf(session, t)} onOpenFail={onOpenFail} />
         : (
           <div className="pm-unified-pair">
-            {item.memories.map(m => <SingleBox key={m.id} memory={m} now={now} typeLabel={typeLabel} projectName={projectNameOf(session)} onOpenFail={onOpenFail} />)}
+            {item.memories.map(m => <SingleBox key={m.id} memory={m} now={now} typeLabel={typeLabel} projectName={projectNameOf(session, t)} onOpenFail={onOpenFail} />)}
           </div>
         )}
       {pair === undefined
@@ -2012,7 +2018,7 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate, daysText:
     case 'moved': {
       // 记忆卡按移过去之后的样子写作用域
       const moved = memory && { ...memory, scope: 'workspace' as const, workspacePath: outcome.workspacePath, filePath: outcome.filePath ?? memory.filePath }
-      return { memory: moved, chip: t('pending.result.moved', { name: baseName(outcome.workspacePath) }), body: t('pending.result.movedBody'), undoable: true }
+      return { memory: moved, chip: t('pending.result.moved', { name: projectLabel(outcome.workspacePath, t) }), body: t('pending.result.movedBody'), undoable: true }
     }
     case 'kept-local': return { memory, chip: t('pending.dismiss.later'), body: t('pending.promote.keptBody'), undoable: true }
     case 'hard-deleted': return { chip: t('pending.secret.deleted'), body: t('pending.secret.deletedBody'), undoable: false }
@@ -2078,6 +2084,7 @@ function resultCopy(item: PendingItem, outcome: Outcome, t: Translate, daysText:
     case 'resolved': throw new Error(`resolved outcome on ${item.kind}`)
     case 'edited': case 'merged': throw new Error(`${outcome.kind} outcome renders as EditedRow`)
     case 'draft-adopted': case 'draft-dismissed': throw new Error(`${outcome.kind} outcome renders as DreamDraftResult`)
+    case 'switched': throw new Error('switched outcome renders as ProjectSwitchResult')
   }
 }
 

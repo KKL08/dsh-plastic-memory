@@ -221,7 +221,7 @@ describe('待处理：各类卡', () => {
   it('候选在别的项目里：标题写明项目名；还没读到配置时「按建议处理」不可用', () => {
     const other: PendingItem = { ...promote, memory: memory({ id: 'p2', workspacePath: '/w/blog' }) } as PendingItem
     setup([other], { config: undefined })
-    expect(screen.getByRole('heading', { name: 'blog 里的这条适合所有项目' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '「blog」里的这条适合所有项目' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '按建议处理' })).toHaveAttribute('aria-disabled', 'true')
     expect(screen.getByRole('button', { name: '按建议处理' })).toHaveAttribute('title', '正在读取设置…')
   })
@@ -231,7 +231,7 @@ describe('待处理：各类卡', () => {
     setup([other])
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '暂不处理' })) })
     await screen.findByText('这条记忆不变时不再提醒。')
-    expect(screen.getByRole('heading', { name: 'blog 里的这条适合所有项目' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '「blog」里的这条适合所有项目' })).toBeInTheDocument()
   })
 
   it('别的项目里的记忆：卡上元信息写项目名，不写「本项目」；本项目的照旧写「本项目」', () => {
@@ -246,7 +246,7 @@ describe('待处理：各类卡', () => {
   })
 
   it('候选是否在别的项目：按会话归属判断（对照里的软链接、项目子目录都算本项目；嵌套子项目里的会话看外层的记忆算别的项目）', () => {
-    const check = (session: { kind: 'ready'; sessionId: string; cwd: string; workspaces?: Record<string, string> }, heading: string) => {
+    const check = (session: { kind: 'ready'; sessionId: string; cwd: string; workspaces?: Record<string, string>; sessionWorkspaces?: Record<string, string> }, heading: string) => {
       const gateway = createFakeGateway({ session, config, views: { pending: view(promote), health: scannedHealth(NOW) } })
       const { unmount } = renderInShell(<PendingTab nav={createNavStore()} session={session} scope={ALL_SCOPE} workspacePath="/w/app" now={NOW} />, gateway)
       expect(screen.getByRole('heading', { name: heading })).toBeInTheDocument()
@@ -254,7 +254,10 @@ describe('待处理：各类卡', () => {
     }
     check({ kind: 'ready', sessionId: 's1', cwd: '/link/app', workspaces: { '/link/app': '/w/app' } }, '这条适合所有项目')
     check({ kind: 'ready', sessionId: 's1', cwd: '/w/app/sub' }, '这条适合所有项目')
-    check({ kind: 'ready', sessionId: 's1', cwd: '/w/app/pkg', workspaces: { '/w/app/pkg': '/w/app/pkg' } }, 'app 里的这条适合所有项目')
+    check({ kind: 'ready', sessionId: 's1', cwd: '/w/app/pkg', workspaces: { '/w/app/pkg': '/w/app/pkg' } }, '「app」里的这条适合所有项目')
+    // 有按对话 id 的归属时以它为准，不看目录
+    check({ kind: 'ready', sessionId: 's1', cwd: '/w/app', sessionWorkspaces: { s1: '/w/app#0a1b2c3d' } }, '「app」里的这条适合所有项目')
+    check({ kind: 'ready', sessionId: 's1', cwd: '/w/blog', sessionWorkspaces: { s1: '/w/app' } }, '这条适合所有项目')
   })
 
   it('超限：「整理记忆 ›」去全部记忆，作用域是这张卡那一层（项目或全局），不发命令', () => {

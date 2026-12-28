@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
 import { z } from 'zod'
-import { GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, type CheckupView, type PendingItem, type PendingView, type SessionView } from '../src/gui/contract.ts'
+import { GUI_SESSION_WORKSPACE_MAP_FILE, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, type CheckupView, type PendingItem, type PendingView, type SessionView } from '../src/gui/contract.ts'
 import { parseView, viewPath, type BorrowedSession } from './gateway.ts'
 import { createHostGateway, decodeExecution, fileAddress, MEMORY_ROOT_CONFIG_KEY, MEMORY_ROOT_KEY, PROBE_INCOMPLETE } from './gateway-dsh.ts'
 import { createFakeConfigForm, DEFAULT_SECTION } from './settings/config-form.fake.ts'
@@ -1348,6 +1348,7 @@ describe('createHostGateway', () => {
 
   describe('会话归属与服务端一致', () => {
     const mapPath = `/h/memories/.state/gui/${GUI_WORKSPACE_MAP_FILE}`
+    const sessionMapPath = `/h/memories/.state/gui/${GUI_SESSION_WORKSPACE_MAP_FILE}`
     function withSessions(state: SessionListState) {
       return { ...props, useSessions: <S,>(selector: (s: SessionListState) => S) => selector(state) }
     }
@@ -1356,6 +1357,14 @@ describe('createHostGateway', () => {
       files[mapPath] = JSON.stringify({ version: GUI_VIEW_VERSION, cwds })
       resources[fileAddress(via, mapPath)] = { status: 'live', value: { absolutePath: 'x', version: 'v1' }, failure: undefined }
     }
+    /** 按对话 id 的对照：不给 sessions 就是文件还没有。 */
+    function serveSessionMap(via: string, sessions?: Record<string, string>, version = 'v1') {
+      if (sessions !== undefined) files[sessionMapPath] = JSON.stringify({ version: GUI_VIEW_VERSION, sessions })
+      resources[fileAddress(via, sessionMapPath)] = sessions === undefined
+        ? { status: 'failed', value: undefined, failure: { code: 'workspace-file/not-found', message: '' } }
+        : { status: 'live', value: { absolutePath: 'x', version }, failure: undefined }
+    }
+    beforeEach(() => { serveSessionMap('sel') })
     function mapMissing(via: string) {
       resources[fileAddress(via, mapPath)] = { status: 'failed', value: undefined, failure: { code: 'workspace-file/not-found', message: '' } }
     }
@@ -1417,6 +1426,93 @@ describe('createHostGateway', () => {
       const gateway = createHostGateway(fakeCtx())(withSessions(list(summary('sel', { cwd: '/w/app/sub', retainedBy: { mainView: 1 } }))))
       const { result } = renderHook(() => gateway.useCurrentWorkspace())
       await waitFor(() => { expect(result.current).toEqual({ status: 'ready', workspacePath: '/w/app' }) })
+    })
+
+    /** 同一个目录里的两场对话：sel 选中着。 */
+    const sameFolder = () => list(
+      summary('sel', { cwd: '/w/app', updatedAt: 9, retainedBy: { mainView: 1 } }),
+      summary('other', { cwd: '/w/app', updatedAt: 1 }),
+    )
+
+    it('目录相同、归属不同的两场对话：各借给自己的项目，当前工作区按选中的那场认', async () => {
+      localStorage.setItem(MEMORY_ROOT_KEY, '/h/memories')
+      serveMap('sel', { '/w/app': '/w/app' })
+      serveSessionMap('sel', { sel: '/w/app#0a1b2c3d', other: '/w/app' })
+      const gateway = createHostGateway(fakeCtx())(withSessions(sameFolder()))
+      const { result } = renderHook(() => ({
+        current: gateway.useCurrentWorkspace(), old: gateway.useSession('/w/app'), fork: gateway.useSession('/w/app#0a1b2c3d'),
+      }))
+      await waitFor(() => { expect(result.current.current).toEqual({ status: 'ready', workspacePath: '/w/app#0a1b2c3d' }) })
+      expect(result.current.old).toMatchObject({ sessionId: 'other' })
+      expect(result.current.fork).toMatchObject({ sessionId: 'sel', sessionWorkspaces: { sel: '/w/app#0a1b2c3d' } })
+      expect(executed).toEqual([])
+    })
+
+    it('当前工作区：目录对照先读到、按对话 id 的还在读时是 loading，不先按目录认', async () => {
+      localStorage.setItem(MEMORY_ROOT_KEY, '/h/memories')
+      serveMap('sel', { '/w/app': '/w/app' })
+      delete resources[fileAddress('sel', sessionMapPath)]
+      const gateway = createHostGateway(fakeCtx())(withSessions(sameFolder()))
+      const { result, rerender } = renderHook(() => ({ current: gateway.useCurrentWorkspace(), dirs: gateway.useView(gateway.useSession('/w/app'), 'workspaces') }))
+      await waitFor(() => { expect(result.current.dirs.status).toBe('ready') })
+      expect(result.current.current).toEqual({ status: 'loading' })
+      serveSessionMap('sel', { sel: '/w/app#0a1b2c3d' })
+      rerender()
+      await waitFor(() => { expect(result.current.current).toEqual({ status: 'ready', workspacePath: '/w/app#0a1b2c3d' }) })
+    })
+
+    it('开着的对话换了项目：服务端改写对照之后，当前工作区换成新的', async () => {
+      localStorage.setItem(MEMORY_ROOT_KEY, '/h/memories')
+      serveMap('sel', { '/w/app': '/w/app' })
+      serveSessionMap('sel', { sel: '/w/app#0a1b2c3d' })
+      const gateway = createHostGateway(fakeCtx())(withSessions(sameFolder()))
+      const { result, rerender } = renderHook(() => gateway.useCurrentWorkspace())
+      await waitFor(() => { expect(result.current).toEqual({ status: 'ready', workspacePath: '/w/app#0a1b2c3d' }) })
+      serveSessionMap('sel', { sel: '/w/old' }, 'v2')
+      rerender()
+      await waitFor(() => { expect(result.current).toEqual({ status: 'ready', workspacePath: '/w/old' }) })
+    })
+
+    it('当前工作区：按对话 id 已经认得时，不等目录对照', async () => {
+      localStorage.setItem(MEMORY_ROOT_KEY, '/h/memories')
+      serveSessionMap('sel', { sel: '/w/app#0a1b2c3d' })
+      const gateway = createHostGateway(fakeCtx())(withSessions(sameFolder()))
+      const { result } = renderHook(() => gateway.useCurrentWorkspace())
+      await waitFor(() => { expect(result.current).toEqual({ status: 'ready', workspacePath: '/w/app#0a1b2c3d' }) })
+    })
+
+    it('宿主报按对话 id 的对照读不出（没有权限）：按目录认；几处同时用只留一条日志', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        localStorage.setItem(MEMORY_ROOT_KEY, '/h/memories')
+        serveMap('sel', { '/w/app': '/w/root' })
+        resources[fileAddress('sel', sessionMapPath)] = { status: 'failed', value: undefined, failure: { code: 'workspace-file/denied', message: 'EACCES' } }
+        const gateway = createHostGateway(fakeCtx())(withSessions(sameFolder()))
+        const { result } = renderHook(() => [gateway.useCurrentWorkspace(), gateway.useCurrentWorkspace()])
+        const ready = { status: 'ready', workspacePath: '/w/root' }
+        await waitFor(() => { expect(result.current).toEqual([ready, ready]) })
+        expect(warn).toHaveBeenCalledTimes(1)
+        expect(warn.mock.calls[0]).toContainEqual('workspace-file/denied: EACCES')
+      } finally {
+        warn.mockRestore()
+      }
+    })
+
+    it.each([['坏 JSON', '{not json'], ['形状不对', JSON.stringify({ version: GUI_VIEW_VERSION, sessions: 1 })]])('按对话 id 的对照解析不了（%s）：按目录认，留一条日志', async (_name, text) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        localStorage.setItem(MEMORY_ROOT_KEY, '/h/memories')
+        serveMap('sel', { '/w/app': '/w/root' })
+        serveSessionMap('sel', {})
+        files[sessionMapPath] = text
+        const gateway = createHostGateway(fakeCtx())(withSessions(sameFolder()))
+        const { result } = renderHook(() => gateway.useCurrentWorkspace())
+        await waitFor(() => { expect(result.current).toEqual({ status: 'ready', workspacePath: '/w/root' }) })
+        expect(warn).toHaveBeenCalledTimes(1)
+        expect(warn.mock.calls[0]![0]).toContain('[plastic-memory]')
+      } finally {
+        warn.mockRestore()
+      }
     })
 
     it('当前工作区：没有选中的会话时直接是 ready / undefined', () => {

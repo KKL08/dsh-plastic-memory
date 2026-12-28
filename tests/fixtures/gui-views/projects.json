@@ -1,0 +1,16 @@
+{
+  "version": 27,
+  "generatedAt": 1790841600000,
+  "projects": [
+    {
+      "projectKey": "<work>/projects/alpha",
+      "name": "alpha",
+      "folder": "<work>/projects/alpha"
+    },
+    {
+      "projectKey": "<work>/projects/beta",
+      "name": "beta",
+      "folder": "<work>/projects/beta"
+    }
+  ]
+}

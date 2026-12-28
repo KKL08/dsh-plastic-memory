@@ -20,6 +20,7 @@ import type { LocaleKey } from '../locales.ts'
 import { Button } from '../ui/Button.tsx'
 import { keepFocusInPlace } from '../ui/focus-return.ts'
 import { Icon } from '../ui/Icon.tsx'
+import type { TodoItem } from './items.ts'
 import { DraftCompare, ModelBusy, modelFailureOf } from './model-edit.tsx'
 import { RuleEditPlan } from './rule-edit.tsx'
 
@@ -235,7 +236,7 @@ type ConflictItem = Extract<PendingItem, { kind: 'conflict-horizontal' | 'confli
  * 「全部补上」要补的一条：等你决定里的冲突，记忆都读得出，视图写着还没有建议（没生成、上次失败、自动体检名额用完），
  * 体检之后的后续段也没在生成它。垂直冲突读不到指令文件（缺基线）的不算：单卡上同样不给「给出建议」。
  */
-export function isMissingSuggestion(item: PendingItem): item is ConflictItem {
+export function isMissingSuggestion(item: TodoItem): item is ConflictItem {
   if (item.level !== 'your-call') return false
   if (item.kind !== 'conflict-horizontal' && item.kind !== 'conflict-vertical') return false
   if (item.kind === 'conflict-horizontal' ? item.left === null || item.right === null : item.memory === null) return false

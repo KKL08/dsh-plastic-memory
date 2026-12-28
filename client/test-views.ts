@@ -1,7 +1,7 @@
 // 全部记忆、待处理、健康、体检四种视图的样板：只填契约要求的必填字段，内容（条目、层、计数）由用例覆盖。
 // 这四种视图加必填字段时改这里。
 import {
-  GUI_VIEW_VERSION, RETENTION_MS, type CheckupView, type HealthView, type LibraryView, type PendingView,
+  GUI_VIEW_VERSION, RETENTION_MS, type CheckupView, type HealthView, type LibraryView, type PendingView, type ProjectSwitchItem,
 } from '../src/gui/contract.ts'
 
 /** 全部记忆视图：缺省一层也没有。 */
@@ -12,6 +12,13 @@ export const libraryView = (overrides: Partial<LibraryView> = {}): LibraryView =
 /** 待处理视图：缺省没有条目，圆点不亮。 */
 export const pendingView = (overrides: Partial<PendingView> = {}): PendingView => ({
   version: GUI_VIEW_VERSION, retentionMs: RETENTION_MS, dot: 'none', items: [], typeLabels: {}, ...overrides,
+})
+
+/** 工作区的切换卡（待处理视图的 extraItems 里）：缺省是 app 工作区现在用着 3 条记忆，它的文件夹以前留下过一份 12 条的。 */
+export const projectSwitch = (overrides: Partial<ProjectSwitchItem> = {}): ProjectSwitchItem => ({
+  kind: 'project-switch', level: 'your-call', workspaceId: 'ws-app', title: 'app', projectKey: '/w/app', memoryCount: 3, isShared: false,
+  candidates: [{ projectKey: '/w/app#0c1d2e3f', memoryCount: 12, updatedAt: new Date(2026, 9, 3).getTime(), latestNames: ['发布流程', '接口超时'] }],
+  ...overrides,
 })
 
 type HealthLayer = HealthView['layers'][number]

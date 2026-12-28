@@ -1,5 +1,6 @@
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { WorkspaceProject, WorkspaceProjects } from '../capabilities/workspace-projects.ts'
 import type { MemoryStore, MemoryLogger } from '../store.ts'
 import type { CheckedGet, CheckedList, KvTable } from '../kv-table.ts'
 import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
@@ -18,11 +19,13 @@ import type { PendingHoldStore } from '../governance/pending-holds.ts'
 import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
 import type { ModelSelectionStore } from '../governance/background-llm.ts'
 import { checkupScanWorkspaces, checkupWorkspaces, listingNotes, prereadScopes } from '../tools/scope-preread.ts'
+import { liveMemories, projectSwitchOffers } from '../tools/project-switch.ts'
 import { scheduledScopes } from '../governance/scope-health.ts'
 import {
-  GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, SCOPE_KEYS, checkupKey, sessionViewFile, workspaceMapViewSchema,
-  type CheckupView, type GlobalViewName, type SessionView, type WorkspaceMapView,
+  GUI_CHECKUP_VIEW_FILE, GUI_PROJECTS_VIEW_FILE, GUI_SESSION_WORKSPACE_MAP_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, SCOPE_KEYS, checkupKey, sessionViewFile, sessionWorkspaceMapViewSchema, workspaceMapViewSchema,
+  type CheckupView, type GlobalViewName, type SessionView, type SessionWorkspaceMapView, type WorkspaceMapView,
 } from './contract.ts'
+import { projectNames } from './project-names.ts'
 import { GLOBAL_VIEW_NAMES, buildCheckupView, buildGlobalViews, copyKey, type GlobalViews } from './views.ts'
 import { scopeCacheKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { isCopyOf } from '../tools/workspace-gate.ts'
@@ -50,6 +53,8 @@ export interface ViewSourceDeps {
   autoCheckups?: AutoCheckupSettingStore
   /** 项目是不是真的删掉了：按它清体检记录和自动体检设置。缺省不看工作区对照。 */
   isProjectGone?: ProjectGoneCheck
+  /** 工作区各用哪份项目记忆：待处理按它出工作区卡，项目名按它取工作区的标题；缺省不出卡、写文件夹名。 */
+  workspaceProjects?: Pick<WorkspaceProjects, 'listChecked' | 'isFromFolder'>
   registry: TypeRegistry
   memoryRoot: string
   now?: () => number
@@ -65,6 +70,8 @@ export interface ViewSourceDeps {
   retentionMs?: () => number
   /** 记忆梦境的运行前快照：哪些运行所在的那一串已还原（它们的稿不进待处理）。缺省按都没还原。 */
   dreamSnapshots?: Pick<DreamSnapshots, 'runChains'>
+  /** 用户的家目录：同名项目写上级目录时写成 ~，不带出用户名。缺省照写。 */
+  homeDir?: string
 }
 
 /** 上一次生成视图时停手的说明：每次重写视图都会走到清理，和上次一样就不再记日志。 */
@@ -179,6 +186,19 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
   if (held.join() !== (lastHeld.get(deps.store) ?? '')) for (const text of held) log.warn(`[plastic-memory] ${text}`)
   lastHeld.set(deps.store, held.join())
   const restoredRuns = new Set([...(await deps.dreamSnapshots?.runChains() ?? [])].flatMap(([runId, c]) => (c.restoredAt !== undefined ? [runId] : [])))
+  // 列工作区要问宿主：出错只记日志，这一次不出工作区卡、项目名写文件夹名，不挡视图写出
+  let workspaces: WorkspaceProject[] | undefined
+  // 有对照读不出时说不准哪份没人在用：这次不出切换卡，项目名照列得出的写
+  let isListComplete = false
+  try {
+    const listed = await deps.workspaceProjects?.listChecked()
+    workspaces = listed?.workspaces
+    isListComplete = listed?.isComplete ?? false
+  } catch (err) {
+    log.warn('[plastic-memory] 列不出宿主的工作区，这次的视图不带工作区卡和工作区标题', err)
+  }
+  const memories = new Map(listing.entries.map(({ workspacePath }) => [workspacePath, liveMemories(workspacePath, data.copiesIn(ws(workspacePath)).own.values())]))
+  const projectSwitches = deps.workspaceProjects === undefined || workspaces === undefined || !isListComplete ? [] : projectSwitchOffers(deps.workspaceProjects, workspaces, memories)
   const views = buildGlobalViews({
     now, memoryRoot: deps.memoryRoot, registry: deps.registry, data, readScopes, healthScopes, open, settled,
     listingNotes: notes,
@@ -191,6 +211,8 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
     ...(deps.retentionMs !== undefined ? { retentionMs: deps.retentionMs() } : {}),
     ...(ledger.isComplete ? {} : { isLedgerIncomplete: true }),
     ...(restoredRuns.size > 0 ? { restoredRuns } : {}),
+    projectSwitches,
+    projectNames: await projectNames(workspaces, memories, deps.homeDir),
   })
   // 空账本进评分会把没处理的冲突当成已解决：这一轮的健康视图不写盘（见 ViewWriter.writeGlobal）
   return isLedgerThrown ? { ...views, isHealthWithheld: true } : views
@@ -290,14 +312,34 @@ export const VIEW_REPLACE_GAP_MS = 150
 /** 没注入写锁时：替换不另拿锁。 */
 const NO_ROOT_LOCK: RootLock = { run: fn => fn() }
 
+/** 一份归属对照在写入器里的状态：待写的条目，和怎么从视图取出、包回条目。 */
+interface AttributionMap {
+  readonly file: string
+  /** 视图里的条目（原始 cwd 或对话 id → 项目）；形状不对为 undefined。 */
+  readonly entriesOf: (json: unknown) => Record<string, string> | undefined
+  readonly viewOf: (entries: Record<string, string>) => WorkspaceMapView | SessionWorkspaceMapView
+  /** 待写进对照的条目。 */
+  readonly queued: Map<string, string>
+  /** 待写的整体改动：盘上认前一个项目的条目改认后一个（给了 keys 的只改这些条目），按先后做，做完再合并 queued。 */
+  readonly replacements: Array<readonly [from: string, to: string, keys?: ReadonlySet<string>]>
+  /** 最近一次落盘或读到的条目，只用来跳过和它一样的请求；写时总是重读磁盘再合并。 */
+  known: Record<string, string> | undefined
+}
+
 export class ViewWriter {
   private readonly dir: string
   private readonly queued = new Set<GlobalViewName>()
   private readonly sessions = new Map<string, SessionView>()
-  /** 待写进归属对照的条目（原始 cwd → 项目）。 */
-  private readonly cwds = new Map<string, string>()
-  /** 最近一次落盘或读到的归属对照，只用来跳过和它一样的请求；写时总是重读磁盘再合并。 */
-  private workspaceMap: Record<string, string> | undefined
+  private readonly byCwd: AttributionMap = {
+    file: GUI_WORKSPACE_MAP_FILE, queued: new Map(), replacements: [], known: undefined,
+    entriesOf: json => workspaceMapViewSchema.pick({ cwds: true }).safeParse(json).data?.cwds,
+    viewOf: cwds => ({ version: GUI_VIEW_VERSION, cwds }),
+  }
+  private readonly bySession: AttributionMap = {
+    file: GUI_SESSION_WORKSPACE_MAP_FILE, queued: new Map(), replacements: [], known: undefined,
+    entriesOf: json => sessionWorkspaceMapViewSchema.pick({ sessions: true }).safeParse(json).data?.sessions,
+    viewOf: sessions => ({ version: GUI_VIEW_VERSION, sessions }),
+  }
   private scheduled: Promise<void> | undefined
   private tail: Promise<void> = Promise.resolve()
   private disposed = false
@@ -354,8 +396,32 @@ export class ViewWriter {
 
   /** 记一笔会话归属（原始 cwd → 服务端解析出的项目）；和已落盘的一样就不写。 */
   requestWorkspace(cwd: string, workspacePath: string): Promise<void> {
-    if (this.disposed || (this.workspaceMap?.[cwd] === workspacePath && !this.cwds.has(cwd))) return Promise.resolve()
-    this.cwds.set(cwd, workspacePath)
+    return this.requestAttribution(this.byCwd, cwd, workspacePath)
+  }
+
+  /** 按对话 id 记一笔归属，另写一份文件；和已落盘的一样就不写。 */
+  requestSessionWorkspace(sessionId: string, workspacePath: string): Promise<void> {
+    return this.requestAttribution(this.bySession, sessionId, workspacePath)
+  }
+
+  private requestAttribution(map: AttributionMap, key: string, workspacePath: string): Promise<void> {
+    if (this.disposed || (map.known?.[key] === workspacePath && !map.queued.has(key) && map.replacements.length === 0)) return Promise.resolve()
+    map.queued.set(key, workspacePath)
+    return this.schedule()
+  }
+
+  /**
+   * 一个工作区从 from 换到 to：两份对照里认 from 的条目改认 to，没再说话的对话不用等它下一轮自己记。
+   * 按对话 id 的那份只改 sessionIds（这个工作区账上的对话）：别的对话也可能认着 from，比如已删工作区留下的。
+   * 按目录的那份分不出是谁的对话，认 from 的都改：还有别的工作区在用 from 时不要调。
+   */
+  replaceProject(from: string, to: string, sessionIds: readonly string[]): Promise<void> {
+    if (this.disposed) return Promise.resolve()
+    const own = new Set(sessionIds)
+    for (const [map, keys] of [[this.byCwd, undefined], [this.bySession, own]] as const) {
+      for (const [key, workspacePath] of map.queued) if (workspacePath === from && (keys?.has(key) ?? true)) map.queued.set(key, to)
+      map.replacements.push([from, to, keys])
+    }
     return this.schedule()
   }
 
@@ -380,7 +446,10 @@ export class ViewWriter {
     this.disposed = true
     this.queued.clear()
     this.sessions.clear()
-    this.cwds.clear()
+    for (const map of [this.byCwd, this.bySession]) {
+      map.queued.clear()
+      map.replacements.length = 0
+    }
     return this.tail
   }
 
@@ -389,22 +458,34 @@ export class ViewWriter {
       this.scheduled = undefined
       const views = [...this.queued]
       const sessions = [...this.sessions.values()]
-      const cwds = [...this.cwds]
+      const maps = [this.byCwd, this.bySession].map(map => ({ map, entries: [...map.queued], replacements: map.replacements.splice(0) }))
       this.queued.clear()
       this.sessions.clear()
-      this.cwds.clear()
+      for (const { map, replacements } of maps) {
+        map.queued.clear()
+        // 写完之前手里的不作数：这期间又记回旧项目的不能当成没变跳过
+        if (replacements.length > 0) map.known = undefined
+      }
       if (views.length > 0) await this.writeGlobal(views)
       for (const s of sessions) await this.writeFile(sessionViewFile(s.sessionId), s)
-      if (cwds.length > 0) await this.writeWorkspaceMap(cwds)
+      for (const { map, entries, replacements } of maps) {
+        if (entries.length === 0 && replacements.length === 0) continue
+        // 一份写不成不耽误另一份
+        await this.writeAttributions(map, entries, replacements).catch((err: unknown) => { this.warnFailed(err) })
+      }
     }))
     return this.scheduled
   }
 
   private enqueue(job: () => Promise<void>): Promise<void> {
     // 排队时还没卸载、轮到时已卸载的，跳过不写
-    const run = this.tail.then(() => this.disposed ? undefined : job()).catch(err => this.log.warn('[plastic-memory] GUI 视图写入失败', err))
+    const run = this.tail.then(() => this.disposed ? undefined : job()).catch((err: unknown) => { this.warnFailed(err) })
     this.tail = run
     return run
+  }
+
+  private warnFailed(err: unknown): void {
+    this.log.warn('[plastic-memory] GUI 视图写入失败', err)
   }
 
   private async writeGlobal(names: readonly GlobalViewName[]): Promise<GlobalViews> {
@@ -413,6 +494,7 @@ export class ViewWriter {
       if (name === 'health' && views.isHealthWithheld === true) continue
       await this.writeText(GUI_VIEW_FILES[name], JSON.stringify(views[name]), views[name].generatedAt)
     }
+    await this.writeIfChanged(GUI_PROJECTS_VIEW_FILE, views.projects)
     // 上次体检和健康视图同源：写健康视图的时机（体检、写工具、配置热更新、刷新）体检视图也跟着重写
     if (names.includes('health')) await this.writeCheckups()
     return views
@@ -420,48 +502,51 @@ export class ViewWriter {
 
   private async writeCheckups(): Promise<void> {
     if (this.collectCheckups === undefined) return
-    const view = await this.collectCheckups()
-    // 比内容时去掉生成时刻：每次收集都换新时刻，只差它就重写会让界面白收一次文件事件
-    const content = (v: unknown) => JSON.stringify({ ...(v as object), generatedAt: undefined })
-    const current = await readFile(join(this.dir, GUI_CHECKUP_VIEW_FILE), 'utf8').then(t => JSON.parse(t) as unknown).catch(() => undefined)
-    if (current === undefined || content(current) !== content(view)) await this.writeText(GUI_CHECKUP_VIEW_FILE, JSON.stringify(view), view.generatedAt)
+    await this.writeIfChanged(GUI_CHECKUP_VIEW_FILE, await this.collectCheckups())
   }
 
-  private async writeWorkspaceMap(entries: ReadonlyArray<readonly [string, string]>): Promise<void> {
+  /** 内容和盘上的一样就不写。比的时候去掉生成时刻：每次收集都换新时刻，只差它就重写会让界面白收一次文件事件。 */
+  private async writeIfChanged(fileName: string, view: { generatedAt?: number | undefined }): Promise<void> {
+    const content = (v: unknown) => JSON.stringify({ ...(v as object), generatedAt: undefined })
+    const current = await readFile(join(this.dir, fileName), 'utf8').then(t => JSON.parse(t) as unknown).catch(() => undefined)
+    if (current === undefined || content(current) !== content(view)) await this.writeText(fileName, JSON.stringify(view), view.generatedAt)
+  }
+
+  private async writeAttributions(map: AttributionMap, entries: ReadonlyArray<readonly [string, string]>, replacements: AttributionMap['replacements']): Promise<void> {
     // 等完替换间隔再重读磁盘合并：几个进程同开时各记各的会话，手里的旧对照、等待之前读到的对照都会盖掉别的进程刚记下的
     let merged: Record<string, string> | undefined
-    await this.replace(GUI_WORKSPACE_MAP_FILE, async () => {
-      const onDisk = await this.readWorkspaceMap()
-      merged = { ...onDisk.cwds }
-      for (const [cwd, workspacePath] of entries) merged[cwd] = workspacePath
+    await this.replace(map.file, async () => {
+      const onDisk = await this.readAttributions(map)
+      const replaced = (key: string, workspacePath: string) => replacements.reduce((now, [from, to, keys]) => (now === from && (keys?.has(key) ?? true) ? to : now), workspacePath)
+      const next = Object.fromEntries([...Object.entries(onDisk.entries).map(([key, workspacePath]) => [key, replaced(key, workspacePath)] as const), ...entries])
+      merged = next
       // 磁盘上是旧版本号的：客户端按版本认，不认就退回原始 cwd，内容没变也重写一次
-      if (!onDisk.isOutdated && entries.every(([cwd, workspacePath]) => onDisk.cwds[cwd] === workspacePath)) return undefined
-      const view: WorkspaceMapView = { version: GUI_VIEW_VERSION, cwds: merged }
-      return JSON.stringify(view)
+      if (!onDisk.isOutdated && Object.entries(next).every(([key, workspacePath]) => onDisk.entries[key] === workspacePath)) return undefined
+      return JSON.stringify(map.viewOf(next))
     })
-    this.workspaceMap = merged
+    map.known = merged
   }
 
   /**
-   * 磁盘上的旧对照；没有、读不懂（坏 JSON、形状不对）都从空表开始。读时不看版本号，只按 cwds 的形状读：视图版本升级时
+   * 磁盘上的旧对照；没有、读不懂（坏 JSON、形状不对）都从空表开始。读时不看版本号，只按条目的形状读：视图版本升级时
    * 对照的形状没变，整份丢掉会让之前见过的会话都失去归属（写出时照旧写当前版本）。isOutdated：读到了、但版本号不是当前的。
    * 其他读错（权限、I/O）往外抛，本次不写：当空表合并会把别的会话的归属都清掉。
    */
-  private async readWorkspaceMap(): Promise<{ cwds: Record<string, string>; isOutdated: boolean }> {
+  private async readAttributions(map: AttributionMap): Promise<{ entries: Record<string, string>; isOutdated: boolean }> {
     let text: string
     try {
-      text = await readFile(join(this.dir, GUI_WORKSPACE_MAP_FILE), 'utf8')
+      text = await readFile(join(this.dir, map.file), 'utf8')
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { cwds: {}, isOutdated: false }
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { entries: {}, isOutdated: false }
       throw err
     }
     try {
       const json: unknown = JSON.parse(text)
-      const parsed = workspaceMapViewSchema.pick({ cwds: true }).safeParse(json)
+      const entries = map.entriesOf(json)
       const isOutdated = (json as { version?: unknown } | null)?.version !== GUI_VIEW_VERSION
-      return parsed.success ? { cwds: { ...parsed.data.cwds }, isOutdated } : { cwds: {}, isOutdated: false }
+      return entries === undefined ? { entries: {}, isOutdated: false } : { entries, isOutdated }
     } catch {
-      return { cwds: {}, isOutdated: false }
+      return { entries: {}, isOutdated: false }
     }
   }
 

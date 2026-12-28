@@ -3,7 +3,8 @@
  * 在别的范围写名字读不到、在哪（不借名称表里同 id 那条的名字）。
  */
 import { sameScope, type DreamsRunReport, type Scope } from '../../src/gui/contract.ts'
-import { baseName, type Translate } from '../i18n.tsx'
+import type { Translate } from '../i18n.tsx'
+import { projectLabel } from '../project-name.tsx'
 
 /** 报告里记忆的名称；找不到写「一条已不在的记忆」。 */
 export const nameOf = (t: Translate, run: DreamsRunReport, memoryId: string | undefined) =>
@@ -13,7 +14,7 @@ export const nameOf = (t: Translate, run: DreamsRunReport, memoryId: string | un
 export function nameIn(t: Translate, run: Scope, at: { scope: Scope; name?: string | undefined }): string {
   if (at.name !== undefined) return at.name
   if (sameScope(at.scope, run)) return t('dreams.runs.gone')
-  return at.scope.kind === 'global' ? t('dreams.runs.nameUnreadable.global') : t('dreams.runs.nameUnreadable.workspace', { scope: baseName(at.scope.workspacePath) })
+  return at.scope.kind === 'global' ? t('dreams.runs.nameUnreadable.global') : t('dreams.runs.nameUnreadable.workspace', { scope: projectLabel(at.scope.workspacePath, t) })
 }
 
 /**

@@ -561,7 +561,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const loader = ctx.get('loader') as Loader
       const entry = [...loader.entries()].find(e => e.options.id === 'plastic-memory')!
       await runWorkspaceCases({
-        ctx: ctx as never, call, attempt, mkFolder: mkWs, memoriesRoot, bindings: sidecar.workspaceBindings,
+        ctx: ctx as never, call, runCommand: runMemoryCommand, attempt, mkFolder: mkWs, memoriesRoot, bindings: sidecar.workspaceBindings,
         reloadPlugin: async () => {
           for (const disabled of [true, false]) {
             await entry.update({ disabled })

@@ -4,6 +4,7 @@ import type { CommandContextHost } from '../capabilities/caller-identity.ts'
 import type { ModelSource } from '../capabilities/models.ts'
 import type { SessionLogs } from '../capabilities/session-logs.ts'
 import type { ToolResultLimit } from '../capabilities/tool-result-limit.ts'
+import type { WorkspaceProjects } from '../capabilities/workspace-projects.ts'
 import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { CasKvTable } from '../kv-table.ts'
 import type { TypeRegistry } from '../type-registry.ts'
@@ -115,6 +116,13 @@ export interface MemoryCommandDeps {
   noReview?: Pick<NoReviewList, 'mark' | 'unmark'>
   /** list-review-sessions 列会话要用的（会话列表、存档名单、不回看清单、各场会话归哪个项目）；缺省时回 failed。 */
   reviewSessions?: Pick<SessionReviewDeps, 'host' | 'noReview' | 'workspacesOf'>
+  /** 工作区各用哪份项目记忆（switch-project、dismiss-project-switch、list-unlinked-projects）；缺省当宿主不按工作区分记忆。 */
+  workspaceProjects?: WorkspaceProjects
+  /**
+   * switch-project 换成之后调用，在写入段里：认换下来那份（from）的对话改认换上的（to）。还有别的工作区在用 from 时不调，
+   * 分不出哪些对话是这个工作区的，留给各场对话下一轮自己记。缺省不通知。
+   */
+  onProjectReplaced?: (from: string, to: string, sessionIds: readonly string[]) => void
   /** 沿关联发复查信号的钩子，随变更集交给落盘原语（见 commit-change.ts）；不给就不发。 */
   relatedRecheck?: RelatedRecheckHook
   log?: MemoryLogger

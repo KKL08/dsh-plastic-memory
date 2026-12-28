@@ -20,8 +20,7 @@
  */
 import { useId, useMemo, useState } from 'react'
 import { applyEdits, maskSecretSurface, RETENTION_MS, sameScope, scopeOfMemory, type LibraryView, type ModelChange, type Scope } from '../../src/gui/contract.ts'
-import { useGateway, type BorrowedSession } from '../gateway.ts'
-import { workspaceOf } from '../session-pick.ts'
+import { useGateway, useSessionWorkspace, type BorrowedSession } from '../gateway.ts'
 import { useT } from '../i18n.tsx'
 import type { NavTarget } from '../nav.ts'
 import { Button } from '../ui/Button.tsx'
@@ -181,10 +180,9 @@ export function SavedMemoriesCard({ sessionId, cwd, saved, now, openDetail }: Sa
   // 本项目记忆的作用域：工具结果里没有项目路径，取服务端给这个会话定的项目（会话视图）；没有会话视图的旧对话
   // 按归属对照定（cwd 是子目录、软链路径时也落到项目上）
   const sessionView = gateway.useView(session, 'session')
-  const workspaceMap = gateway.useView(session, 'workspaces')
+  const attributed = useSessionWorkspace(session)
   const library = gateway.useView(session, 'library')
-  const workspacePath = (sessionView.status === 'ready' ? sessionView.data.workspacePath : undefined)
-    ?? workspaceOf(cwd, workspaceMap.status === 'ready' ? workspaceMap.data.cwds : {})
+  const workspacePath = (sessionView.status === 'ready' ? sessionView.data.workspacePath : undefined) ?? attributed
   const scopeOf = (memory: SavedMemory['memory']): Scope | undefined => scopeOfMemory(memory)
     ?? (workspacePath === undefined ? undefined : { kind: 'workspace', workspacePath })
   // 提升过的按全局那一份写作用域，删除、撤销、查看详情也落在全局

@@ -101,7 +101,7 @@ const ALLOWED: Allowed[] = [
   { file: 'hosts/dsh/registry-manifest.ts', fn: 'readRegistry', read: 'source.list', kind: 'external', why: '宿主登记的工作区' },
   { file: 'hosts/dsh/workspaces.ts', fn: 'list', read: 'registry?.list', kind: 'external', why: '宿主登记的工作区' },
   { file: 'hosts/dsh/attribution.ts', fn: 'createProjectLookup', read: 'workspaces.list', kind: 'external', why: '宿主登记的工作区' },
-  ...['plan', 'write', 'bindAll', 'bindMissing', 'folderOf'].map((fn): Allowed => ({ file: 'hosts/dsh/workspace-bindings.ts', fn, read: 'workspaces.list', kind: 'external', why: '宿主登记的工作区' })),
+  ...['plan', 'write', 'bindAll', 'bindMissing', 'folderOf', 'listChecked', 'switchProject'].map((fn): Allowed => ({ file: 'hosts/dsh/workspace-bindings.ts', fn, read: 'workspaces.list', kind: 'external', why: '宿主登记的工作区' })),
 
   // 工作区对照
   { file: 'hosts/dsh/workspace-bindings.ts', fn: 'keyOf', read: 'table.list', kind: 'todo', why: '自己或别的对照读不出时现算一个项目键，可能和记下的不同；不写进对照，但这次按它归属' },

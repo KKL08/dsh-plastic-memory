@@ -26,9 +26,10 @@ import {
   ADVICE_TYPES, DREAMS_RUN_STATES, GUI_VIEW_VERSION, PENDING_ITEM_KINDS, PENDING_LEVEL_OF_KIND, SCOPE_KEYS, checkupKey, isAwaitingDecision, isDreamsScope, resolveAutoCheckup,
   pendingItemKey, pendingItemScopes,
   type AdviceType, type AutoCheckupFrequency, type BaselineLine, type CheckupAdded, type CheckupCause, type CheckupCoverage, type CheckupResult, type CheckupView, type DeletedView, type MemoryPromotion, type GlobalViewName, type HealthView, type LibraryView, type MemoryCard,
-  type DreamDraftKind, type DreamsProposalView, type DreamsRunState, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type SessionView,
+  type DreamDraftKind, type DreamsProposalView, type DreamsRunState, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type ProjectName, type ProjectsView, type ProjectSwitchItem, type SessionView,
 } from './contract.ts'
 import { GLOBAL_SCOPE_KEY, isInScope, ledgerLabel, sameScope, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
+import type { ProjectSwitchOffer } from '../tools/project-switch.ts'
 import { isCopyOf, workspaceLabel } from '../tools/workspace-gate.ts'
 import { checkupDuty, dreamsScopeStatus, resolveDreamsEnabled, usageWithin, DREAMS_ALL_KEY, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
 import { isPairInScope, pairBasis } from '../governance/dreams-tiers.ts'
@@ -76,12 +77,16 @@ export interface ViewInput {
   isLedgerIncomplete?: boolean
   /** 所在那一串已还原的记忆梦境运行（批次条目 id）：它们的稿不能采纳、不进待处理。缺省没有。 */
   restoredRuns?: ReadonlySet<string>
+  /** 要问用户换不换项目记忆的工作区；缺省没有。 */
+  projectSwitches?: readonly ProjectSwitchOffer[]
+  /** 各项目在界面上的名字；缺省没有，界面写文件夹名。 */
+  projectNames?: readonly ProjectName[]
 }
 
 /**
  * isHealthWithheld：这一轮读账本抛错，健康视图是按空账本算的（没处理的冲突会被当成已解决），不写盘，盘上留上一份。
  */
-export type GlobalViews = { pending: PendingView; health: HealthView; library: LibraryView; deleted: DeletedView; isHealthWithheld?: true }
+export type GlobalViews = { pending: PendingView; health: HealthView; library: LibraryView; deleted: DeletedView; projects: ProjectsView; isHealthWithheld?: true }
 
 export function buildGlobalViews(input: ViewInput): GlobalViews {
   return {
@@ -89,6 +94,7 @@ export function buildGlobalViews(input: ViewInput): GlobalViews {
     health: buildHealthView(input),
     library: buildLibraryView(input),
     deleted: buildDeletedView(input),
+    projects: { version: GUI_VIEW_VERSION, generatedAt: input.now, projects: [...input.projectNames ?? []] },
   }
 }
 
@@ -286,10 +292,20 @@ export function buildPendingView(input: ViewInput): PendingView {
     }
   })
   const draftTypes = items.flatMap(i => (i.kind === 'dreams-draft' ? [i.type] : []))
+  const extraItems = (input.projectSwitches ?? []).map(projectSwitchItem)
   return {
-    version: GUI_VIEW_VERSION, generatedAt: input.now, dot, items, typeLabels: typeLabels(input.registry, [...cards.map(m => m?.type), ...draftTypes]),
+    version: GUI_VIEW_VERSION, generatedAt: input.now, dot, items, ...(extraItems.length > 0 ? { extraItems } : {}), typeLabels: typeLabels(input.registry, [...cards.map(m => m?.type), ...draftTypes]),
     ...(input.isLedgerIncomplete === true ? { isIncomplete: true as const } : {}),
     retentionMs: input.retentionMs ?? RETENTION_MS,
+  }
+}
+
+function projectSwitchItem({ workspace, memoryCount, isShared, candidates }: ProjectSwitchOffer): ProjectSwitchItem {
+  return {
+    kind: 'project-switch', level: 'your-call', workspaceId: workspace.workspaceId, title: workspace.title, projectKey: workspace.projectKey, memoryCount, isShared,
+    candidates: candidates.map(({ projectKey, memories }) => ({
+      projectKey, memoryCount: memories.length, updatedAt: memories[0]!.updatedAt, latestNames: memories.slice(0, 2).map(r => maskSecretSurface(r).name),
+    })),
   }
 }
 

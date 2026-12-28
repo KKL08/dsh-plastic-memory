@@ -10,7 +10,7 @@ import { en } from '../locales.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
 import { scopeMenuCss } from './ScopeMenu.tsx'
 import { createNavStore, openMemoryPage, type NavStore } from '../nav.ts'
-import { memory, NOW, renderInShell } from '../test-utils.tsx'
+import { actionsOf, memory, NOW, renderInShell } from '../test-utils.tsx'
 import { checkupScope, checkupView, healthLayer, healthView, libraryView, pendingView } from '../test-views.ts'
 import { PanelShell } from '../ui/PanelShell.tsx'
 
@@ -104,12 +104,12 @@ describe('治理策略：开了记忆梦境的范围', () => {
     expect(autoButton()).toHaveTextContent('每 3 天')
     fireEvent.click(autoButton()!)
     fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitemradio', { name: '每天' }))
-    expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'set-auto-checkup', scope: APP, frequency: 1 }])
+    expect(actionsOf(gateway)).toEqual([{ cmd: 'set-auto-checkup', scope: APP, frequency: 1 }])
   })
 
   it('「立即体检」「⋯」和悬停提示不变', () => {
     open(APP, checkups(base.scopes, { entries: { '/w/app': DREAMS } }))
-    expect(within(controls()).getByRole('button', { name: '立即体检' })).toHaveAttribute('title', '检查 app 的记忆；记忆越多，用的 token 越多')
+    expect(within(controls()).getByRole('button', { name: '立即体检' })).toHaveAttribute('title', '检查「app」的记忆；记忆越多，用的 token 越多')
     expect(within(controls()).getByRole('button', { name: '更多体检操作' })).toBeInTheDocument()
   })
 })
@@ -296,7 +296,7 @@ describe('「总览」：自动体检菜单', () => {
   describe('「单独设置的」一节里点「改回跟随」，焦点留在菜单里仍在的一项', () => {
     const FOUR = world(['a1', 'a2', 'a3', 'a4'])
     const ownAll = (names: readonly string[]) => Object.fromEntries(names.map(n => [`/w/${n}`, own(1)]))
-    const back = (name: string) => within(section(/^单独设置的/)).getByRole('menuitem', { name: `${name} 改回跟随` })
+    const back = (name: string) => within(section(/^单独设置的/)).getByRole('menuitem', { name: `「${name}」改回跟随` })
     const unfollow = async (name: string) => {
       const button = back(name)
       button.focus()
@@ -344,9 +344,9 @@ describe('「总览」：自动体检菜单', () => {
     const base = world(['app', 'blog'])
     const { nav, gateway } = open({ kind: 'all' }, checkups(base.scopes, { entries: { '/w/blog': own(1), '/w/app': DREAMS } }), base)
     fireEvent.click(autoButtonAll())
-    fireEvent.click(within(section(/^单独设置的/)).getByRole('menuitem', { name: 'blog 改回跟随' }))
+    fireEvent.click(within(section(/^单独设置的/)).getByRole('menuitem', { name: '「blog」改回跟随' }))
     expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'set-auto-checkup', scope: ws('blog'), frequency: 'follow' }])
-    fireEvent.click(within(section(/^已开启记忆梦境/)).getByRole('menuitem', { name: '去看 app 的记忆梦境' }))
+    fireEvent.click(within(section(/^已开启记忆梦境/)).getByRole('menuitem', { name: '去看「app」的记忆梦境' }))
     expect(nav.get()).toMatchObject({ view: 'dreams', scope: APP })
     expect(screen.queryByRole('menu')).toBeNull()
   })

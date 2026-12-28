@@ -19,13 +19,14 @@
  * 展开状态由调用方管，默认收起；点开在原位出卡、播一次入场，三档都先露 5 张。收着的档里的卡不算显示过。
  */
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react'
-import { MAX_REVIEW_DRAFTS, PENDING_LEVELS, pendingItemKey, pendingItemScopes, pendingItemSource, retentionDays, scopeKey, scopeOfMemory, type LibraryView, type MemoryCommand, type PendingItem, type PendingLevel, type PendingSource, type PendingView } from '../../src/gui/contract.ts'
+import { MAX_REVIEW_DRAFTS, PENDING_LEVELS, retentionDays, scopeKey, scopeOfMemory, type LibraryView, type MemoryCommand, type PendingItem, type PendingLevel, type PendingView } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession, type ViewState } from '../gateway.ts'
 import { isOutcomeUnknown } from '../command/protocol.ts'
-import { baseName, formatNumber, useT, type Translate } from '../i18n.tsx'
+import { formatNumber, useT, type Translate } from '../i18n.tsx'
 import { ItemSending } from '../command/useCommandRunner.ts'
 import { FlashRow, useTypeLabel, ViewMessage } from '../library/shared.tsx'
 import { scopeLabel, type NavStore, type PageScope } from '../nav.ts'
+import { compareProjects } from '../project-name.tsx'
 import { Arrival, useArrivals } from '../ui/motion.tsx'
 import { Button } from '../ui/Button.tsx'
 import { DisclosureRow } from '../ui/DisclosureRow.tsx'
@@ -37,6 +38,8 @@ import { DraftBatchRefusal, draftName, draftOutcomeOf, DreamDraftCard, DreamDraf
 import { CrossDuplicateCard, ExceptionCard, MissedChangeCard, PremiseCard } from './findings.tsx'
 import { GlobalDefaultCard } from './global-default.tsx'
 import { ImportantPendingCard } from './important.tsx'
+import { todoItemKey, todoItems, todoItemScopes, todoItemSource, type TodoItem, type TodoSource } from './items.ts'
+import { ProjectSwitchCard, ProjectSwitchResult } from './project-switch.tsx'
 import { RequestSlotsContext, useRequestSlots } from './proposal.tsx'
 import { RetentionDays } from './unified.tsx'
 import { BatchSuggesting, isMissingSuggestion, SuggestAll } from './suggestion.tsx'
@@ -50,7 +53,7 @@ const FOLDED_LEVEL: PendingLevel = 'advice'
  * viewAtUndo：撤销生效时手上的那份待处理视图（「重要、等你定」用它分辨视图里的这一条是撤销前的旧数据还是撤销后带回的；
  * 「几个项目另有规定」用它认撤销之后才到的视图）。
  */
-interface Recent { item: PendingItem; index: number; outcome: Outcome; undone: boolean; isGone?: true; viewAtUndo?: PendingView }
+interface Recent { item: TodoItem; index: number; outcome: Outcome; undone: boolean; isGone?: true; viewAtUndo?: PendingView }
 
 /** 没有生效的那次动作：哪一条（标题写进说明，卡片没了也认得出）、在列表里的位置、在哪一组。 */
 interface Refused { key: string; index: number; title: string; level: PendingLevel }
@@ -62,8 +65,8 @@ type BatchResult = Pick<Recent, 'item' | 'index' | 'outcome'>
 type BatchRefusal = { draft?: DraftRefusal; notice?: string }
 
 /** 视图按建议类型和 id 去重，确认后另一层的同 id 副本可能露出来。勾选与结果只属于当时那份。 */
-function batchKey(item: PendingItem): string {
-  const key = pendingItemKey(item)
+function batchKey(item: TodoItem): string {
+  const key = todoItemKey(item)
   return item.kind === 'advice' && item.type === 'stale' ? `${key}:${scopeKey(scopeOfMemory(item.memories[0]!)!)}` : key
 }
 
@@ -94,14 +97,14 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
   /** 整份待处理视图：认刚处理的条目有没有被视图带回、刷掉时不按范围过滤（换范围不算视图跟上了）。 */
   pending: ViewState<PendingView>
   /** 要列出的条目，已按范围筛好、排好序。 */
-  items: readonly PendingItem[]
+  items: readonly TodoItem[]
   now: number
   /** 列表的根节点：调用方按它定位组标题、接住焦点。 */
   rootRef: RefObject<HTMLDivElement>
   /** 这一条是否带「新」。 */
-  isNew: (item: PendingItem) => boolean
+  isNew: (item: TodoItem) => boolean
   /** 这张卡此刻闪不闪。 */
-  flashOf: (item: PendingItem) => RowFlash
+  flashOf: (item: TodoItem) => RowFlash
   /** 这一行闪的时候是否接住焦点。 */
   takesFocus: (key: string) => boolean
   /** 每次渲染后报一次这次显示出来的「新」条目的键（收在折叠里的不算）。 */
@@ -110,10 +113,10 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
   empty: ReactNode
   /** 接在建议关注一档底部的内容，没有为 null；这一档不画时接在最后一档下面，列表一行都没有时接在空状态下面。 */
   adviceTail: ReactElement | null
-  /** 卡标题后标来源（「体检」「记忆梦境」）：两种来源的事都有、来源选着「全部」时为真。 */
+  /** 卡标题后标来源（「体检」「记忆梦境」「工作区」）：不止一种来源的事、来源选着「全部」时为真。 */
   isSourceTagged?: boolean
   /** 列表当前显示的来源。筛选控件收起时显示全部。 */
-  pickedSource: PendingSource | 'all'
+  pickedSource: TodoSource | 'all'
   /** 「建议关注」此刻全是梦境稿（来源筛到记忆梦境，或这个范围只有梦境来源）：档名行出「全选」，可以批量处理。 */
   canPickDrafts?: boolean
   /** 用分档行（体检页、梦境页）；不给时是待处理页的排法。 */
@@ -126,7 +129,7 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
   const config = gateway.useConfig()
   // 「移到项目…」默认选当前页面的项目，页面在全局时选借来的会话所在的项目
   const defaultProject = workspacePath ?? (current.status === 'ready' ? current.workspacePath : undefined)
-  const projects = knownProjects(defaultProject, session, library.status === 'ready' ? library.data : undefined)
+  const projects = knownProjects(defaultProject, session, library.status === 'ready' ? library.data : undefined, t)
   // 删除后「N 天内可恢复」的天数：取卡片所在的待处理视图带的保留期，和别的视图读没读到无关。
   // 结果卡、命令进行中的卡在视图变成不就绪后还留着（见下面提前返回的条件），它们都出自之前就绪过的一份，按最近那份写
   const lastRetentionMs = useRef<number | undefined>(undefined)
@@ -138,7 +141,7 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
   latestPending.current = pending
   const [refused, setRefused] = useState<Refused | undefined>(undefined)
   /** 命令正在进行中的卡（按条目 key）：视图先刷新掉它时留在原位。index 同 Recent。 */
-  const [sending, setSending] = useState<ReadonlyMap<string, { item: PendingItem; index: number }>>(new Map())
+  const [sending, setSending] = useState<ReadonlyMap<string, { item: TodoItem; index: number }>>(new Map())
   /** 点过「展开其余 N 条」的档。 */
   const [expanded, setExpanded] = useState<ReadonlySet<PendingLevel>>(new Set())
   /** 刚点「展开其余 N 条」露出来的行：挂上时播一次入场，渲染完就清掉（之后撤销、重挂都不再播）。 */
@@ -173,14 +176,14 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
     if (pickedSource !== 'all' || isSourceTagged) setSummary(undefined)
   }, [pickedSource, isSourceTagged])
   const done = (next: Recent) => { setRecent(next); setRefused(undefined); setBatchResults(new Map()); setSummary(undefined) }
-  const refuse = (item: PendingItem, index: number) => () => { setRefused({ key: pendingItemKey(item), index, title: titleOf(item, t, session), level: item.level }) }
-  const scopeNames = (item: PendingItem): readonly string[] => scope.kind !== 'all' ? [] : pendingItemScopes(item).map(s => scopeLabel(s, t))
+  const refuse = (item: TodoItem, index: number) => () => { setRefused({ key: todoItemKey(item), index, title: titleOf(item, t, session), level: item.level }) }
+  const scopeNames = (item: TodoItem): readonly string[] => scope.kind !== 'all' ? [] : todoItemScopes(item).map(s => scopeLabel(s, t))
 
   // 体检、对话在页面开着时带来的新条目：撑开位置再落进来
-  const arrivals = useArrivals(pending.status === 'ready' ? items.map(pendingItemKey) : undefined)
-  const recentKey = recent === undefined ? undefined : pendingItemKey(recent.item)
+  const arrivals = useArrivals(pending.status === 'ready' ? items.map(todoItemKey) : undefined)
+  const recentKey = recent === undefined ? undefined : todoItemKey(recent.item)
   // 按整份视图找（不按范围过滤）：换范围不算视图跟上了
-  const recentInView = recentKey === undefined || pending.status !== 'ready' ? undefined : pending.data.items.find(i => pendingItemKey(i) === recentKey)
+  const recentInView = recentKey === undefined || pending.status !== 'ready' ? undefined : todoItems(pending.data).find(i => todoItemKey(i) === recentKey)
   // 「重要、等你定」撤销后不拿缓存的旧条目恢复原卡（方案和裁决可能已经变了），等视图带回再按视图出卡。
   // 视图刷掉过这一条之后再出现、或撤销之后换了一份视图，才算带回；撤销时手上那份没刷掉过它，是撤销前的旧数据
   const isHeldUndo = recent !== undefined && recent.undone && recent.item.kind === 'important-pending'
@@ -206,31 +209,31 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
 
   // 视图还没重写时刚处理的条目仍在里面：先藏起来，原位放结果卡
   // 批量做成的卡同样先藏起来，原位放结果行
-  const listed = items.filter(i => (recent === undefined || (recent.undone && (!isHeldUndo || backInView)) || isSuperseded || pendingItemKey(i) !== recentKey)
+  const listed = items.filter(i => (recent === undefined || (recent.undone && (!isHeldUndo || backInView)) || isSuperseded || todoItemKey(i) !== recentKey)
     && !batchResults.has(batchKey(i)))
-  const stale = listed.filter((i): i is Advice => i.kind === 'advice' && i.type === 'stale' && !sending.has(pendingItemKey(i)))
-  const drafts = listed.filter((i): i is Draft => i.kind === 'dreams-draft' && i.level === FOLDED_LEVEL && !sending.has(pendingItemKey(i)))
+  const stale = listed.filter((i): i is Advice => i.kind === 'advice' && i.type === 'stale' && !sending.has(todoItemKey(i)))
+  const drafts = listed.filter((i): i is Draft => i.kind === 'dreams-draft' && i.level === FOLDED_LEVEL && !sending.has(todoItemKey(i)))
   const pickable: (Draft | Advice)[] = canPickDrafts ? drafts : stale
   const canSelect = canPickDrafts ? drafts.length > 0 : stale.length >= 2
   const toggle = (key: string) => {
     setSummary(undefined)
     setPicked((prev) => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next })
   }
-  const sourceName = (item: PendingItem): string | undefined => (isSourceTagged ? t(`pending.source.tag.${pendingItemSource(item)}`) : undefined)
+  const sourceName = (item: TodoItem): string | undefined => (isSourceTagged ? t(`pending.source.tag.${todoItemSource(item)}`) : undefined)
   /**
    * 一次只发一条批量命令，命令在途时这几张卡留在原位、按钮不可用；回来后退出选择，做成的收成结果行，
    * 没做成的卡上写原因（忽略时稿刚在别处处理过的不写，视图会拿掉它），档名行写汇总。结果不明时只写一句中性说法。
    */
   const runBatch = (action: 'adopt' | 'dismiss' | 'confirm') => {
-    const chosen = (item: PendingItem) => picked.has(batchKey(item))
+    const chosen = (item: TodoItem) => picked.has(batchKey(item))
     const chosenDrafts = drafts.filter(chosen)
     const chosenStale = stale.filter(chosen)
     const selected = action === 'confirm' ? chosenStale : chosenDrafts
     setConfirming(false)
     setPicked(new Set())
     if (session.kind !== 'ready' || selected.length === 0) return
-    const placed = selected.map(item => ({ item, key: pendingItemKey(item), index: listed.indexOf(item) }))
-    const settle = (next: (prev: Map<string, { item: PendingItem; index: number }>) => void) => { setSending((prev) => { const map = new Map(prev); next(map); return map }) }
+    const placed = selected.map(item => ({ item, key: todoItemKey(item), index: listed.indexOf(item) }))
+    const settle = (next: (prev: Map<string, { item: TodoItem; index: number }>) => void) => { setSending((prev) => { const map = new Map(prev); next(map); return map }) }
     settle((map) => { for (const { item, key, index } of placed) map.set(key, { item, index }) })
     setBatchRefusals((prev) => { const next = new Map(prev); for (const { item } of placed) next.delete(batchKey(item)); return next })
     setSummary(undefined)
@@ -272,8 +275,8 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
         : draftSummary(t, outcomes))
     })
   }
-  const cardRow = (item: PendingItem, index: number): Row => {
-    const key = pendingItemKey(item)
+  const cardRow = (item: TodoItem, index: number): Row => {
+    const key = todoItemKey(item)
     const pickKey = batchKey(item)
     const isNewRow = isNew(item)
     const onSending = (isSending: boolean) => {
@@ -314,8 +317,8 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
   const rows: Row[] = listed.map(cardRow)
   // 命令还在进行中、视图已经没有它的卡：同一个 key 留在原位，卡片不重挂，焦点不丢
   for (const { item, index } of sending.values()) {
-    const key = pendingItemKey(item)
-    if (key !== recentKey && !listed.some(i => pendingItemKey(i) === key)) rows.splice(Math.min(index, rows.length), 0, cardRow(item, index))
+    const key = todoItemKey(item)
+    if (key !== recentKey && !listed.some(i => todoItemKey(i) === key)) rows.splice(Math.min(index, rows.length), 0, cardRow(item, index))
   }
   const resultRow = (result: BatchResult): Row => {
     const { item, index, outcome } = result
@@ -328,6 +331,7 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
           {/* 梦境的稿撤销后不回到等你定：结果卡自己写已撤销，不交回列表 */}
           {item.kind === 'dreams-draft' && (outcome.kind === 'draft-adopted' || outcome.kind === 'draft-dismissed')
             ? <DreamDraftResult item={item} outcome={outcome} session={session} now={now} nav={nav} onUndone={() => { setSummary(undefined) }} onRefused={refuse(item, index)} />
+            : item.kind === 'project-switch' ? <ProjectSwitchResult item={item} outcome={outcome} session={session} />
             : (
               <ResultCard
                 item={item}
@@ -353,7 +357,7 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
       : resultRow(recent))
   }
   for (const result of batchResults.values()) {
-    if (pickedSource !== 'all' && pendingItemSource(result.item) !== pickedSource) continue
+    if (pickedSource !== 'all' && todoItemSource(result.item) !== pickedSource) continue
     rows.splice(Math.min(result.index, rows.length), 0, resultRow(result))
   }
 
@@ -375,7 +379,7 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
   }
   if (refused !== undefined && refusedRow !== undefined && !isEmpty) rows.splice(Math.min(refused.index, rows.length), 0, refusedRow)
 
-  function renderCard(item: PendingItem, onDone: (outcome: Outcome) => void, onRefused: () => void): ReactElement {
+  function renderCard(item: TodoItem, onDone: (outcome: Outcome) => void, onRefused: () => void): ReactElement {
     const props = { session, now, typeLabel, onDone, onRefused }
     switch (item.kind) {
       case 'secret': return <SecretCard item={item} {...props} />
@@ -406,6 +410,14 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
         <GlobalDefaultCard item={item} {...props} onEdit={(memoryId) => { nav.update({ view: 'library', scope: { kind: 'global' }, memoryId }) }} />
       )
       case 'dreams-draft': return <DreamDraftCard item={item} {...props} />
+      case 'project-switch': {
+        // 在工作区自己的项目页切换：这一页的项目被换下来了，跟到换上的那份，免得停在一份没有工作区在用的记忆上
+        const follow = (outcome: Outcome) => {
+          onDone(outcome)
+          if (outcome.kind === 'switched' && scope.kind === 'workspace') nav.update({ scope: { kind: 'workspace', workspacePath: outcome.projectKey }, memoryId: undefined })
+        }
+        return <ProjectSwitchCard item={item} session={session} now={now} onDone={follow} onRefused={onRefused} />
+      }
     }
   }
 
@@ -530,13 +542,13 @@ function useRevealFocus(root: RefObject<HTMLDivElement | null>): (level: Pending
 
 /**
  * 「移到项目…」列出的已知项目：会话归属对照里的项目，加上全部记忆里有记忆的项目（同作用域下拉）。
- * 默认项排第一，其余按项目名。
+ * 默认项排第一，其余按 compareProjects。
  */
-function knownProjects(defaultProject: string | undefined, session: BorrowedSession, library: LibraryView | undefined): string[] {
+function knownProjects(defaultProject: string | undefined, session: BorrowedSession, library: LibraryView | undefined, t: Translate): string[] {
   const paths = new Set<string>(session.kind === 'ready' ? Object.values(session.workspaces ?? {}) : [])
   for (const { layer: scope } of library?.layers ?? []) if (scope.kind === 'workspace') paths.add(scope.workspacePath)
   if (defaultProject !== undefined) paths.delete(defaultProject)
-  const rest = [...paths].sort((a, b) => baseName(a).localeCompare(baseName(b)) || a.localeCompare(b))
+  const rest = [...paths].sort((a, b) => compareProjects(a, b, t))
   return defaultProject === undefined ? rest : [defaultProject, ...rest]
 }
 

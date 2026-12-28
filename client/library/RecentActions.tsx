@@ -13,7 +13,7 @@ import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { formatCalendarDay, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import type { NavStore } from '../nav.ts'
-import { baseName } from '../path.ts'
+import { projectLabel } from '../project-name.tsx'
 import { CommandFeedback, SoftDeleteConfirm } from '../command/confirm.tsx'
 import { droppedLinkCount } from '../command/dropped-links.ts'
 import { useCommandRunner, type RunHandlers } from '../command/useCommandRunner.ts'
@@ -63,7 +63,7 @@ function namesOf(others: RecentAction['others'], t: Translate): string {
 }
 
 const placeOf = (scope: Scope | undefined, t: Translate) => (scope === undefined ? t('detail.recent.place.unknown')
-  : scope.kind === 'global' ? t('detail.recent.place.global') : t('detail.recent.place.project', { name: baseName(scope.workspacePath) }))
+  : scope.kind === 'global' ? t('detail.recent.place.global') : t('detail.recent.place.project', { name: projectLabel(scope.workspacePath, t) }))
 
 /** 确认问句：只动这一条、提升和移到项目、融合和合并两条、整理所选和采纳方案（spec 的四种句式）。 */
 function questionOf(row: RecentAction, t: Translate): string {

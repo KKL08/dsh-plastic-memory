@@ -11,9 +11,10 @@ import {
 } from '../../src/gui/contract.ts'
 import { isOutcomeUnknown } from '../command/protocol.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
-import { baseName, formatNumber, useT, type Translate } from '../i18n.tsx'
+import { formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { scopeLabel, type NavStore, type PageScope } from '../nav.ts'
+import { projectLabel } from '../project-name.tsx'
 import { parsePositiveInt } from '../settings/config.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { offDefaultScopes } from './dreams-duty.ts'
@@ -49,7 +50,7 @@ export function effectiveFrequency(view: CheckupView, scope: PageScope): { frequ
 /** 一个范围的自动体检叫什么：「app 的自动体检」；总览是默认频率。菜单标题、按钮的读屏名、总览概览卡共用。 */
 export function autoCheckupTitle(scope: PageScope, t: Translate): string {
   return scope.kind === 'all' ? t('checkup.auto.title.all') : scope.kind === 'global' ? t('checkup.auto.title.global')
-    : t('checkup.auto.title.workspace', { name: baseName(scope.workspacePath) })
+    : t('checkup.auto.title.workspace', { name: projectLabel(scope.workspacePath, t) })
 }
 
 /**
@@ -115,7 +116,7 @@ export function AutoCheckup({ scope, nav, session, view, triggerRef }: {
   const isDraftInvalid = days === undefined
   const daysHintId = `${menuId}-days`
   const foot = isAll ? t(owned.length > 0 || offDefault.dreams.length > 0 ? 'checkup.auto.foot.allOwn' : 'checkup.auto.foot.all')
-    : scope.kind === 'global' ? t('checkup.auto.foot.global') : t('checkup.auto.foot.workspace', { name: baseName(scope.workspacePath) })
+    : scope.kind === 'global' ? t('checkup.auto.foot.global') : t('checkup.auto.foot.workspace', { name: projectLabel(scope.workspacePath, t) })
 
   const menu = ({ close }: { close: (focusTrigger: boolean) => void }) => {
         const choose = (choice: Choice) => {

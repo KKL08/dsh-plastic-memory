@@ -36,7 +36,7 @@ import { createSessionAttribution } from './session-attribution.ts'
 import { createWorkspaceBindings } from './workspace-bindings.ts'
 import { createDshWorkspaces } from './workspaces.ts'
 import type { Config } from './config.ts'
-import type { ProjectAttribution, ProjectAttributor } from '../../capabilities/project-attribution.ts'
+import type { ProjectAttribution, ProjectAttributor, SessionFacts } from '../../capabilities/project-attribution.ts'
 import type { ReadEventFn } from '../../tools/source.ts'
 import { changeNoticeMessageBody, lastVisibleSnapshot, shouldSendSnapshot, snapshotMessageBody } from '../../snapshot-message.ts'
 import { createBackgroundLlmResolver } from '../../governance/background-llm.ts'
@@ -77,13 +77,21 @@ export async function apply(ctx: Context, config: Config) {
   let dreamsScheduler: DreamsScheduler | undefined
   // 活动表：和梦境调度器一起在计时服务里建，界面的立即运行用它查这个范围有没有会话在跑
   let activityBoard: ActivityBoard | undefined
-  // 会话归属对照（契约 GUI_WORKSPACE_MAP_FILE）：宿主会话适配器每认一场对话，都记一笔原始 cwd → 项目，暂定的不记；
+  // 会话归属对照（契约 GUI_WORKSPACE_MAP_FILE、GUI_SESSION_WORKSPACE_MAP_FILE）：宿主会话适配器每认一场对话，都按原始 cwd、按对话 id 各记一笔，暂定的不记；
+  // 子 agent 的对话不按 id 记：记忆页不借它们，记了只让文件变大。
   // 写入器就位前认到的先留着，就位时补记
   const earlyWorkspaces = new Map<string, string>()
-  const recordWorkspace = (cwd: string | undefined, { projectKey, isProvisional }: ProjectAttribution) => {
-    if (!cwd || projectKey === undefined || isProvisional) return
-    if (views) void views.requestWorkspace(cwd, projectKey)
-    else earlyWorkspaces.set(cwd, projectKey)
+  const earlySessionWorkspaces = new Map<string, string>()
+  const recordWorkspace = ({ cwd, sessionId, delegationDepth }: SessionFacts, { projectKey, isProvisional }: ProjectAttribution) => {
+    if (projectKey === undefined || isProvisional) return
+    if (cwd) {
+      if (views) void views.requestWorkspace(cwd, projectKey)
+      else earlyWorkspaces.set(cwd, projectKey)
+    }
+    if (sessionId !== undefined && delegationDepth === 0) {
+      if (views) void views.requestSessionWorkspace(sessionId, projectKey)
+      else earlySessionWorkspaces.set(sessionId, projectKey)
+    }
   }
   // 项目归属：认项目都经它。按对话认要用工作区对照和归属记录，它们用核心建出的存储，在装配之后才建；装配期间没有对话来问
   const { ofDirectory } = createDshAttributor(ctx)
@@ -258,7 +266,7 @@ export async function apply(ctx: Context, config: Config) {
   // 四个全局视图的收集：视图写入器与自动体检（体检前后比出新增）共用
   const collectViews = () => collectGlobalViews({
     dreams, dreamsConfig: () => dreamsConfig().config, store, decisions, snapshots, cache: scanCache, ignores, holds, checkups, autoCheckups, registry, memoryRoot, isGovernanceEnabled: () => config.governance.enabled.get(), bootedAt, log: ctx.logger,
-    generatingSuggestions: () => checkupSuggestions.generatingIds(), retentionMs, dreamSnapshots, isProjectGone,
+    generatingSuggestions: () => checkupSuggestions.generatingIds(), retentionMs, dreamSnapshots, isProjectGone, workspaceProjects: bindings, homeDir,
   })
   // 面板动作的通道：宿主有连接服务（挂在 web 服务上）时才有。面板经它调命令处理器，不借会话执行命令，会话日志里不留记录
   let guiCommand: MemoryCommandDefinition['handler'] | undefined
@@ -290,6 +298,8 @@ export async function apply(ctx: Context, config: Config) {
     views = writer
     for (const [cwd, workspacePath] of earlyWorkspaces) void writer.requestWorkspace(cwd, workspacePath)
     earlyWorkspaces.clear()
+    for (const [sessionId, workspacePath] of earlySessionWorkspaces) void writer.requestSessionWorkspace(sessionId, workspacePath)
+    earlySessionWorkspaces.clear()
     // 卸载时停下手动体检和它之后的后续段（不等在途的模型调用）
     const unload = new AbortController()
     const command = createMemoryCommand({
@@ -323,6 +333,9 @@ export async function apply(ctx: Context, config: Config) {
       // 标上不回看时清掉对话记录由清单构造时接上的回调做，命令只调 mark
       noReview,
       reviewSessions: { host, noReview, workspacesOf },
+      workspaceProjects: bindings,
+      // 不等它写完：这时还在写入段里，写对照要另拿写锁。命令段后请求的视图重写排在它后面，命令返回时已写完
+      onProjectReplaced: (from, to, sessionIds) => { void writer.replaceProject(from, to, sessionIds) },
     })
     commands.register(command)
     guiCommand = command.handler

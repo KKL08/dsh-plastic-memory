@@ -3,13 +3,27 @@
  */
 import type { SessionListState } from './host.ts'
 
-/** 服务端记下的会话归属对照：原始 cwd → 项目。 */
+/** 服务端记下的会话归属对照：原始 cwd → 项目，或对话 id → 项目。 */
 export type WorkspaceMap = Readonly<Record<string, string>>
+
+/** 判断归属用的两份对照；没读到的缺省，按空表。 */
+export interface AttributionMaps {
+  /** 原始 cwd → 项目。 */
+  workspaces?: WorkspaceMap | undefined
+  /** 对话 id → 项目。 */
+  sessionWorkspaces?: WorkspaceMap | undefined
+}
+
+/** 一场对话和判断它属于哪个项目用的对照。 */
+export interface AttributedSession extends AttributionMaps {
+  sessionId: string
+  cwd: string | undefined
+}
 
 export type BorrowedSession =
   | { kind: 'none' }
-  /** workspaces：借会话时用的归属对照，判断这个会话属于哪个项目要用同一份（见 belongsTo）；缺省按空表。 */
-  | { kind: 'ready'; sessionId: string; cwd: string | undefined; workspaces?: WorkspaceMap }
+  /** 带着借会话时用的归属对照：判断这个会话属于哪个项目要用同样的两份（见 belongsTo）。 */
+  | { kind: 'ready' } & AttributedSession
 
 function isBorrowable(list: SessionListState, id: string): boolean {
   return list.byId[id] !== undefined && list.byId[id]!.origin !== 'subagent'
@@ -33,7 +47,7 @@ export function selectedSessionId(list: SessionListState): string | undefined {
   return list.ids.find(id => (list.byId[id]?.retainedBy.mainView ?? 0) > 0)
 }
 
-/** 对照里记下的项目（cwd 忽略末尾分隔符比较）；没有为 undefined。 */
+/** 目录对照里记下的项目（cwd 忽略末尾分隔符比较）；没有为 undefined。 */
 function lookup(map: WorkspaceMap, cwd: string): string | undefined {
   if (map[cwd] !== undefined) return map[cwd]
   for (const [key, workspacePath] of Object.entries(map)) if (samePath(key, cwd)) return workspacePath
@@ -49,29 +63,36 @@ function deepestContaining(cwd: string, projects: Iterable<string>): string | un
   return best
 }
 
+/** 服务端记下的这场对话的项目：先按对话 id（同一个目录里的对话可以归不同的项目），没有再按目录；都没记下为 undefined。 */
+function recordedWorkspace({ sessionId, cwd, workspaces = {}, sessionWorkspaces = {} }: AttributedSession): string | undefined {
+  return sessionWorkspaces[sessionId] ?? (cwd === undefined ? undefined : lookup(workspaces, cwd))
+}
+
 /**
- * 会话（按它的原始 cwd）是否属于项目 workspacePath。服务端按 realpath 后最近的已注册项目目录归属会话，
- * 浏览器半侧解析不了软链接，所以：服务端记下过这个 cwd 就以对照为准；没记下过（服务端还没见过这个会话）
+ * 会话是否属于项目 workspacePath。项目由服务端认，浏览器半侧认不全（解析不了软链接，也不知道对话挂在哪个工作区上），
+ * 所以：服务端记下过就以它为准（见 recordedWorkspace）；没记下过（服务端还没见过这个会话）
  * 就按路径判断，在已知项目（对照里出现过的项目，加上 workspacePath 本身）里取包含 cwd 的最深的那个，
  * 这样嵌套子项目里的会话归子项目，不归外层。
  */
-export function belongsTo(cwd: string | undefined, workspacePath: string | undefined, map: WorkspaceMap): boolean {
-  if (cwd === undefined || workspacePath === undefined) return false
-  const known = lookup(map, cwd)
+export function belongsTo(session: AttributedSession, workspacePath: string | undefined): boolean {
+  if (workspacePath === undefined) return false
+  const known = recordedWorkspace(session)
   if (known !== undefined) return samePath(known, workspacePath)
-  const deepest = deepestContaining(cwd, [...Object.values(map), workspacePath])
+  const { cwd, workspaces = {} } = session
+  if (cwd === undefined) return false
+  const deepest = deepestContaining(cwd, [...Object.values(workspaces), workspacePath])
   return deepest !== undefined && samePath(deepest, workspacePath)
 }
 
-/** 会话所属的项目：对照里有就用它，其次包含 cwd 的最深的已知项目，都没有时是原始 cwd（服务端也拿 cwd 本身当作用域）。 */
-export function workspaceOf(cwd: string | undefined, map: WorkspaceMap): string | undefined {
-  if (cwd === undefined) return undefined
-  return lookup(map, cwd) ?? deepestContaining(cwd, Object.values(map)) ?? cwd
+/** 会话所属的项目：服务端记下过就用它，其次包含 cwd 的最深的已知项目，都没有时是原始 cwd（服务端也拿 cwd 本身当作用域）。 */
+export function workspaceOf(session: AttributedSession): string | undefined {
+  const { cwd, workspaces = {} } = session
+  return recordedWorkspace(session) ?? (cwd === undefined ? undefined : deepestContaining(cwd, Object.values(workspaces)) ?? cwd)
 }
 
-export function pickSession(list: SessionListState, workspacePath: string | undefined, map: WorkspaceMap = {}): BorrowedSession {
+export function pickSession(list: SessionListState, workspacePath: string | undefined, maps: AttributionMaps = {}): BorrowedSession {
   const candidates = list.ids.filter(id => isBorrowable(list, id))
-  const inWorkspace = workspacePath === undefined ? [] : candidates.filter(id => belongsTo(list.byId[id]!.cwd, workspacePath, map))
+  const inWorkspace = workspacePath === undefined ? [] : candidates.filter(id => belongsTo({ sessionId: id, cwd: list.byId[id]!.cwd, ...maps }, workspacePath))
   const selected = selectedSessionId(list)
   const id = preferIdle(list, inWorkspace)
     ?? (selected !== undefined && candidates.includes(selected) ? selected : undefined)

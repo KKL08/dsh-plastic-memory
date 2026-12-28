@@ -9,8 +9,9 @@
 import { Fragment, useState } from 'react'
 import { checkupKey, RETENTION_MS, retentionDays, scopeOfMemory, type DeletedView, type LibraryView } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
-import { baseName, formatDay, useT, type Translate } from '../i18n.tsx'
+import { formatDay, useT, type Translate } from '../i18n.tsx'
 import { isInScope, type NavStore, type PageScope } from '../nav.ts'
+import { projectLabel } from '../project-name.tsx'
 import { Button } from '../ui/Button.tsx'
 import { EmptyState } from '../ui/EmptyState.tsx'
 import { MemoryCard } from '../ui/MemoryCard.tsx'
@@ -114,7 +115,7 @@ export function DeletedTab({ nav, scope, session, fold, isGovernanceEnabled = tr
             now={now}
             typeLabel={typeLabel(memory.type)}
             hideScope={scope.kind !== 'all'}
-            projectName={memory.workspacePath === undefined ? undefined : baseName(memory.workspacePath)}
+            projectName={memory.workspacePath === undefined ? undefined : projectLabel(memory.workspacePath, t)}
             collapsible={!isSearching}
           />
           <p className="pm-del-meta">

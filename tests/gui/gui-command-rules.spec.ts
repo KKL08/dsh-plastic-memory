@@ -10,7 +10,7 @@ import { record } from '../helpers/record.ts'
 /** 在各道门之前就返回的查询命令。 */
 const QUERIES = [
   'info', 'model-info', 'list-models', 'dialogue-records-state', 'semantic-test', 'semantic-ollama', 'semantic-state', 'search-output-state',
-  'memory-detail', 'read-version', 'topic-groups', 'topic-graph', 'timeline', 'list-review-sessions', 'dreams-report', 'await-job',
+  'memory-detail', 'read-version', 'topic-groups', 'topic-graph', 'timeline', 'list-review-sessions', 'dreams-report', 'list-unlinked-projects', 'await-job',
 ]
 
 /** 体检关闭时拒绝的命令。 */
@@ -22,6 +22,7 @@ const CLAIMED = new Set<string>(['promote', 'keep-local', 'dismiss-overflow'])
 /** 整条在一个写入段里的命令。 */
 const SECTION = new Set<string>([
   'restore', 'promote-memory', 'keep-local-memory', 'move-memory', 'forget', 'hard-delete', 'confirm', 'edit-memory', 'merge-memories',
+  'switch-project', 'dismiss-project-switch',
 ])
 /** 不写任何东西的命令。 */
 const READ_ONLY = new Set<string>(['draft-edit', 'plan-edits', 'draft-plan', 'draft-proposal', 'prepare-rule-edit'])

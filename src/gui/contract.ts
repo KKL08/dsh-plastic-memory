@@ -14,6 +14,7 @@ import {
   BUSY_REASONS, dreamDraftRefSchema, IGNORABLE_ADVICE_TYPES, MODEL_EDIT_ADVICE_TYPES, PROPOSAL_SOURCES, reportExcerptSchema,
   requestedProposalSchema, RESOLVE_VERDICTS,
 } from './contract-pending.ts'
+import { unlinkedProjectSchema } from './contract-projects.ts'
 
 /**
  * 保留期和历史保留规则（叶子模块 retention.ts）：RETENTION_MS 是缺省保留期。视图和运行报告里的 retentionMs 是配置的值：待处理视图、运行报告的 ready 分支必带；
@@ -57,6 +58,7 @@ export { detectSecrets } from '../secrets.ts'
 
 export * from './contract-common.ts'
 export * from './contract-pending.ts'
+export * from './contract-projects.ts'
 export * from './contract-session.ts'
 
 // —— 体检覆盖 ——
@@ -1275,6 +1277,15 @@ export const memoryCommandSchema = z.discriminatedUnion('cmd', [
   }).refine(c => c.action === 'adopt' || c.items.every(i => i.revised === undefined), { message: '只有采纳时能带 revised' }),
   /** 记忆梦境的运行报告（一个范围或「全部」），结果在 dreamsReport。只读、打开时现取，同 topic-groups。 */
   z.object({ cmd: z.literal('dreams-report'), scope: scopeOrAllSchema }),
+  /**
+   * 让一个工作区改用一份没有工作区在用的项目记忆，不搬、不删记忆。只收同一个文件夹上的工作区和自己还没有记忆的工作区；
+   * 项目被别的工作区用上了、工作区不在了，或不是这两种，回 stale。宿主不按工作区分记忆时回 failed。
+   */
+  z.object({ cmd: z.literal('switch-project'), workspaceId: z.string(), projectKey: z.string() }),
+  /** 工作区卡右上角的「不再提醒」：这个工作区不换，以后不再问。已经问过了、工作区不在了回 not-found；宿主不按工作区分记忆时回 failed。 */
+  z.object({ cmd: z.literal('dismiss-project-switch'), workspaceId: z.string() }),
+  /** 没有工作区在用的项目，和每一份能换给哪些工作区，结果在 unlinkedProjects。只读、打开时现取；宿主不按工作区分记忆时是空清单。 */
+  z.object({ cmd: z.literal('list-unlinked-projects') }),
   z.object({ cmd: z.literal('refresh-views') }),
   /**
    * 记忆详情：按精确作用域读这一条（在用、被取代、最近删除里的都行），连同历史版本和一层链接。只读：不进写入段、不写视图，
@@ -1350,12 +1361,12 @@ export const CROSS_WORKSPACE_COMMANDS: ReadonlySet<CrossWorkspaceCmd> = new Set(
  * 条目还开着才能做的命令，not-found 算别处已处理：处理待决项的，not-found 只可能是条目已出了待决；按记忆 id 提升为全局的，
  * 只可能是那条记忆已不在那个项目里（别处已提升或删掉）；按记忆 id 留在本项目的，是那条已不是候选（别处已处理）；
  * 移到项目的同理，是那条已不在全局；忽略建议的，只可能是涉及的记忆已在别处删掉；「给出建议」、按要求生成的，是条目已出了待决或一方已在别处删掉；
- * 搁置读不出的文件的，是那个文件已修好或已不在；确认密钥误报的，是那条记忆已在别处删掉。
+ * 搁置读不出的文件的，是那个文件已修好或已不在；确认密钥误报的，是那条记忆已在别处删掉；不再提醒工作区卡的，是已在别处换过或叉掉。
  * undo 的 not-found 还可能是快照过期，不在其中。
  */
 export const OPEN_ITEM_COMMANDS: ReadonlySet<MemoryCommand['cmd']> = new Set([
   'resolve', 'apply-proposal', 'promote', 'keep-local', 'dismiss-overflow', 'promote-memory', 'keep-local-memory', 'move-memory', 'ignore-advice', 'suggest',
-  'draft-proposal', 'hold-unreadable', 'misreport-secret',
+  'draft-proposal', 'hold-unreadable', 'misreport-secret', 'dismiss-project-switch',
 ] as const)
 
 /** 命令 → 整行文本（客户端发给 `remote.commands.execute`）。 */
@@ -1404,7 +1415,7 @@ export const GUI_ERROR_CODES = [
   'not-editable',       // prepare-rule-edit：指令文件里那一句此刻不能改，或改后的一句不合格（原因见 notEditable）。什么都没动
   'lock-unavailable',   // apply-rule-edit、撤销改那一句：跨进程写锁此刻不可用，不改指令文件。什么都没动
   'write-failed',       // apply-rule-edit、撤销改那一句：替换那一行没写成（原因见 writeFailure），文件保持原样
-  'stale',              // 直接改、直接合并、整理计划与应用：记忆在卡片加载后被改过；采纳建议：建议已换了一份，或两条在建议生成后被改过；按要求生成与应用：两条在卡片加载后或方案生成后被改过；任一类撤销（含等同撤销的恢复）：目标之后又被改过或已不在原处。什么都没动（合并撤销中途被第三方改过的停在第三方的版本）
+  'stale',              // 直接改、直接合并、整理计划与应用：记忆在卡片加载后被改过；采纳建议：建议已换了一份，或两条在建议生成后被改过；按要求生成与应用：两条在卡片加载后或方案生成后被改过；任一类撤销（含等同撤销的恢复）：目标之后又被改过或已不在原处；切换项目记忆：那份已有工作区在用，或这个工作区换不了它。什么都没动（合并撤销中途被第三方改过的停在第三方的版本）
   'secret-critical',    // 直接改、直接合并、整理所选的应用、按要求应用的新内容含高危密钥：什么都没动；让模型改、整理计划、按要求生成的要求、此前的要求、计划、上一稿或上一份方案含高危密钥：不发给模型
   'secret-suspected',   // 直接改、直接合并、整理所选的应用、按要求应用的新内容含疑似密钥：什么都没动，用户确认后带 allowSecret 重发
   'claimed',            // 待决项正被另一次操作（别的标签页、宿主进程或体检）认领：什么都没动
@@ -1521,6 +1532,8 @@ const commandResultShapes = z.discriminatedUnion('ok', [
       usageTokens: z.number().int().nonnegative().optional(),
       modelFallback: modelFallbackSchema.optional(),
     }).optional(),
+    /** list-unlinked-projects：没有工作区在用的项目。 */
+    unlinkedProjects: z.array(unlinkedProjectSchema).optional(),
     /** list-review-sessions：本项目可回看的会话。 */
     reviewSessions: reviewSessionsSchema.optional(),
     /** mark-no-review：改成了的、没改成的会话。 */

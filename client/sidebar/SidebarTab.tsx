@@ -27,17 +27,19 @@
  */
 import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  CONFLICT_ACTION_VERDICTS, isAwaitingDecision, pendingItemScopes, sameScope, scopeOfMemory, verdictOfAction,
-  type MemoryCard as MemoryCardData, type MemoryCommand, type ModelChange, type PendingItem, type Scope, type SnapshotOrigin, type Suggestion,
+  CONFLICT_ACTION_VERDICTS, isAwaitingDecision, sameScope, scopeOfMemory, verdictOfAction,
+  type MemoryCard as MemoryCardData, type MemoryCommand, type ModelChange, type Scope, type SnapshotOrigin, type Suggestion,
 } from '../../src/gui/contract.ts'
-import { useGateway, type BorrowedSession } from '../gateway.ts'
+import { useGateway, useSessionWorkspace, type BorrowedSession } from '../gateway.ts'
 import { samePath } from '../session-pick.ts'
-import { baseName, formatNumber, useT } from '../i18n.tsx'
+import { formatNumber, useT } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import type { NavTarget } from '../nav.ts'
+import { projectLabel } from '../project-name.tsx'
 import { GroupBody, useFold } from '../library/groups.tsx'
 import { mergeTypeLabels, ViewMessage } from '../library/shared.tsx'
 import { typeLabel } from '../type-label.ts'
+import { todoItems, todoItemScopes, type TodoItem } from '../pending/items.ts'
 import { ACTION_LABEL } from '../pending/suggestion.tsx'
 import { AdviceNote, ResultLine } from '../ui/Advice.tsx'
 import { Button } from '../ui/Button.tsx'
@@ -79,25 +81,26 @@ const DEPTH_LABEL: Record<GroupDepth, LocaleKey> = {
 export interface SidebarTabProps {
   /** tab 所在的会话。 */
   sessionId: string
-  /** 该会话的工作目录；会话视图带了 workspacePath 时以视图为准。 */
+  /** 该会话的工作目录；属于哪个项目以会话视图带的为准，没有会话视图时按服务端记下的归属认。 */
   workspacePath?: string | undefined
   /** 跳到记忆页（经导航 store）。 */
   openPage: (target: NavTarget) => void
 }
 
 /** 待处理条目是否属于这个项目（与记忆页按范围筛选同一口径）。 */
-function inWorkspace(item: PendingItem, ws: string): boolean {
+function inWorkspace(item: TodoItem, ws: string): boolean {
   // 和记忆页的待处理件数同一口径：建议关注一档不算进「本项目还有 N 处待处理」
   if (!isAwaitingDecision(item)) return false
   const own: Scope = { kind: 'workspace', workspacePath: ws }
-  return pendingItemScopes(item).some(s => sameScope(s, own))
+  return todoItemScopes(item).some(s => sameScope(s, own))
 }
 
 export function SidebarTab({ sessionId, workspacePath: cwd, openPage }: SidebarTabProps) {
   const t = useT()
   const gateway = useGateway()
-  const session = useMemo<BorrowedSession>(() => ({ kind: 'ready', sessionId, cwd }), [sessionId, cwd])
+  const session = useMemo<BorrowedSession & { kind: 'ready' }>(() => ({ kind: 'ready', sessionId, cwd }), [sessionId, cwd])
   const sessionView = gateway.useView(session, 'session')
+  const attributed = useSessionWorkspace(session)
   const library = gateway.useView(session, 'library')
   const pending = gateway.useView(session, 'pending')
   const health = gateway.useView(session, 'health')
@@ -203,7 +206,7 @@ export function SidebarTab({ sessionId, workspacePath: cwd, openPage }: SidebarT
   if (library.status !== 'ready') return <div className="pm-side"><ViewMessage state={library} idle={t('view.loading')} className="pm-side-hint" /></div>
 
   const snapshot = sessionView.status === 'ready' ? sessionView.data : undefined
-  const ws = snapshot?.workspacePath ?? cwd
+  const ws = snapshot?.workspacePath ?? attributed
   const { byId, globalCount, projectCount } = sessionCards(library.data, ws)
   // 撤销回来的那条视图里重新有了：以视图为准，不再按留下的卡画
   const settled = [...removed].filter(([id, entry]) => entry.isRestored === true && byId.has(id)).map(([id]) => id)
@@ -354,10 +357,10 @@ export function SidebarTab({ sessionId, workspacePath: cwd, openPage }: SidebarT
   const scope = ws === undefined ? undefined : { kind: 'workspace' as const, workspacePath: ws }
   const restPending = ws === undefined || pending.status !== 'ready'
     ? 0
-    : pending.data.items.filter(item => inWorkspace(item, ws) && !('decisionId' in item && (inline.has(item.decisionId) || ruledIds.has(item.decisionId)))).length
+    : todoItems(pending.data).filter(item => inWorkspace(item, ws) && !('decisionId' in item && (inline.has(item.decisionId) || ruledIds.has(item.decisionId)))).length
   // 冲突对方可能在别的项目：那一方写项目名（这里的「本项目」是会话视图解析出的项目，和上面分层同一口径）
   const projectName = (m: MemoryCardData) =>
-    m.scope === 'workspace' && m.workspacePath !== undefined && !samePath(m.workspacePath, ws) ? baseName(m.workspacePath) : undefined
+    m.scope === 'workspace' && m.workspacePath !== undefined && !samePath(m.workspacePath, ws) ? projectLabel(m.workspacePath, t) : undefined
   const isOwnSide = (m: MemoryCardData | null) => m === null || m.scope === 'workspace' && projectName(m) === undefined
 
   // 会话快照冻结在插件本次加载之前 = 对话里还是重启前带入的那份
@@ -490,7 +493,7 @@ export function SidebarTab({ sessionId, workspacePath: cwd, openPage }: SidebarT
   return (
     <div className="pm-side">
       {ws !== undefined
-        ? <p className="pm-side-crumb"><span className="pm-side-crumb-scope">{t('sidebar.crumb.scope')}</span> {baseName(ws)}</p>
+        ? <p className="pm-side-crumb"><span className="pm-side-crumb-scope">{t('sidebar.crumb.scope')}</span> {projectLabel(ws, t)}</p>
         : null}
       {projectCount === 0 ? <p className="pm-side-crumb-hint">{t('sidebar.globalOnly')}</p> : null}
 

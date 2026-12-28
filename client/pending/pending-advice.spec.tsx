@@ -306,9 +306,9 @@ describe('待处理：建议关注', () => {
     const afterOf = (title: string, n = 0) => cardAt(title, n).querySelector('.pm-unified-actions > .pm-unified-consequence')?.textContent
     expect(planOf('和指令文件重复')).toEqual(['建议：删除这条。', '理由：指令文件（AGENTS.md 等）里已经写了同样的内容，这条留着只会重复带入。'])
     expect(afterOf('和指令文件重复')).toBe('删掉的 14 天内可在「最近删除」恢复。')
-    expect(planOf('放错层', 0)).toEqual(['建议：提升为全局。', '理由：它看起来对所有项目都适用，现在只放在 app 里。'])
+    expect(planOf('放错层', 0)).toEqual(['建议：提升为全局。', '理由：它看起来对所有项目都适用，现在只放在「app」里。'])
     expect(afterOf('放错层', 0)).toBe('所有项目都会带入它，可以撤销。')
-    expect(planOf('放错层', 1)).toEqual(['建议：移到 app。', '理由：它看起来只和某个项目有关，放在全局会被带进每个项目的对话。'])
+    expect(planOf('放错层', 1)).toEqual(['建议：移到「app」。', '理由：它看起来只和某个项目有关，放在全局会被带进每个项目的对话。'])
     expect(afterOf('放错层', 1)).toBe('以后只在这个项目里带入，可以撤销。')
     expect(planOf('表述不清')).toEqual(['建议：让模型把缺的背景、对象或条件写清楚。', '理由：换一个没有上下文的新对话，Agent 很难照这条去做。原文没写的背景模型补不上，可以在「其他处理」里写给它。'])
     expect(afterOf('表述不清')).toBe('会先出稿给你看对照，确认后才改。')

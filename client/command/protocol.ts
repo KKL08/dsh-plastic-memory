@@ -144,6 +144,7 @@ function localKeyOf(command: MemoryCommand, code: GuiErrorCode, undoBlock?: Undo
         : command.cmd === 'undo' ? undoBlockedKeyOf(undoBlock)
         : command.cmd === 'restore' ? 'pending.undo.stale'
         : command.cmd === 'ignore-advice' ? 'pending.ignore.stale'
+        : command.cmd === 'switch-project' ? 'pending.switch.stale'
         : command.cmd === 'forget' || command.cmd === 'hard-delete' ? 'pending.delete.stale'
         // 采纳记忆梦境的方案：服务端那句话（方案依据已失效、条目留着）原样显示
         : command.cmd === 'resolve' && command.verdict === 'adopt' ? undefined

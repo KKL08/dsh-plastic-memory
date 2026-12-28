@@ -10,7 +10,7 @@ import { equalEmbeddings } from '../helpers/vector.ts'
 import { encodeRecord } from '../../src/storage/frontmatter.ts'
 import { record } from '../helpers/record.ts'
 import { createSystemMessage, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_WORKSPACE_MAP_FILE, deletedViewSchema, libraryViewSchema, pendingViewSchema, workspaceMapViewSchema, type PendingView } from '../../src/gui/contract.ts'
+import { GUI_CHECKUP_VIEW_FILE, GUI_PROJECTS_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_WORKSPACE_MAP_FILE, deletedViewSchema, libraryViewSchema, pendingViewSchema, workspaceMapViewSchema, type PendingView } from '../../src/gui/contract.ts'
 import { ViewWriter } from '../../src/gui/view-writer.ts'
 import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
 import { fsTrace } from '../helpers/fs-trace.ts'
@@ -234,7 +234,7 @@ describe('GUI 命令接线', () => {
     await Promise.resolve()
     await ctx.dispose()
     const atDispose = await guiFiles()
-    expect(atDispose.map(([name]) => name).sort()).toEqual([...Object.values(GUI_VIEW_FILES), GUI_CHECKUP_VIEW_FILE].sort())
+    expect(atDispose.map(([name]) => name).sort()).toEqual([...Object.values(GUI_VIEW_FILES), GUI_CHECKUP_VIEW_FILE, GUI_PROJECTS_VIEW_FILE].sort())
     // 卸载后的事件不再写视图
     ctx.listeners.get('session/created')!({ header: { id: 'sess-late' } })
     await rewriting

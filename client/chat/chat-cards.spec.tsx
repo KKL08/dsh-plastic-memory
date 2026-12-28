@@ -953,6 +953,21 @@ describe('交付卡', () => {
     expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'forget', memoryId: 'mem_w', layer: { kind: 'workspace', workspacePath: '/w/app' } }])
   })
 
+  it('没有会话视图：同一个目录里归属不同的两场对话，删除各落在自己的项目', async () => {
+    const gateway = createFakeGateway({ views: {
+      workspaces: { version: GUI_VIEW_VERSION, cwds: { '/w/app': '/w/app' } },
+      sessionWorkspaces: { version: GUI_VIEW_VERSION, sessions: { s1: '/w/app', s2: '/w/app#0a1b2c3d' } },
+    } })
+    for (const sessionId of ['s1', 's2']) {
+      const { unmount } = renderInShell(<SavedMemoriesCard sessionId={sessionId} cwd="/w/app" saved={[saved('mem_w', '提交前跑测试')]} now={NOW} openDetail={() => {}} />, gateway)
+      expand()
+      await remove(screen.getByRole('button', { name: '删除这条记忆' }))
+      unmount()
+    }
+    expect(gateway.executed.map(e => e.command)).toEqual(['/w/app', '/w/app#0a1b2c3d'].map(workspacePath => (
+      { cmd: 'forget', memoryId: 'mem_w', layer: { kind: 'workspace', workspacePath } })))
+  })
+
   it('本项目记忆的「查看详情」落在服务端给会话定的项目（会话 cwd 是项目子目录时不落到子目录）', () => {
     const session: SessionView = {
       version: GUI_VIEW_VERSION, sessionId: 's1', workspacePath: '/w/app', frozenAt: 2, origin: 'start', budget: 4000, overflowMode: 'relax',
@@ -1108,7 +1123,7 @@ describe('交付卡', () => {
     renderInShell(<SavedMemoriesCard sessionId="s1" cwd="/w/app" saved={[item]} now={NOW} openDetail={() => {}} />, gateway)
     expand()
     await remove(screen.getByRole('button', { name: '删除这条记忆' }))
-    expect(screen.getByText('这条记忆属于 blog 项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
+    expect(screen.getByText('这条记忆属于「blog」项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByRole('button', { name: '删除这条记忆' })).toHaveAttribute('aria-disabled', 'true')
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '继续处理' })) })
@@ -1117,7 +1132,7 @@ describe('交付卡', () => {
       { cmd: 'forget', memoryId: 'mem_1', layer: other, allowCrossWorkspace: true },
     ])
     expect(await screen.findByText('已删除。也能在最近删除里找回。')).toBeInTheDocument()
-    expect(screen.queryByText(/属于 blog 项目/)).toBeNull()
+    expect(screen.queryByText(/属于「blog」项目/)).toBeNull()
   })
 })
 

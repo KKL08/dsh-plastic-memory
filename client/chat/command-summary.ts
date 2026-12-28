@@ -4,7 +4,7 @@
  */
 import { maskSecrets, memoryCommandResultSchema, parseMemoryCommand, type GuiErrorCode, type MaskOptions, type MemoryCommand, type ResolveVerdict } from '../../src/gui/contract.ts'
 import { interpret, serverReasonKey } from '../command/protocol.ts'
-import { baseName } from '../path.ts'
+import { projectFolderName } from '../path.ts'
 import type { LocaleKey } from '../locales.ts'
 import type { Summary } from './tool-summary.ts'
 import { droppedLinkCount } from '../command/dropped-links.ts'
@@ -52,7 +52,7 @@ function actionOf(command: MemoryCommand): Summary {
     case 'promote-memory': return { key: command.target === 'agents-md' ? 'chat.command.promote.agentsMd' : 'chat.command.promote.global' }
     case 'keep-local':
     case 'keep-local-memory': return { key: 'chat.command.keepLocal' }
-    case 'move-memory': return { key: 'chat.command.move', params: { name: baseName(command.workspacePath) } }
+    case 'move-memory': return { key: 'chat.command.move', params: { name: projectFolderName(command.workspacePath) } }
     case 'forget': return { key: 'chat.command.forget' }
     case 'restore': return { key: 'chat.command.restore' }
     case 'hard-delete': return { key: 'chat.command.hardDelete' }
@@ -92,6 +92,9 @@ function actionOf(command: MemoryCommand): Summary {
     case 'list-review-sessions': return { key: 'chat.command.listReviewSessions' }
     case 'mark-no-review': return { key: command.isMarked ? 'chat.command.markNoReview' : 'chat.command.unmarkNoReview', params: { n: command.sessionIds.length } }
     case 'review-drafts': return { key: command.action === 'adopt' ? 'chat.command.adoptDrafts' : 'chat.command.dismissDrafts', params: { n: command.items.length } }
+    case 'switch-project': return { key: 'chat.command.switchProject' }
+    case 'dismiss-project-switch': return { key: 'chat.command.dismissProjectSwitch' }
+    case 'list-unlinked-projects': return { key: 'chat.command.listUnlinkedProjects' }
     case 'dreams-report': return { key: 'chat.command.dreamsReport' }
     case 'await-job': return { key: 'chat.command.awaitJob' }
   }

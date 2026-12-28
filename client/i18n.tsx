@@ -3,10 +3,15 @@
  * `ctx.locale.bind(NS)` 包成 Translate 放进上下文；测试用 createTranslator(zh) 直接给。
  */
 import { createContext, useCallback, useContext, useMemo, useSyncExternalStore } from 'react'
+import type { ProjectName } from '../src/gui/contract.ts'
 import type { HostLocale } from './host.ts'
 import { zh, type LocaleKey } from './locales.ts'
 
-export type Translate = (key: LocaleKey, params?: Record<string, string | number>) => string
+export interface Translate {
+  (key: LocaleKey, params?: Record<string, string | number>): string
+  /** 服务端给的项目名，和文案一起带到每个写项目名的地方；没读到时为 undefined。只由 project-name.tsx 读。 */
+  readonly projects?: readonly ProjectName[] | undefined
+}
 
 /** 按一份字典翻译，`{name}` 占位与宿主 locale 服务同法替换。 */
 export function createTranslator(dict: Record<LocaleKey, string>): Translate {
@@ -63,6 +68,3 @@ export function formatDayTime(ms: number, now: number, t: Translate): string {
   const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
   return t('time.dayTime', { date, time })
 }
-
-/** 路径最后一段（项目名）。 */
-export { baseName } from './path.ts'

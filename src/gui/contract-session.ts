@@ -30,3 +30,16 @@ export const workspaceMapViewSchema = z.object({
   cwds: z.record(z.string(), z.string()),
 })
 export type WorkspaceMapView = z.infer<typeof workspaceMapViewSchema>
+
+/** 按对话 id 的归属对照的文件名（在视图目录里，不随 refresh-views 重写）。 */
+export const GUI_SESSION_WORKSPACE_MAP_FILE = 'session-workspaces.json'
+
+/**
+ * 按对话 id 的归属对照：对话 id → 项目。同一个目录里的对话可以归不同的项目，按目录的那份分不开，手里有对话 id 时先查这份；
+ * 查不到（服务端还没认过这场对话）再按目录。两份在同样的时机记，只收正式认出的归属。
+ */
+export const sessionWorkspaceMapViewSchema = z.object({
+  version,
+  sessions: z.record(z.string(), z.string()),
+})
+export type SessionWorkspaceMapView = z.infer<typeof sessionWorkspaceMapViewSchema>

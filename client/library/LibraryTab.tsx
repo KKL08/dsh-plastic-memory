@@ -21,8 +21,9 @@ import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { checkupKey, MAX_BATCH_EDIT, scopeOfMemory, type LibraryView, type MemoryCard as MemoryCardData } from '../../src/gui/contract.ts'
 import { useCheckupRuns, type CheckupRuns } from '../checkup/runs.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
-import { baseName, formatNumber, useT, type Translate } from '../i18n.tsx'
+import { formatNumber, useT, type Translate } from '../i18n.tsx'
 import { isInScope, samePageScope, scopeLabel, useNavTarget, type NavStore, type NavTarget, type PageScope } from '../nav.ts'
+import { projectLabel } from '../project-name.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import { EmptyState } from '../ui/EmptyState.tsx'
@@ -734,7 +735,7 @@ function LibraryBody({ nav, scope, session, fold, grouping, runs, now = Date.now
                 typeLabel={typeLabel(memory.type)}
                 hideType={!isAll && !isByTopic}
                 hideScope={!isAll}
-                projectName={memory.workspacePath === undefined ? undefined : baseName(memory.workspacePath)}
+                projectName={memory.workspacePath === undefined ? undefined : projectLabel(memory.workspacePath, t)}
                 collapsible={!isSearching}
               />
             </div>

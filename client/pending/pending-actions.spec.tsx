@@ -197,7 +197,7 @@ describe('待处理：跨项目先确认', () => {
     }
     const { commands } = setup([horizontal], { respond })
     ruleConflict('保留 A')
-    expect(await screen.findByText('这条记忆属于 blog 项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
+    expect(await screen.findByText('这条记忆属于「blog」项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
     // 原位确认留在「其他处理」面板里：确认过后面板还开着，等跨项目确认时直接处理那一排不可用
     const keepA = within(screen.getByRole('group', { name: '直接处理' })).getByRole('button', { name: '保留 A' })
     expect(keepA).toHaveAttribute('aria-disabled', 'true')
@@ -208,7 +208,7 @@ describe('待处理：跨项目先确认', () => {
     expect(within(cross).getByRole('button', { name: '取消' })).toHaveClass('pm-btn--ghost')
     expect(within(cross).getByRole('button', { name: '继续处理' })).not.toHaveClass('pm-btn--ghost')
     fireEvent.click(within(cross).getByRole('button', { name: '取消' }))
-    expect(screen.queryByText(/属于 blog 项目/)).toBeNull()
+    expect(screen.queryByText(/属于「blog」项目/)).toBeNull()
     expect(commands()).toHaveLength(1)
 
     fireEvent.click(within(screen.getByRole('group', { name: '直接处理' })).getByRole('button', { name: '保留 A' }))

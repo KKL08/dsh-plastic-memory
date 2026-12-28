@@ -296,6 +296,74 @@ describe('建对照时记下要不要问接回', () => {
   })
 })
 
+describe('给界面用的：各工作区用哪份、切换、不再提醒', () => {
+  it('列出登记着的每个工作区现在的文件夹和键；没有对照的给出会用的键', async () => {
+    const w = world()
+    const old = await w.open(A)
+    await w.remember(A)
+    w.host.deleteWorkspace(old.id)
+    const asking = await w.open(A)
+    const moved = await w.open(B)
+    w.host.moveMainDirectory(moved.id, C)
+    const fresh = w.host.createWorkspace('/work/d', '新的')
+    expect(await writesDuring(async () => {
+      expect(await w.bindings.listChecked()).toEqual({
+        isComplete: true,
+        workspaces: [
+          { workspaceId: fresh, title: '新的', projectKey: '/work/d', isBound: false },
+          { workspaceId: moved.id, title: 'b', folder: C, projectKey: B, isBound: true, isSwitchOffered: false },
+          { workspaceId: asking.id, title: 'a', folder: A, projectKey: forked(A, asking.id), isBound: true, isSwitchOffered: true },
+        ],
+      })
+    })).toEqual([])
+  })
+
+  it('有工作区的对照读不出：照列，它按没有对照现算一个键，整份标成没读全', async () => {
+    const w = world()
+    const moved = await w.open(A)
+    w.host.moveMainDirectory(moved.id, B)
+    await writeFile(fileOf(moved.id), '{"id":')
+    expect(await w.bindings.listChecked()).toEqual({ isComplete: false, workspaces: [{ workspaceId: moved.id, title: 'a', projectKey: B, isBound: false }] })
+  })
+
+  it('旧宿主、没挂登记表：没有答案；登记表是空的就是空清单', async () => {
+    for (const shape of ['legacy', 'unmounted'] as const) expect(await world(fakeWorkspaceHost(shape)).bindings.listChecked()).toBeUndefined()
+    expect(await world().bindings.listChecked()).toEqual({ workspaces: [], isComplete: true })
+  })
+
+  it('键和文件夹对得上：就是这个路径，或在它上面另起的；名字里碰巧带 # 的不算', () => {
+    const { bindings } = world()
+    expect([A, `${A}#deadbeef`, `${A}#2024`, `${A}/sub`, B].map(key => bindings.isFromFolder(key, A))).toEqual([true, true, false, false, false])
+  })
+
+  it('切换：键换成选中的，使用记录加上新键和现在的主文件夹，记成已答；原来的使用记录和对话都在', async () => {
+    const w = world()
+    const { id } = await w.open(A)
+    w.host.createSession('s1')
+    w.host.attachSession(id, 's1')
+    await w.keyOf(id)
+    w.host.moveMainDirectory(id, B)
+    expect(await w.bindings.switchProject(id, C)).toEqual(['s1'])
+    const at = expect.any(Number)
+    expect(await w.table.get(id)).toStrictEqual({
+      id, projectKey: C, mainFolder: B,
+      usage: [{ projectKey: A, mainFolder: A }, { projectKey: A, mainFolder: B }, { projectKey: C, mainFolder: B }],
+      sessions: [{ sessionId: 's1', recordedAt: at }], reconnect: { status: 'answered', projectKey: C, answeredAt: at }, updatedAt: at,
+    })
+    expect(await w.keyOf(id)).toBe(C)
+  })
+
+  it('不再提醒：只改提示的状态，记成没换', async () => {
+    const w = world()
+    w.host.deleteWorkspace((await w.open(A)).id)
+    await w.remember(A)
+    const { id } = await w.open(A)
+    const before = await w.table.get(id)
+    await w.bindings.declineSwitch(id)
+    expect(await w.table.get(id)).toStrictEqual({ ...before, reconnect: { status: 'answered', projectKey: null, answeredAt: expect.any(Number) }, updatedAt: expect.any(Number) })
+  })
+})
+
 describe('核对已有的对照', () => {
   it('主文件夹变了：使用记录加一组；没变就不写', async () => {
     const w = world()

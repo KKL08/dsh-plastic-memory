@@ -3,7 +3,8 @@
  * 收起时焦点回到「移到项目…」，按钮没了就落到附近（useReturnFocus）。
  */
 import { useId, useRef, useState } from 'react'
-import { useT } from '../i18n.tsx'
+import { useT, type Translate } from '../i18n.tsx'
+import { projectLabel, projectOf } from '../project-name.tsx'
 import { Button } from '../ui/Button.tsx'
 import { useReturnFocus } from '../ui/focus-return.ts'
 
@@ -22,7 +23,7 @@ export function MovePanel({ projects, initial, unavailable, onCancel, onMove }: 
   useReturnFocus(ref)
   const name = useId()
   const [selected, setSelected] = useState(initial !== undefined && projects.includes(initial) ? initial : projects[0])
-  const labels = projectLabels(projects)
+  const labels = projectLabels(projects, t)
   return (
     <fieldset ref={ref} className="pm-move">
       <legend className="pm-pending-text pm-pending-confirm-title">{t('pending.move.title')}</legend>
@@ -61,19 +62,19 @@ export function MovePanel({ projects, initial, unavailable, onCancel, onMove }: 
 }
 
 /**
- * 每个项目显示的名字：项目名；列表里有同名的，往上加目录（clients/web、admin/web）直到能分开。
+ * 每个项目显示的名字：按 projectLabel；服务端没给区分信息、又有同名的，往上加目录（clients/web、admin/web）直到能分开。
  * 不显示绝对路径：截图、共享屏幕时会带出用户名和本机目录。
  */
-function projectLabels(paths: readonly string[]): Map<string, string> {
-  const parts = new Map(paths.map(path => [path, path.split(/[\\/]+/).filter(Boolean)]))
-  const tail = (path: string, depth: number) => parts.get(path)!.slice(-depth).join('/') || path
-  const labels = new Map(paths.map(path => [path, tail(path, 1)]))
+function projectLabels(paths: readonly string[], t: Translate): Map<string, string> {
+  const folders = new Map(paths.map(path => [path, projectOf(path, t).folder]))
+  const parts = new Map(paths.map(path => [path, folders.get(path)!.split(/[\\/]+/).filter(Boolean)]))
+  const labels = new Map(paths.map(path => [path, projectLabel(path, t)]))
   for (let depth = 2; ; depth++) {
-    const seen = new Map<string, number>()
-    for (const label of labels.values()) seen.set(label, (seen.get(label) ?? 0) + 1)
-    const clashing = paths.filter(path => seen.get(labels.get(path)!)! > 1 && parts.get(path)!.length >= depth)
+    // 同一个文件夹的几份加多少级目录都一样，不算
+    const isClashing = (path: string) => paths.some(other => labels.get(other) === labels.get(path) && folders.get(other) !== folders.get(path))
+    const clashing = paths.filter(path => isClashing(path) && parts.get(path)!.length >= depth)
     if (clashing.length === 0) return labels
-    for (const path of clashing) labels.set(path, tail(path, depth))
+    for (const path of clashing) labels.set(path, parts.get(path)!.slice(-depth).join('/'))
   }
 }
 

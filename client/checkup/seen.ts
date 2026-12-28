@@ -8,7 +8,8 @@
  */
 import { useMemo, useState } from 'react'
 import { z } from 'zod'
-import { checkupKey, pendingItemKey, sameScope, SCOPE_KEYS, type CheckupResult, type CheckupView, type PendingItem, type Scope } from '../../src/gui/contract.ts'
+import { checkupKey, sameScope, SCOPE_KEYS, type CheckupResult, type CheckupView, type Scope } from '../../src/gui/contract.ts'
+import { todoItemKey, type TodoItem } from '../pending/items.ts'
 
 export const SEEN_STORAGE_KEY = 'dsh-plastic-memory.gui.checkupSeen'
 
@@ -98,12 +99,12 @@ export function isNewItem(index: ReadonlyMap<string, readonly string[]>, seen: S
  * （各档按级别分开画，整体稳定排序即可）；onShownNew 把列表显示出来的「新」条目随即记下。体检视图没读到时什么都不记。
  */
 export function useNewItems(checkups: CheckupView | undefined, seen: Seen): {
-  isNew: (item: PendingItem) => boolean
-  newFirst: (items: readonly PendingItem[]) => PendingItem[]
+  isNew: (item: TodoItem) => boolean
+  newFirst: <T extends TodoItem>(items: readonly T[]) => T[]
   onShownNew: (keys: readonly string[]) => void
 } {
   const index = useMemo(() => newItemIndex(checkups), [checkups])
-  const isNew = (item: PendingItem) => isNewItem(index, seen, pendingItemKey(item))
+  const isNew = (item: TodoItem) => isNewItem(index, seen, todoItemKey(item))
   return {
     isNew,
     newFirst: items => items.map(item => ({ item, isNew: isNew(item) })).sort((a, b) => Number(b.isNew) - Number(a.isNew)).map(({ item }) => item),

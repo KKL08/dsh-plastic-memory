@@ -448,12 +448,51 @@ export function pendingItemSource(item: Pick<PendingItem, 'kind'>): PendingSourc
 /** 左栏图标圆点：密钥红点盖过琥珀点；读不出的文件、建议整理不亮点。 */
 export const PENDING_DOTS = ['none', 'amber', 'red'] as const
 
+/** 工作区卡：这个工作区的文件夹以前留下了记忆，要不要换用。 */
+export const projectSwitchItemSchema = z.object({
+  kind: z.literal('project-switch'),
+  level: z.literal('your-call'),
+  workspaceId: z.string(),
+  /** 工作区的标题。 */
+  title: z.string(),
+  /** 工作区现在用的项目，这张卡归在它的范围里。 */
+  projectKey: z.string(),
+  /** 现在用的项目里有几条记忆。 */
+  memoryCount: z.number().int().nonnegative(),
+  /** 现在用的项目还有别的工作区在用：换了之后那份不会变成没人用。 */
+  isShared: z.boolean(),
+  /** 以前留下的几份，最近更新过的在前。 */
+  candidates: z.array(z.object({
+    projectKey: z.string(),
+    memoryCount: z.number().int().positive(),
+    /** 最近一次更新记忆的时刻。 */
+    updatedAt: z.number(),
+    /** 最近更新的一两条记忆的名称，密钥已遮掉。 */
+    latestNames: z.array(z.string()).min(1),
+  })).min(1),
+})
+export type ProjectSwitchItem = z.infer<typeof projectSwitchItemSchema>
+
+/** extraItems 里认得的卡，按 kind 分。新增种类加在这里。 */
+const extraPendingItemSchema = z.discriminatedUnion('kind', [projectSwitchItemSchema])
+export type ExtraPendingItem = z.infer<typeof extraPendingItemSchema>
+
+/** 待处理视图的 extraItems 里认得的卡；认不出的（更新的版本写的）跳过，不影响其余的。 */
+export function extraPendingItems(view: { extraItems?: readonly unknown[] | undefined }): ExtraPendingItem[] {
+  return (view.extraItems ?? []).flatMap(item => extraPendingItemSchema.safeParse(item).data ?? [])
+}
+
 /** 待处理（全部作用域），按 PENDING_ITEM_KINDS 顺序（先按级别）、同类按 firstSeenAt 升序；建议整理按 ADVICE_TYPES、作用域（global 在前）、名称排。 */
 export const pendingViewSchema = z.object({
   version,
   generatedAt,
   dot: z.enum(PENDING_DOTS),
   items: z.array(pendingItemSchema),
+  /**
+   * items 之外的卡，用 extraPendingItems 读。items 里多一种卡，0.2.2 的界面就读不出整份视图，新种类放这里它会忽略。
+   * 没有时没有这个键；dot 不算它们。
+   */
+  extraItems: z.array(z.unknown()).optional(),
   /** 类型 id → 显示名（注册表的 label），供记忆卡元信息；认不出的类型显示 id。 */
   typeLabels: z.record(z.string(), z.string()),
   /**

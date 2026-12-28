@@ -77,8 +77,8 @@ describe('pickSession：只有「无会话 / 有会话」两态', () => {
       summary('latest', { cwd: '/w/third', updatedAt: 5 }),
     )
     const map = { '/link/app': '/w/app', '/w/app/pkg': '/w/app/pkg' }
-    expect(pickSession(rows, '/w/app', map)).toMatchObject({ sessionId: 'linked' })
-    expect(pickSession(rows, '/w/app/pkg', map)).toMatchObject({ sessionId: 'nested' })
+    expect(pickSession(rows, '/w/app', { workspaces: map })).toMatchObject({ sessionId: 'linked' })
+    expect(pickSession(rows, '/w/app/pkg', { workspaces: map })).toMatchObject({ sessionId: 'nested' })
   })
 
   it('服务端没见过的会话按路径判断，取包含 cwd 的最深的已知项目：嵌套子项目里的会话归子项目', () => {
@@ -88,20 +88,41 @@ describe('pickSession：只有「无会话 / 有会话」两态', () => {
     )
     // /w/app/pkg 是已知项目（对照里有别的会话归到它）
     const map = { '/elsewhere': '/w/app/pkg' }
-    expect(pickSession(rows, '/w/app', map)).toMatchObject({ sessionId: 'in-app' })
-    expect(pickSession(rows, '/w/app/pkg', map)).toMatchObject({ sessionId: 'in-pkg' })
+    expect(pickSession(rows, '/w/app', { workspaces: map })).toMatchObject({ sessionId: 'in-app' })
+    expect(pickSession(rows, '/w/app/pkg', { workspaces: map })).toMatchObject({ sessionId: 'in-pkg' })
     // 不知道 pkg 是项目时，两个都算 /w/app 的，照旧挑最近的
     expect(pickSession(rows, '/w/app')).toMatchObject({ sessionId: 'in-pkg' })
   })
 
   it('belongsTo / workspaceOf：对照优先，其次最深的已知项目，都没有时 workspaceOf 回原始 cwd', () => {
     const map = { '/link/app': '/w/app', '/x': '/w/app/pkg' }
-    expect(belongsTo('/link/app/', '/w/app', map)).toBe(true)
-    expect(belongsTo('/w/app/pkg/a', '/w/app', map)).toBe(false)
-    expect(belongsTo('/w/app-other', '/w/app', map)).toBe(false)
-    expect(belongsTo(undefined, '/w/app', map)).toBe(false)
-    expect(workspaceOf('/link/app', map)).toBe('/w/app')
-    expect(workspaceOf('/w/app/pkg/a', map)).toBe('/w/app/pkg')
-    expect(workspaceOf('/w/new/sub', map)).toBe('/w/new/sub')
+    const at = (cwd: string | undefined) => ({ sessionId: 's1', cwd, workspaces: map })
+    expect(belongsTo(at('/link/app/'), '/w/app')).toBe(true)
+    expect(belongsTo(at('/w/app/pkg/a'), '/w/app')).toBe(false)
+    expect(belongsTo(at('/w/app-other'), '/w/app')).toBe(false)
+    expect(belongsTo(at(undefined), '/w/app')).toBe(false)
+    expect(workspaceOf(at('/link/app'))).toBe('/w/app')
+    expect(workspaceOf(at('/w/app/pkg/a'))).toBe('/w/app/pkg')
+    expect(workspaceOf(at('/w/new/sub'))).toBe('/w/new/sub')
+  })
+
+  it('先按对话 id 认：目录相同、归属不同的两场对话各归各的，各借给自己的项目', () => {
+    const maps = { workspaces: { '/w/app': '/w/app#0a1b2c3d' }, sessionWorkspaces: { old: '/w/app', new: '/w/app#0a1b2c3d' } }
+    const at = (sessionId: string) => ({ sessionId, cwd: '/w/app', ...maps })
+    expect([workspaceOf(at('old')), workspaceOf(at('new'))]).toEqual(['/w/app', '/w/app#0a1b2c3d'])
+    expect([belongsTo(at('old'), '/w/app'), belongsTo(at('old'), '/w/app#0a1b2c3d')]).toEqual([true, false])
+    expect([belongsTo(at('new'), '/w/app'), belongsTo(at('new'), '/w/app#0a1b2c3d')]).toEqual([false, true])
+    const rows = list(summary('old', { cwd: '/w/app', updatedAt: 1 }), summary('new', { cwd: '/w/app', updatedAt: 9 }))
+    expect(pickSession(rows, '/w/app', maps)).toMatchObject({ sessionId: 'old' })
+    expect(pickSession(rows, '/w/app#0a1b2c3d', maps)).toMatchObject({ sessionId: 'new' })
+  })
+
+  it('对照里有这场对话的 id 就不看目录：目录在别的项目里、宿主没给目录都一样；没有这个 id 才按目录认', () => {
+    const maps = { workspaces: { '/w/blog': '/w/blog' }, sessionWorkspaces: { s1: '/w/app' } }
+    expect(workspaceOf({ sessionId: 's1', cwd: '/w/blog', ...maps })).toBe('/w/app')
+    expect(workspaceOf({ sessionId: 's1', cwd: undefined, ...maps })).toBe('/w/app')
+    expect(belongsTo({ sessionId: 's1', cwd: undefined, ...maps }, '/w/app/')).toBe(true)
+    expect(workspaceOf({ sessionId: 's2', cwd: '/w/blog/web', ...maps })).toBe('/w/blog')
+    expect(workspaceOf({ sessionId: 's2', cwd: undefined, ...maps })).toBeUndefined()
   })
 })

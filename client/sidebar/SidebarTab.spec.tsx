@@ -9,7 +9,7 @@ import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import type { PluginConfig } from '../gateway.ts'
 import { createNavStore, openMemoryPage, PANEL_ID } from '../nav.ts'
 import { memory, renderInShell } from '../test-utils.tsx'
-import { healthView, libraryView, pendingView } from '../test-views.ts'
+import { healthView, libraryView, pendingView, projectSwitch } from '../test-views.ts'
 import { SidebarTab, sidebarTabCss } from './SidebarTab.tsx'
 import { conflictRulingCss } from '../ui/ConflictRuling.tsx'
 import { createTranslator } from '../i18n.tsx'
@@ -88,6 +88,34 @@ async function remove(trash: HTMLElement) {
   await act(async () => { fireEvent.click(trash) })
   await act(async () => { fireEvent.click(within(row).getByRole('button', { name: '删除' })) })
 }
+
+describe('没有会话视图时认这场对话的项目', () => {
+  const FORK = '/w/app#0a1b2c3d'
+  const forked = memory({ id: 'f1', type: 'project', content: '新工作区里记的。', workspacePath: FORK })
+  const both = libraryView({ layers: [
+    { layer: { kind: 'global' }, items: [] },
+    { layer: { kind: 'workspace', workspacePath: WS }, items: [pref, proj] },
+    { layer: { kind: 'workspace', workspacePath: FORK }, items: [forked] },
+  ] })
+  const maps = {
+    workspaces: { version: GUI_VIEW_VERSION, cwds: { [WS]: FORK, '/link/app': WS } },
+    sessionWorkspaces: { version: GUI_VIEW_VERSION, sessions: { s1: WS, s2: FORK } },
+  } as const
+
+  it.each([['s1', WS], ['s2', FORK]])('目录相同的两场对话各显示各的：%s 去记忆页看的是 %s', (sessionId, workspacePath) => {
+    const openPage = vi.fn()
+    renderInShell(<SidebarTab sessionId={sessionId} workspacePath={WS} openPage={openPage} />, createFakeGateway({ views: { health: health(), library: both, pending: pending(), ...maps } }))
+    fireEvent.click(screen.getByRole('button', { name: '在记忆页查看 ›' }))
+    expect(openPage).toHaveBeenCalledWith({ view: 'library', scope: { kind: 'workspace', workspacePath }, fromChat: true })
+  })
+
+  it('服务端没认过这场对话：按目录对照认，软链接的目录也落到项目上', () => {
+    const openPage = vi.fn()
+    renderInShell(<SidebarTab sessionId="s3" workspacePath="/link/app" openPage={openPage} />, createFakeGateway({ views: { health: health(), library: both, pending: pending(), ...maps } }))
+    fireEvent.click(screen.getByRole('button', { name: '在记忆页查看 ›' }))
+    expect(openPage).toHaveBeenCalledWith({ view: 'library', scope: { kind: 'workspace', workspacePath: WS }, fromChat: true })
+  })
+})
 
 describe('SidebarTab 四种状态', () => {
   it('无记忆：首次空状态，说明记忆从哪来', () => {
@@ -922,19 +950,19 @@ describe('SidebarTab 跨项目确认', () => {
         : { ok: false, cmd: command.cmd, code: 'cross-workspace', rejected: [{ id: 'p2', workspacePath: '/w/blog' }] },
     )
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '采纳建议' })) })
-    expect(screen.getByText('这条记忆属于 blog 项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
+    expect(screen.getByText('这条记忆属于「blog」项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByRole('button', { name: '采纳建议' })).toHaveAttribute('aria-disabled', 'true')
 
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    expect(screen.queryByText(/属于 blog 项目/)).toBeNull()
+    expect(screen.queryByText(/属于「blog」项目/)).toBeNull()
     expect(gateway.executed).toHaveLength(1)
 
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '采纳建议' })) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '继续处理' })) })
     expect(gateway.executed.map(e => e.command).at(-1)).toEqual({ cmd: 'apply-proposal', decisionId: 'pd_1', suggestionId: 'sg_1', allowCrossWorkspace: true })
     expect(screen.getByText('按模型建议处理。以后体检不再把它们当冲突。')).toBeInTheDocument()
-    expect(screen.queryByText(/属于 blog 项目/)).toBeNull()
+    expect(screen.queryByText(/属于「blog」项目/)).toBeNull()
   })
 })
 
@@ -1082,6 +1110,15 @@ describe('SidebarTab 就地裁决：和基线冲突', () => {
 })
 
 describe('SidebarTab 底部入口', () => {
+  it('这场对话的项目有切换卡：算进「本项目还有 N 处待处理」；别的项目的切换卡不算', () => {
+    const views = (extraItems: unknown[]) => ({ library: library(pref, proj), session: snapshot({ injectedIds: ['p1'] }), pending: { ...pending(), extraItems } })
+    const { unmount } = setup(views([projectSwitch()]))
+    expect(screen.getByText(/本项目还有 1 处待处理/)).toBeInTheDocument()
+    unmount()
+    setup(views([projectSwitch({ projectKey: '/w/web' })]))
+    expect(screen.queryByText(/处待处理/)).toBeNull()
+  })
+
   it('其余待处理只在底部带数字（就地显示的冲突不算），经导航 store 跳记忆页待处理', () => {
     const gateway = createFakeGateway({
       views: {

@@ -279,9 +279,9 @@ describe('开着：四块', () => {
     const { commands } = open()
     expect(settingLabels()).toEqual(['记忆梦境', '回看补记', '选择读哪些会话'])
     expect(module('梦境设置')).toHaveTextContent('运行时回看最近的对话，补记漏掉的')
-    fireEvent.click(within(module('梦境设置')).getByRole('button', { name: /^app 的记忆梦境：/ }))
+    fireEvent.click(within(module('梦境设置')).getByRole('button', { name: /^「app」的记忆梦境：/ }))
     fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitemradio', { name: '关' }))
-    fireEvent.click(within(module('梦境设置')).getByRole('button', { name: /^app 的回看补记：/ }))
+    fireEvent.click(within(module('梦境设置')).getByRole('button', { name: /^「app」的回看补记：/ }))
     fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitemradio', { name: '开' }))
     expect(commands().filter(c => c.cmd === 'set-dreams' || c.cmd === 'set-session-review')).toEqual<MemoryCommand[]>([
       { cmd: 'set-dreams', scope: APP, enabled: false },
@@ -350,7 +350,7 @@ describe('「全部」', () => {
     expect(settingLabels()).toEqual(['记忆梦境', '回看补记'])
     fireEvent.click(within(module('梦境设置')).getByRole('button', { name: /^记忆梦境的默认设置：/ }))
     expect(within(screen.getByRole('menu')).getAllByRole('menuitemradio').map(i => i.getAttribute('aria-label'))).toEqual(['开', '关'])
-    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'blog 改回跟随' }))
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: '「blog」改回跟随' }))
     expect(commands()).toContainEqual({ cmd: 'set-dreams', scope: BLOG, enabled: 'follow' })
   })
 })

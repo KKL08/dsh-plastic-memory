@@ -6,7 +6,8 @@
 import { useId, useRef, useState, type ReactNode } from 'react'
 import { scopeOfMemory, type MemoryCard as MemoryCardData, type PendingItem } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
-import { baseName, useT, type Translate } from '../i18n.tsx'
+import { useT, type Translate } from '../i18n.tsx'
+import { projectLabel } from '../project-name.tsx'
 import { AdviceNote } from '../ui/Advice.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
@@ -187,7 +188,7 @@ export function MissedChangeCard({ item, session, now, typeLabel, onDone, onRefu
       {item.dreamsNote === 'reviewed' ? <p className="pm-pending-hint">{t('pending.dreams.reviewed')}</p> : null}
       <PairBox
         left={left} right={right} missing={t(item.isMemberUnlocated === true ? 'conflict.unread' : 'conflict.missing')} now={now} typeLabel={typeLabel}
-        projectName={projectNameOf(session)} onOpenFail={() => { action.fail(t('pending.openFailed')) }}
+        projectName={projectNameOf(session, t)} onOpenFail={() => { action.fail(t('pending.openFailed')) }}
         badgeOf={m => (m.id === current?.id ? <Chip variant="neutral">{t('pending.missed.current')}</Chip> : undefined)}
       />
       {isUnread ? <AdviceNote label="note">{missingHintOf(item, t)}</AdviceNote> : <PlanBlock suggestion={plan} reason={leadOf(item.summary, t)} />}
@@ -274,7 +275,7 @@ export function CrossDuplicateCard({ item, session, now, typeLabel, onDone, onRe
   // 所在项目这次没读全、没读到的那条（null）写没读到，不能选来提升；全都没读到时只写原因，不给建议和按钮
   const present = item.memories.filter((m): m is MemoryCardData => m !== null)
   const isAllUnread = present.length === 0
-  const projectOf = (m: MemoryCardData) => (m.workspacePath === undefined ? undefined : baseName(m.workspacePath))
+  const projectOf = (m: MemoryCardData) => (m.workspacePath === undefined ? undefined : projectLabel(m.workspacePath, t))
   const promoted = present.find(m => m.id === item.promoteId)
   const promote = (memory: MemoryCardData) => { action.run({ cmd: 'promote-memory', memoryId: memory.id, layer: scopeOfMemory(memory) }) }
   const onOpenFail = () => { action.fail(t('pending.openFailed')) }
