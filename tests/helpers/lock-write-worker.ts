@@ -7,7 +7,7 @@
  *   hammer       不停地改写同一条记忆（不存在就先建；拿锁超时就接着写），直到收到 stop；
  *                回一行 JSON { count, timeouts, maxWaitMs }
  *   stop         让 hammer 停下（hammer 在停下后才回）
- *   probe <n>    依次 create n 条（name 互不相同）：拿锁超时就核对盘上没有这一条、没有临时文件，再重试；
+ *   probe <n>    依次 create n 条（name 互不相同）：拿锁超时就核对盘上没有这一条、本进程没留下临时文件，再重试；
  *                回一行 JSON { waitsMs: number[], timeouts: number, partials: string[] }
  *   soak <ms>    同 probe，只是一直写到满 ms 毫秒（测等待分布用，常规测试不跑）
  * stdin 关闭后进程自然退出。
@@ -58,7 +58,8 @@ async function createProbing(out: { timeouts: number; partials: string[] }) {
       if (!(err instanceof RootLockTimeoutError)) throw err
       out.timeouts++
       if (await table.locate(own.id, {}) !== undefined) out.partials.push(`${own.id} 已在盘上`)
-      const tmps = (await readdir(join(root, GLOBAL_DIR)).catch(() => [] as string[])).filter(n => n.includes('.tmp-'))
+      // 只看本进程的：另一个进程这时正在写，它写到一半的临时文件本来就该在
+      const tmps = (await readdir(join(root, GLOBAL_DIR)).catch(() => [] as string[])).filter(n => n.includes(`.tmp-${process.pid}-`))
       if (tmps.length > 0) out.partials.push(...tmps)
     }
   }
