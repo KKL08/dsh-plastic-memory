@@ -70,6 +70,8 @@ export interface ViewSourceDeps {
   retentionMs?: () => number
   /** 记忆梦境的运行前快照：哪些运行所在的那一串已还原（它们的稿不进待处理）。缺省按都没还原。 */
   dreamSnapshots?: Pick<DreamSnapshots, 'runChains'>
+  /** 用户的家目录：同名项目写上级目录时写成 ~，不带出用户名。缺省照写。 */
+  homeDir?: string
 }
 
 /** 上一次生成视图时停手的说明：每次重写视图都会走到清理，和上次一样就不再记日志。 */
@@ -206,7 +208,7 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
     ...(ledger.isComplete ? {} : { isLedgerIncomplete: true }),
     ...(restoredRuns.size > 0 ? { restoredRuns } : {}),
     projectSwitches,
-    projectNames: await projectNames(workspaces, memories),
+    projectNames: await projectNames(workspaces, memories, deps.homeDir),
   })
   // 空账本进评分会把没处理的冲突当成已解决：这一轮的健康视图不写盘（见 ViewWriter.writeGlobal）
   return isLedgerThrown ? { ...views, isHealthWithheld: true } : views

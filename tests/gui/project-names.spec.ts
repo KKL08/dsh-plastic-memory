@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GUI_PROJECTS_VIEW_FILE, GUI_VIEW_DIR, projectsViewSchema, type ProjectName } from '../../src/gui/contract.ts'
+import { projectNames } from '../../src/gui/project-names.ts'
 import { createDshWorkspaces } from '../../src/hosts/dsh/workspaces.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
 import { env, ok, root, type EnvOpts } from '../helpers/gui-command-env.ts'
@@ -118,6 +119,29 @@ describe('名字相同时的上级目录', () => {
     await w.open('/work/one', '服务')
     await w.open('/work/two', '服务')
     expect(await hints(w)).toEqual({ '/work/one': 'one', '/work/two': 'two' })
+  })
+
+  it('家目录那一级写成 ~，不带出用户名；别人的家目录照写', async () => {
+    const w = world({ homeDir: '/home/zhangsan' })
+    await w.open('/home/zhangsan/app')
+    await w.open('/home/zhangsan/work/app')
+    await w.open('/home/zhangsan-old/app')
+    expect(await hints(w)).toEqual({ '/home/zhangsan/app': '~', '/home/zhangsan/work/app': 'work', '/home/zhangsan-old/app': 'zhangsan-old' })
+  })
+
+  it('要写到家目录才区分得开的，和家目录本身就是项目的，也写 ~', async () => {
+    const w = world({ homeDir: '/home/zhangsan' })
+    await w.open('/home/zhangsan/work/app')
+    await w.open('/srv/work/app')
+    await w.open('/home/zhangsan', '主目录')
+    await w.open('/home/lisi', '主目录')
+    expect(await hints(w)).toEqual({ '/home/zhangsan/work/app': '~/work', '/srv/work/app': 'srv/work', '/home/zhangsan': '~', '/home/lisi': 'home' })
+  })
+
+  it('Windows 的路径一样', async () => {
+    const open = (folder: string) => ({ workspaceId: folder, title: '应用', isBound: true as const, folder, projectKey: folder, isSwitchOffered: false })
+    const names = await projectNames([String.raw`C:\Users\zhangsan\app`, String.raw`C:\work\app`].map(open), new Map(), String.raw`C:\Users\zhangsan`)
+    expect(names.map(({ hint }) => hint)).toEqual(['~', 'work'])
   })
 
   it('换走之后留下的空项目不算同名', async () => {

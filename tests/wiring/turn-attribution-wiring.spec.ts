@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createSystemMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { GUI_SESSION_WORKSPACE_MAP_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_WORKSPACE_MAP_FILE, encodeMemoryCommand, extraPendingItems, pendingViewSchema, sessionWorkspaceMapViewSchema, workspaceMapViewSchema, type MemoryCommand } from '../../src/gui/contract.ts'
+import { GUI_PROJECTS_VIEW_FILE, GUI_SESSION_WORKSPACE_MAP_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_WORKSPACE_MAP_FILE, encodeMemoryCommand, extraPendingItems, pendingViewSchema, projectsViewSchema, sessionWorkspaceMapViewSchema, workspaceMapViewSchema, type MemoryCommand } from '../../src/gui/contract.ts'
 import { ViewWriter } from '../../src/gui/view-writer.ts'
 import { apply, Config } from '../../src/index.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
@@ -637,6 +637,18 @@ describe('活动表记对话这一轮实际用的键', () => {
       requested.mockRestore()
     }
   })
+})
+
+it('同名项目写上级目录时，家目录那一级写成 ~', async () => {
+  const { memoryRoot, a, dir } = await folders()
+  for (const name of ['HOME', 'USERPROFILE']) vi.stubEnv(name, dir)
+  const host = fakeWorkspaceHost('0.4.0')
+  const id = host.createWorkspace(a, '应用')
+  host.createWorkspace(join(dir, 'work', 'app'), '应用')
+  const p = await pluginOn(host, memoryRoot)
+  expect(await p.command(p.open(id, 's1', a), { cmd: 'refresh-views' })).toMatchObject({ ok: true })
+  const { projects } = projectsViewSchema.parse(JSON.parse(await readFile(join(memoryRoot, GUI_VIEW_DIR, GUI_PROJECTS_VIEW_FILE), 'utf8')))
+  expect(projects.map(({ hint }) => hint)).toEqual(['~', 'work'])
 })
 
 describe('每一轮只做一次', () => {

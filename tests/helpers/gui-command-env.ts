@@ -116,6 +116,8 @@ interface EnvOpts {
   dreamSnapshots?: { isEnabled?: () => boolean }
   /** 接上这个假宿主的工作区和真的工作区对照；用例要把 DSH_HOME 指到临时目录。缺省不接，没有工作区可换。 */
   workspaceHost?: Pick<FakeWorkspaceHost, 'ctx'>
+  /** 用户的家目录，同名项目写上级目录时用；缺省不给。 */
+  homeDir?: string
   /** 一个工作区换了项目时报的换下、换上两份；缺省不接。 */
   onProjectReplaced?: MemoryCommandDeps['onProjectReplaced']
 }
@@ -147,6 +149,7 @@ function env(opts: EnvOpts = {}) {
     // 两份收集和命令接的是同一份梦境侧表（同接线层）：待处理卡的梦境说明、健康视图和体检视图各范围的职责都读它
     collect: () => collectGlobalViews({
       store, decisions, snapshots, cache, checkups, autoCheckups, holds, registry, memoryRoot: root, now: () => clock.now, ...workspaceProjects,
+      ...(opts.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
       ...(opts.governanceEnabled !== undefined ? { isGovernanceEnabled: () => opts.governanceEnabled! } : {}), ...(opts.workspaceHost !== undefined && opts.log !== undefined ? { log: opts.log } : {}),
       ...(dreamsSource !== undefined ? { dreams: dreamsSource } : {}),
       ...(suggestions !== undefined ? { generatingSuggestions: () => suggestions!.generatingIds() } : {}),
