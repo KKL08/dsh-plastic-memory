@@ -120,7 +120,7 @@ export function createWorkspaceBindings({ workspaces, registryManifest, table, s
       if (!isComplete) return undefined
       const row = await plan(workspace, entries.map(([, other]) => other))
       if (row === undefined) return undefined
-      // 共用记忆根的 0.2.x 不认对照：没有目录、路径又不存在的项目它当成已删除，会清掉体检设置，所以目录和标记先建好
+      // 共用记忆根的 0.2.2 及以前版本不认对照：没有目录、路径又不存在的项目它当成已删除，会清掉体检设置，所以目录和标记先建好
       if (row.projectKey !== row.mainFolder) await store.ensureWorkspaceDir(row.projectKey)
       await table.update(row.id, () => row)
       return row.projectKey

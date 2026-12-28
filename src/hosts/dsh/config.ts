@@ -130,7 +130,7 @@ export interface Config {
   accent: Volatile<Accent>
   /** 记忆查看的分组切换里出不出「时间线」（实验，缺省开；服务端不读，只供设置页写、记忆页读）。 */
   timelineView: Volatile<boolean>
-  /** 记忆文件根目录，缺省解析到 ${DSH_HOME:-~/.dsh}/memories（storage/paths.ts） */
+  /** 记忆文件根目录，缺省在 ~/.lightcone/plastic-memory/memories；DSH_HOME 指向别处时在它下面的 memories（hosts/dsh/relocation.ts） */
   memoryRoot: string
 }
 

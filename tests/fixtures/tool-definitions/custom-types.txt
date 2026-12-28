@@ -196,7 +196,7 @@ change 按顺序问：
     },
     "force": {
       "type": "boolean",
-      "description": "新建时因几乎一样被拦下、你判断是另一件事后，带 true 重发。"
+      "description": "新建时因几乎一样被拦下、但你再次判断确认是另一件事后，带 true 重发。"
     },
     "related": {
       "type": "array",
@@ -218,7 +218,7 @@ change 按顺序问：
     },
     "confirmGlobal": {
       "type": "string",
-      "description": "改全局记忆被拦下、你判断仍适用于所有项目后，填返回的确认码重发。"
+      "description": "改全局记忆被拦下、但你再次判断确认仍适用于所有项目后，填返回的确认码重发。"
     }
   }
 }
