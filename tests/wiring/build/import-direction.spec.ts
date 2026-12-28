@@ -276,6 +276,34 @@ describe('import 方向：GUI 两条边', () => {
   })
 })
 
+describe('界面契约能在浏览器里运行', () => {
+  const isContract = (mod: string) => /^gui\/contract(-[a-z-]+)?$/.test(mod)
+
+  /** 从全部契约文件沿引用（含类型）走到底，列出不该碰到的边：叶子和契约文件以外的模块，zod 以外的包（含 node:*）。 */
+  function contractViolations(graph: readonly ImportEdge[]): string[] {
+    const violations: string[] = []
+    const reached = new Set(modules.filter(isContract))
+    for (const mod of reached) {
+      for (const e of graph.filter(edge => edge.from === mod)) {
+        const to = resolveRelative(e.from, e.spec)
+        if (to === undefined ? e.spec !== 'zod' : !isContract(to) && layerOf(to) !== 'leaf') violations.push(`${e.from} → ${to ?? e.spec}`)
+        if (to !== undefined) reached.add(to)
+      }
+    }
+    return violations
+  }
+
+  it('契约文件沿引用走到底只有叶子模块和 zod，类型引用也算', () => {
+    expect(modules.filter(isContract).length).toBeGreaterThan(1)
+    expect(contractViolations(edges)).toEqual([])
+  })
+
+  it('契约只引存储的一个类型也会报：沿着它能走到 node:*', () => {
+    const typeOnly: ImportEdge = { from: 'gui/contract-detail', spec: '../storage/table.ts', isTypeOnly: true }
+    expect(contractViolations([...edges, typeOnly])).toContain('storage/table → node:path')
+  })
+})
+
 describe('治理层只经 KvTable 接口用侧表', () => {
   it('governance/* 不 import 存储实现（sidecar、file-table）；对 storage/* 的引用全是 type-only，换存储后端只换实现', () => {
     const violations = edges
