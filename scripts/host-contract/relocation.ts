@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, relative } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { MemoryRecord } from '../../src/record-schema.ts'
 import type { Exec } from './verify-plugin.ts'
@@ -171,7 +171,7 @@ export async function runRelocationCases({ call, attempt, mkExec, runCommand, ha
       const hit = hits.find(h => h.id === id)
       if (hit === undefined) return [`没搜到 ${id}，搜到的是 ${hits.map(h => h.id).join('、') || '（空）'}`]
       const path = hit.path ?? '（无）'
-      if (!path.startsWith(`${after.memoryRoot}/`)) return [`${id} 的路径是 ${path}`]
+      if (!path.startsWith(`${after.memoryRoot}${sep}`)) return [`${id} 的路径是 ${path}`]
       const viaLink = join(before.memoryRoot, relative(after.memoryRoot, path))
       const text = existsSync(viaLink) ? readFileSync(viaLink, 'utf8') : undefined
       return text?.includes(content) ? [] : [`从老位置读 ${viaLink}，${text === undefined ? '文件不在' : `里面没有「${content}」：${JSON.stringify(text.slice(-200))}`}`]

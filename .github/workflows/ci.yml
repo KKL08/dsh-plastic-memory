@@ -117,6 +117,7 @@ jobs:
           tests/wiring/relocate.spec.ts
           tests/wiring/relocate-windows.spec.ts
           tests/wiring/compat/moved-root-compat-022.spec.ts
+          tests/wiring/build/host-contract-relocation.spec.ts
           --reporter=default --reporter=junit '--outputFile.junit=test-results/junit.xml'
       - name: Upload test results
         if: always()
