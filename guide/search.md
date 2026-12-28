@@ -61,8 +61,30 @@
 - 当前对话里模型还看得到的消息，不会出现在结果里。上下文压缩后，压缩掉的部分可以搜到。
 - 在记忆页标为「不回看」的会话不参与检索。
 - 子 agent 检索时，只能搜到它自己会话里的原话。
-- 很长的消息只能搜到开头约 6,000 token 的内容。
-- 工具输出默认不参与检索，可以用配置项 `search.dialogueToolResults` 打开。打开后可以搜到报错和较短的输出（约 300 token 以内），暂不支持检索全部工具输出。
+- 从 DeepSeek Harness 0.4.0 起，放开了之前对长消息的限制，按关键词能搜到整条消息；更早的版本只能搜到开头约 6,000 token。语义检索的范围是整条消息，各版本都一样。
+- 工具输出默认不参与检索，打开的方法见下面「检索工具输出」。
+
+### 检索工具输出
+
+要打开的配置项和 DeepSeek Harness 的版本有关，都在配置文件里改，设置页上没有开关：
+
+| DeepSeek Harness 版本 | 要打开的配置项 |
+|---|---|
+| 0.4.0 之前 | 本插件的 `search.dialogueToolResults` |
+| 0.4.0 起 | 本插件的 `search.dialogueToolResults`，加上 DeepSeek Harness 的 `session-search-sqlite` 的 `indexToolResults` |
+
+DeepSeek Harness 那一项写在当前 Profile 的 `cordis.patch.yml` 里，桌面版是 `~/.dsh/profiles/desktop/cordis.patch.yml`。在文件的列表里加上下面这几行；文件里只有 `[]` 时，用这几行替换它。保存后重启 DeepSeek Harness，它会重新给历史会话建索引。
+
+```yaml
+- id: session-search-sqlite
+  config:
+    warmup: true
+    indexToolResults: true
+```
+
+打开后能搜到工具调用失败时返回的错误，以及约 300 token 以内的输出。命令运行完但退出码不是 0（比如测试没通过）的长输出不在其中。
+
+语义检索不包含工具输出。打开后，工具输出也只能按关键词搜到。
 
 ### 重复和次数限制
 
