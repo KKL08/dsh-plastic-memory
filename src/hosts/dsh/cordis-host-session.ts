@@ -240,7 +240,7 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
         id: session?.header.id ?? UNKNOWN_SESSION_ID,
         lastSeq: session ? Math.max(session.seq - 1, 0) : 0,
         turnStartSeq: session ? openTurnStartSeq(session) : undefined,
-        ...(session ? { handle: session, cwd: session.header.cwd, inContextSeqs: () => inContextSeqsOf(session) } : {}),
+        ...(session ? { handle: session, inContextSeqs: () => inContextSeqsOf(session) } : {}),
       },
     }
   }

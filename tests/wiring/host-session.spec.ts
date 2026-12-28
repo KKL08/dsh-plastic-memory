@@ -227,14 +227,6 @@ describe('从会话对象上取的几样：原样给出，不经解析、不包�
     expect(host.sessionOf(execOf())).toBeUndefined()
   })
 
-  it('工作目录是会话开头记的那个，和解析出的项目分开；会话没有工作目录时为 undefined', async () => {
-    const { host } = boot()
-    const context = await host.contextOf(execOf(session('sess-a', { cwd: '/a/sub' })))
-    expect(context.workspacePath).toBe('/ws/a/sub')
-    expect(context.session.cwd).toBe('/a/sub')
-    expect((await host.contextOf(execOf(session('sess-b')))).session.cwd).toBeUndefined()
-  })
-
   it('仍在上下文里的消息序号每次调用现读；清单缺失、不是一串整数时为 undefined', async () => {
     const { host } = boot()
     const surface: { nodes?: unknown } = { nodes: [1, 4] }

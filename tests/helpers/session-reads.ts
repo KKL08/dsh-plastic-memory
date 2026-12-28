@@ -8,7 +8,6 @@ export function readsOf<H extends object | undefined>(handle: H) {
   const session: object | undefined = handle
   return {
     handle,
-    cwd: (session as { header?: { cwd?: string } } | undefined)?.header?.cwd,
     inContextSeqs: session === undefined ? undefined : () => inContextSeqsOf(session),
   }
 }

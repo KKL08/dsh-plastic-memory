@@ -41,8 +41,8 @@ export interface SearchContext {
   workspacePath: string | undefined
   /** 这场会话用不用全局记忆；不给按用（见 sessionScopeOf）。 */
   usesGlobal?: boolean
-  /** 快照缓存与召回去重按 handle 分会话；拿不到 session 时 handle、cwd、inContextSeqs 都缺省。 */
-  session: Pick<CallContext['session'], 'id' | 'lastSeq' | 'handle' | 'cwd' | 'inContextSeqs'>
+  /** 快照缓存与召回去重按 handle 分会话；拿不到 session 时 handle、inContextSeqs 都缺省。 */
+  session: Pick<CallContext['session'], 'id' | 'lastSeq' | 'handle' | 'inContextSeqs'>
 }
 
 /** 会话的快照与召回去重（SnapshotCache 满足它）。 */
