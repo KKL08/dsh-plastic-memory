@@ -1568,14 +1568,13 @@ export class FileTable implements MemoryTable {
   }
 
   /**
-   * 写该 id 之后清掉可见集合（global + 该记录所在目录，含各自 .archive/）里的其余副本；其他项目的副本不动；给作用域的写只清该目录。
+   * 写、彻底删除该 id 之后清掉可见集合（dirs，含各自 .archive/）里的其余副本；其他项目的副本不动。
    * 给了 known（写路径传 locate 读到的副本）就只删其中此后没变过的：读之后才出现或被改过的是别的进程刚写的，两边都删对方的副本会一份不剩，
    * 留下的同 id 副本由读路径取舍、下一次写清掉。不给（删除路径）就当场扫、读得出的全删，读不出的留着、记进 unread。返回删过副本的记忆目录。
    */
   private async removeOtherCopies(
-    id: string, keepPath: string, dir: string, isOwnDirOnly: boolean, known?: readonly Slot[], changes?: Array<{ path: string; id?: string }>, unread?: UnreadPlace[],
+    id: string, keepPath: string, dirs: ReadonlySet<string>, known?: readonly Slot[], changes?: Array<{ path: string; id?: string }>, unread?: UnreadPlace[],
   ): Promise<Set<string>> {
-    const dirs = new Set(isOwnDirOnly ? [dir] : [this.globalDir, dir])
     const scan = async () => {
       const { scopeDirs, directoryNotes } = await this.resolveDirs([...dirs])
       if (unread !== undefined) for (const n of directoryNotes) noteUnread(unread, 'unlisted', n.path)
@@ -1594,9 +1593,10 @@ export class FileTable implements MemoryTable {
     return removedFrom
   }
 
-  /** removeOtherCopies 删过副本的目录 → 作用域：只会是全局目录和 record 自己那个目录。 */
+  /** removeOtherCopies 删过副本的目录 → 作用域：只会是全局目录和 record 自己那个项目的目录，项目有几个目录也只算一次。 */
   private scopesOfRemoved(dirs: ReadonlySet<string>, record: MemoryRecord): Scope[] {
-    return [...dirs].map(d => (d === this.globalDir ? { kind: 'global' } : scopeOfMemory(record)!))
+    const hasOwn = [...dirs].some(d => d !== this.globalDir)
+    return [...(dirs.has(this.globalDir) ? [{ kind: 'global' } as const] : []), ...(hasOwn ? [scopeOfMemory(record)!] : [])]
   }
 
   /** 占名后发现源文件变了：撤回刚写的新文件，只在它仍是本轮写的原文时撤回；已被改过是别人的写入，留着交给重来的那轮。
@@ -2244,7 +2244,7 @@ export class FileTable implements MemoryTable {
         this.journal!.recordChange({ op: op.id, ...change })
       }
       changes.push({ path: filePath, id: key })
-      const removedFrom = await this.removeOtherCopies(key, filePath, dir, isOwnDirOnly, prev?.copies ?? [], changes)
+      const removedFrom = await this.removeOtherCopies(key, filePath, new Set(isOwnDirOnly ? [dir] : [this.globalDir, dir]), prev?.copies ?? [], changes)
       removedCopies?.push(...this.scopesOfRemoved(removedFrom, next))
       // 换了作用域：历史版本跟过去。写入已经提交，这一步没做成不算写入失败：行留在日志里，下一次进写入段补搬；
       // 没有日志时整份核对按 id 找过去
@@ -2529,27 +2529,31 @@ export class FileTable implements MemoryTable {
       const op = given ?? newWriteOp()
       const classified = classifyChange(byPosition(slot), undefined)
       const recent: RecentChangeStep | undefined = classified && { kind: RECENT_CHANGE_STEP, ...classified, memoryId: id, session: currentWriteSession(), at: this.now() }
-      const indexRow: IndexRowStep = { kind: INDEX_ROW_STEP, memoryId: id, dirs: [...new Set(isScopeTarget(at) ? [slot.dir] : [slot.dir, this.globalDir])], isPurge: true }
+      // 要清的目录：记录所在的那个，它是项目的就连同这个项目的其他目录，按会话定位时再加全局。这个项目的目录这一刻核实不了的记进 unprocessed
+      const unread: UnreadPlace[] = []
+      const own = slot.record.scope === 'global' ? [] : await this.ownDirs(slot.record.workspacePath!, unread)
+      const dirs = new Set([slot.dir, ...own.map(d => d.dir), ...(isScopeTarget(at) ? [] : [this.globalDir])])
+      const indexRow: IndexRowStep = { kind: INDEX_ROW_STEP, memoryId: id, dirs: [...dirs], isPurge: true }
       this.beginOp(op, {
         kind: 'delete', memoryId: id, dir: dirname(slot.filePath), nameHash: fingerprintOf(basename(slot.filePath)),
         before: fingerprintOf(found.raw), scopeDir: slot.dir, isOwnDirOnly: isScopeTarget(at),
       }, [...(recent === undefined ? [] : [recent]), indexRow])
       // 历史版本先于记忆文件删：中途断掉最多是记忆还在、历史没了，不会留下记忆已删、旧内容（可能带密钥）还在的历史。
-      // 要删的是这一层和（按会话定位时）全局里这个 id 的全部副本，这几层的历史直接删；它以前住过的层也删。
+      // 要删的是 dirs 里这个 id 的全部副本，这几层的历史直接删；它以前住过的层也删。
       // 有哪一层删不掉就在这里报错，记忆文件不动；分不出是不是它的留着，记进 unprocessed
       if (opts.isHistoryCarried === true && !(await this.carryHistory(slot.record))) throw new Error(`记忆 ${id} 并成的那一版没能放到它并入的那条名下，未删除`)
-      await this.removeOwnedHistory(id, new Set(isScopeTarget(at) ? [slot.dir] : [slot.dir, this.globalDir]), true, opts.unprocessed)
+      await this.removeOwnedHistory(id, dirs, true, opts.unprocessed)
       await this.removeFile(slot.filePath)
       if (recent !== undefined && this.isJournaling()) {
         const { kind: _kind, ...change } = recent
         this.journal!.recordChange({ op: op.id, ...change })
       }
-      // 彻底删除（密钥硬删、最近删除里的彻底删除）的承诺是「可见集合里再没有它」：global 与该记录目录里同 id 的其余副本
-      // （含 .archive/）一并物理删除；给作用域时只删该目录里的，别的作用域里的同 id 副本是另一张卡
+      // 彻底删除（密钥硬删、最近删除里的彻底删除）的承诺是「可见集合里再没有它」：global 与该记录作用域里同 id 的其余副本
+      // （含 .archive/）一并物理删除；给作用域时只删这个作用域里的，别的作用域里的同 id 副本是另一张卡
       const removed: Array<{ path: string }> = [{ path: slot.filePath }]
-      const unread: UnreadPlace[] = []
-      const removedFrom = await this.removeOtherCopies(id, slot.filePath, slot.dir, isScopeTarget(at), undefined, removed, unread)
-      opts.unprocessed?.push(...unread.map(u => ({ ...u, what: 'copy' as const })))
+      const lost = unread.filter(u => u.reason === 'unlisted')   // 分不出是哪个项目的目录不算：和这条记忆未必有关
+      const removedFrom = await this.removeOtherCopies(id, slot.filePath, dirs, undefined, removed, lost)
+      opts.unprocessed?.push(...lost.map(u => ({ ...u, what: 'copy' as const })))
       opts.removedCopies?.push(...this.scopesOfRemoved(removedFrom, byPosition(slot)))
       // 派生库里不留彻底删掉的文件名
       for (const level of new Set(removed.map(c => dirname(c.path)))) {

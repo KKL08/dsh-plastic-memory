@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { chmod, mkdtemp, rename, rm, symlink } from 'node:fs/promises'
+import { chmod, cp, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { SnapshotCache } from '../../src/runtime.ts'
 import { PARTIAL_MEMORY_TEXT } from '../../src/snapshot.ts'
 import { FileTable } from '../../src/storage/file-table.ts'
-import { WORKSPACE_MARKER, workspaceDirName } from '../../src/storage/paths.ts'
+import { FileVersionHistory, STATE_CHANGE_VERSION } from '../../src/storage/history.ts'
+import { ARCHIVE_DIR, WORKSPACE_MARKER, workspaceDirName } from '../../src/storage/paths.ts'
 import type { RecallStats } from '../../src/storage/schema.ts'
+import type { UnprocessedPlace } from '../../src/storage/table.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { UNSORTED_TITLE } from '../../src/topic-index.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'
@@ -16,7 +18,7 @@ import { linkProjectOutside } from '../helpers/linked-project.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
 import { breakDirectory, clearReadFaults, failRead, type ReadFault } from '../helpers/read-faults.ts'
 import { record } from '../helpers/record.ts'
-import { placement } from '../helpers/topic-placement.ts'
+import { placement, rowOf } from '../helpers/topic-placement.ts'
 
 // 一个项目有两个记忆目录：用户改过名的那个，和它一时读不出时照标准名另建的那个。两个都读得出时都算这个项目的，标准目录排第一。真实目录。
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
@@ -65,6 +67,9 @@ async function twoDirs(kind: 'link' | 'directory' = 'directory') {
   await fault.restore()
 }
 const visible = async () => (await store.readRaw(IN_WS)).records.map(r => r.record.id).sort()
+const saveVersion = (dir: string, id: string, content: string) => new FileVersionHistory().write({ dir, loc: { scope: 'workspace', workspacePath: WS } }, {
+  versionId: '20231114T221320000Z', record: inWs(id, { content }), extras: {}, startedAt: 1, endedAt: 2, kind: STATE_CHANGE_VERSION, writes: [],
+})
 
 describe('两个目录都读得出', () => {
   it('都看得到，标准目录排第一；主题索引用标准目录那份', async () => {
@@ -98,6 +103,55 @@ describe('两个目录都读得出', () => {
 })
 
 describe('彻底删除', () => {
+  /** 两个目录里都有 mem_a（归档里也各有一份），各有一版历史、各有主题索引；返回各处还剩什么。 */
+  async function twinned() {
+    await twoDirs()
+    await store.create(inWs('mem_a', { name: '标准目录的那份' }))
+    const { filePath } = (await store.locate('mem_a', IN_WS))!
+    await cp(filePath, join(renamed(), '改名目录的那份.md'))
+    for (const dir of [standard(), renamed()]) await cp(filePath, join(dir, ARCHIVE_DIR, '归档的那份.md'))
+    await saveVersion(standard(), 'mem_a', '标准目录的旧版')
+    await saveVersion(renamed(), 'mem_a', '改名目录的旧版')
+    await store.maintain(IN_WS)
+    return async () => ({
+      copies: (await store.readRaw(IN_WS, { includeArchive: true })).records.filter(r => r.record.id === 'mem_a').length,
+      history: [...await table.history.memoryIds(standard()), ...await table.history.memoryIds(renamed())],
+      isIndexed: (await Promise.all([standard(), renamed()].map(dir => rowOf(dir, 'mem_a')))).map(row => row !== undefined),
+    })
+  }
+
+  it.each([['给了作用域', { at: IN_WS }], ['按会话', {}]] as const)('%s：两个目录里的那份、各自的历史版本和索引行都不在了', async (_name, opts) => {
+    const left = await twinned()
+    expect(await left()).toEqual({ copies: 4, history: ['mem_a', 'mem_a'], isIndexed: [true, true] })
+    const removedCopies: unknown[] = []
+    const unprocessed: UnprocessedPlace[] = []
+    expect(await store.hardDelete({ id: 'mem_a', workspacePath: WS }, { ...opts, removedCopies: removedCopies as never, unprocessed })).toBe(true)
+    expect(await left()).toEqual({ copies: 0, history: [], isIndexed: [false, false] })
+    expect(removedCopies).toEqual([IN_WS])
+    expect(unprocessed).toEqual([])
+    expect(await visible()).toEqual(['mem_new', 'mem_old'])
+  })
+
+  it('改名目录这一刻断了：标准目录那份照删，说出改名目录没处理到', async () => {
+    await twinned()
+    const fault = await breakDirectory(renamed())
+    const unprocessed: UnprocessedPlace[] = []
+    expect(await store.hardDelete({ id: 'mem_a', workspacePath: WS }, { at: IN_WS, unprocessed })).toBe(true)
+    await fault.restore()
+    expect(unprocessed.map(u => [u.what, u.reason, relative(root, u.dir)])).toContainEqual(['copy', 'unlisted', RENAMED])
+    expect((await store.locate('mem_a', IN_WS))?.dir).toBe(renamed())
+  })
+
+  it('只有改名目录、根下另有一个缺标记的目录：分不出是谁的，不说成有副本没清', async () => {
+    await store.create(inWs('mem_old'))
+    await rename(standard(), renamed())
+    await mkdir(join(root, 'stray'))
+    await writeFile(join(root, 'stray', 'note.md'), '---\nid: mem_x\n---\n正文')
+    const unprocessed: UnprocessedPlace[] = []
+    expect(await store.hardDelete({ id: 'mem_old', workspacePath: WS }, { at: IN_WS, unprocessed })).toBe(true)
+    expect(unprocessed.filter(u => u.what === 'copy')).toEqual([])
+  })
+
   it('标准目录健康、并入的那条已彻底删除：并成它版本的旧的那条照常能彻底删除，有没有改名目录都一样', async () => {
     const merged = async (id: string) => {
       await store.create(inWs(`${id}_keep`))

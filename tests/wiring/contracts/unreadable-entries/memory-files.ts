@@ -1,5 +1,5 @@
 import { expect, onTestFinished } from 'vitest'
-import { readFile } from 'node:fs/promises'
+import { readFile, rename } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { FileTable } from '../../../../src/storage/file-table.ts'
 import { FileVersionHistory, STATE_CHANGE_VERSION } from '../../../../src/storage/history.ts'
@@ -147,6 +147,36 @@ export const MEMORY_FILE_ENTRIES: UnreadableEntry[] = [
     await oldVersion(dir)
     return { path: join(dir, '.history', 'mem_a', '20231114T221320000Z.md'), place: basename(dir), breaking: async () => failRead(filePath, Infinity) }
   }),
+  {
+    entry: '彻底删除，连同这个项目改过名的目录里的同 id 副本', fault: '那个目录是断掉的链接',
+    async run() {
+      const w = open()
+      await w.table.create(record({ id: 'mem_a', name: '改名目录的那份', ...inWs }))
+      const dir = join(memories(), 'my-project')
+      await rename(wsDir(), dir)
+      const { filePath } = (await w.table.locate('mem_a', IN_WS))!
+      const original = await readFile(filePath, 'utf8')
+      const fault = await breakDirectory(dir)
+      await w.table.create(record({ id: 'mem_a', name: '标准目录的那份', ...inWs }))
+      const own = (await w.table.locate('mem_a', IN_WS))!.filePath
+      const unprocessed: UnprocessedPlace[] = []
+      const isDeleted = await w.store.hardDelete({ id: 'mem_a', workspacePath: WS }, { at: IN_WS, unprocessed })
+      return {
+        isHit: (await w.table.census()).unverified.length === 1,
+        expectKept: async () => {
+          await fault.restore()
+          expect(await readFile(filePath, 'utf8')).toBe(original)
+        },
+        expectReported: () => { expect(unprocessed).toContainEqual({ what: 'copy', reason: 'unlisted', path: dir, dir }) },
+        after: { redone: async () => {
+          expect(isDeleted).toBe(true)
+          await expect(readFile(own)).rejects.toThrow()
+          expect(await w.store.hardDelete({ id: 'mem_a', workspacePath: WS }, { at: IN_WS })).toBe(true)
+          await expect(readFile(filePath)).rejects.toThrow()
+        } },
+      }
+    },
+  },
   {
     entry: '软删记忆之后，去掉它在主题索引里的那一行', fault: '还在用的另一份解析不了',
     async run(logged) {

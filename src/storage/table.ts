@@ -213,6 +213,7 @@ export interface SessionTarget {
 /**
  * 按 id 操作的目标。给 Scope 只认这一份：只看那一个作用域，写与删只清那一个作用域里的同 id 副本（GUI 按页面上那一份操作）。
  * 给 SessionTarget 按会话定位：写清全局加写入目标作用域里的副本，删清全局加定位到的那份所在作用域里的；其他项目的副本都不动。
+ * 一个项目有几个目录时（见 MemoryTable.workspaceDirs），写只清写入的那个目录，删清这个项目的全部目录。
  */
 export type LocateTarget = Scope | SessionTarget
 
