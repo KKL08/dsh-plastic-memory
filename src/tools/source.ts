@@ -1,5 +1,5 @@
 import type { MemoryStore } from '../store.ts'
-import { DSH_HOST, anchorHostKey, anchorHostOf, anchorsOf, anchorSourceMode, hostNameOf, isLegacyAnchor, isQuoteAnchor } from '../record-schema.ts'
+import { DSH_HOST, anchorHostKey, anchorHostOf, anchorsOf, anchorSourceMode, hostNameOf, isDshAnchor, isLegacyAnchor, isQuoteAnchor } from '../record-schema.ts'
 import type { MemoryRecord, SourceAnchor, SourceMode } from '../record-schema.ts'
 import type { DialogueSpeaker, SourceRejectCode } from '../contract-codes.ts'
 import { maskSecretSurface } from '../secrets.ts'
@@ -43,7 +43,7 @@ export interface SourceToolDeps {
   dialogueEvidence?: DialogueEvidence
   isDialogueEnabled?: () => boolean
   dialogueToolResults?: () => boolean
-  /** 当前宿主（锚上 host 的取值）；不给是 DeepSeek Harness。别的宿主上只给出处的元数据，不读原文。 */
+  /** 当前宿主（锚上 host 的取值）；不给是 DeepSeek Harness。别的宿主上只给出处的元数据，不读原文，按消息引用读也一样。 */
   currentHost?: string
 }
 
@@ -269,7 +269,7 @@ async function locateAnchor(args: SourceArgs & { memoryId: string }, context: So
   if (unique.length === 0) return { kind: 'no-source', memoryId: args.memoryId }
   if (!Number.isInteger(anchorIndex) || anchorIndex < 0 || !selected) return invalid(args.memoryId, `这条记忆只有 ${unique.length} 个出处，anchor 取 1–${unique.length}`)
   if (args.hop && !record.delegation) return invalid(args.memoryId, '这条记忆不是子 agent 写的，没有父子会话可追溯')
-  if (args.hop === 'child' && selected.sessionId === record.delegation?.sessionId) return invalid(args.memoryId, '这个出处就在子会话里，直接读即可')
+  if (args.hop === 'child' && isDshAnchor(selected) && selected.sessionId === record.delegation?.sessionId) return invalid(args.memoryId, '这个出处就在子会话里，直接读即可')
   // DeepSeek Harness 上的 hop 读的是委派信息里的父子会话，不读选中的锚
   const unreadableNote = args.hop && (deps.currentHost ?? DSH_HOST) === DSH_HOST ? undefined : unreadableNoteOf(selected, deps.currentHost)
   // 原话出处指向模型引用的过往原话：按原话检索的口径再过一道会话放行（当前项目、没标不回看、子 agent 只读自己的）。
@@ -539,6 +539,7 @@ export async function executeSource(args: SourceArgs, context: SourceContext, de
   const target = await locateSource(args, context, deps)
   if (!('via' in target)) return target
   if (target.via === 'anchor' && target.unreadableNote !== undefined) return describeSource(target, target.unreadableNote, args.memoryId!, deps)
+  if (target.via === 'reference' && (deps.currentHost ?? DSH_HOST) !== DSH_HOST) return { kind: 'unavailable', messageRef: args.messageRef!, reason: OWN_SOURCE_NOTE }
   return target.via === 'reference' ? readReference(target, args as SourceArgs & { messageRef: string }, context, deps) : readSource(target, args as SourceArgs & { memoryId: string }, deps)
 }
 

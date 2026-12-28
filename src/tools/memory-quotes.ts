@@ -128,7 +128,7 @@ export interface MemoryLaneReader { evidence: Pick<DialogueEvidenceRead, 'sessio
 
 /**
  * 记忆一路投影到融合用的一路：每条记忆按名次记到它最新的锚所在的轮，锚跨几轮时取和记忆正文、查询最相关的那一轮（同带原话的挑法）。
- * 这次检索不放行的会话、锚定位不到、库里还没收到的不记，也不读库。related：每轮排名最靠前的那条记忆。
+ * 最新的锚是别的宿主写下的、这次检索不放行的会话、锚定位不到、库里还没收到的不记，也不读库；不退回更旧的锚。related：每轮排名最靠前的那条记忆。
  */
 export function memoryLane(
   candidates: ReadonlyArray<{ record: MemoryRecord }>, query: string, reader: MemoryLaneReader,
@@ -138,7 +138,7 @@ export function memoryLane(
   const related = new Map<string, MemoryRecord>()
   for (const [i, { record }] of candidates.entries()) {
     const anchor = anchorsOf(record)[0]
-    if (anchor === undefined || !isLocatableRange(anchor.eventRange) || !reader.allowed.has(anchor.sessionId)) continue
+    if (anchor === undefined || !isDshAnchor(anchor) || !isLocatableRange(anchor.eventRange) || !reader.allowed.has(anchor.sessionId)) continue
     const session = evidence.session(anchor.sessionId)
     if (session === undefined || session.isRemoved || session.watermark < anchor.eventRange[1]) continue
     const { located, segmentsUntilNextTurn } = locateTurns(anchor, evidence)

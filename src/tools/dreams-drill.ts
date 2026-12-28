@@ -275,7 +275,8 @@ export interface DrillDownStepDeps {
 
 /**
  * 运行计划里的下钻补全一步（排在合并零碎记忆之后、处理矛盾之前）。没有新变化、上次也做完了的时候跳过；上限为 0 时不做。
- * 1. 候选：本范围这一层在用、id 唯一、上次以来变过、没留给下次、不含密钥（疑似级也算）、至少有一个锚的记忆。历史读不全的不交给模型，
+ * 1. 候选：本范围这一层在用、id 唯一、上次以来变过、没留给下次、不含密钥（疑似级也算）、至少有一个锚的记忆。
+ *    只列这边写下的锚；锚全是别的宿主写下的不交给模型，有缺口的进报告的读不到。历史读不全的不交给模型，
  *    记跳过、留到下次。按代码标出的缺口多少、再按 id 排，最多 DRILL_CANDIDATES_MAX 条，排不进去又有缺口的留到下次。没有候选就不调模型。
  * 2. 请求：一次模型调用（没有代码标出的缺口时也问，让模型自己提）。回复读不出时有缺口的候选留到下次，这一步照常结束。
  * 3. 逐个请求核对（这一步只做补缺口）、读锚指向的会话；读不到的进报告，这次读不出的留到下次，名额满了的记跳过并留到下次。
@@ -312,9 +313,16 @@ export const drillDownStep = (deps: DrillDownStepDeps): DreamsStep => ({
         ctx.markUnprocessed([id])
         continue
       }
-      const anchors = drillAnchorsOf(found.record, listing.versions)
-      if (anchors.length === 0) continue
-      all.push({ record: found.record, gaps: markGaps({ record: found.record, versions: listing.versions, hasOpenPremiseChange: premise.has(id) }), anchors, versions: listing.versions })
+      const recorded = drillAnchorsOf(found.record, listing.versions)
+      if (recorded.length === 0) continue
+      // 别的宿主写下的读不了，不列给模型选；一个都读不了、又有缺口的记一处读不到
+      const anchors = recorded.filter(isDshAnchor)
+      const gaps = markGaps({ record: found.record, versions: listing.versions, hasOpenPremiseChange: premise.has(id) })
+      if (anchors.length === 0) {
+        if (gaps.length > 0) noteUnreadable(ctx.drillLog, id, recorded[0]!, 'other-host')
+        continue
+      }
+      all.push({ record: found.record, gaps, anchors, versions: listing.versions })
     }
     all.sort((a, b) => b.gaps.length - a.gaps.length || (a.record.id < b.record.id ? -1 : 1))
     const offered = all.slice(0, DRILL_CANDIDATES_MAX)

@@ -23,13 +23,13 @@ const record = (trail: SourceAnchor[], partial: Partial<MemoryRecord> = {}) => b
   id: 'mem_a', name: '部署方式', scope: 'workspace', workspacePath: '/proj',
   source: { sessionId: trail[0]!.sessionId, eventRange: trail[0]!.eventRange, sourceMode: 'user-explicit' }, sourceTrail: trail, ...partial,
 })
-async function setup(r: MemoryRecord, currentHost?: string) {
+async function setup(r: MemoryRecord, currentHost?: string, extra: Partial<SourceToolDeps> = {}) {
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   await store.put(r)
   const log = sessionLog([event(0, 'turn/start'), user(1, '这边同名会话里的话'), event(2, 'turn/end')])
   const host = { ...sourceHost({ same: log, s: log }, { same: '同名会话' }), listSessions: vi.fn(async () => []) }
   const noReview = { sessionIds: vi.fn(async () => new Set<string>()) }
-  const deps: SourceToolDeps = { store, host, noReview, workspacesOf: async entries => entries.map(() => '/proj'), ...(currentHost !== undefined ? { currentHost } : {}) }
+  const deps: SourceToolDeps = { store, host, noReview, workspacesOf: async entries => entries.map(() => '/proj'), ...(currentHost !== undefined ? { currentHost } : {}), ...extra }
   const ask = async (args: Partial<SourceArgs> = {}, context: Parameters<typeof executeSource>[1] = ctx) => {
     const result = await executeSource({ memoryId: 'mem_a', ...args }, context, deps)
     return { result, text: renderSourceResult(result) }
@@ -98,6 +98,20 @@ describe('DeepSeek Harness 回查别的宿主的出处', () => {
   })
 })
 
+describe('追溯子会话', () => {
+  const child = { delegation: { sessionId: 'same', parentSessionId: 's', depth: 1 } }
+
+  it('选中的出处是别的宿主写下的、会话 id 恰好和子会话同名：照样读到这边的子会话', async () => {
+    const { ask } = await setup(record([foreign()], child))
+    expect((await ask({ hop: 'child' })).text).toContain('- [1] user: 这边同名会话里的话')
+  })
+
+  it('选中的出处就在这边的子会话里：说直接读即可', async () => {
+    const { ask } = await setup(record([anchor('same', [0, 2])], child))
+    expect((await ask({ hop: 'child' })).result).toMatchObject({ kind: 'rejected', reason: '这个出处就在子会话里，直接读即可' })
+  })
+})
+
 describe('在 Antigravity 上看出处', () => {
   it('DeepSeek Harness 的出处：给元数据和来自哪里', async () => {
     const { ask, expectNoLookup } = await setup(record([anchor('s', [0, 2])]), 'antigravity')
@@ -119,6 +133,19 @@ describe('在 Antigravity 上看出处', () => {
       expect(text).not.toMatch(LOST)
     }
     expectNoLookup()
+  })
+
+  it.each<Partial<SourceArgs>>([{}, { offset: 10 }, { window: 5 }, { mode: 'find', query: '话' }])('按消息引用读也说还不支持，不查会话、不读原话库：%j', async (args) => {
+    const open = vi.fn(() => ({ status: 'none' as const }))
+    const dialogue = { isDialogueEnabled: () => true, dialogueEvidence: { open } as unknown as SourceToolDeps['dialogueEvidence'] }
+    const byRef = { memoryId: undefined, messageRef: 's#1', ...args } as Partial<SourceArgs>
+    const { ask, expectNoLookup } = await setup(record([foreign()]), 'antigravity', dialogue)
+    expect((await ask(byRef)).text).toBe('原话不可用（这个版本还不支持回查原文）。')
+    expect(open).not.toHaveBeenCalled()
+    expectNoLookup()
+    // 同样的依赖在 DeepSeek Harness 上照常去开原话库
+    await (await setup(record([foreign()]), undefined, dialogue)).ask(byRef)
+    expect(open).toHaveBeenCalled()
   })
 
   it('没有出处的记忆照旧说没有', async () => {

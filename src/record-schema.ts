@@ -256,7 +256,7 @@ export function isDshAnchor(anchor: Pick<SourceAnchor, 'host'>): boolean {
   return anchorHostOf(anchor) === DSH_HOST
 }
 
-/** 宿主的名称；不认识的照锚上写的给（文件里可手改，展示前由调用方折行、遮盖）。 */
+/** 宿主的名称；不认识的照锚上写的给，和会话 id 一样可能是手改的：给模型看的同样折成一行、尖括号换成全角，界面另遮盖密钥。 */
 export function hostNameOf(host: string): string {
   return HOST_NAMES.get(host) ?? host
 }

@@ -200,6 +200,14 @@ it('项目主题只收项目成员，未整理不成组，同会话认旧出处�
   expect(candidates([a, b], { scope: workspace })[0].sources).toEqual(['session'])
 })
 
+it('两个宿主的会话恰好同名不算同会话；没写宿主的和写明 DeepSeek Harness 的算同一个，同一个宿主的不看原文摘要', () => {
+  const at = (extra: object) => ({ sourceTrail: [{ sessionId: 'same', eventRange: [1, 2] as [number, number], sourceMode: 'user-explicit', at: 1, ...extra }] })
+  const pair = (left: object, right: object) => candidates([note('a', at(left)), note('b', at(right))]).map(p => p.sources)
+  expect(pair({}, { host: 'antigravity', digest: 'ab' })).toEqual([])
+  expect(pair({}, { host: 'dsh' })).toEqual([['session']])
+  expect(pair({ host: 'antigravity', digest: 'ab' }, { host: 'antigravity', digest: 'cd' })).toEqual([['session']])
+})
+
 it('同会话先取关键词分数高的，再按创建时间距离补足四条', () => {
   const center = note('center', { source: record().source, createdAt: 100, content: '封面' })
   const others = [1, 95, 99, 102, 103, 105].map(createdAt => note(String(createdAt), {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { anchorsOf } from '../record-schema.ts'
+import { anchorHostOf, anchorsOf } from '../record-schema.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { isInScope } from '../scope.ts'
 import type { Scope } from '../scope.ts'
@@ -229,8 +229,9 @@ export function checkupCandidates(input: CandidateInput, prepared = prepareCheck
     for (const i of members) topics.set(i, members)
   }
   const sessions = new Map<string, number[]>()
+  // 不同宿主的会话可能同名，连宿主一起比
   const sessionIds = records.map((record, i) => {
-    const ids = new Set(anchorsOf(record).map(anchor => anchor.sessionId))
+    const ids = new Set(anchorsOf(record).map(anchor => JSON.stringify([anchorHostOf(anchor), anchor.sessionId])))
     for (const id of ids) {
       if (!sessions.has(id)) sessions.set(id, [])
       sessions.get(id)!.push(i)

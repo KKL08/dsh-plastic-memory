@@ -425,7 +425,7 @@ export type DrillExcerpt = z.infer<typeof drillExcerptSchema>
 /**
  * 记忆梦境一次运行的下钻报告（记在 brewing-dreams-run 批次条目上，运行收尾时写一次）。种类、原因是开放取值。
  * drills：实际读了几处（占名额的）；archivedSessionsRead：读了几个存档会话（按会话去重）；
- * unreadable：确认读不到的锚（会话没了、标了不回看、锚失效、锚那段没有可读的消息）；
+ * unreadable：确认读不到的锚（出处是别的宿主写下的、会话没了、标了不回看、锚失效、锚那段没有可读的消息）；
  * filled：直接补上的（refine 的回执在 changes 里、id 等于 opId；recovered 的回执在 recoveredVersions 里、op 等于 opId）；
  * proposals：依据里有推断的，交给用户的稿（已遮盖）。采纳要用的几项都可选（上一个发布版写的稿没有，也不能采纳）：
  * id 是这份稿的身份（同时是采纳时的操作 id），state 是 open 等用户定、adopted 采纳了（receiptOp 随之记上）、dismissed 不用了；
