@@ -6,12 +6,12 @@ import { setImmediate } from 'node:timers/promises'
 import { OLLAMA_BASE_URL, type OllamaDetection, type SemanticState, type SemanticTest } from './contract.ts'
 import { memberCopyKey } from '../governance/checkup-plan.ts'
 import { isSemanticAdmitted } from '../governance/semantic-scan.ts'
-import { MESSAGE_INDEX_RULE } from '../search/segments.ts'
 import { tokenTenths } from '../snapshot-index.ts'
 import type { DialogueRecordStore } from '../storage/dialogue-records.ts'
 import type { NoReviewList } from '../storage/no-review.ts'
 import { isIncompleteNote } from '../storage/table.ts'
 import type { MemoryStore } from '../store.ts'
+import { vectorSegmentsOf } from '../vector/dialogue-segments.ts'
 import { BATCH_SIZE, EmbeddingClient, EmbeddingUnavailable, memoryEmbeddingInfo } from '../vector/embedding.ts'
 import { vectorSource } from '../vector/identity.ts'
 import type { VectorLayer } from '../vector/lifecycle.ts'
@@ -25,7 +25,7 @@ export interface SemanticSettingsDeps {
   vectors: Pick<VectorLayer, 'status' | 'resume'>
   store: Pick<MemoryStore, 'readRaw'>
   dialogue: {
-    store: Pick<DialogueRecordStore, 'state' | 'sessionIds' | 'session' | 'messageSeqsAfter' | 'indexedSegmentsOf'>
+    store: Pick<DialogueRecordStore, 'state' | 'sessionIds' | 'session' | 'messageSeqsAfter' | 'segmentsOf'>
     noReview: Pick<NoReviewList, 'sessionIds'>
     /** 原话收录开着（检索来源含原话，或记忆带出处原话）。关着时不发原话，也不读对话库。 */
     isEnabled: () => boolean
@@ -41,7 +41,7 @@ export interface SemanticSettingsDeps {
 export function createSemanticSettings(deps: SemanticSettingsDeps) {
   const now = deps.now ?? Date.now
 
-  /** 原话：这一代里允许收录的会话（没移出、没标不回看）的用户和助手消息，每条只算进了全文索引的段。 */
+  /** 原话：这一代里允许收录的会话（没移出、没标不回看）的用户和助手消息，算哪些段和后台回填一致。 */
   async function dialogueCorpus() {
     const { store, noReview } = deps.dialogue
     const state = store.state()
@@ -61,8 +61,7 @@ export function createSemanticSettings(deps: SemanticSettingsDeps) {
       for (;;) {
         const seqs = store.messageSeqsAfter(gen, sessionId, after, BATCH_SIZE)
         for (const seq of seqs) {
-          for (const segment of store.indexedSegmentsOf(gen, sessionId, seq, MESSAGE_INDEX_RULE).segments) {
-            if (segment.speaker !== 'user' && segment.speaker !== 'assistant') continue
+          for (const segment of vectorSegmentsOf(store, gen, sessionId, seq)) {
             total++
             tokens += Math.ceil(tokenTenths(segment.text) / 10)
           }

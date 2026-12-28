@@ -4,7 +4,7 @@ import { fuseMessages } from '../search/dialogue-rank.ts'
 import type { DialogueSegment, DialogueMessageCandidate, FusedDialogueMessage, FusionLane } from '../search/dialogue-rank.ts'
 import { identityOf, messageKey, segmentKey, turnKey, type MessageIdentity } from '../search/message-identity.ts'
 import type { DialogueEvidence, DialogueEvidenceRead } from '../search/dialogue-evidence.ts'
-import { messageReader, type DialogueCandidateProvider, type DialogueCandidates, type DialogueContextFilter, type DialogueRelaxation, type MessageOf } from '../search/dialogue-candidates.ts'
+import { onlyVisible, type DialogueCandidateProvider, type DialogueCandidates, type DialogueContextFilter, type DialogueRelaxation, type MessageOf } from '../search/dialogue-candidates.ts'
 import { isSameAsMemory } from '../search/memory-quotes.ts'
 import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_PARTIAL_NOTE, DIALOGUE_PARTIAL_LOW_COVERAGE, DIALOGUE_PARTIAL_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, dialogueUnmatchedNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING, DIALOGUE_INCOMPLETE_NOTES, DIALOGUE_TOOL_OUTPUT_UNINDEXED, givenBeforeNote } from '../search/dialogue-format.ts'
 import { buildWindows, trimWindows, DIALOGUE_MAX_WINDOWS } from '../search/dialogue-windows.ts'
@@ -157,7 +157,7 @@ export interface DialogueRetrieval extends DialogueCandidates {
   allowed: ReadonlySet<string>
   /** 当前会话在统计范围内，含已在上下文中的消息。 */
   includesCurrent: boolean
-  /** 这次读取里取一条消息的可见段，补读向量命中用。 */
+  /** 取一条消息的全部可见段，补读向量命中用：向量按整条消息建，不止进全文索引的开头。 */
   messageOf: MessageOf
 }
 
@@ -197,7 +197,7 @@ export async function retrieveDialogue(args: DialogueQueryArgs, context: SearchC
   if (isContextUnknown) notes.push(DIALOGUE_CONTEXT_UNAVAILABLE)
   if (found.query !== args.query) notes.push('检索词超过 2048 字符，原话只按前 2048 字符查。')
   if (found.excludedInContext > 0) notes.push(excludedMessagesNote(found.excludedInContext, found.isExcludedAtLeast))
-  return { ...found, kind: 'ready', route, evidence, notes, isComplete, contextFilter, allowed: new Set(sessionIds), includesCurrent: sessionIds.includes(context.session.id), messageOf: messageReader(evidence, includeTools, contextFilter.isInContext) }
+  return { ...found, kind: 'ready', route, evidence, notes, isComplete, contextFilter, allowed: new Set(sessionIds), includesCurrent: sessionIds.includes(context.session.id), messageOf: onlyVisible(evidence.allSegments, includeTools, contextFilter.isInContext) }
 }
 
 /** 融合和装填时别的路带来的东西；只查原话时都没有。 */
@@ -258,7 +258,7 @@ export type FinishedDialogue = DialogueSearchResult & { merged: DialogueWindowFi
 
 /**
  * 向量也找到的补位消息随主批装填，只计向量名次，保留补位挑出的关键词证据。
- * 向量找到、关键词一路漏给的命中按向量的先后接在关键词候选后面，当作两路都找到；判它要读整条正文，向量只收了开头。
+ * 向量找到、关键词一路漏给的命中按向量的先后接在关键词候选后面，当作两路都找到；判它要读整条正文。
  * 按产品口径重算融合的脚本也用这一份。
  */
 export function fusionInputOf(retrieval: Pick<DialogueRetrieval, 'messages' | 'fillCount'> & Partial<Pick<DialogueRetrieval, 'missedHit'> & { evidence: Pick<DialogueEvidenceRead, 'allSegments'> }>, semantic: DialogueMessageCandidate[] = []) {

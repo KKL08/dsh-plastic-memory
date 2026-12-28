@@ -424,15 +424,15 @@ describe('状态和规模', () => {
     expect((await settings.state())!.segments).toEqual({ embedded: 0, total: 1 })
   })
 
-  it('一条消息只算进了全文索引的那些段', async () => {
+  it('一条消息的段全算，不止进了全文索引的', async () => {
     const { settings, dialogue } = setup()
-    // 每段 300 个汉字约 180 token：一条消息进索引的累计上限 6000 token，第 34 段起不算
+    // 每段 300 个汉字约 180 token，进全文索引的只有前 33 段
     const long = Array.from({ length: 40 }, () => '汉'.repeat(300))
     addSession(dialogue, 's1', [{ speaker: 'user', texts: long }])
-    expect((await settings.state())!.segments).toEqual({ embedded: 0, total: 33 })
+    expect((await settings.state())!.segments).toEqual({ embedded: 0, total: 40 })
   })
 
-  it('消息分页后仍按进索引的段估算，跨页不漏末条也不多算工具段', async () => {
+  it('消息分页后仍按段估算，跨页不漏末条也不多算工具段', async () => {
     const { settings, dialogue } = setup()
     const messages = Array.from({ length: 130 }, () => ({ speaker: 'user', texts: ['一', '二'] }))
     addSession(dialogue, 'a', [...messages, { speaker: 'tool', texts: ['略'] }])

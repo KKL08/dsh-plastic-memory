@@ -5,10 +5,11 @@ import { GLOBAL_SCOPE_KEY, scopeOfLedger } from '../scope.ts'
 import { isCompleteRead, resolveLiveFirst } from '../storage/table.ts'
 import type { MemoryLogger, MemoryStore } from '../store.ts'
 import { logLine } from '../secrets.ts'
-import { MESSAGE_INDEX_RULE } from '../search/segments.ts'
+import { MESSAGE_INDEX_MAX_TOKENS, SEGMENT_MAX_TOKENS } from '../search/segments.ts'
 import { DialogueStoreUnavailable } from '../storage/dialogue-records.ts'
 import type { DialogueRecordStore } from '../storage/dialogue-records.ts'
 import type { NoReviewList } from '../storage/no-review.ts'
+import { vectorSegmentsOf } from './dialogue-segments.ts'
 import { BATCH_SIZE, memoryFingerprint, memoryText, textHash } from './embedding.ts'
 import type { VectorLayer } from './lifecycle.ts'
 import type { VectorKey, VectorStore } from './store.ts'
@@ -17,9 +18,11 @@ import type { VectorKey, VectorStore } from './store.ts'
 const SLICE_MS = 4_000
 // 新建和手改文件没有统一通知，每五分钟对账一次，避免每一拍都扫全部目录。
 const RECONCILE_MS = 5 * 60_000
+// 0.2.2 及以前只给进全文索引的段建向量。开头这么多段一定都进，有这个段号的消息才可能缺后面的段。
+const MAYBE_MISSING_SEGMENT = MESSAGE_INDEX_MAX_TOKENS / SEGMENT_MAX_TOKENS
 
 interface DialogueSource {
-  store: Pick<DialogueRecordStore, 'state' | 'sessionIds' | 'session' | 'messageSeqsAfter' | 'indexedSegmentsOf'>
+  store: Pick<DialogueRecordStore, 'state' | 'sessionIds' | 'session' | 'messageSeqsAfter' | 'longMessageSeqs' | 'segmentsOf'>
   noReview: NoReviewList
   isEnabled(): boolean
 }
@@ -39,6 +42,8 @@ export class VectorBackfill {
   private isAdvancing = false
   // 跨拍只留副本键，发送前重新读当前文本。
   private readonly queue = new Map<string, Set<string>>()
+  // 0.2.2 及以前扫过的长消息，在这个进程里各会话的这份修订补到了哪条。
+  private readonly completedThrough = new Map<string, { revision: number; seq: number }>()
 
   constructor(store: MemoryStore, vectors: VectorLayer, dialogue: DialogueSource, log?: Pick<MemoryLogger, 'warn'>) {
     this.dialogue = dialogue
@@ -100,14 +105,13 @@ export class VectorBackfill {
     if (gen === undefined) return
     for (const [sessionId, revision] of sessions) {
       const previous = progress.get(sessionId)
+      if (previous && !await this.completeLongMessages(db, gen, { sessionId, revision, ...previous }, signal, deadline)) return
       let after = previous?.maxSeq ?? -1
       for (;;) {
         if (Date.now() >= deadline) return
         const seqs = store.messageSeqsAfter(gen, sessionId, after, BATCH_SIZE)
         if (!seqs.length && previous?.scanned && previous.maxSeq === after) break
-        const refs = seqs.flatMap(seq => store.indexedSegmentsOf(gen, sessionId, seq, MESSAGE_INDEX_RULE).segments
-          .filter(s => s.speaker === 'user' || s.speaker === 'assistant')
-          .map(s => ({ seq, segment: s.segment, hash: textHash(s.text) })))
+        const refs = seqs.flatMap(seq => this.referencesOf(gen, sessionId, seq))
         after = seqs.at(-1) ?? after
         const scanned = seqs.length < BATCH_SIZE
         db.appendReferences(gen, sessionId, revision, after, scanned, refs)
@@ -124,15 +128,42 @@ export class VectorBackfill {
     await this.sendDialogue(db, gen, signal, deadline)
   }
 
+  private referencesOf(gen: number, sessionId: string, seq: number) {
+    return vectorSegmentsOf(this.dialogue.store, gen, sessionId, seq).map(s => ({ seq, segment: s.segment, hash: textHash(s.text) }))
+  }
+
+  /** 给已扫过的长消息重写全部引用，会话进度不变；缺向量的段随后照常发送。这一拍该停了交回 false，下一拍从没补的那条接着来。 */
+  private async completeLongMessages(db: VectorStore, gen: number, session: { sessionId: string; revision: number; maxSeq: number; scanned: number },
+    signal: AbortSignal, deadline: number) {
+    const { sessionId, revision, maxSeq, scanned } = session
+    const done = this.completedThrough.get(sessionId)
+    const after = done?.revision === revision ? done.seq : -1
+    if (after >= maxSeq) return true
+    for (const seq of this.dialogue.store.longMessageSeqs(gen, sessionId, after, maxSeq, MAYBE_MISSING_SEGMENT)) {
+      if (Date.now() >= deadline) return false
+      db.appendReferences(gen, sessionId, revision, maxSeq, scanned === 1, this.referencesOf(gen, sessionId, seq))
+      this.completedThrough.set(sessionId, { revision, seq })
+      await new Promise(resolve => setImmediate(resolve))
+      if (signal.aborted || !this.dialogue.isEnabled()) return false
+    }
+    // 之后的新消息扫到时就是整条收
+    this.completedThrough.set(sessionId, { revision, seq: Infinity })
+    return true
+  }
+
   private async sendDialogue(db: VectorStore, gen: number, signal: AbortSignal, deadline: number) {
     const { store, noReview, isEnabled } = this.dialogue
     while (!signal.aborted && isEnabled() && Date.now() < deadline) {
       const rows = db.missingSegments(gen, BATCH_SIZE)
       if (!rows.length) return
       const items = []
+      // 同一条消息的段挨着，每批只读一次正文。
+      const read = new Map<string, ReturnType<typeof vectorSegmentsOf>>()
       for (const row of rows) {
-        const { segments } = store.indexedSegmentsOf(gen, row.sessionId, row.seq, MESSAGE_INDEX_RULE)
-        const segment = segments[row.segment]
+        const key = JSON.stringify([row.sessionId, row.seq])
+        let segments = read.get(key)
+        if (!segments) read.set(key, segments = vectorSegmentsOf(store, gen, row.sessionId, row.seq))
+        const segment = segments.find(s => s.segment === row.segment)
         if (!segment || textHash(segment.text) !== row.hash) {
           // 等上一批回包时会话被移出或重收，连同这份修订已嵌过的段一起撤掉。
           db.removeSegmentSession(gen, row.sessionId)

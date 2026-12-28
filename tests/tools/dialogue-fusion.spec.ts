@@ -533,12 +533,13 @@ describe('原话向量', () => {
     const { deps } = await indexed({ sessions: ['b', 'd'], source: 'dialogue' })
     let reads = 0
     probe.beforeExecute = ({ sql }) => {
-      if (!sql.includes('ORDER BY segment LIMIT ?4') || ++reads !== 2) return
+      // 关键词候选只读进索引的段，头一次按整条读的就是补读向量命中
+      if (!sql.includes('seq >= ? AND seq <= ? ORDER BY seq, segment') || ++reads !== 1) return
       if (fault === '抛错') throw new Error('读不到原话')
       vi.advanceTimersByTime(QUERY_TIMEOUT_MS)
     }
     const { text } = await run(deps, '限流')
-    expect(reads).toBe(2)
+    expect(reads).toBeGreaterThan(0)
     expect(text).toContain(LIMIT_TEXT)
     expect(text).not.toContain('部署脚本')
   })

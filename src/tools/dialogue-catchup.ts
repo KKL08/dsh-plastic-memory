@@ -175,7 +175,7 @@ export class DialogueCatchup {
   readonly evidence: DialogueEvidence
 
   /** 共享同一个对话记录库，只提供查询方法：查候选，和设置页看库的状态、逐条统计。 */
-  get readStore(): Pick<DialogueRecordStore, 'state' | 'probe' | 'search' | 'termHits' | 'countMessages' | 'countExcluded' | 'indexedSegmentsOf' | 'queued' | 'session' | 'sessionIds' | 'messageSeqsAfter'> {
+  get readStore(): Pick<DialogueRecordStore, 'state' | 'probe' | 'search' | 'termHits' | 'countMessages' | 'countExcluded' | 'segmentsOf' | 'queued' | 'session' | 'sessionIds' | 'messageSeqsAfter'> {
     return this.deps.store
   }
 
