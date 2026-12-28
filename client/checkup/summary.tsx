@@ -7,9 +7,10 @@ import type { ReactNode } from 'react'
 import { checkupKey, uncheckedCount, type CheckupResult, type CheckupView, type Scope } from '../../src/gui/contract.ts'
 import { NOT_RUN_KEYS } from '../command/protocol.ts'
 import { serverReason } from '../command/reason.ts'
-import { baseName, formatDay, formatDayTime, formatNumber, type Translate } from '../i18n.tsx'
+import { formatDay, formatDayTime, formatNumber, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { scopeLabel, type NavStore, type NewItemJump, type PageScope } from '../nav.ts'
+import { projectLabel } from '../project-name.tsx'
 import { autoCheckupTitle, effectiveFrequency } from './AutoCheckup.tsx'
 import { causeText } from './cause.ts'
 import { isDreamsScope, isDreamsUnreadable } from './dreams-duty.ts'
@@ -202,7 +203,7 @@ function runningSummary(runs: CheckupRuns, busy: PageScope | undefined, checkups
   if (busy === undefined) return undefined
   const holder = busyHolder(runs, checkups, busy)
   const kind = busy.kind === 'workspace' ? 'workspace' : 'global'
-  const name = busy.kind === 'workspace' ? { name: baseName(busy.workspacePath) } : undefined
+  const name = busy.kind === 'workspace' ? { name: projectLabel(busy.workspacePath, t) } : undefined
   return {
     title: holder === 'organize' ? t(`checkup.card.organizing.${kind}`, name)
       : holder === 'restore' ? t(`checkup.card.restoring.${kind}`, name)

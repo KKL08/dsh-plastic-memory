@@ -920,7 +920,7 @@ describe('统一排法：右上角的「暂不处理」要先确认跨项目时'
     setup([other], { ...MODEL, respond })
     const title = 'blog 里的这条适合所有项目'
     await click('暂不处理', cardOfTitle(title))
-    expect(await screen.findByText('这条记忆属于 blog 项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
+    expect(await screen.findByText('这条记忆属于「blog」项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
     expect(within(cardOfTitle(title)).queryByRole('group', { name: '直接处理' })).toBeNull()
     expect(within(cardOfTitle(title)).queryByRole('textbox')).toBeNull()
   })

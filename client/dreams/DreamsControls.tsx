@@ -14,9 +14,10 @@ import { CommandFeedback } from '../command/confirm.tsx'
 import { isOutcomeUnknown } from '../command/protocol.ts'
 import { useCommandRunner, type CommandRunner } from '../command/useCommandRunner.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
-import { baseName, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
+import { formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { scopeLabel, type PageScope } from '../nav.ts'
+import { projectLabel } from '../project-name.tsx'
 import { RunIcon } from '../checkup/RunCheckup.tsx'
 import { MenuOption, OwnList } from '../checkup/ScopeMenu.tsx'
 import { SettingLink, SettingRow } from '../checkup/SettingRow.tsx'
@@ -68,7 +69,7 @@ const valueText = (t: Translate, isOn: boolean) => t(isOn ? 'dreams.value.on' : 
 function menuTitle(t: Translate, kind: Switch, scope: PageScope): string {
   // 回看补记只在项目和「全部」上有
   if (kind === 'review') return scope.kind === 'all' ? t('dreams.menu.title.review.all') : t('dreams.menu.title.review.workspace', { name: scopeLabel(scope, t) })
-  return scope.kind === 'all' ? t('dreams.menu.title.all') : scope.kind === 'global' ? t('dreams.menu.title.global') : t('dreams.menu.title.workspace', { name: baseName(scope.workspacePath) })
+  return scope.kind === 'all' ? t('dreams.menu.title.all') : scope.kind === 'global' ? t('dreams.menu.title.global') : t('dreams.menu.title.workspace', { name: projectLabel(scope.workspacePath, t) })
 }
 
 /**

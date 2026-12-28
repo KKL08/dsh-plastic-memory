@@ -10,6 +10,7 @@ import { useGateway, type BorrowedSession } from './gateway.ts'
 import { formatNumber, useT } from './i18n.tsx'
 import type { PageScope } from './nav.ts'
 import { shortFolder } from './path.ts'
+import { projectOf } from './project-name.tsx'
 import { memoryCountText } from './pending/project-switch.tsx'
 import { Dialog } from './settings/controls.tsx'
 import { Button } from './ui/Button.tsx'
@@ -95,7 +96,7 @@ function LinkDialog({ workspaces, onClose, onLink }: { workspaces: readonly Swit
           <PickList
             label={title}
             options={workspaces.map(w => ({
-              id: w.workspaceId, name: w.title, badge: w.isSameFolder ? t('link.sameFolder') : undefined,
+              id: w.workspaceId, name: w.title, hint: w.isShared ? undefined : projectOf(w.projectKey, t).hint, badge: w.isSameFolder ? t('link.sameFolder') : undefined,
               count: w.memoryCount === 0 ? t('link.noMemories') : memoryCountText(w.memoryCount, t), lines: [shortFolder(w.folder)],
             }))}
             value={picked}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { act, fireEvent, screen, within } from '@testing-library/react'
-import type { ProjectSwitchItem } from '../../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, type ProjectSwitchItem } from '../../src/gui/contract.ts'
 import type { FakeGatewayInit } from '../gateway.fake.ts'
 import { deferred } from '../test-utils.tsx'
 import { healthView, pendingView, projectSwitch } from '../test-views.ts'
@@ -27,10 +27,17 @@ describe('工作区的切换卡', () => {
     const { commands } = show()
     expect(cardOfTitle(ONE)).toHaveTextContent('现在用的有 3 条。')
     expect([...cardOfTitle(ONE).querySelectorAll('.pm-pick-row')].map(row => [...row.querySelectorAll('.pm-pick-name, .pm-pick-count, .pm-pick-line')].map(el => el.textContent)))
-      .toEqual([['app#0c1d2e3f', '12 条记忆', '10 月 3 日更新', '「发布流程」「接口超时」']])
+      .toEqual([['app', '12 条记忆', '10 月 3 日更新', '「发布流程」「接口超时」']])
     expect(card(ONE).queryByRole('radio')).toBeNull()
     await click('切换', cardOfTitle(ONE))
     expect(commands()).toEqual([{ cmd: 'switch-project', workspaceId: 'ws-app', projectKey: '/w/app#0c1d2e3f' }])
+  })
+
+  it('有同名项目：候选的名字后面写上级目录', () => {
+    const [candidate] = projectSwitch().candidates
+    const named = { projectKey: candidate!.projectKey, name: 'app', hint: 'legacy', folder: '/w/legacy/app', isUnlinked: true as const }
+    show(projectSwitch(), { views: { pending: pendingView({ extraItems: [projectSwitch()] }), health: healthView(), projects: { version: GUI_VIEW_VERSION, projects: [named] } } })
+    expect(cardOfTitle(ONE).querySelector('.pm-pick-name')).toHaveTextContent(/^app legacy$/)
   })
 
   it('有几份：单选行按给的顺序列，都不预选；没选时「切换」不可点、写明原因，选了哪份就换成哪份', async () => {

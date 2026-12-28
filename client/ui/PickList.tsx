@@ -3,11 +3,14 @@
  * 比「移到项目…」的单选行多了数量和说明，那边一行一个名字，放不下。只有一行可用时给 PickedRow，同样的排法、不画单选。
  */
 import { useId, type ReactNode } from 'react'
+import { ProjectTitle } from '../project-name.tsx'
 import { Chip } from './Chip.tsx'
 
 export interface PickOption {
   id: string
   name: string
+  /** 名称后面的次文字：和同名的区分开的上级目录。 */
+  hint?: string | undefined
   /** 跟在名称后面的胶囊。 */
   badge?: string | undefined
   /** 这一行右侧的数量。 */
@@ -20,7 +23,7 @@ function PickBody({ option }: { option: PickOption }) {
   return (
     <span className="pm-pick-body">
       <span className="pm-pick-head">
-        <span className="pm-pick-name">{option.name}</span>
+        <span className="pm-pick-name"><ProjectTitle name={option.name} hint={option.hint} /></span>
         {option.badge !== undefined ? <span className="pm-pick-badge"><Chip variant="neutral">{option.badge}</Chip></span> : null}
         <span className="pm-pick-count">{option.count}</span>
       </span>
@@ -65,6 +68,9 @@ export const pickListCss = `
 .pm-pick-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .pm-pick-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); }
 .pm-pick-name { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+/* 名称完整显示，放不下折行 */
+.pm-pick-name .pm-project { flex-wrap: wrap; }
+.pm-pick-name .pm-project-name { white-space: normal; }
 .pm-pick-count { flex: none; margin-left: auto; }
 .pm-pick-line { font-size: 12px; line-height: 1.5; color: var(--pm-text-2); overflow-wrap: anywhere; }
 .pm-pick-badge { flex: none; display: inline-flex; }

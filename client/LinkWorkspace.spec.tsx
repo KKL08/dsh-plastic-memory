@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, within } from '@testing-library/react'
-import type { MemoryCommand, MemoryCommandResult, SwitchTarget, UnlinkedProject } from '../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, type MemoryCommand, type MemoryCommandResult, type SwitchTarget, type UnlinkedProject } from '../src/gui/contract.ts'
 import { createFakeGateway } from './gateway.fake.ts'
 import { MemoryPage } from './MemoryPage.tsx'
 import { ALL_SCOPE, createNavStore, openMemoryPage, type PageScope } from './nav.ts'
@@ -12,8 +12,8 @@ import { libraryView } from './test-views.ts'
 const OLD: PageScope = { kind: 'workspace', workspacePath: '/w/old' }
 const APP: PageScope = { kind: 'workspace', workspacePath: '/w/app' }
 
-const same: SwitchTarget = { workspaceId: 'ws-same', title: '重构', folder: '/home/someone/work/old', memoryCount: 3, isSameFolder: true, isShared: false }
-const empty: SwitchTarget = { workspaceId: 'ws-empty', title: '新项目', folder: '/data/new', memoryCount: 0, isSameFolder: false, isShared: false }
+const same: SwitchTarget = { workspaceId: 'ws-same', title: '重构', folder: '/home/someone/work/old', projectKey: '/home/someone/work/old#0c1d2e3f', memoryCount: 3, isSameFolder: true, isShared: false }
+const empty: SwitchTarget = { workspaceId: 'ws-empty', title: '新项目', folder: '/data/new', projectKey: '/data/new', memoryCount: 0, isSameFolder: false, isShared: false }
 
 const layers = [
   { layer: OLD, items: [memory({ id: 'o1', workspacePath: '/w/old' })] },
@@ -79,6 +79,14 @@ describe('关联到工作区：弹框', () => {
     ])
     expect(dialog().getAllByRole('radio').map(r => (r as HTMLInputElement).checked)).toEqual([true, false])
     expect(dialog().getAllByRole('button').map(b => b.textContent)).toEqual(['', '取消', '关联'])
+  })
+
+  it('和别的项目同名的工作区：标题后面写上级目录；它和别的工作区共用一份记忆时那是文件夹的，不写', async () => {
+    const { gateway } = await open([same, { ...empty, isShared: true }])
+    const named = (projectKey: string, name: string, hint: string) => ({ projectKey, name, hint, folder: projectKey })
+    act(() => { gateway.setView('projects', { version: GUI_VIEW_VERSION, projects: [named(same.projectKey, '重构', 'work'), named(empty.projectKey, 'new', 'data')] }) })
+    openDialog()
+    expect(rows().map(([name]) => name)).toEqual(['重构 work', '新项目'])
   })
 
   it('选中的工作区现在有记忆：按钮左边写它们会移到「未关联」；换选还没有记忆的就不写', async () => {

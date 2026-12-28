@@ -21,7 +21,7 @@ import { executeForget } from '../../src/tools/forget.ts'
 import { executeHealth } from '../../src/tools/health.ts'
 import { RETENTION_MS } from '../../src/retention.ts'
 import { BLOAT_THRESHOLD } from '../../src/governance/rule-scan.ts'
-import { BLOAT_LIMIT_CHARS, GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, PENDING_ITEM_KINDS, checkupViewSchema, deletedViewSchema, healthViewSchema, checkupKey, libraryViewSchema, pendingViewSchema, sessionViewFile, sessionViewSchema, workspaceMapViewSchema, type CheckupView, type GlobalViewName, type PendingItem } from '../../src/gui/contract.ts'
+import { BLOAT_LIMIT_CHARS, GUI_CHECKUP_VIEW_FILE, GUI_PROJECTS_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, PENDING_ITEM_KINDS, checkupViewSchema, deletedViewSchema, healthViewSchema, checkupKey, libraryViewSchema, pendingViewSchema, sessionViewFile, sessionViewSchema, workspaceMapViewSchema, type CheckupView, type GlobalViewName, type PendingItem } from '../../src/gui/contract.ts'
 import { GLOBAL_VIEW_NAMES, buildCheckupView, buildSessionView, splitBaselineRef } from '../../src/gui/views.ts'
 import { VIEW_REPLACE_GAP_MS, ViewWriter, collectGlobalViews } from '../../src/gui/view-writer.ts'
 import type { MemoryRecord } from '../../src/record-schema.ts'
@@ -993,9 +993,9 @@ describe('视图写入', () => {
     renames.length = 0
     await Promise.all([writer.request(['pending']), writer.request(['library']), writer.request(['pending'])])
     expect(collects).toBe(1)
-    // 文件系统边界：两个受影响的文件各替换一次，没受影响的不写
+    // 文件系统边界：两个受影响的文件各替换一次，项目名视图还没有、跟着写一次，没受影响的不写
     const viewPath = (name: GlobalViewName) => join(root, GUI_VIEW_DIR, GUI_VIEW_FILES[name])
-    expect(renames.filter(p => p.startsWith(join(root, GUI_VIEW_DIR))).sort()).toEqual([viewPath('library'), viewPath('pending')].sort())
+    expect(renames.filter(p => p.startsWith(join(root, GUI_VIEW_DIR))).sort()).toEqual([viewPath('library'), viewPath('pending'), join(root, GUI_VIEW_DIR, GUI_PROJECTS_VIEW_FILE)].sort())
     expect(pendingViewSchema.parse(await readView('pending')).items).toEqual([])
     expect(libraryViewSchema.parse(await readView('library')).layers[1].items.map((i: { id: string }) => i.id)).toEqual(['mem_a'])
     await expect(readFile(join(root, GUI_VIEW_DIR, GUI_VIEW_FILES.health), 'utf8')).rejects.toThrow()
@@ -1207,7 +1207,7 @@ describe('视图写入', () => {
     release()
     await disposing
     await inFlight
-    expect((await listViews()).sort()).toEqual(Object.values(GUI_VIEW_FILES).sort())
+    expect((await listViews()).sort()).toEqual([...Object.values(GUI_VIEW_FILES), GUI_PROJECTS_VIEW_FILE].sort())
 
     await expect(writer.requestSession(buildSessionView(sessionBase))).resolves.toBeUndefined()
     await expect(writer.requestWorkspace('/w/app', '/w/app')).resolves.toBeUndefined()
@@ -1215,7 +1215,7 @@ describe('视图写入', () => {
     await expect(writer.rewriteAll()).resolves.toBeUndefined()
     await nextTicks()
     expect(collects).toBe(1)
-    expect((await listViews()).sort()).toEqual(Object.values(GUI_VIEW_FILES).sort())
+    expect((await listViews()).sort()).toEqual([...Object.values(GUI_VIEW_FILES), GUI_PROJECTS_VIEW_FILE].sort())
   })
 
   /** 一个只写体检视图的写入器：收集交给调用方（先采集好的视图），时钟与间隔等待可注入。 */

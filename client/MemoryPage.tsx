@@ -15,11 +15,13 @@ import {
   type DeletedView, type LibraryView, type PendingLevel, type PendingView, type Scope,
 } from '../src/gui/contract.ts'
 import { isViewLoading, useGateway, viewData } from './gateway.ts'
-import { formatNumber, useT } from './i18n.tsx'
+import { formatCalendarDay, formatNumber, useT, type Translate } from './i18n.tsx'
 import {
   ALL_SCOPE, MEMORY_VIEWS, allScopesSub, compareScopes, isInScope, samePageScope, scopeLabel, useCanOpen, useNavTarget, useSectionJump,
   type MemoryView, type NavStore, type NavTarget, type PageScope,
 } from './nav.ts'
+import { shortFolder } from './path.ts'
+import { ProjectTitle, projectOf } from './project-name.tsx'
 import { todoItemKey, todoItems, todoItemScopes } from './pending/items.ts'
 import { PendingTab } from './pending/PendingTab.tsx'
 import { useCheckupRuns } from './checkup/runs.ts'
@@ -68,10 +70,10 @@ function countTodo(pending: PendingView | undefined, scope: PageScope, outside =
 }
 
 /**
- * 左栏列出的作用域：全局在前，项目按显示名的字母序（同名按路径）。项目取有记忆的、只剩最近删除的、有待处理的；
+ * 左栏列出的作用域：全局在前，项目按名字，没有工作区在用的排最后（见 compareProjects）。项目取有记忆的、只剩最近删除的、有待处理的；
  * extra 是另外要列出的项目（当前对话的项目，没有记忆也列）。同一个项目只列一次（末尾带不带分隔符都算同一个），取视图里的写法。
  */
-function listScopes(library: LibraryView | undefined, deleted: DeletedView | undefined, pending: PendingView | undefined, extra: readonly string[]): Scope[] {
+function listScopes(library: LibraryView | undefined, deleted: DeletedView | undefined, pending: PendingView | undefined, extra: readonly string[], t: Translate): Scope[] {
   const projects: Scope[] = []
   const add = (workspacePath: string) => {
     const project: Scope = { kind: 'workspace', workspacePath }
@@ -81,7 +83,7 @@ function listScopes(library: LibraryView | undefined, deleted: DeletedView | und
   for (const { memory } of deleted?.items ?? []) if (memory.workspacePath !== undefined && memory.scope === 'workspace') add(memory.workspacePath)
   for (const item of pending === undefined ? [] : todoItems(pending)) for (const scope of todoItemScopes(item)) if (scope.kind === 'workspace') add(scope.workspacePath)
   for (const workspacePath of extra) add(workspacePath)
-  return [{ kind: 'global' }, ...projects.sort(compareScopes)]
+  return [{ kind: 'global' }, ...projects.sort((a, b) => compareScopes(a, b, t))]
 }
 
 export function MemoryPage({ nav }: { nav: NavStore }) {
@@ -159,9 +161,11 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
   /** 标「当前对话」的项目：从对话进来、对话在项目里时。 */
   const chatPath = chat?.kind === 'workspace' ? chat.workspacePath : undefined
 
-  const scopes = listScopes(library, deleted, pending, [chatPath, scope.kind === 'workspace' ? scope.workspacePath : undefined].filter(p => p !== undefined))
+  const scopes = listScopes(library, deleted, pending, [chatPath, scope.kind === 'workspace' ? scope.workspacePath : undefined].filter(p => p !== undefined), t)
   const isChat = (s: PageScope) => chat?.kind === 'workspace' && samePageScope(s, chat)
   const projectCount = scopes.length - 1
+  const project = scope.kind === 'workspace' ? projectOf(scope.workspacePath, t) : undefined
+  const now = Date.now()
   const select = (next: PageScope) => { nav.update({ scope: next, memoryId: undefined }) }
   const counts = countTodo(pending, scope)
   const libraryCount = library?.layers.filter(l => isInScope([l.layer], scope)).reduce((n, l) => n + l.items.length, 0)
@@ -215,17 +219,23 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
               if (s.kind === 'all') return { sub: allScopesSub(projectCount, t), count }
               // 记忆还没读到或读取失败：不写条数，免得写成「0 条」
               const n = library === undefined ? undefined : library.layers.find(l => sameScope(l.layer, s))?.items.length ?? 0
+              const countText = n === undefined ? [] : [t(n === 1 ? 'rail.count.one' : 'rail.count', { n: formatNumber(n) })]
+              const { sharedBy, updatedAt } = s.kind === 'workspace' ? projectOf(s.workspacePath, t) : {}
+              const chatText = isChat(s) ? [t('scope.currentChat')] : []
+              // 没有工作区在用、几个工作区共用的，写认出它要用的，不写分数
+              const usage = updatedAt !== undefined ? t('rail.updated', { date: formatCalendarDay(updatedAt, now, t) })
+                : sharedBy !== undefined ? t('scope.shared', { n: formatNumber(sharedBy.length) }) : undefined
+              if (usage !== undefined) return { sub: [...countText, usage, ...chatText].join(' · '), count }
               // 体检在配置文件里关了：只写条数，不打分（和体检页一致）
               const layer = health?.layers.find(l => sameScope(l.layer, s))
               const score = isGovernanceEnabled ? scoreOf(layer, checkups?.scopes.find(e => sameScope(e.scope, s))) : undefined
-              const parts: string[] = n === undefined ? [] : [t(n === 1 ? 'rail.count.one' : 'rail.count', { n: formatNumber(n) })]
+              const parts = [...countText]
               if (score === 'secret') parts.push(t('rail.unscored'))
               else if (score !== undefined) parts.push(t('health.score', { score: formatNumber(score) }))
               // 上次体检的内容检查没覆盖全：写还有几条没查
               const partial = isGovernanceEnabled && layer !== undefined && layer.lastCheckupAt !== null ? partialOf([layer]) : undefined
               if (partial !== undefined && partial.scopes > 0) parts.push(partial.unchecked > 0 ? t('rail.unchecked', { n: formatNumber(partial.unchecked) }) : t('rail.partial'))
-              if (isChat(s)) parts.push(t('scope.currentChat'))
-              return { sub: parts.join(' · '), count }
+              return { sub: [...parts, ...chatText].join(' · '), count }
             }}
           />
           {canOpenSettings
@@ -249,11 +259,19 @@ export function MemoryPage({ nav }: { nav: NavStore }) {
           />
           <header className="pm-head">
             <div className="pm-head-main">
-              <h2 className="pm-head-title">{scopeLabel(scope, t)}</h2>
+              <h2 className="pm-head-title">{project === undefined ? scopeLabel(scope, t) : <ProjectTitle {...project} />}</h2>
+              {project?.isUnlinked ? <Chip variant="neutral">{t('scope.unlinked')}</Chip> : null}
+              {project?.sharedBy !== undefined ? <Chip variant="neutral">{t('scope.shared', { n: formatNumber(project.sharedBy.length) })}</Chip> : null}
               {isChat(scope) ? <Chip variant="neutral">{t('scope.currentChat')}</Chip> : null}
               {scope.kind === 'global' ? <span className="pm-head-path">{t('scope.global.sub')}</span> : null}
             </div>
             {unlinked === undefined ? headCount : <LinkWorkspace key={unlinked.projectKey} project={unlinked} session={session}>{headCount}</LinkWorkspace>}
+            {project?.updatedAt !== undefined
+              ? <p className="pm-head-note">{t('scope.unlinked.from', { folder: shortFolder(project.folder), date: formatCalendarDay(project.updatedAt, now, t) })}</p>
+              : null}
+            {project?.sharedBy !== undefined
+              ? <p className="pm-head-note">{t('scope.shared.by', { names: project.sharedBy.map((name, i) => t(i === 0 ? 'scope.shared.name' : 'scope.shared.name.next', { name })).join('') })}</p>
+              : null}
           </header>
           {isGovernanceEnabled ? (
             <ScopeOverview
@@ -405,7 +423,7 @@ function NarrowScope({ scopes, selected, onSelect, others, onSettings }: {
 
 /**
  * 左栏范围列表：每行名称、副行（条数 · 分数）、右侧待处理标记加件数（密钥红三角，其余琥珀圆点；读屏念件数）。
- * 上下键在范围间移动并选中，只有选中行在 Tab 序列里。
+ * 没有工作区在用的项目排在最后，前面一行小标题「未关联」。上下键在范围间移动并选中，只有选中行在 Tab 序列里。
  */
 function ScopeRail({ scopes, selected, onSelect, row }: {
   scopes: readonly PageScope[]
@@ -415,6 +433,7 @@ function ScopeRail({ scopes, selected, onSelect, row }: {
 }) {
   const t = useT()
   const list = useRef<HTMLUListElement>(null)
+  const firstUnlinked = scopes.findIndex(s => s.kind === 'workspace' && projectOf(s.workspacePath, t).isUnlinked)
   const index = Math.max(0, scopes.findIndex(s => samePageScope(s, selected)))
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
@@ -432,6 +451,7 @@ function ScopeRail({ scopes, selected, onSelect, row }: {
           const { sub, count } = row(scope)
           return (
             <li key={checkupKey(scope)} className={scope.kind === 'all' ? 'pm-rail-item pm-rail-item--all' : 'pm-rail-item'}>
+              {i === firstUnlinked ? <p className="pm-rail-group">{t('scope.unlinked')}</p> : null}
               <button
                 type="button"
                 className="pm-rail-scope"
@@ -440,7 +460,7 @@ function ScopeRail({ scopes, selected, onSelect, row }: {
                 onClick={() => { if (!isSelected) onSelect(scope) }}
                 onKeyDown={onKeyDown}
               >
-                <span className="pm-rail-name" title={scopeLabel(scope, t)}>{scopeLabel(scope, t)}</span>
+                <span className="pm-rail-name" title={scopeLabel(scope, t)}>{scope.kind === 'workspace' ? <ProjectTitle {...projectOf(scope.workspacePath, t)} /> : scopeLabel(scope, t)}</span>
                 <span className="pm-rail-sub">{sub}</span>
                 {count.isIncomplete
                   ? (
@@ -494,6 +514,8 @@ export const memoryPageCss = `
 .pm-rail-scope[aria-current='true'] { background: var(--pm-pressed); }
 .pm-rail-name { grid-column: 1; font-size: 14px; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pm-rail-scope[aria-current='true'] .pm-rail-name { font-weight: 600; }
+.pm-rail-name .pm-project { display: flex; }
+.pm-rail-group { margin: 10px 0 2px; padding: 10px 10px 0; border-top: .5px solid var(--pm-line); font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--pm-text-2); }
 .pm-rail-sub { grid-column: 1; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pm-rail-badge { grid-column: 2; grid-row: 1 / span 2; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; }
 /* 件数读不到：普通次文字 */
@@ -534,6 +556,11 @@ export const memoryPageCss = `
 .pm-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
 .pm-head-main { flex: 1 1 200px; min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
 .pm-head-title { min-width: 0; overflow-wrap: anywhere; margin: 0; font-size: 20px; font-weight: 600; line-height: 28px; color: var(--pm-text); }
+/* 标题完整显示，放不下折行，上级目录跟着折到下一行 */
+.pm-head-title .pm-project { flex-wrap: wrap; }
+.pm-head-title .pm-project-name { white-space: normal; }
+/* 标题行下面一行：以前在哪、哪几个工作区共用 */
+.pm-head-note { flex: 1 0 100%; margin: -4px 0 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); overflow-wrap: anywhere; }
 .pm-head-path { min-width: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 标题行右侧的记忆条数：放不下时折到下一行靠右 */
 .pm-head-count { margin-left: auto; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }

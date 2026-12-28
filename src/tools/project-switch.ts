@@ -1,3 +1,4 @@
+import { basename } from 'node:path'
 import type { WorkspaceProject, WorkspaceProjects } from '../capabilities/workspace-projects.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { isInScope } from '../scope.ts'
@@ -7,6 +8,9 @@ import type { MemoryStore } from '../store.ts'
 /** 各项目在用的记忆，新的在前。读不出的文件不算；没有列出的项目当没有记忆。 */
 export type ProjectMemories = ReadonlyMap<string, readonly MemoryRecord[]>
 type BoundWorkspace = Extract<WorkspaceProject, { isBound: true }>
+
+/** 工作区给人看的名字：标题，空的用它的主文件夹名。 */
+export const workspaceName = (title: string, folder: string) => title.trim() || basename(folder) || folder
 
 /** 从一个项目目录里读到的记录里挑出在用的，新的在前。 */
 export function liveMemories(projectKey: string, located: Iterable<LocatedRecord>): MemoryRecord[] {
@@ -76,8 +80,8 @@ export async function listUnlinkedProjects({ projects, store }: ProjectSwitchDep
       if (!workspace.isBound) return []
       const memoryCount = memories.get(workspace.projectKey)?.length ?? 0
       if (!canSwitch(projects, workspace, project.projectKey, { count: memoryCount, isComplete: !unreadable.has(workspace.projectKey) })) return []
-      const { workspaceId, title, folder } = workspace
-      return [{ workspaceId, title, folder, memoryCount, isSameFolder: projects.isFromFolder(project.projectKey, folder), isShared: isShared(workspaces, workspace) }]
+      const { workspaceId, title, folder, projectKey } = workspace
+      return [{ workspaceId, title: workspaceName(title, folder), folder, projectKey, memoryCount, isSameFolder: projects.isFromFolder(project.projectKey, folder), isShared: isShared(workspaces, workspace) }]
     }).sort((a, b) => Number(b.isSameFolder) - Number(a.isSameFolder)),
   }))
 }

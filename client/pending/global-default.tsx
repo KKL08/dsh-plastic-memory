@@ -7,6 +7,7 @@ import { useState } from 'react'
 import type { DefaultProjectView } from '../../src/gui/contract.ts'
 import { formatNumber, useT } from '../i18n.tsx'
 import { baseName } from '../path.ts'
+import { compareProjects, projectLabel, projectOf } from '../project-name.tsx'
 import { AdviceNote } from '../ui/Advice.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Icon } from '../ui/Icon.tsx'
@@ -15,12 +16,6 @@ import { PlanBlock } from './unified.tsx'
 
 /** 项目多时先露几个，其余收起。 */
 const PROJECTS_SHOWN = 3
-
-/** 项目的显示顺序：按显示名（路径最后一段），同名再按路径。 */
-function byDisplayName(a: DefaultProjectView, b: DefaultProjectView): number {
-  const [x, y] = [baseName(a.workspace), baseName(b.workspace)]
-  return x !== y ? (x < y ? -1 : 1) : a.workspace < b.workspace ? -1 : a.workspace > b.workspace ? 1 : 0
-}
 
 export function GlobalDefaultCard({ item, session, now, typeLabel, onDone, onEdit }: CardProps<'global-default'> & {
   /** 「去改这条记忆」：去记忆查看的全局列表、定位到这条。 */
@@ -63,7 +58,7 @@ export function GlobalDefaultCard({ item, session, now, typeLabel, onDone, onEdi
 function Projects({ projects }: { projects: readonly DefaultProjectView[] }) {
   const t = useT()
   const [isExpanded, setExpanded] = useState(false)
-  const sorted = [...projects].sort(byDisplayName)
+  const sorted = [...projects].sort((a, b) => compareProjects(a.workspace, b.workspace, t))
   const hidden = sorted.length - PROJECTS_SHOWN
   const shown = isExpanded || hidden <= 0 ? sorted : sorted.slice(0, PROJECTS_SHOWN)
   return (
@@ -72,7 +67,7 @@ function Projects({ projects }: { projects: readonly DefaultProjectView[] }) {
       <ul className="pm-gd-list">
         {shown.map(p => (
           <li key={p.workspace} className="pm-gd-row">
-            <span className="pm-gd-name" title={p.workspace}>{baseName(p.workspace)}</span>
+            <span className="pm-gd-name" title={projectOf(p.workspace, t).folder}>{projectLabel(p.workspace, t)}</span>
             <span className="pm-gd-what">
               {p.counterparts.map((c, i) => <Counterpart key={i} counterpart={c} />)}
               {p.moreCount > 0 ? <span className="pm-gd-extra">{t('pending.globalDefault.moreHere', { n: formatNumber(p.moreCount) })}</span> : null}

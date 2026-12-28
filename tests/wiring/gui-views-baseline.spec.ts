@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
-import { GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_WORKSPACE_MAP_FILE, sessionViewFile } from '../../src/gui/contract.ts'
+import { GUI_CHECKUP_VIEW_FILE, GUI_PROJECTS_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_WORKSPACE_MAP_FILE, sessionViewFile } from '../../src/gui/contract.ts'
 import { bootScene, fixClock } from '../helpers/baseline-scene.ts'
 import { registerPluginCleanup } from '../helpers/plugin-host.ts'
 import { dialogueTimer } from '../helpers/plugin-setup.ts'
@@ -70,7 +70,7 @@ it('写出的视图文件和基准文件相同；后台收对话记录、记录�
   expect(await t.command(session, '/memory refresh-views')).toMatchObject({ ok: true })
   const dir = join(t.memoryRoot, GUI_VIEW_DIR)
   const sessionView = sessionViewFile('sess-main')
-  const files = [...Object.values(GUI_VIEW_FILES), GUI_CHECKUP_VIEW_FILE, GUI_WORKSPACE_MAP_FILE, sessionView]
+  const files = [...Object.values(GUI_VIEW_FILES), GUI_CHECKUP_VIEW_FILE, GUI_PROJECTS_VIEW_FILE, GUI_WORKSPACE_MAP_FILE, sessionView]
   const written = (await readdir(dir, { recursive: true, withFileTypes: true })).filter(e => e.isFile()).map(e => join(e.parentPath, e.name))
   expect(written.sort()).toEqual(files.map(f => join(dir, f)).sort())
 

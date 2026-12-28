@@ -389,8 +389,8 @@ describe('弹框的清单', () => {
     await w.remember(used.key)
     const empty = await w.open(C, '空的')
     await w.remember('/work/gone')
-    const target = { workspaceId: id, title: 'a', folder: A, memoryCount: 1, isShared: false }
-    const emptyTarget = { workspaceId: empty.id, title: '空的', folder: C, memoryCount: 0, isSameFolder: false, isShared: false }
+    const target = { workspaceId: id, title: 'a', folder: A, projectKey: key, memoryCount: 1, isShared: false }
+    const emptyTarget = { workspaceId: empty.id, title: '空的', folder: C, projectKey: C, memoryCount: 0, isSameFolder: false, isShared: false }
     const listed = await unlinked(w)
     expect(listed).toHaveLength(2)
     expect(listed).toEqual(expect.arrayContaining([
@@ -399,6 +399,13 @@ describe('弹框的清单', () => {
     ]))
     ok(await w.switchTo(id, A))
     expect((await unlinked(w))!.map(p => p.projectKey).sort()).toEqual([key, '/work/gone'].sort())
+  })
+
+  it('工作区的标题是空的：写它的文件夹名', async () => {
+    const w = world()
+    await w.remember(A)
+    await w.open(B, ' ')
+    expect(await unlinked(w)).toMatchObject([{ projectKey: A, workspaces: [{ title: 'b', folder: B }] }])
   })
 
   it('另起的键按去掉后缀的路径认同一个文件夹；还没有对照的工作区不列', async () => {

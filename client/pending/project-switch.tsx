@@ -5,7 +5,8 @@
 import { useState } from 'react'
 import type { ProjectSwitchItem } from '../../src/gui/contract.ts'
 import type { BorrowedSession } from '../gateway.ts'
-import { baseName, formatCalendarDay, formatNumber, useT, type Translate } from '../i18n.tsx'
+import { formatCalendarDay, formatNumber, useT, type Translate } from '../i18n.tsx'
+import { projectOf } from '../project-name.tsx'
 import { Button } from '../ui/Button.tsx'
 import { DismissButton } from '../ui/DismissButton.tsx'
 import { PickedRow, PickList, type PickOption } from '../ui/PickList.tsx'
@@ -15,8 +16,9 @@ import { Card, ResultShell, titleOf, useCardAction, type Outcome } from './cards
 export const memoryCountText = (n: number, t: Translate) => t(n === 1 ? 'checkup.status.count.one' : 'checkup.status.count', { n: formatNumber(n) })
 
 function optionOf({ projectKey, memoryCount, updatedAt, latestNames: [first, second] }: ProjectSwitchItem['candidates'][number], now: number, t: Translate): PickOption {
+  const { name, hint } = projectOf(projectKey, t)
   return {
-    id: projectKey, name: baseName(projectKey), count: memoryCountText(memoryCount, t),
+    id: projectKey, name, hint, count: memoryCountText(memoryCount, t),
     lines: [
       t('pending.switch.updated', { date: formatCalendarDay(updatedAt, now, t) }),
       second === undefined ? t('pending.switch.latest.one', { first: first! }) : t('pending.switch.latest', { first: first!, second }),

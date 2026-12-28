@@ -922,19 +922,19 @@ describe('SidebarTab 跨项目确认', () => {
         : { ok: false, cmd: command.cmd, code: 'cross-workspace', rejected: [{ id: 'p2', workspacePath: '/w/blog' }] },
     )
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '采纳建议' })) })
-    expect(screen.getByText('这条记忆属于 blog 项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
+    expect(screen.getByText('这条记忆属于「blog」项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByRole('button', { name: '采纳建议' })).toHaveAttribute('aria-disabled', 'true')
 
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    expect(screen.queryByText(/属于 blog 项目/)).toBeNull()
+    expect(screen.queryByText(/属于「blog」项目/)).toBeNull()
     expect(gateway.executed).toHaveLength(1)
 
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '采纳建议' })) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '继续处理' })) })
     expect(gateway.executed.map(e => e.command).at(-1)).toEqual({ cmd: 'apply-proposal', decisionId: 'pd_1', suggestionId: 'sg_1', allowCrossWorkspace: true })
     expect(screen.getByText('按模型建议处理。以后体检不再把它们当冲突。')).toBeInTheDocument()
-    expect(screen.queryByText(/属于 blog 项目/)).toBeNull()
+    expect(screen.queryByText(/属于「blog」项目/)).toBeNull()
   })
 })
 

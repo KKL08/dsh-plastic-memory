@@ -7,7 +7,7 @@ import { useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'r
 import { sameScope, type PendingLevel, type RecentAction, type Scope, type ScopeOrAll } from '../src/gui/contract.ts'
 import type { HostContext } from './host.ts'
 import { formatNumber, type Translate } from './i18n.tsx'
-import { baseName } from './path.ts'
+import { compareProjects, projectLabel } from './project-name.tsx'
 
 /** 左栏记忆页与左栏图标共用的 id（`main` 插槽的 key = `sidebar.panellist` 的 id）。 */
 export const PANEL_ID = 'plastic-memory'
@@ -35,15 +35,15 @@ export function isInScope(scopes: readonly Scope[], scope: PageScope): boolean {
   return scope.kind === 'all' || scopes.some(s => sameScope(s, scope))
 }
 
-/** 作用域的显示顺序：全局在前，项目按显示名（路径最后一段）的字母序，同名按路径。左栏和「全部」里的分段都按它。 */
-export function compareScopes(a: Scope, b: Scope): number {
+/** 作用域的显示顺序：全局在前，项目按 compareProjects。左栏和「全部」里的分段都按它。 */
+export function compareScopes(a: Scope, b: Scope, t: Translate): number {
   if (a.kind === 'global' || b.kind === 'global') return a.kind === b.kind ? 0 : a.kind === 'global' ? -1 : 1
-  return baseName(a.workspacePath).localeCompare(baseName(b.workspacePath)) || a.workspacePath.localeCompare(b.workspacePath)
+  return compareProjects(a.workspacePath, b.workspacePath, t)
 }
 
-/** 范围的显示名：「全部」、「全局」，项目写目录名（路径最后一段）。左栏、标题行、体检页、范围标签都用它。 */
+/** 范围的显示名：「全部」、「全局」，项目按 projectLabel。左栏、标题行、体检页、范围标签都用它。 */
 export function scopeLabel(scope: PageScope, t: Translate): string {
-  return scope.kind === 'all' ? t('scope.all') : scope.kind === 'global' ? t('scope.global') : baseName(scope.workspacePath)
+  return scope.kind === 'all' ? t('scope.all') : scope.kind === 'global' ? t('scope.global') : projectLabel(scope.workspacePath, t)
 }
 
 /** 「全部」包含什么：「3 个项目和全局」；一个项目都没有时写「只有全局」，不写「0 个项目」。 */

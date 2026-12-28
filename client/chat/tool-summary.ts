@@ -6,7 +6,7 @@
  * 其余工具的摘要只看参数。
  */
 import { ALL_TOPICS, maskSecretSurface, type MemoryCard } from '../../src/gui/contract.ts'
-import { baseName } from '../path.ts'
+import { projectFolderName } from '../path.ts'
 import type { LocaleKey } from '../locales.ts'
 
 export const MEMORY_TOOLS = [
@@ -189,7 +189,7 @@ function scopeSummary(args: Args): Summary {
   const scope = str(args.scope)
   if (scope === '') return { key: 'chat.scope.workspace' }
   if (scope === 'all') return { key: 'chat.scope.all' }
-  return { key: 'chat.scope.path', params: { name: baseName(scope) } }
+  return { key: 'chat.scope.path', params: { name: projectFolderName(scope) } }
 }
 
 /**

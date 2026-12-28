@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import type { MemoryCard, MemoryCommand, MemoryCommandResult, PendingItem } from '../../src/gui/contract.ts'
+import { GUI_VIEW_VERSION, type MemoryCard, type MemoryCommand, type MemoryCommandResult, type PendingItem } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import { ALL_SCOPE, createNavStore } from '../nav.ts'
 import { expectFootButtonsGrouped, memory, NOW, renderInShell } from '../test-utils.tsx'
@@ -807,6 +807,23 @@ describe('待处理：放错层只给挪层', () => {
     for (const el of group.querySelectorAll('[title]')) expect(el.getAttribute('title')).not.toMatch(/\/w\//)
   })
 
+  it('项目按服务端给的名字列；没给名字时，另起的键不带后缀，也不拿它凑区分', () => {
+    const layer = (workspacePath: string) => ({ layer: { kind: 'workspace' as const, workspacePath }, items: [] })
+    const views = { pending: view(toProject), health: scannedHealth(NOW), library: libraryView({ layers: [layer('/w/app#0c1d2e3f'), layer('/w/old/blog')] }) }
+    const labels = () => within(within(cardOf()).getByRole('group', { name: '移到哪个项目' })).getAllByRole('radio').map(r => r.closest('label')!.textContent)
+    const { gateway } = setupMove([toProject], { views })
+    openPicker()
+    expect(labels()).toEqual(['app', 'app', 'w/blog', 'old/blog'])
+    act(() => {
+      gateway.setView('projects', { version: GUI_VIEW_VERSION, projects: [
+        { projectKey: '/w/app#0c1d2e3f', name: '重构', folder: '/w/app' },
+        { projectKey: '/w/blog', name: 'blog', hint: 'w', folder: '/w/blog' },
+        { projectKey: '/w/old/blog', name: 'blog', hint: 'old', folder: '/w/old/blog', isUnlinked: true },
+      ] })
+    })
+    expect(labels()).toEqual(['app', 'blog（w）', '重构', 'blog（old，未关联）'])
+  })
+
   it('页面在全局：默认选借来的会话所在的项目；全部记忆里有记忆的项目也列出来', () => {
     setupMove([toProject], {
       currentWorkspace: '/w/blog',
@@ -846,7 +863,7 @@ describe('待处理：放错层只给挪层', () => {
     openPicker()
     fireEvent.click(within(cardOf()).getByRole('radio', { name: /^blog/ }))
     fireEvent.click(within(cardOf()).getByRole('button', { name: '移过去' }))
-    expect(await screen.findByText('要移去的 blog 不是当前项目。确定从这里移过去吗？')).toBeInTheDocument()
+    expect(await screen.findByText('要移去的「blog」不是当前项目。确定从这里移过去吗？')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '继续处理' }))
     await screen.findByText('已移到 blog')
     expect(commands()).toEqual([

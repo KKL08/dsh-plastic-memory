@@ -1108,7 +1108,7 @@ describe('交付卡', () => {
     renderInShell(<SavedMemoriesCard sessionId="s1" cwd="/w/app" saved={[item]} now={NOW} openDetail={() => {}} />, gateway)
     expand()
     await remove(screen.getByRole('button', { name: '删除这条记忆' }))
-    expect(screen.getByText('这条记忆属于 blog 项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
+    expect(screen.getByText('这条记忆属于「blog」项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByRole('button', { name: '删除这条记忆' })).toHaveAttribute('aria-disabled', 'true')
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '继续处理' })) })
@@ -1117,7 +1117,7 @@ describe('交付卡', () => {
       { cmd: 'forget', memoryId: 'mem_1', layer: other, allowCrossWorkspace: true },
     ])
     expect(await screen.findByText('已删除。也能在最近删除里找回。')).toBeInTheDocument()
-    expect(screen.queryByText(/属于 blog 项目/)).toBeNull()
+    expect(screen.queryByText(/属于「blog」项目/)).toBeNull()
   })
 })
 

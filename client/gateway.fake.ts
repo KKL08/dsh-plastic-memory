@@ -5,7 +5,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { encodeMemoryCommand, memoryCommandResultSchema, parseMemoryCommand, type MemoryCommand, type MemoryCommandResult } from '../src/gui/contract.ts'
 import { createDeletionStore } from './deletions.ts'
-import { COMMAND_PREFIX, parseView } from './gateway.ts'
+import { COMMAND_PREFIX, parseView, viewData } from './gateway.ts'
 import type { BorrowedSession, CurrentWorkspace, HostCredentialState, MemoryGateway, ModelState, PluginConfig, ViewMap, ViewName, ViewState } from './gateway.ts'
 
 export interface FakeGatewayInit {
@@ -215,6 +215,10 @@ export function createFakeGateway(init: FakeGatewayInit = {}): FakeGateway {
       useRevision()
       if (borrowed.kind === 'none') return { status: 'idle' }
       return (views.get(name) ?? { status: 'missing' }) as ViewState<ViewMap[typeof name]>
+    },
+    useProjectNames() {
+      useRevision()
+      return session.kind === 'none' ? undefined : viewData((views.get('projects') ?? { status: 'missing' }) as ViewState<ViewMap['projects']>)?.projects
     },
     useFreshViews(borrowed) {
       const sessionId = borrowed.kind === 'ready' ? borrowed.sessionId : undefined

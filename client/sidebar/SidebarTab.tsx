@@ -32,9 +32,10 @@ import {
 } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { samePath } from '../session-pick.ts'
-import { baseName, formatNumber, useT } from '../i18n.tsx'
+import { formatNumber, useT } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import type { NavTarget } from '../nav.ts'
+import { projectLabel } from '../project-name.tsx'
 import { GroupBody, useFold } from '../library/groups.tsx'
 import { mergeTypeLabels, ViewMessage } from '../library/shared.tsx'
 import { typeLabel } from '../type-label.ts'
@@ -358,7 +359,7 @@ export function SidebarTab({ sessionId, workspacePath: cwd, openPage }: SidebarT
     : todoItems(pending.data).filter(item => inWorkspace(item, ws) && !('decisionId' in item && (inline.has(item.decisionId) || ruledIds.has(item.decisionId)))).length
   // 冲突对方可能在别的项目：那一方写项目名（这里的「本项目」是会话视图解析出的项目，和上面分层同一口径）
   const projectName = (m: MemoryCardData) =>
-    m.scope === 'workspace' && m.workspacePath !== undefined && !samePath(m.workspacePath, ws) ? baseName(m.workspacePath) : undefined
+    m.scope === 'workspace' && m.workspacePath !== undefined && !samePath(m.workspacePath, ws) ? projectLabel(m.workspacePath, t) : undefined
   const isOwnSide = (m: MemoryCardData | null) => m === null || m.scope === 'workspace' && projectName(m) === undefined
 
   // 会话快照冻结在插件本次加载之前 = 对话里还是重启前带入的那份
@@ -491,7 +492,7 @@ export function SidebarTab({ sessionId, workspacePath: cwd, openPage }: SidebarT
   return (
     <div className="pm-side">
       {ws !== undefined
-        ? <p className="pm-side-crumb"><span className="pm-side-crumb-scope">{t('sidebar.crumb.scope')}</span> {baseName(ws)}</p>
+        ? <p className="pm-side-crumb"><span className="pm-side-crumb-scope">{t('sidebar.crumb.scope')}</span> {projectLabel(ws, t)}</p>
         : null}
       {projectCount === 0 ? <p className="pm-side-crumb-hint">{t('sidebar.globalOnly')}</p> : null}
 

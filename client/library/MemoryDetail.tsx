@@ -23,7 +23,7 @@ import { Chip } from '../ui/Chip.tsx'
 import { Icon } from '../ui/Icon.tsx'
 import { MemoryCard } from '../ui/MemoryCard.tsx'
 import type { NavStore, RecentResult } from '../nav.ts'
-import { baseName } from '../path.ts'
+import { projectLabel } from '../project-name.tsx'
 import { RecentActions } from './RecentActions.tsx'
 import { conflictNeighbours, graphNeighbours, RelationGraph, type GraphNeighbour, type GraphPick, type GraphTopic } from './RelationGraph.tsx'
 import { FlashRow, revealRow, useTypeLabel } from './shared.tsx'
@@ -117,7 +117,7 @@ export function MemoryDetail({ center, session, now, nav, onBack, onCenter, onTo
         memory={memory}
         now={now}
         typeLabel={typeLabel(memory.type)}
-        projectName={memory.workspacePath === undefined ? undefined : baseName(memory.workspacePath)}
+        projectName={memory.workspacePath === undefined ? undefined : projectLabel(memory.workspacePath, t)}
         collapsible
       />
       <RecentActions key={`recent${centerKey}`} center={center} memoryName={memory.name} rows={recentActions ?? []} session={session} now={now} nav={nav} onReload={() => { setRevision(n => n + 1) }} />

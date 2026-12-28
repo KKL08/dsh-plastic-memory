@@ -3,7 +3,8 @@
  * 以及各处删除按钮的原位软删确认。待处理卡、记忆查看、最近删除、对话交付卡、右侧栏共用。
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { baseName, useT } from '../i18n.tsx'
+import { useT } from '../i18n.tsx'
+import { projectLabel } from '../project-name.tsx'
 import { Button } from '../ui/Button.tsx'
 import { useReturnFocus } from '../ui/focus-return.ts'
 import type { Failure } from './protocol.ts'
@@ -51,7 +52,7 @@ function CrossConfirm({ workspacePath, isMove = false, onCancel, onConfirm }: {
   const t = useT()
   return (
     <ConfirmGroup label={t('pending.cross.confirm')}>
-      <p className="pm-pending-text">{t(isMove ? 'pending.cross.moveBody' : 'pending.cross.body', { name: baseName(workspacePath) })}</p>
+      <p className="pm-pending-text">{t(isMove ? 'pending.cross.moveBody' : 'pending.cross.body', { name: projectLabel(workspacePath, t) })}</p>
       <div className="pm-pending-actions">
         {/* 焦点移进确认，停在不改动任何东西的「取消」上 */}
         <Button variant="ghost" autoFocus onClick={onCancel}>{t('pending.cancel')}</Button>

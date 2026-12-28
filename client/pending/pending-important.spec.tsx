@@ -320,7 +320,7 @@ describe('「重要、等你定」：动作与结果', () => {
       : { ok: false, cmd: command.cmd, code: 'cross-workspace', rejected: [{ id: 'old', workspacePath: '/w/blog' }] }
     const { commands } = setup([importantConflict], { respond })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '按建议处理' })) })
-    expect(await screen.findByText('这条记忆属于 blog 项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
+    expect(await screen.findByText('这条记忆属于「blog」项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
     expect(screen.queryByText('已采纳记忆梦境的方案')).toBeNull()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '继续处理' })) })
     expect(await screen.findByText('已采纳记忆梦境的方案')).toBeInTheDocument()

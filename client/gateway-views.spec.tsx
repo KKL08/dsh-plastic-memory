@@ -49,6 +49,7 @@ describe('视图清单', () => {
     ['library', 'library.json', true],
     ['deleted', 'deleted.json', true],
     ['checkups', 'checkups.json', true],
+    ['projects', 'projects.json', true],
     ['session', 'session-s1.json', false],
     ['workspaces', 'workspaces.json', false],
   ]

@@ -5,9 +5,9 @@
  */
 import { createContext, useContext } from 'react'
 import {
-  GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_COMMAND_NAME, sessionViewFile,
-  checkupViewSchema, deletedViewSchema, healthViewSchema, libraryViewSchema, pendingViewSchema, sessionViewSchema, workspaceMapViewSchema,
-  type MemoryCommand, type MemoryCommandResult,
+  GUI_CHECKUP_VIEW_FILE, GUI_PROJECTS_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_COMMAND_NAME, sessionViewFile,
+  checkupViewSchema, deletedViewSchema, healthViewSchema, libraryViewSchema, pendingViewSchema, projectsViewSchema, sessionViewSchema, workspaceMapViewSchema,
+  type MemoryCommand, type MemoryCommandResult, type ProjectName,
 } from '../src/gui/contract.ts'
 import type { HostCredentialState, RootStandardProps } from './host.ts'
 import type { Deletions } from './deletions.ts'
@@ -67,6 +67,8 @@ export interface MemoryGateway {
   useCurrentWorkspace(): CurrentWorkspace
   /** hook：订阅一份视图，版本变化再读。 */
   useView<N extends ViewName>(session: BorrowedSession, name: N): ViewState<ViewMap[N]>
+  /** hook：各项目在界面上的名字。只读不催：没读到时为 undefined，界面写文件夹名。 */
+  useProjectNames(): readonly ProjectName[] | undefined
   /**
    * hook：记忆页每次打开请服务端按磁盘现状重写一次视图（视图没有文件监听，外面改过的文件靠它显示出来）。
    * 同一次打开只发一次；根还没问到时不另发，拿到根之后那次刷新就算这次的。
@@ -144,6 +146,8 @@ export const VIEWS = {
   deleted: { schema: deletedViewSchema, file: () => GUI_VIEW_FILES.deleted, isRewritable: true },
   /** 各范围的自动体检设置、进行中、上次与下次体检（所有窗口共用一份）。 */
   checkups: { schema: checkupViewSchema, file: () => GUI_CHECKUP_VIEW_FILE, isRewritable: true },
+  /** 各项目在界面上的名字，和同名、没有工作区在用时的区分信息。 */
+  projects: { schema: projectsViewSchema, file: () => GUI_PROJECTS_VIEW_FILE, isRewritable: true },
   /** 借来的那个会话自己的「这次对话」视图：快照冻结时才写，新对话发第一条消息前一定缺。 */
   session: { schema: sessionViewSchema, file: sessionViewFile, isRewritable: false },
   /** 会话归属对照（原始 cwd → 服务端解析出的项目）：解析会话归属时才写。 */

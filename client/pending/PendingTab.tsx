@@ -97,7 +97,7 @@ export function PendingTab({ nav, session, scope, workspacePath, seen: visitSeen
   // 带「新」的排在组内最前
   const viewItems = newFirst(source === 'all' ? scoped : itemsOf(source))
   const healthScopes = health.status === 'ready' ? health.data.layers.filter(h => isInScope([h.layer], scope)) : []
-  const ignored = [...healthScopes].sort((a, b) => compareScopes(a.layer, b.layer))
+  const ignored = [...healthScopes].sort((a, b) => compareScopes(a.layer, b.layer, t))
     .flatMap(h => h.ignored.map(item => ({ item, scopeLabel: scope.kind === 'all' ? scopeLabel(h.layer, t) : undefined })))
   const ignoredBlock = ignored.length === 0 ? null : <Ignored entries={ignored} session={session} />
   const decision = useDecisionJump(nav, root, pending.status === 'ready', viewItems.map(todoItemKey))

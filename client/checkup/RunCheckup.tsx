@@ -3,8 +3,9 @@
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent } from 'react'
 import type { CheckupView } from '../../src/gui/contract.ts'
-import { baseName, formatNumber, useT, type Translate } from '../i18n.tsx'
+import { formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { PageScope } from '../nav.ts'
+import { projectLabel } from '../project-name.tsx'
 import { Button } from '../ui/Button.tsx'
 import { busyHolder, type CheckupRuns } from './runs.ts'
 import { EDGE } from './ScopeMenu.tsx'
@@ -16,7 +17,7 @@ const NOTE_WIDTH = 240
 function busyHint(scope: PageScope, holder: ReturnType<typeof busyHolder>, t: Translate): string {
   if (scope.kind === 'all') return t('checkup.run.busy.all')
   const key = holder === 'checkup' ? 'checkup.run.busy' : `checkup.run.busy.${holder}` as const
-  return scope.kind === 'global' ? t(`${key}.global`) : t(`${key}.workspace`, { name: baseName(scope.workspacePath) })
+  return scope.kind === 'global' ? t(`${key}.global`) : t(`${key}.workspace`, { name: projectLabel(scope.workspacePath, t) })
 }
 
 /** 手动按钮「立即体检」「立即运行」前的图标：平时是一段脉搏线，进行中换成转圈。 */
@@ -44,7 +45,7 @@ export function RunCheckup({ scope, runs, checkups, projectCount, isEmpty }: { s
   const holder = busy === undefined ? undefined : busyHolder(runs, checkups, busy)
   const hint = scope.kind === 'all' ? t(projectCount === 1 ? 'checkup.run.hint.all.one' : 'checkup.run.hint.all', { n: formatNumber(projectCount) })
     : scope.kind === 'global' ? t('checkup.run.hint.global')
-      : t('checkup.run.hint.workspace', { name: baseName(scope.workspacePath) })
+      : t('checkup.run.hint.workspace', { name: projectLabel(scope.workspacePath, t) })
   const button = () => root.current?.querySelector<HTMLButtonElement>('.pm-run') ?? null
   const close = (focusButton: boolean) => {
     setNoteOpen(false)

@@ -19,7 +19,7 @@ import type {
 } from './host.ts'
 import { createDeletionStore } from './deletions.ts'
 import {
-  COMMAND_PREFIX, OWN_CHANNEL_ONLY, parseView, viewPath, VIEWS,
+  COMMAND_PREFIX, OWN_CHANNEL_ONLY, parseView, viewData, viewPath, VIEWS,
   type BindGateway, type CurrentWorkspace, type ExecutionResult, type FailedResult, type MemoryGateway, type ModelState, type NotRunReason,
   type ViewMap, type ViewName, type ViewState,
 } from './gateway.ts'
@@ -610,19 +610,19 @@ export function createHostGateway(ctx: HostContext): BindGateway {
       return read !== undefined && read.key === key ? read.view : { status: 'loading' }
     }
 
-    /**
-     * 归属对照（只读不催）。经选中的会话、没有就经最近的会话读：和要判断的项目无关，借会话的结果不会反过来改变读法。
-     * 对照文件由服务端在解析会话归属时写出；读不到时调用方按路径判断。
-     */
-    function useWorkspaceMap(): ViewState<WorkspaceMapView> {
+    /** 和借哪个会话无关的视图（只读不催）：经选中的会话、没有就经最近的会话读，借会话的结果不会反过来改变读法。 */
+    function useSharedView<N extends ViewName>(name: N): ViewState<ViewMap[N]> {
       const anchor = useSessions((s) => {
         const picked = pickSession(s, undefined)
         return picked.kind === 'ready' ? picked.sessionId : undefined
       })
       const session = useMemo<BorrowedSession>(
         () => anchor === undefined ? { kind: 'none' } : { kind: 'ready', sessionId: anchor, cwd: undefined }, [anchor])
-      return useViewState(session, 'workspaces', true)
+      return useViewState(session, name, true)
     }
+
+    /** 归属对照。对照文件由服务端在解析会话归属时写出；读不到时调用方按路径判断。 */
+    const useWorkspaceMap = (): ViewState<WorkspaceMapView> => useSharedView('workspaces')
 
     return {
       execute,
@@ -704,6 +704,9 @@ export function createHostGateway(ctx: HostContext): BindGateway {
       },
       useView(session, name) {
         return useViewState(session, name, false)
+      },
+      useProjectNames() {
+        return viewData(useSharedView('projects'))?.projects
       },
       useFreshViews(session) {
         const sessionId = session.kind === 'ready' ? session.sessionId : undefined

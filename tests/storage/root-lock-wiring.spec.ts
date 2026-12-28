@@ -432,9 +432,9 @@ describe('两个进程交错写同一个全局视图', () => {
     const T0 = 1_763_164_800_000
     const { store, decisions, sidecar } = wired(createRootLock({ root, log: quietLog }))
     await store.create(record({ id: 'mem_old', name: '旧的', content: '用 pnpm' }))
-    // a 晚收集，视图写入的第 1、2 次 run 都停在屏障；b 早收集，从不停
+    // a 晚收集，视图写入的第 1、3 次 run 停在屏障（第 2 次是跟着记忆库视图写的项目名视图）；b 早收集，从不停
     const [a, b] = await Promise.all([
-      startWorker(VIEW_WORKER, [root, signals, 'a', String(T0 + 10), '1,2']),
+      startWorker(VIEW_WORKER, [root, signals, 'a', String(T0 + 10), '1,3']),
       startWorker(VIEW_WORKER, [root, signals, 'b', String(T0), '-']),
     ])
 
@@ -457,12 +457,16 @@ describe('两个进程交错写同一个全局视图', () => {
     expect(onDisk).toEqual(JSON.parse(JSON.stringify(late.library)))
     expect(JSON.stringify(onDisk)).toContain('mem_new')
 
-    // 会话归属：a 持锁停住时 b 来记另一条，b 到了锁前再放行 a
+    // 会话归属：a 持锁停住时 b 来记另一条，b 到了锁前再放行 a。
+    // b 前面用了几次 run 不固定：项目名视图和盘上的一样就不写，要看 a 那份先不先落盘
+    const runsOf = async (tag: string) => (await readdir(signals)).filter(name => new RegExp(`^${tag}\\.\\d+\\.arrived$`).test(name)).length
+    expect(await runsOf('a')).toBe(2)
+    const next = await runsOf('b') + 1
     a.send('workspace /w/a')
-    await waitForSignal(signals, 'a.2.held')
+    await waitForSignal(signals, 'a.3.held')
     b.send('workspace /w/b')
-    await waitForSignal(signals, 'b.2.arrived')
-    await signal(signals, 'a.2.go')
+    await waitForSignal(signals, `b.${next}.arrived`)
+    await signal(signals, 'a.3.go')
     expect((await Promise.all([a.nextLine(), b.nextLine()])).sort()).toEqual(['wrote workspace /w/a', 'wrote workspace /w/b'])
     const map = JSON.parse(await readFile(join(root, GUI_VIEW_DIR, GUI_WORKSPACE_MAP_FILE), 'utf8')) as { cwds: Record<string, string> }
     expect(map.cwds).toEqual({ '/w/a': '/w/a', '/w/b': '/w/b' })

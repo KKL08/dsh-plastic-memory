@@ -1,6 +1,6 @@
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { WorkspaceProjects } from '../capabilities/workspace-projects.ts'
+import type { WorkspaceProject, WorkspaceProjects } from '../capabilities/workspace-projects.ts'
 import type { MemoryStore, MemoryLogger } from '../store.ts'
 import type { CheckedGet, CheckedList, KvTable } from '../kv-table.ts'
 import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
@@ -19,12 +19,13 @@ import type { PendingHoldStore } from '../governance/pending-holds.ts'
 import type { AutoCheckupSettingStore } from '../governance/auto-checkups.ts'
 import type { ModelSelectionStore } from '../governance/background-llm.ts'
 import { checkupScanWorkspaces, checkupWorkspaces, listingNotes, prereadScopes } from '../tools/scope-preread.ts'
-import { liveMemories, projectSwitchOffers, type ProjectSwitchOffer } from '../tools/project-switch.ts'
+import { liveMemories, projectSwitchOffers } from '../tools/project-switch.ts'
 import { scheduledScopes } from '../governance/scope-health.ts'
 import {
-  GUI_CHECKUP_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, SCOPE_KEYS, checkupKey, sessionViewFile, workspaceMapViewSchema,
+  GUI_CHECKUP_VIEW_FILE, GUI_PROJECTS_VIEW_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, SCOPE_KEYS, checkupKey, sessionViewFile, workspaceMapViewSchema,
   type CheckupView, type GlobalViewName, type SessionView, type WorkspaceMapView,
 } from './contract.ts'
+import { projectNames } from './project-names.ts'
 import { GLOBAL_VIEW_NAMES, buildCheckupView, buildGlobalViews, copyKey, type GlobalViews } from './views.ts'
 import { scopeCacheKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
 import { isCopyOf } from '../tools/workspace-gate.ts'
@@ -52,7 +53,7 @@ export interface ViewSourceDeps {
   autoCheckups?: AutoCheckupSettingStore
   /** 项目是不是真的删掉了：按它清体检记录和自动体检设置。缺省不看工作区对照。 */
   isProjectGone?: ProjectGoneCheck
-  /** 工作区各用哪份项目记忆：待处理按它出工作区卡；缺省不出。 */
+  /** 工作区各用哪份项目记忆：待处理按它出工作区卡，项目名按它取工作区的标题；缺省不出卡、写文件夹名。 */
   workspaceProjects?: Pick<WorkspaceProjects, 'list' | 'isFromFolder'>
   registry: TypeRegistry
   memoryRoot: string
@@ -183,17 +184,15 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
   if (held.join() !== (lastHeld.get(deps.store) ?? '')) for (const text of held) log.warn(`[plastic-memory] ${text}`)
   lastHeld.set(deps.store, held.join())
   const restoredRuns = new Set([...(await deps.dreamSnapshots?.runChains() ?? [])].flatMap(([runId, c]) => (c.restoredAt !== undefined ? [runId] : [])))
-  let projectSwitches: ProjectSwitchOffer[] = []
-  // 列工作区要问宿主：出错只记日志，这一次不出工作区卡，不挡视图写出
+  // 列工作区要问宿主：出错只记日志，这一次不出工作区卡、项目名写文件夹名，不挡视图写出
+  let workspaces: WorkspaceProject[] | undefined
   try {
-    const workspaces = await deps.workspaceProjects?.list()
-    if (deps.workspaceProjects !== undefined && workspaces !== undefined) {
-      const memories = new Map(listing.entries.map(({ workspacePath }) => [workspacePath, liveMemories(workspacePath, data.copiesIn(ws(workspacePath)).own.values())]))
-      projectSwitches = projectSwitchOffers(deps.workspaceProjects, workspaces, memories)
-    }
+    workspaces = await deps.workspaceProjects?.list()
   } catch (err) {
-    log.warn('[plastic-memory] 列不出宿主的工作区，这次的待处理视图不带工作区卡', err)
+    log.warn('[plastic-memory] 列不出宿主的工作区，这次的视图不带工作区卡和工作区标题', err)
   }
+  const memories = new Map(listing.entries.map(({ workspacePath }) => [workspacePath, liveMemories(workspacePath, data.copiesIn(ws(workspacePath)).own.values())]))
+  const projectSwitches = deps.workspaceProjects === undefined || workspaces === undefined ? [] : projectSwitchOffers(deps.workspaceProjects, workspaces, memories)
   const views = buildGlobalViews({
     now, memoryRoot: deps.memoryRoot, registry: deps.registry, data, readScopes, healthScopes, open, settled,
     listingNotes: notes,
@@ -207,6 +206,7 @@ export async function collectGlobalViews(deps: ViewSourceDeps): Promise<GlobalVi
     ...(ledger.isComplete ? {} : { isLedgerIncomplete: true }),
     ...(restoredRuns.size > 0 ? { restoredRuns } : {}),
     projectSwitches,
+    projectNames: await projectNames(workspaces, memories),
   })
   // 空账本进评分会把没处理的冲突当成已解决：这一轮的健康视图不写盘（见 ViewWriter.writeGlobal）
   return isLedgerThrown ? { ...views, isHealthWithheld: true } : views
@@ -429,6 +429,7 @@ export class ViewWriter {
       if (name === 'health' && views.isHealthWithheld === true) continue
       await this.writeText(GUI_VIEW_FILES[name], JSON.stringify(views[name]), views[name].generatedAt)
     }
+    await this.writeIfChanged(GUI_PROJECTS_VIEW_FILE, views.projects)
     // 上次体检和健康视图同源：写健康视图的时机（体检、写工具、配置热更新、刷新）体检视图也跟着重写
     if (names.includes('health')) await this.writeCheckups()
     return views
@@ -436,11 +437,14 @@ export class ViewWriter {
 
   private async writeCheckups(): Promise<void> {
     if (this.collectCheckups === undefined) return
-    const view = await this.collectCheckups()
-    // 比内容时去掉生成时刻：每次收集都换新时刻，只差它就重写会让界面白收一次文件事件
+    await this.writeIfChanged(GUI_CHECKUP_VIEW_FILE, await this.collectCheckups())
+  }
+
+  /** 内容和盘上的一样就不写。比的时候去掉生成时刻：每次收集都换新时刻，只差它就重写会让界面白收一次文件事件。 */
+  private async writeIfChanged(fileName: string, view: { generatedAt?: number | undefined }): Promise<void> {
     const content = (v: unknown) => JSON.stringify({ ...(v as object), generatedAt: undefined })
-    const current = await readFile(join(this.dir, GUI_CHECKUP_VIEW_FILE), 'utf8').then(t => JSON.parse(t) as unknown).catch(() => undefined)
-    if (current === undefined || content(current) !== content(view)) await this.writeText(GUI_CHECKUP_VIEW_FILE, JSON.stringify(view), view.generatedAt)
+    const current = await readFile(join(this.dir, fileName), 'utf8').then(t => JSON.parse(t) as unknown).catch(() => undefined)
+    if (current === undefined || content(current) !== content(view)) await this.writeText(fileName, JSON.stringify(view), view.generatedAt)
   }
 
   private async writeWorkspaceMap(entries: ReadonlyArray<readonly [string, string]>): Promise<void> {

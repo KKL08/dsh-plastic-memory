@@ -56,7 +56,7 @@ export function ImportantPendingCard({ item, session, now, typeLabel, onDone, on
         detail={item.summary}
         isMemberUnlocated={item.isMemberUnlocated === true}
         typeLabel={typeLabel}
-        projectName={projectNameOf(session)}
+        projectName={projectNameOf(session, t)}
         headExtra={<ScopeChips />}
         badgeOf={m => (m.id === newerId ? <Chip variant="neutral">{t('pending.held.newer')}</Chip> : undefined)}
         metaEndOf={m => openMemory(m, bump)}

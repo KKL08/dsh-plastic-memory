@@ -22,10 +22,11 @@ import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type Rea
 import { MAX_REVIEW_DRAFTS, PENDING_LEVELS, retentionDays, scopeKey, scopeOfMemory, type LibraryView, type MemoryCommand, type PendingItem, type PendingLevel, type PendingView } from '../../src/gui/contract.ts'
 import { useGateway, type BorrowedSession, type ViewState } from '../gateway.ts'
 import { isOutcomeUnknown } from '../command/protocol.ts'
-import { baseName, formatNumber, useT, type Translate } from '../i18n.tsx'
+import { formatNumber, useT, type Translate } from '../i18n.tsx'
 import { ItemSending } from '../command/useCommandRunner.ts'
 import { FlashRow, useTypeLabel, ViewMessage } from '../library/shared.tsx'
 import { scopeLabel, type NavStore, type PageScope } from '../nav.ts'
+import { compareProjects } from '../project-name.tsx'
 import { Arrival, useArrivals } from '../ui/motion.tsx'
 import { Button } from '../ui/Button.tsx'
 import { DisclosureRow } from '../ui/DisclosureRow.tsx'
@@ -128,7 +129,7 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
   const config = gateway.useConfig()
   // 「移到项目…」默认选当前页面的项目，页面在全局时选借来的会话所在的项目
   const defaultProject = workspacePath ?? (current.status === 'ready' ? current.workspacePath : undefined)
-  const projects = knownProjects(defaultProject, session, library.status === 'ready' ? library.data : undefined)
+  const projects = knownProjects(defaultProject, session, library.status === 'ready' ? library.data : undefined, t)
   // 删除后「N 天内可恢复」的天数：取卡片所在的待处理视图带的保留期，和别的视图读没读到无关。
   // 结果卡、命令进行中的卡在视图变成不就绪后还留着（见下面提前返回的条件），它们都出自之前就绪过的一份，按最近那份写
   const lastRetentionMs = useRef<number | undefined>(undefined)
@@ -534,13 +535,13 @@ function useRevealFocus(root: RefObject<HTMLDivElement | null>): (level: Pending
 
 /**
  * 「移到项目…」列出的已知项目：会话归属对照里的项目，加上全部记忆里有记忆的项目（同作用域下拉）。
- * 默认项排第一，其余按项目名。
+ * 默认项排第一，其余按 compareProjects。
  */
-function knownProjects(defaultProject: string | undefined, session: BorrowedSession, library: LibraryView | undefined): string[] {
+function knownProjects(defaultProject: string | undefined, session: BorrowedSession, library: LibraryView | undefined, t: Translate): string[] {
   const paths = new Set<string>(session.kind === 'ready' ? Object.values(session.workspaces ?? {}) : [])
   for (const { layer: scope } of library?.layers ?? []) if (scope.kind === 'workspace') paths.add(scope.workspacePath)
   if (defaultProject !== undefined) paths.delete(defaultProject)
-  const rest = [...paths].sort((a, b) => baseName(a).localeCompare(baseName(b)) || a.localeCompare(b))
+  const rest = [...paths].sort((a, b) => compareProjects(a, b, t))
   return defaultProject === undefined ? rest : [defaultProject, ...rest]
 }
 

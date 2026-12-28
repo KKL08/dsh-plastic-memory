@@ -325,9 +325,9 @@ describe('最近删除', () => {
     })
     renderInShell(<DeletedTab nav={createNavStore()} scope={{ kind: 'workspace', workspacePath: '/w/blog' }} session={session} now={NOW} />, gateway)
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '恢复' })) })
-    expect(screen.getByText('这条记忆属于 blog 项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
+    expect(screen.getByText('这条记忆属于「blog」项目，不是当前项目。确定在这里处理它吗？')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    expect(screen.queryByText(/属于 blog 项目/)).toBeNull()
+    expect(screen.queryByText(/属于「blog」项目/)).toBeNull()
     expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'restore', memoryId: 'd5', layer: blog }])
 
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '恢复' })) })
