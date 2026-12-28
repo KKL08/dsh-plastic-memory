@@ -93,7 +93,7 @@ const ALLOWED: Allowed[] = [
   { file: 'tools/source.ts', fn: 'locateAnchor', read: 'deps.store.history.list', kind: 'display', why: '少列几处来源，当前这一版的照常能查' },
 
   // 宿主给的清单
-  { file: 'cordis-host-session.ts', fn: 'sessionLogSizes', read: 'persistence.list', kind: 'external', why: '宿主的会话' },
+  { file: 'hosts/dsh/cordis-host-session.ts', fn: 'sessionLogSizes', read: 'persistence.list', kind: 'external', why: '宿主的会话' },
   { file: 'governance/session-activity.ts', fn: 'reconcile', read: 'this.deps.source.list', kind: 'external', why: '宿主此刻的对话' },
   { file: 'hosts/dsh/apply.ts', fn: 'list', read: 'agents?.list', kind: 'external', why: '宿主此刻的对话' },
   { file: 'hosts/dsh/registry-manifest.ts', fn: 'readRegistry', read: 'source.list', kind: 'external', why: '宿主登记的工作区' },

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { Session } from '@deepseek-ai/dsh-session'
-import { createCordisHostSession } from '../../src/cordis-host-session.ts'
+import { createCordisHostSession } from '../../src/hosts/dsh/cordis-host-session.ts'
 import { UNKNOWN_SESSION_ID } from '../../src/tools/host-session.ts'
 import { attributionBy } from '../helpers/attribution.ts'
 import { fakeExec } from '../helpers/exec.ts'

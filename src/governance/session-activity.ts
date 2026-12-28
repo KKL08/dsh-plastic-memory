@@ -73,7 +73,7 @@ export function isAnyRunning(view: ActivityView, scope: Scope, since?: number): 
   return false
 }
 
-/** 宿主里 agent 的状态来源（接线层给，见 cordis-host-session.ts）。agent 按对象引用认。 */
+/** 宿主里 agent 的状态来源（接线层给，见 hosts/dsh/cordis-host-session.ts）。agent 按对象引用认。 */
 export interface AgentActivitySource {
   /** 订阅状态变化；返回退订。 */
   onStatus(listener: (agent: object, status: string) => void): () => void

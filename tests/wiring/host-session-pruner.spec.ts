@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { createCordisHostSession } from '../../src/cordis-host-session.ts'
+import { createCordisHostSession } from '../../src/hosts/dsh/cordis-host-session.ts'
 import { readPrunerThreshold } from '../../src/tools/search-budget.ts'
 import { attributionBy } from '../helpers/attribution.ts'
 

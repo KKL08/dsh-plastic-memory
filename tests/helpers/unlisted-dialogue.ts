@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createCordisHostSession } from '../../src/cordis-host-session.ts'
+import { createCordisHostSession } from '../../src/hosts/dsh/cordis-host-session.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import { DialogueCatchup, RECONCILE_INTERVAL_MS } from '../../src/tools/dialogue-catchup.ts'

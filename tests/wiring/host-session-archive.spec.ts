@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createCordisHostSession } from '../../src/cordis-host-session.ts'
+import { createCordisHostSession } from '../../src/hosts/dsh/cordis-host-session.ts'
 import { attributionBy } from '../helpers/attribution.ts'
 
 // 宿主会话适配器读存档状态：宿主的工作区登记表是替身（宿主边界），适配器本身用真的

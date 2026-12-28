@@ -1,4 +1,4 @@
-import { inContextSeqsOf } from '../../src/cordis-session-reads.ts'
+import { inContextSeqsOf } from '../../src/hosts/dsh/cordis-session-reads.ts'
 
 /**
  * 按 DSH 会话对象的形状，给出检索上下文里从会话上读来的几样，读法和适配器一样。
