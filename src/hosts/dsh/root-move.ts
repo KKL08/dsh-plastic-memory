@@ -1,4 +1,5 @@
-import { mkdirSync, renameSync, symlinkSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, renameSync, rmdirSync, symlinkSync, unlinkSync } from 'node:fs'
 import { lstat, mkdir, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
@@ -21,7 +22,8 @@ import { createPointer, deletePointerCandidate, readPointer, readPointerCandidat
 
 /**
  * 把记忆根和本机状态目录从老位置搬到新位置：改名，老位置各留一个指过去的链接，没重启的进程和以前的版本照样打得开。
- * 只改名，不复制、不改内容、不删东西；唯一新写的是记忆根里的搬家标记。
+ * 只改名，不复制、不改内容、不删用户的东西；唯一新写的是记忆根里的搬家标记。老位置建不了链接的不搬：没有链接，
+ * 旧进程会在老位置另建一个记忆根，和新位置的共用一份本机状态，把对方待补做的操作销掉。
  *
  * 记忆根改名成功是分界点。之前哪一步不成，盘上什么都没动，照旧用老的一对；之后断在哪一步，标记都留着没写完成，
  * 下次启动从 finishMove 接着做，不退回，也不另建一份本机状态。
@@ -158,7 +160,33 @@ async function findBlocker({ legacy, current }: RelocationPlaces, log: MemoryLog
   if (await isAnySessionRunning(legacy.memoryRoot, log)) return '还有对话在跑'
   // 改名会把数据移出用户接过去的地方，相对路径的链接还会断
   const link = (await readdir(legacy.memoryRoot, { recursive: true, withFileTypes: true })).find(entry => entry.isSymbolicLink())
-  return link === undefined ? undefined : `里面有链接：${join(link.parentPath, link.name)}`
+  if (link !== undefined) return `里面有链接：${join(link.parentPath, link.name)}`
+  // 放在最后：前面都行才往盘上试
+  for (const dir of [dirname(legacy.memoryRoot), dirname(legacy.localStateDir)]) {
+    // 老的本机状态目录的上级可以不在，链接会和它一起建在 ~/.dsh 里
+    if (await placeOf(dir) === 'missing') continue
+    const failure = tryLinkIn(dir, log)
+    if (failure !== undefined) return `${dir} 里建不了链接（${failure}）`
+  }
+  return undefined
+}
+
+/** 在 dir 里试建一个指向用户目录的链接，建成就删掉。建不成时返回错误码；不带报错原文，里面有每次不同的文件名。 */
+function tryLinkIn(dir: string, log: MemoryLogger): string | undefined {
+  const path = join(dir, `.plastic-memory-link-${process.pid}-${randomUUID()}`)
+  try {
+    linkDir(userDir(), path)
+  } catch (err) {
+    // Windows 上没建成时可能留下一个空目录
+    try { removeLink(path) } catch { /* 多半是本来就没有 */ }
+    return errnoCode(err) ?? describeError(err)
+  }
+  try {
+    removeLink(path)
+  } catch (err) {
+    log.warn(`[plastic-memory] 试建的链接没有删掉，可以手动删：${path}`, err)
+  }
+  return undefined
 }
 
 /** 从家目录到 path，中间没有一级是链接。家目录自己可以是。 */
@@ -292,6 +320,15 @@ async function stampMarker(memoryRoot: string, step: 'stateMovedAt' | 'completed
 
 /** 建指向目录的链接。类型只有 Windows 看：目录联接不要管理员权限，目录的符号链接要；target 是绝对路径。 */
 const linkDir = (target: string, path: string) => { symlinkSync(target, path, 'junction') }
+
+/** 删掉一个指向目录的链接，不动它指向的内容。Windows 上没变成联接的空目录要按目录删；里面有东西的目录两种都删不掉。 */
+function removeLink(path: string): void {
+  try {
+    unlinkSync(path)
+  } catch {
+    rmdirSync(path)
+  }
+}
 
 function link(target: string, path: string): void {
   mkdirSync(dirname(path), { recursive: true })

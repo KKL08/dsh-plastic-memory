@@ -15,6 +15,7 @@ import { coreInputs } from '../helpers/core-inputs.ts'
 import { canRenameDirInUse } from '../helpers/platform.ts'
 import { registerPluginCleanup, sidecarAt } from '../helpers/plugin-host.ts'
 import { record } from '../helpers/record.ts'
+import { openRelease022Storage } from '../helpers/release-022.ts'
 import { boot, exists, expectMovedIn, markerAt, relocationHome, rememberAt, treeOf, useOnce, withPlugin, type Booted, type RelocationHome } from '../helpers/relocation-world.ts'
 import { fakeWorkspaceHost } from '../helpers/workspace-host.ts'
 import { writeFaults } from '../helpers/write-faults.ts'
@@ -180,6 +181,43 @@ describe('不能搬的时候照旧用老位置', () => {
   it('老位置和用户目录不在同一个盘', async () => {
     writeFaults.devOf = path => (path === w.userDir ? -1 : undefined)
     await expectKept('同一个盘')
+  })
+
+  it.each([
+    ['老记忆根', () => dirname(w.O)],
+    ['老本机状态目录', () => dirname(w.S)],
+  ])('%s旁边建不了链接（那个盘不支持）', async (_label, dir) => {
+    writeFaults.before = (op, path) => { if (op === 'symlink' && dirname(path) === dir()) throw errno('ENOTSUP') }
+    await expectKept(`${dir()} 里建不了链接（ENOTSUP）`)
+    expect(await exists(w.T)).toBe(false)
+    expect((await lstat(w.S)).isDirectory()).toBe(true)
+  })
+
+  it('建不了链接，操作日志里有一行待补做：0.2.2 接着从老位置写，历史版本照样补上', async () => {
+    await leavePendingRow()
+    writeFaults.before = op => { if (op === 'symlink') throw errno('ENOTSUP') }
+    expect(await locate()).toEqual(pair(w.O, w.S))
+    const warnings: string[] = []
+    const old = await openRelease022Storage(w.O, warnings)
+    await old.store.create(record({ id: 'mem_old', name: '旧版本新记的', content: '从老位置写的' }))
+    old.close()
+    expect(warnings).toEqual([])
+    revive()
+    expect(await locate()).toEqual(pair(w.N, w.T))
+    await expectReplayed()
+  })
+
+  it('试建的链接用完就删；删不掉的记一行，照样搬', async () => {
+    const id = await rememberAt(w.O, text)
+    const trials = async () => (await readdir(join(w.home, '.dsh'))).filter(name => name.startsWith('.'))
+    writeFaults.before = (op, path) => { if (['unlink', 'rmdir'].includes(op) && dirname(path) === dirname(w.O)) throw errno('EACCES') }
+    const warnings: string[] = []
+    expect(await locateRoots('', { ...quiet, warn: message => { warnings.push(message) } })).toEqual(pair(w.N, w.T))
+    const [left, ...rest] = await trials()
+    expect(rest).toEqual([])
+    expect(warnings).toEqual([expect.stringContaining(join(w.home, '.dsh', left!))])
+    await expectMoved()
+    await expectUsable(id)
   })
 
   it('新位置的本机状态目录已经在：不知道是哪一份记忆的，它也不动', async () => {
@@ -770,8 +808,7 @@ describe('改名之后老位置又被旧进程重建出来', () => {
     const id = await rememberAt(w.O, text)
     let rebuilt = 0
     writeFaults.before = (op, path) => {
-      if (op !== 'symlink' || rebuilt++ > 0) return
-      expect(path).toBe(w.O)
+      if (op !== 'symlink' || path !== w.O || rebuilt++ > 0) return
       mkdirSync(join(w.O, '.state/lock'), { recursive: true })
     }
     expect(await locate()).toEqual(pair(w.N, w.T))
