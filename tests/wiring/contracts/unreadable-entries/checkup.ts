@@ -125,6 +125,37 @@ export const CHECKUP_ENTRIES: UnreadableEntry[] = [
     },
   },
   {
+    entry: '体检同步提升候选，去掉不在用的记忆「留在本项目」的结论', fault: '进程刚启动，项目的记忆目录是自己起名的链接，断了',
+    async run() {
+      const before = await world()
+      const scope = projectOf(P1)
+      await before.store.create(inProject(P1, { id: 'mem_kept', globalCandidate: true }))
+      const link = await linkProjectOutside(before.memoryRoot, join(before.root, 'volume'), P1, 'my-project')
+      const scan = (e: CheckupEnv) => e.scan({ llm: stubModel(), target: { kind: 'scope', scope }, currentWorkspace: P1 })
+      await scan(before)
+      const [open] = await before.decisions.list()
+      await before.decisions.settle(open!.id, 'keep-local', before.clock.now)
+      // 另开一个进程：同一个记忆根，还没认出过这条链接；账本接着用
+      const e = await checkupEnv({ root: before.root })
+      onTestFinished(() => e.close())
+      for (const [id, entry] of await before.pending.list()) await e.pending.put(id, entry)
+      const fault = await breakDirectory(link)
+      await scan(e)
+      const verdicts = async () => (await e.decisions.listSettled()).map(d => d.settled?.verdict)
+      return {
+        isHit: (await e.store.census())!.unverified.length === 1,
+        expectKept: async () => { expect(await verdicts()).toEqual(['keep-local']) },
+        expectReported: () => expectLogged(e.logs, '的记忆目录核实不了，1 条「留在本项目」的结论先留着'),
+        after: { redone: async () => {
+          await fault.restore()
+          await e.store.softDelete((await e.store.get('mem_kept', scope))!)
+          await scan(e)
+          expect(await verdicts()).toEqual([])
+        } },
+      }
+    },
+  },
+  {
     entry: '体检清掉一个范围里没用了的旧结论', fault: '这个范围有一条记忆解析不了',
     async run() {
       const e = await world()

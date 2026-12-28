@@ -1366,14 +1366,15 @@ export class PendingDecisionsStore {
    * 「留在本项目」的条目在记忆不再 active 时移除；promoted 留给撤销，由 sweep 按保留窗口清。
    * 每条先认领、认领后重读（正被别人认领的跳过）；给了 memories 时只在扫描数据与记忆此刻的状态一致时才动它
    * （期间被提升、撤销的这次不动，下次体检再说）。
-   * 「留在本项目」的结论删了补不回来：在用的那份可能就在读不出的地方时（locate 带着 unread）留着。返回这样留下的条数。
+   * 「留在本项目」的结论删了补不回来：在用的那份可能就在读不出的地方时（locate 带着 unread，或 isUnverified：核实不了这个项目的记忆目录在哪）留着。
+   * 返回这样留下的条数。
    */
   async syncPromoteCandidates(
     scope: string,
     candidates: ReadonlyArray<{ id: string; summary: string; fingerprint: string }>,
     liveIds: ReadonlySet<string>,
     now: number,
-    memories?: { read: ReadMemory; locate: (id: string) => Promise<CheckedLocate<MemoryRecord>> },
+    memories?: { read: ReadMemory; locate: (id: string) => Promise<CheckedLocate<MemoryRecord>>; isUnverified?: boolean },
   ): Promise<number> {
     const read = memories?.read
     let unreadCount = 0
@@ -1393,7 +1394,7 @@ export class PendingDecisionsStore {
         } else if (!liveIds.has(id)) {
           const found = await memories?.locate(id)
           if (found?.value?.status === 'active') return
-          if (found !== undefined && found.unread.length > 0) unreadCount++
+          if (found !== undefined && (found.unread.length > 0 || memories?.isUnverified === true)) unreadCount++
           else await this.table.delete(key)
         }
       })

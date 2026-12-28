@@ -990,15 +990,20 @@ function instructionNotes(files: InstructionFiles, baseline: CheckupCoverage['ba
  * 只看规则数据、不调模型，所以 layers=rule 也做；只动本次扫到的项目，别的项目的条目等扫到它再说。
  * 语义层可能跑几十秒，期间用户可能在 GUI 里点了「提升」或撤销，所以不用扫描开头预读的数据，写账本前按项目重读一次。
  * 一个项目读不出或写不进：记日志，接着同步后面的项目。
+ * listing 是体检开头那份目录清单：项目不在里面、那一次又没把记忆根看全（WorkspaceDirListing.isRootSeen）时，它的目录可能就是核实不了的那一处，
+ * 新候选照登记，「留在本项目」的结论一条都不去掉。
  */
 async function syncPromoteCandidates(
   deps: Pick<ScanCoreDeps, 'store' | 'decisions'>,
+  listing: WorkspaceDirListing,
   workspaces: readonly string[],
   now: number,
   log: MemoryLogger,
   shouldStop: () => boolean,
 ): Promise<void> {
+  const listed = new Set([...listing.entries, ...listing.unreadable ?? []].map(e => e.workspacePath))
   for (const ws of workspaces) {
+    const isUnverified = !listed.has(ws) && listing.isRootSeen !== true
     try {
       const fresh = await deps.store.readRaw({ kind: 'workspace', workspacePath: ws })
       // 目录读不了：读到的不全，不能据它移除候选，下次体检再同步
@@ -1015,8 +1020,9 @@ async function syncPromoteCandidates(
       const unreadCount = await deps.decisions.syncPromoteCandidates(ws, candidates, new Set(own.keys()), now, {
         read: id => deps.store.get(id, { workspacePath: ws }),
         locate: id => locateCopyChecked(deps.store, id, { kind: 'workspace', workspacePath: ws }),
+        isUnverified,
       })
-      if (unreadCount > 0) log.warn(`[plastic-memory] ${logLine(ws)} 有记忆文件读不出，${unreadCount} 条「留在本项目」的结论先留着，下次体检再核对`)
+      if (unreadCount > 0) log.warn(`[plastic-memory] ${logLine(ws)} ${isUnverified ? '的记忆目录核实不了' : '有记忆文件读不出'}，${unreadCount} 条「留在本项目」的结论先留着，下次体检再核对`)
     } catch (err) {
       if (err instanceof ScanStopped) throw err
       log.warn(`[plastic-memory] 同步 ${ws} 的提升候选失败，下次体检再补`, err)
@@ -1498,7 +1504,7 @@ export async function runScan(input: ScanInput, deps: ScanCoreDeps, run: Pick<Sc
     await afterCommit('清掉已不成立的规则条冲突', () => clearRuleEntries({ deps, round, checked: commits.get(round.round)!.checked, byId: viewOf(round.scope).byId, skippedPairs, checkpoint, log }))
   }
   if (shouldStop()) throw stopped()
-  await afterCommit('同步提升候选', () => syncPromoteCandidates(deps, checkup ? wsList : wsPath !== undefined ? [wsPath] : [], now, log, shouldStop))
+  await afterCommit('同步提升候选', () => syncPromoteCandidates(deps, listing, checkup ? wsList : wsPath !== undefined ? [wsPath] : [], now, log, shouldStop))
   if (shouldStop()) throw stopped()
   if (deps.isRelatedRecheckEnabled?.() === false) {
     await afterCommit('清理沿关联发的复查信号', () => dropRelatedRechecks(deps.decisions))
