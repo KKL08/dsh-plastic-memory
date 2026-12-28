@@ -28,6 +28,12 @@ describe('buildTypeRegistry', () => {
     expect(registry.get('procedure').label).toBe('改')
   })
 
+  it('自定义类型没写确认周期时按不衰减算', () => {
+    // 配置里省略 decayDays 时，解析结果里没有这个键
+    const def = { label: '会议', description: '会议结论', whenToSave: '开完会', recall: 'search', governancePriority: 'low' } as never
+    expect(buildTypeRegistry({ ...base, customTypes: { meeting: def } }).get('meeting').decayDays).toBeNull()
+  })
+
   it('模板类型与内置重名时抛错（assertNoBuiltinCollision 兜底校验）', () => {
     // 现有模板（coding/office）都不与内置五类冲突，无法直接构造真实冲突场景，
     // 因此直接测试 buildTypeRegistry 内部复用的校验函数本身。
