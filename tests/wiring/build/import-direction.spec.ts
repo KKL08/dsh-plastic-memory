@@ -300,12 +300,29 @@ describe('循环引用只减不增', () => {
   })
 })
 
+/** 界面、宿主接线和工具绑定：换个宿主就用不上的那几层。 */
+const HOST_SIDE = /^(gui\/|hosts\/|tools\/[^/]+-tool$)/
+
+/** 从一个目录的模块沿引用（类型也算）走到底，列出踏进界面、宿主接线、工具绑定的那几条引用。 */
+function hostSideEdges(dir: string, graph: readonly ImportEdge[]): string[] {
+  const reached = reachableFrom(graph.map(e => e.from).filter(m => m.startsWith(dir)), outgoingOf(graph))
+  return graph.filter(e => reached.has(e.from) && !HOST_SIDE.test(e.from) && e.to !== undefined && HOST_SIDE.test(e.to)).map(describeEdge)
+}
+
 describe.each([['工具定义', 'tool-defs/'], ['核心装配', 'assembly/']])('%s的依赖方向', (subject, dir) => {
   const imports = edges.filter(e => e.from.startsWith(dir))
 
-  it(`${subject}不引界面、工具绑定和宿主接线`, () => {
-    const violations = imports.filter(e => e.to !== undefined && /^(gui\/|tools\/[^/]+-tool$|hosts\/)/.test(e.to)).map(describeEdge)
-    expect(violations).toEqual([])
+  it(`${subject}沿引用走到底碰不到界面、工具绑定和宿主接线，类型引用也算`, () => {
+    expect(imports.length).toBeGreaterThan(0)
+    expect(hostSideEdges(dir, edges)).toEqual([])
+  })
+
+  it(`反例会报：${subject}直接引的，和隔着几层引到的`, () => {
+    const added = [
+      parseModule(`src/${dir}probe.ts`, `import type { A } from '../tools/save-tool.ts'`),
+      parseModule('src/scope.ts', `import type { A } from './gui/contract.ts'\nlet b: import('./hosts/dsh/config.ts').B`),
+    ].flatMap(m => m.edges)
+    expect(hostSideEdges(dir, [...edges, ...added])).toEqual(expect.arrayContaining([`${dir}probe → tools/save-tool`, 'scope → gui/contract', 'scope → hosts/dsh/config']))
   })
 
   it(`${subject}不引宿主包，类型也不引`, () => {
