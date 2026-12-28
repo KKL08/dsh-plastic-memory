@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileTable } from '../../src/storage/file-table.ts'
@@ -48,4 +48,19 @@ it.each([1, 2, 3])('只有第 %i 次读标记失败：说不准', async (nth) =>
   breakMidway({ read: marker, nth }, () => (fault = failRead(marker)))
   expect(await readCopyEvidenceForDeletion(open(), IN_WS, 'mem_p')).toEqual({ kind: 'unknown' })
   expect(fault?.failed).toBe(1)
+})
+
+it('清单认出了项目，随后链接的目标不见了：说不准', async () => {
+  const target = join(base, 'volume', 'memories')
+  const away = join(base, 'volume', 'away')
+  // 第 3 次读标记在列完清单之后：这时把目标挪走，链接本身留着
+  const midway = breakMidway({ read: marker, nth: 3 }, async () => {
+    await rename(target, away)
+    return { restore: () => rename(away, target) }
+  })
+  const store = open()
+  expect(await readCopyEvidenceForDeletion(store, IN_WS, 'mem_p')).toEqual({ kind: 'unknown' })
+  expect(midway.isBroken()).toBe(true)
+  await midway.restore()
+  expect(await readCopyEvidenceForDeletion(store, IN_WS, 'mem_p')).toMatchObject({ kind: 'found' })
 })

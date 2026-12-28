@@ -380,13 +380,22 @@ export class FileTable implements MemoryTable {
     return { level: 'info', code, path, text }
   }
 
-  /** 把 dir 解析成 FileLocation：global 目录直接给；其余读标记。缺标记返回 note；目录根本不存在返回 undefined（计空，不是问题）。 */
+  /**
+   * 把 dir 解析成 FileLocation：global 目录直接给；其余读标记。缺标记返回 note；目录根本不存在返回 undefined（计空，不是问题）。
+   * dir 是断掉的链接时不算不存在：目标一时够不着（盘没挂上），里面的记忆只是这次读不到。
+   */
   private async locationOf(dir: string): Promise<{ loc: FileLocation } | { note: DirectoryNote } | undefined> {
     if (dir === this.globalDir) return { loc: { scope: 'global' } }
     try {
       const workspacePath = await this.readMarker(dir)
       if (workspacePath !== undefined) return { loc: { scope: 'workspace', workspacePath } }
-      try { await stat(dir) } catch (err) { if (errnoCode(err) === 'ENOENT') return undefined; throw err }
+      try {
+        await stat(dir)
+      } catch (err) {
+        if (errnoCode(err) !== 'ENOENT') throw err
+        const probe = await this.probeDir(dir)
+        return 'note' in probe ? probe : undefined
+      }
       return { note: this.note('marker-missing', dir, `目录缺少有效的 ${WORKSPACE_MARKER} 标记，其中的记忆文件未读取：${dir}`) }
     } catch (err) {
       return { note: this.note('dir-unreadable', dir, `目录读取失败：${dir}（${err instanceof Error ? err.message : String(err)}）`) }

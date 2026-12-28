@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DerivedIndex } from '../../src/storage/derived-index.ts'
@@ -9,7 +9,7 @@ import type { RecallStats } from '../../src/storage/schema.ts'
 import { NOW, OTHER_WS, SESSION_WS, env, ok, root } from '../helpers/gui-command-env.ts'
 import { InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { linkProjectOutside } from '../helpers/linked-project.ts'
-import { clearReadFaults, failRead } from '../helpers/read-faults.ts'
+import { breakMidway, clearReadFaults, failRead } from '../helpers/read-faults.ts'
 import { record } from '../helpers/record.ts'
 import { FAKE_SECRET } from '../helpers/secrets.ts'
 
@@ -51,6 +51,36 @@ describe.each([
 
     expect((await before.snapshots.get(shot.id))?.data).toEqual([theirs])
     expect(await restarted.store.locate('mem_a', own)).toBeUndefined()
+    expect((await restarted.store.locate('mem_a', other))?.record.id).toBe('mem_a')
+  })
+
+  it('另一个项目的标记先两次读不出，认出它之后链接的目标又不见了：那个项目的快照原样留着', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'pm-hard-delete-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const before = env()
+    await before.store.create(record({ id: 'mem_a', name: '本项目那份', content, scope: 'workspace', workspacePath: SESSION_WS }))
+    await before.store.create(record({ id: 'mem_a', name: '另一个项目那份', content: 'password: TESTONLY99', scope: 'workspace', workspacePath: OTHER_WS }))
+    if (isDeleted) ok(await before.run({ cmd: 'forget', memoryId: 'mem_a', layer: own }))
+    const theirs = (await before.store.locate('mem_a', other))!.record
+    const shot = await before.snapshots.capture({ operation: 'manual', description: '另一个项目的', records: [theirs] }, NOW)
+    const marker = join(await linkProjectOutside(root, dir, OTHER_WS, 'my-project'), WORKSPACE_MARKER)
+    const index = new DerivedIndex({ path: join(dir, 'derived-index.sqlite'), log: quiet })
+    cleanups.push(() => index.close())
+    const restarted = env({ table: new FileTable({ root, stats: new InMemoryKvTable<RecallStats>(), log: quiet, index }) })
+
+    const fault = failRead(marker, 2)
+    // 第 5 次读标记之前把链接的目标挪走，链接本身留着
+    const [target, away] = [join(dir, 'memories'), join(dir, 'away')]
+    const midway = breakMidway({ read: marker, nth: 5 }, async () => {
+      await rename(target, away)
+      return { restore: () => rename(away, target) }
+    })
+    ok(await restarted.run({ cmd: 'hard-delete', memoryId: 'mem_a', layer: own }))
+    expect(fault.failed).toBe(2)
+    expect(midway.isBroken()).toBe(true)
+    await midway.restore()
+
+    expect((await before.snapshots.get(shot.id))?.data).toEqual([theirs])
     expect((await restarted.store.locate('mem_a', other))?.record.id).toBe('mem_a')
   })
 })
