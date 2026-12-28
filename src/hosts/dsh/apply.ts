@@ -36,7 +36,7 @@ import { createDshWorkspaces } from './workspaces.ts'
 import type { Config } from './config.ts'
 import type { ProjectAttribution, ProjectAttributor, SessionFacts } from '../../capabilities/project-attribution.ts'
 import type { ReadEventFn } from '../../tools/source.ts'
-import { changeNoticeMessageBody, lastVisibleSnapshot, shouldSendSnapshot, snapshotMessageBody } from '../../snapshot-message.ts'
+import { changeNoticeMessageBody, lastVisibleSnapshot, shouldSendSnapshot, snapshotMessageBody, type CHANGE_NOTICE_KIND } from '../../snapshot-message.ts'
 import { createBackgroundLlmResolver } from '../../governance/background-llm.ts'
 import { isKnownTier } from '../../governance/dreams-tiers.ts'
 import { isKnownMaxDrillDowns } from '../../governance/drill-down.ts'
@@ -45,7 +45,7 @@ import { countUnreviewed, type SessionReviewDeps } from '../../tools/dreams-revi
 import { DreamsScheduler } from '../../tools/dreams-scheduler.ts'
 import { ActivityBoard } from '../../governance/session-activity.ts'
 import { genId } from '../../governance/schema.ts'
-import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, type ContextFormed, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { createMemoryCommand, type MemoryCommandDefinition } from '../../gui/commands.ts'
 import { MEMORY_RPC_CHANNEL } from '../../gui/contract.ts'
 import { createMemoryRpcHandler, type MemoryRpcHandler } from '../../gui/rpc.ts'
@@ -59,6 +59,20 @@ import type { SessionView } from '../../gui/contract.ts'
 
 export const name = 'dsh-plastic-memory'
 export const inject = ['tools']
+
+declare module '@deepseek-ai/dsh-llm/types' {
+  interface MessageSourceMap {
+    /**
+     * 本插件的消息，两种形态：
+     *  - snapshot：长期记忆快照，同一来源的新快照取代旧的；唯一一节的正文就是快照文本。
+     *  - notice：变化通知（插件字段 notice 为 change），summary 是宿主限 120 字的一句概括。快照比对不认它。
+     */
+    'plastic-memory': { kind: 'plastic-memory' } & (
+      | Extract<ContextFormed, { form: 'snapshot' }>
+      | (Extract<ContextFormed, { form: 'notice' }> & { notice: typeof CHANGE_NOTICE_KIND })
+    )
+  }
+}
 
 /** session/created 回调里用得到的最小 session 结构（真实类型是 dsh-session 的 Session）。 */
 type SessionLike = object & { header?: { id?: string; cwd?: string; delegationDepth?: number; parentSession?: string } }
