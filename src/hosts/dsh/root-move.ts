@@ -38,7 +38,7 @@ export interface RelocationPlaces {
   current: RootPair
 }
 
-export type Place = 'missing' | 'directory' | 'link' | 'broken-link' | 'other'
+type Place = 'missing' | 'directory' | 'link' | 'broken-link' | 'other'
 
 /** 一个目录的位置上是什么。link 是跟得到目录的链接，other 是文件之类。看不了（「不存在」以外的错）时抛错。 */
 export async function placeOf(path: string): Promise<Place> {
