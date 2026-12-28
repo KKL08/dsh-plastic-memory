@@ -116,6 +116,8 @@ interface EnvOpts {
   dreamSnapshots?: { isEnabled?: () => boolean }
   /** 接上这个假宿主的工作区和真的工作区对照；用例要把 DSH_HOME 指到临时目录。缺省不接，没有工作区可换。 */
   workspaceHost?: Pick<FakeWorkspaceHost, 'ctx'>
+  /** 一个工作区换了项目时报的换下、换上两份；缺省不接。 */
+  onProjectReplaced?: MemoryCommandDeps['onProjectReplaced']
 }
 
 function env(opts: EnvOpts = {}) {
@@ -169,6 +171,7 @@ function env(opts: EnvOpts = {}) {
   })
   const command = createMemoryCommand({
     ...workspaceProjects,
+    ...(opts.onProjectReplaced === undefined ? {} : { onProjectReplaced: opts.onProjectReplaced }),
     ...(dreamSnapshots === undefined ? {} : { dreamSnapshots }),
     ...(opts.dreams === undefined ? {} : { dreams: opts.dreams }),
     ...(dreamsStore === undefined ? {} : { dreams: dreamsStore, dreamsSwitches: dreamsStore }),

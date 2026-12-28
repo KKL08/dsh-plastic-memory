@@ -82,6 +82,23 @@ describe('切换', () => {
     expect(await memoryTree()).toEqual(before)
   })
 
+  it('换成了才报换下、换上的是哪两份；拒绝的、换下的那份还有别的工作区在用的都不报', async () => {
+    const replaced: Array<[from: string, to: string]> = []
+    const w = world({ onProjectReplaced: (from, to) => { replaced.push([from, to]) } })
+    const { id, key } = await rebuilt(w)
+    err(await w.switchTo(id, C))
+    expect(replaced).toEqual([])
+    ok(await w.switchTo(id, A))
+    expect(replaced).toEqual([[key, A]])
+
+    // 另一个工作区也用着 A：认 A 的对话分不出是谁的
+    const other = w.host.createWorkspace(B)
+    await w.sidecar.workspaceBindings.update(other, () => ({ id: other, projectKey: A, mainFolder: B, usage: [], sessions: [], updatedAt: 1 }))
+    ok(await w.switchTo(id, key))
+    expect(await w.keyOf(id)).toBe(key)
+    expect(replaced).toHaveLength(1)
+  })
+
   it('选中的项目有登记着的工作区在用：拒绝，对照不变', async () => {
     const w = world()
     const first = await w.open(A)

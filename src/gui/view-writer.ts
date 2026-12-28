@@ -314,6 +314,8 @@ interface AttributionMap {
   readonly viewOf: (entries: Record<string, string>) => WorkspaceMapView | SessionWorkspaceMapView
   /** 待写进对照的条目。 */
   readonly queued: Map<string, string>
+  /** 待写的整体改动：盘上认前一个项目的条目都改认后一个，按先后做，做完再合并 queued。 */
+  readonly replacements: Array<readonly [from: string, to: string]>
   /** 最近一次落盘或读到的条目，只用来跳过和它一样的请求；写时总是重读磁盘再合并。 */
   known: Record<string, string> | undefined
 }
@@ -323,12 +325,12 @@ export class ViewWriter {
   private readonly queued = new Set<GlobalViewName>()
   private readonly sessions = new Map<string, SessionView>()
   private readonly byCwd: AttributionMap = {
-    file: GUI_WORKSPACE_MAP_FILE, queued: new Map(), known: undefined,
+    file: GUI_WORKSPACE_MAP_FILE, queued: new Map(), replacements: [], known: undefined,
     entriesOf: json => workspaceMapViewSchema.pick({ cwds: true }).safeParse(json).data?.cwds,
     viewOf: cwds => ({ version: GUI_VIEW_VERSION, cwds }),
   }
   private readonly bySession: AttributionMap = {
-    file: GUI_SESSION_WORKSPACE_MAP_FILE, queued: new Map(), known: undefined,
+    file: GUI_SESSION_WORKSPACE_MAP_FILE, queued: new Map(), replacements: [], known: undefined,
     entriesOf: json => sessionWorkspaceMapViewSchema.pick({ sessions: true }).safeParse(json).data?.sessions,
     viewOf: sessions => ({ version: GUI_VIEW_VERSION, sessions }),
   }
@@ -397,8 +399,21 @@ export class ViewWriter {
   }
 
   private requestAttribution(map: AttributionMap, key: string, workspacePath: string): Promise<void> {
-    if (this.disposed || (map.known?.[key] === workspacePath && !map.queued.has(key))) return Promise.resolve()
+    if (this.disposed || (map.known?.[key] === workspacePath && !map.queued.has(key) && map.replacements.length === 0)) return Promise.resolve()
     map.queued.set(key, workspacePath)
+    return this.schedule()
+  }
+
+  /**
+   * 一个工作区从 from 换到 to：两份对照里认 from 的条目都改认 to，没再说话的对话不用等它下一轮自己记。
+   * 只看条目认哪个项目，不看是谁的对话：还有别的工作区在用 from 时不要调。
+   */
+  replaceProject(from: string, to: string): Promise<void> {
+    if (this.disposed) return Promise.resolve()
+    for (const map of [this.byCwd, this.bySession]) {
+      for (const [key, workspacePath] of map.queued) if (workspacePath === from) map.queued.set(key, to)
+      map.replacements.push([from, to])
+    }
     return this.schedule()
   }
 
@@ -423,8 +438,10 @@ export class ViewWriter {
     this.disposed = true
     this.queued.clear()
     this.sessions.clear()
-    this.byCwd.queued.clear()
-    this.bySession.queued.clear()
+    for (const map of [this.byCwd, this.bySession]) {
+      map.queued.clear()
+      map.replacements.length = 0
+    }
     return this.tail
   }
 
@@ -433,22 +450,34 @@ export class ViewWriter {
       this.scheduled = undefined
       const views = [...this.queued]
       const sessions = [...this.sessions.values()]
-      const maps = [this.byCwd, this.bySession].map(map => ({ map, entries: [...map.queued] }))
+      const maps = [this.byCwd, this.bySession].map(map => ({ map, entries: [...map.queued], replacements: map.replacements.splice(0) }))
       this.queued.clear()
       this.sessions.clear()
-      for (const { map } of maps) map.queued.clear()
+      for (const { map, replacements } of maps) {
+        map.queued.clear()
+        // 写完之前手里的不作数：这期间又记回旧项目的不能当成没变跳过
+        if (replacements.length > 0) map.known = undefined
+      }
       if (views.length > 0) await this.writeGlobal(views)
       for (const s of sessions) await this.writeFile(sessionViewFile(s.sessionId), s)
-      for (const { map, entries } of maps) if (entries.length > 0) await this.writeAttributions(map, entries)
+      for (const { map, entries, replacements } of maps) {
+        if (entries.length === 0 && replacements.length === 0) continue
+        // 一份写不成不耽误另一份
+        await this.writeAttributions(map, entries, replacements).catch((err: unknown) => { this.warnFailed(err) })
+      }
     }))
     return this.scheduled
   }
 
   private enqueue(job: () => Promise<void>): Promise<void> {
     // 排队时还没卸载、轮到时已卸载的，跳过不写
-    const run = this.tail.then(() => this.disposed ? undefined : job()).catch(err => this.log.warn('[plastic-memory] GUI 视图写入失败', err))
+    const run = this.tail.then(() => this.disposed ? undefined : job()).catch((err: unknown) => { this.warnFailed(err) })
     this.tail = run
     return run
+  }
+
+  private warnFailed(err: unknown): void {
+    this.log.warn('[plastic-memory] GUI 视图写入失败', err)
   }
 
   private async writeGlobal(names: readonly GlobalViewName[]): Promise<GlobalViews> {
@@ -475,16 +504,17 @@ export class ViewWriter {
     if (current === undefined || content(current) !== content(view)) await this.writeText(fileName, JSON.stringify(view), view.generatedAt)
   }
 
-  private async writeAttributions(map: AttributionMap, entries: ReadonlyArray<readonly [string, string]>): Promise<void> {
+  private async writeAttributions(map: AttributionMap, entries: ReadonlyArray<readonly [string, string]>, replacements: AttributionMap['replacements']): Promise<void> {
     // 等完替换间隔再重读磁盘合并：几个进程同开时各记各的会话，手里的旧对照、等待之前读到的对照都会盖掉别的进程刚记下的
     let merged: Record<string, string> | undefined
     await this.replace(map.file, async () => {
       const onDisk = await this.readAttributions(map)
-      merged = { ...onDisk.entries }
-      for (const [key, workspacePath] of entries) merged[key] = workspacePath
+      const replaced = (workspacePath: string) => replacements.reduce((now, [from, to]) => (now === from ? to : now), workspacePath)
+      const next = Object.fromEntries([...Object.entries(onDisk.entries).map(([key, workspacePath]) => [key, replaced(workspacePath)] as const), ...entries])
+      merged = next
       // 磁盘上是旧版本号的：客户端按版本认，不认就退回原始 cwd，内容没变也重写一次
-      if (!onDisk.isOutdated && entries.every(([key, workspacePath]) => onDisk.entries[key] === workspacePath)) return undefined
-      return JSON.stringify(map.viewOf(merged))
+      if (!onDisk.isOutdated && Object.entries(next).every(([key, workspacePath]) => onDisk.entries[key] === workspacePath)) return undefined
+      return JSON.stringify(map.viewOf(next))
     })
     map.known = merged
   }

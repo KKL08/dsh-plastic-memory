@@ -333,6 +333,8 @@ export async function apply(ctx: Context, config: Config) {
       noReview,
       reviewSessions: { host, noReview, workspacesOf },
       workspaceProjects: bindings,
+      // 不等它写完：这时还在写入段里，写对照要另拿写锁。命令段后请求的视图重写排在它后面，命令返回时已写完
+      onProjectReplaced: (from, to) => { void writer.replaceProject(from, to) },
     })
     commands.register(command)
     guiCommand = command.handler

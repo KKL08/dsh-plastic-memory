@@ -10,12 +10,14 @@ export async function unlinkedProjects({ workspaceProjects: projects, store }: M
 }
 
 /** 改工作区用哪份项目记忆的命令。 */
-export function workspaceCommands({ deps: { workspaceProjects: projects, store }, cmd }: CommandContext) {
+export function workspaceCommands({ deps: { workspaceProjects: projects, store, onProjectReplaced }, cmd }: CommandContext) {
   return {
     async switchProject({ workspaceId, projectKey }: CommandOf<'switch-project'>): Promise<MemoryCommandResult> {
-      const outcome = projects === undefined ? 'unsupported' : await switchProject({ projects, store }, workspaceId, projectKey)
-      if (outcome === 'unsupported') return fail(cmd, 'failed', UNSUPPORTED)
-      return outcome === 'done' ? { ok: true, cmd } : fail(cmd, 'stale', '这份记忆或这个工作区刚变过，没有切换')
+      const replaced = projects === undefined ? 'unsupported' : await switchProject({ projects, store }, workspaceId, projectKey)
+      if (replaced === 'unsupported') return fail(cmd, 'failed', UNSUPPORTED)
+      if (replaced === 'stale') return fail(cmd, 'stale', '这份记忆或这个工作区刚变过，没有切换')
+      if (!replaced.isStillUsed) onProjectReplaced?.(replaced.projectKey, projectKey)
+      return { ok: true, cmd }
     },
     async dismissSwitch({ workspaceId }: CommandOf<'dismiss-project-switch'>): Promise<MemoryCommandResult> {
       const outcome = projects === undefined ? 'unsupported' : await declineProjectSwitch(projects, workspaceId)

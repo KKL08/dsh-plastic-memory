@@ -1455,6 +1455,85 @@ describe('视图写入', () => {
     })
   })
 
+  describe('一个工作区换了项目：两份对照里认旧项目的改认新的', () => {
+    const paths = { sessions: () => join(root, GUI_VIEW_DIR, GUI_SESSION_WORKSPACE_MAP_FILE), cwds: () => join(root, GUI_VIEW_DIR, GUI_WORKSPACE_MAP_FILE) }
+    const onDisk = async () => ({
+      sessions: sessionWorkspaceMapViewSchema.parse(JSON.parse(await readFile(paths.sessions(), 'utf8'))).sessions,
+      cwds: workspaceMapViewSchema.parse(JSON.parse(await readFile(paths.cwds(), 'utf8'))).cwds,
+    })
+    const mapWriter = (opts: Partial<ConstructorParameters<typeof ViewWriter>[0]> = {}) =>
+      new ViewWriter({ memoryRoot: root, collect: () => { throw new Error('不该收集全局视图') }, ...noWait, ...opts })
+    const [OLD, NEW] = ['/w/app#0a1b2c3d', '/w/app']
+    const seeded = async () => {
+      const other = mapWriter()
+      await Promise.all([other.requestSessionWorkspace('s1', OLD), other.requestSessionWorkspace('s-other', '/w/b'), other.requestWorkspace(NEW, OLD), other.requestWorkspace('/w/b', '/w/b')])
+    }
+
+    it('别的进程记下的也改；认别的项目的不动', async () => {
+      await seeded()
+      await mapWriter().replaceProject(OLD, NEW)
+      expect(await onDisk()).toEqual({ sessions: { s1: NEW, 's-other': '/w/b' }, cwds: { [NEW]: NEW, '/w/b': '/w/b' } })
+    })
+
+    it('换之前排着还没写的一起改，换之后才记的照记；连换两次按先后算', async () => {
+      const writer = mapWriter()
+      void writer.requestSessionWorkspace('before', OLD)
+      void writer.replaceProject(OLD, NEW)
+      void writer.requestSessionWorkspace('after', OLD)
+      await writer.requestWorkspace(NEW, NEW)
+      expect((await onDisk()).sessions).toEqual({ before: NEW, after: OLD })
+      void writer.replaceProject(OLD, NEW)
+      await writer.replaceProject(NEW, OLD)
+      expect(await onDisk()).toEqual({ sessions: { before: OLD, after: OLD }, cwds: { [NEW]: OLD } })
+    })
+
+    it('还没写盘就又记回旧项目：不当成和盘上一样而漏记', async () => {
+      const writer = mapWriter()
+      await writer.requestSessionWorkspace('s1', OLD)
+      void writer.replaceProject(OLD, NEW)
+      await writer.requestSessionWorkspace('s1', OLD)
+      expect(sessionWorkspaceMapViewSchema.parse(JSON.parse(await readFile(paths.sessions(), 'utf8'))).sessions).toEqual({ s1: OLD })
+    })
+
+    it('正在写盘时又记回旧项目：排到下一次写，不漏记', async () => {
+      let gate: Promise<void> | undefined
+      let reached!: () => void
+      const writer = mapWriter({ lock: { run: async fn => { if (gate !== undefined) { reached(); await gate } return fn() } } })
+      await writer.requestSessionWorkspace('s1', OLD)
+      let open!: () => void
+      gate = new Promise(resolve => { open = resolve })
+      const writing = new Promise<void>(resolve => { reached = resolve })
+      const replaced = writer.replaceProject(OLD, NEW)
+      await writing
+      const back = writer.requestSessionWorkspace('s1', OLD)
+      open()
+      await Promise.all([replaced, back])
+      expect(sessionWorkspaceMapViewSchema.parse(JSON.parse(await readFile(paths.sessions(), 'utf8'))).sessions).toEqual({ s1: OLD })
+    })
+
+    it('没有认旧项目的、还没有对照文件：不写', async () => {
+      const writer = mapWriter()
+      await writer.replaceProject(OLD, NEW)
+      expect(await listViews()).toEqual([])
+      await seeded()
+      renames.length = 0
+      await writer.replaceProject('/w/none', NEW)
+      expect(renames).toEqual([])
+    })
+
+    it.each(['sessions', 'cwds'] as const)('%s 那份读盘出错：它这次不写、留日志，盘上的不清空，另一份照改', async broken => {
+      await seeded()
+      const before = await onDisk()
+      const warn = vi.fn()
+      readFailures.set(paths[broken](), 'EACCES')
+      await mapWriter({ log: { ...console, warn } }).replaceProject(OLD, NEW)
+      readFailures.clear()
+      expect(warn).toHaveBeenCalledTimes(1)
+      const replaced = { sessions: { s1: NEW, 's-other': '/w/b' }, cwds: { [NEW]: NEW, '/w/b': '/w/b' } }
+      expect(await onDisk()).toEqual({ ...replaced, [broken]: before[broken] })
+    })
+  })
+
   it('视图版本为 27，健康视图不含健康页拆掉后的残留字段', async () => {
     expect(GUI_VIEW_VERSION).toBe(27)
     const h = harness()

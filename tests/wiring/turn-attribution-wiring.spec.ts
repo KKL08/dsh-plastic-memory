@@ -317,7 +317,7 @@ describe('换主文件夹、删掉重建', () => {
 
 /** 甲上的工作区删掉后重建，两份记忆各有一条；在重建的工作区里开了一场对话，走过第一轮。 */
 async function rebuiltWorld(opts: { canListSessions?: boolean } = {}) {
-  const { memoryRoot, a } = await folders()
+  const { memoryRoot, a, b } = await folders()
   const host = fakeWorkspaceHost('0.4.0')
   const old = host.createWorkspace(a)
   const p = await pluginOn(host, memoryRoot, opts)
@@ -328,7 +328,7 @@ async function rebuiltWorld(opts: { canListSessions?: boolean } = {}) {
   await p.send(session, 1)
   const key = (await p.keyOf(id))!
   expect((await p.save(session, '新工作区里的偏好')).workspacePath).toBe(key)
-  return { memoryRoot, a, host, p, id, session, key, oldMemory }
+  return { memoryRoot, a, b, host, p, id, session, key, oldMemory }
 }
 
 describe('一轮当中归属变了', () => {
@@ -717,6 +717,20 @@ describe('会话归属对照记正式认出的键', () => {
     } finally {
       requested.mockRestore()
     }
+  })
+
+  it('切换了工作区用的记忆：同一工作区里没再说话的对话也改认换上的那份，目录对照一起改；别的工作区和原来就用那份的不动', async () => {
+    const { memoryRoot, a, b, host, p, id, session, key } = await rebuiltWorld()
+    for (const sessionId of ['s2', 's3']) await p.send(p.open(id, sessionId, a), 1)
+    await p.send(p.open(host.createWorkspace(b), 's-b', b), 1)
+    await vi.waitFor(async () => { expect(await sessionsAt(memoryRoot)).toEqual({ 's-old': a, s1: key, s2: key, s3: key, 's-b': b }) })
+    expect(await mapAt(memoryRoot)).toEqual({ [a]: key, [b]: b })
+
+    expect(await p.command(session, { cmd: 'switch-project', workspaceId: id, projectKey: a })).toMatchObject({ ok: true })
+    expect(await sessionsAt(memoryRoot)).toEqual({ 's-old': a, s1: a, s2: a, s3: a, 's-b': b })
+    expect(await mapAt(memoryRoot)).toEqual({ [a]: a, [b]: b })
+    await p.send(session, 2)
+    await vi.waitFor(async () => { expect(await sessionsAt(memoryRoot)).toMatchObject({ s1: a, s2: a, s3: a }) })
   })
 
   it('会话事件发出时已经在账上（重启后续上）：预热就记下', async () => {

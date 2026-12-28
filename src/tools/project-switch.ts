@@ -89,8 +89,11 @@ export async function listUnlinkedProjects({ projects, store }: ProjectSwitchDep
 /** 换和不换的结果。stale：界面上的已经不是现状，什么都没动；unsupported：宿主不按工作区分记忆。 */
 export type ProjectSwitchOutcome = 'done' | 'stale' | 'unsupported'
 
-/** 让一个工作区改用一份没人在用的项目记忆。要在写入段里调：核对和写对照之间不能插进别的写入。 */
-export async function switchProject({ projects, store }: ProjectSwitchDeps, workspaceId: string, projectKey: string): Promise<ProjectSwitchOutcome> {
+/** 换下来的那份项目，和是不是还有别的工作区在用它。 */
+export interface ReplacedProject { projectKey: string; isStillUsed: boolean }
+
+/** 让一个工作区改用一份没人在用的项目记忆，换成了给出换下来的那份。要在写入段里调：核对和写对照之间不能插进别的写入。 */
+export async function switchProject({ projects, store }: ProjectSwitchDeps, workspaceId: string, projectKey: string): Promise<ReplacedProject | Exclude<ProjectSwitchOutcome, 'done'>> {
   const workspaces = await projects.list()
   if (workspaces === undefined) return 'unsupported'
   const workspace = workspaces.find(w => w.workspaceId === workspaceId)
@@ -100,7 +103,7 @@ export async function switchProject({ projects, store }: ProjectSwitchDeps, work
   const own = await readMemories(store, workspace.projectKey)
   if (!canSwitch(projects, workspace, projectKey, { count: own.memories.length, isComplete: own.isComplete })) return 'stale'
   await projects.switchProject(workspaceId, projectKey)
-  return 'done'
+  return { projectKey: workspace.projectKey, isStillUsed: isShared(workspaces, workspace) }
 }
 
 /** 用户叉掉了「要不要换」，以后不再问。要在写入段里调。 */
