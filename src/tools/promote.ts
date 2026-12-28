@@ -17,7 +17,8 @@ export type PromoteTarget = 'global' | 'agents-md'
 
 export interface PromoteDeps {
   store: MemoryStore
-  agentsMd: AgentsMdWriter
+  /** 不给就是没有指令文件可写：选了 agents-md 的一条都不动，计入 skipped。 */
+  agentsMd?: AgentsMdWriter
   snapshots: SnapshotStore
   now?: () => number
 }
@@ -118,9 +119,13 @@ export async function executePromote(
     }
   }
   skipped.push(...unlisted)
-  const targets = found.filter(r => !taken.includes(r.id) && !unlisted.includes(r.id))
+  const { agentsMd } = deps
+  const hasNoFile = args.target === 'agents-md' && agentsMd === undefined
+  if (hasNoFile) skipped.push(...found.map(r => r.id))
+  const targets = hasNoFile ? [] : found.filter(r => !taken.includes(r.id) && !unlisted.includes(r.id))
   const takenNote = taken.length > 0 ? `${taken.length} 条全局已有同一条记忆（也可能在最近删除里），提升会盖掉它，已原样保留在项目内，见 taken。` : ''
   const unlistedNote = unlisted.length > 0 ? `全局记忆的目录读不出，看不出那里有没有同一条记忆，${unlisted.length} 条已原样保留在项目内，见 skipped。` : ''
+  const noFileNote = hasNoFile ? '这里没有指令文件可写，记忆已原样保留在项目内，见 skipped。' : ''
 
   // 缺失/已删的已计 skipped、其他项目被拒的已计 rejected、全局已有的已计 taken，都不进快照；targets 才是本次实际提升的目标。
   // 快照先行（对齐 forget/confirm）：global 分支搬家、agents-md 分支软删，都在改动前对整批目标
@@ -165,13 +170,14 @@ export async function executePromote(
       if (isWritten && hasDropped(dropped)) droppedLinks.push({ id: r.id, ...dropped })
       return isWritten
     }
+    if (agentsMd === undefined) return false   // 上面已排除，不会走到
     // 两步无法原子：先软删再写 AGENTS.md，append 失败回滚软删——失败方向宁可"没提升"
     // 也不能"两处并存"（原顺序 append 成功+softDelete 失败会双份注入且结果谎报 promoted）。
     if (!(await deps.store.updateIfLive(r, cur => review({ ...cur, status: 'deleted', updatedAt: now, deletedAt: cur.deletedAt ?? now }), fromOf(r), { isChanged }))) {
       return false   // 读到之后被别处删掉（软删）或改过：不写 AGENTS.md
     }
     try {
-      await deps.agentsMd.append(`${r.name} — ${r.content}`)
+      await agentsMd.append(`${r.name} — ${r.content}`)
     } catch {
       await deps.store.put(r, fromOf(r))
       return false
@@ -190,14 +196,14 @@ export async function executePromote(
 
   const snapNote = snapshot ? ` 已自动快照（${snapshot.id}），${retentionDays(deps.snapshots.retentionMs())} 天内可用 memory_snapshot 恢复（工具列表里没有它时先调 memory_load_tools）。` : ''
   const message = promoted.length === 0
-    ? (secretIds.length + taken.length + unlisted.length > 0 && skipped.length === secretIds.length + unlisted.length ? '没有记忆被提升。' : '没有记忆被提升（目标已删除、不存在，或写入失败，见 skipped）。')
+    ? (hasNoFile || secretIds.length + taken.length + unlisted.length > 0 && skipped.length === secretIds.length + unlisted.length ? '没有记忆被提升。' : '没有记忆被提升（目标已删除、不存在，或写入失败，见 skipped）。')
     : args.target === 'global'
       ? `已提升 ${promoted.length} 条记忆到全局（插件 global 记忆）。${snapNote}`
       : `已写入 ${promoted.length} 条记忆到 ~/.dsh/AGENTS.md，原项目记忆已归档软删。${snapNote}`
   const linkNote = droppedLinksNote(droppedLinks)
   return {
     promoted, dismissed: [], skipped, taken, rejected, otherWorkspaces, snapshotId: snapshot?.id ?? null, droppedLinks,
-    message: `${message}${linkNote}${secretNote}${takenNote}${unlistedNote}${wsNote}`,
+    message: `${message}${linkNote}${secretNote}${takenNote}${unlistedNote}${noFileNote}${wsNote}`,
   }
 }
 

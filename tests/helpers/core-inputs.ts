@@ -50,11 +50,18 @@ export const emptyCapabilities = (): CoreCapabilities => {
 }
 
 /** 建核心装配要的全部输入，路径都在 dir 里。 */
-export const coreInputs = (dir: string): CoreInputs => ({
+export const coreInputs = (dir: string) => ({
   environment: { memoryRoot: join(dir, 'memories'), localStateDir: join(dir, 'state'), sessionStore: join(dir, 'sessions'), agentsMdFile: join(dir, 'AGENTS.md'), homeDir: join(dir, 'home') },
   settings: coreSettings(),
   usesGlobal: true,
   log: { info() {}, warn() {}, error() {} },
   capabilities: emptyCapabilities(),
   callbacks: { onFrozen: () => {}, onSaved: () => {}, hasBackgroundTimer: () => false },
-})
+}) satisfies CoreInputs
+
+/** 没有原话来源、没有指令文件的宿主：会话都在同一个项目、同一场对话里。 */
+export function bareInputs(dir: string, workspacePath = '/projects/demo') {
+  const { environment: { sessionStore: _store, agentsMdFile: _file, ...environment }, ...inputs } = coreInputs(dir)
+  const context = async () => ({ workspacePath, usesGlobal: true, delegationDepth: 0, session: { id: 'session-1', lastSeq: 4, turnStartSeq: 1 } })
+  return { ...inputs, environment, capabilities: { ...inputs.capabilities, host: { ...inputs.capabilities.host, contextOf: context, saveContextOf: context } } } satisfies CoreInputs
+}
