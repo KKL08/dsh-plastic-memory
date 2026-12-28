@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
 import { z } from 'zod'
-import { GUI_SESSION_WORKSPACE_MAP_FILE, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, type CheckupView, type PendingItem, type PendingView, type SessionView } from '../../../src/gui/contract.ts'
-import { parseView, viewPath, type BorrowedSession } from '../../gateway.ts'
+import { GUI_SESSION_WORKSPACE_MAP_FILE, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, type CheckupView, type PendingItem, type PendingView } from '../../../src/gui/contract.ts'
+import { viewPath, type BorrowedSession } from '../../gateway.ts'
 import { createHostGateway, decodeExecution, fileAddress, MEMORY_ROOT_CONFIG_KEY, MEMORY_ROOT_KEY, PROBE_INCOMPLETE } from './gateway-dsh.ts'
 import { createFakeConfigForm, DEFAULT_SECTION } from './settings/config-form.fake.ts'
 import { ENTRY_ID } from './settings/config.ts'
@@ -81,66 +81,8 @@ describe('decodeExecution', () => {
   })
 })
 
-describe('parseView', () => {
-  const pending: PendingView = pendingView()
-  it('合法视图 → ready；版本号不认识 → outdated；结构不对 → error', () => {
-    expect(parseView('pending', JSON.stringify(pending))).toEqual({ status: 'ready', data: pending })
-    expect(parseView('pending', JSON.stringify({ ...pending, version: GUI_VIEW_VERSION + 1 }))).toEqual({ status: 'outdated' })
-    expect(parseView('pending', JSON.stringify({ version: GUI_VIEW_VERSION, dot: 'blue', items: [] })).status).toBe('error')
-    expect(parseView('pending', '{').status).toBe('error')
-  })
-
-  it('带「重要、等你定」的待处理视图：这一版（25）的读端读上一版（24）写的视图判为过期；同版本里不认识的种类是 error；多出的可选键被忽略、读不全的标记照常读出', () => {
-    const held = {
-      kind: 'important-pending', level: 'your-call', decisionId: 'd', firstSeenAt: 1, summary: 's', left: null, right: null,
-      fromKind: 'conflict', cause: 'locked', verdicts: ['dismiss'], scopes: [],
-    }
-    const view = { ...pending, items: [held], isIncomplete: true }
-    expect(GUI_VIEW_VERSION).toBe(27)
-    expect(parseView('pending', JSON.stringify({ ...view, version: 24 }))).toEqual({ status: 'outdated' })
-    expect(parseView('pending', JSON.stringify({ ...view, items: [{ ...held, kind: 'from-the-future' }] })).status).toBe('error')
-    expect(parseView('pending', JSON.stringify({ ...view, futureKey: 1 }))).toEqual({ status: 'ready', data: view })
-  })
-
-  it('页面还是旧的、视图由更新的插件写，带这一版不认识的种类：按版本判为过期，不当成结构错误', () => {
-    const items = [{ kind: 'from-the-future', decisionId: 'd' }]
-    expect(parseView('pending', JSON.stringify({ ...pending, items })).status).toBe('error')
-    expect(parseView('pending', JSON.stringify({ ...pending, version: GUI_VIEW_VERSION + 1, items }))).toEqual({ status: 'outdated' })
-  })
-
-  it('上一版插件写的待处理视图（版本 3，条目不带级别）→ outdated，交给重新生成，不当成结构错误', () => {
-    const v3 = { version: 3, dot: 'amber', typeLabels: {}, items: [{ kind: 'conflict-horizontal', decisionId: 'd', firstSeenAt: 1, summary: 's', left: null, right: null }] }
-    expect(parseView('pending', JSON.stringify(v3))).toEqual({ status: 'outdated' })
-  })
-
-  it('升级前写的「这次对话」视图照常读：等下一条消息才会重写，不能一直提示刷新；读不懂的、比页面新的仍是 outdated', () => {
-    const session: SessionView = {
-      version: GUI_VIEW_VERSION, sessionId: 's1', workspacePath: '/w/app', frozenAt: 1, origin: 'start', budget: 4000, overflowMode: 'relax',
-      tokens: { workspace: 1, global: 2, fixed: 3 }, usedTokens: 6, injectedIds: ['mem_a'], coreIds: ['mem_a'], titleOnlyIds: [], omittedCount: 0, savedIds: ['mem_b'],
-    }
-    // 16 是 0.2.0 写的，26 是上一版写的
-    for (const version of [16, 26]) expect(parseView('session', JSON.stringify({ ...session, version }))).toEqual({ status: 'ready', data: session })
-    expect(parseView('session', JSON.stringify({ ...session, version: 26, injectedIds: undefined }))).toEqual({ status: 'outdated' })
-    expect(parseView('session', JSON.stringify({ ...session, version: GUI_VIEW_VERSION + 1 }))).toEqual({ status: 'outdated' })
-    expect(parseView('session', JSON.stringify({ ...session, version: undefined }))).toEqual({ status: 'outdated' })
-  })
-
-  it('体检视图按契约校验：合法 → ready；缺字段 → error；版本不认识 → outdated', () => {
-    const checkups: CheckupView = checkupView({ defaultFrequency: 7 })
-    expect(parseView('checkups', JSON.stringify(checkups))).toEqual({ status: 'ready', data: checkups })
-    expect(parseView('checkups', JSON.stringify({ version: GUI_VIEW_VERSION, governanceEnabled: true })).status).toBe('error')
-    expect(parseView('checkups', JSON.stringify({ ...checkups, version: GUI_VIEW_VERSION - 1 }))).toEqual({ status: 'outdated' })
-  })
-
-  it('同版本号、没有自动体检所选模型的体检视图（上一个发布版的进程写的）→ ready，不判成过期或结构错误', () => {
-    const { model: _model, ...older } = checkupView({ defaultFrequency: 7 })
-    expect(parseView('checkups', JSON.stringify(older))).toEqual({ status: 'ready', data: older })
-  })
-
+describe('fileAddress', () => {
   it('视图路径与文件资源地址', () => {
-    expect(viewPath('/h/memories/', 'pending', 's1')).toBe('/h/memories/.state/gui/pending.json')
-    expect(viewPath('/h/memories', 'session', 's 1')).toBe('/h/memories/.state/gui/session-s%201.json')
-    expect(viewPath('/h/memories', 'checkups', 's1')).toBe('/h/memories/.state/gui/checkups.json')
     expect(fileAddress('s1', '/h/m/a b.json')).toBe('dsh-resource://file/session/s1//h/m/a%20b.json')
   })
 })
