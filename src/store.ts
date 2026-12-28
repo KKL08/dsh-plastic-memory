@@ -82,13 +82,13 @@ export interface MemoryStoreOptions {
 export class MemoryStore {
   private table: MemoryTable
   private readonly log: MemoryLogger
-  private stats: BatchKvTable<RecallStats>
+  private stats: BatchKvTable<RecallStats> | undefined
   private readonly usage: UsageSignalLog | undefined
   private readonly stepHandlers = new Map<string, OpStepHandler>()
   private readonly retentionMs: () => number
 
-  /** log 缺省回退 console；stats：召回统计侧表（接线层传 .state/recall-stats.json）；usage：使用信号（接线层传操作日志库），不给就不记不读。 */
-  constructor(table: MemoryTable, log: MemoryLogger | undefined, stats: BatchKvTable<RecallStats>, usage?: UsageSignalLog, options: MemoryStoreOptions = {}) {
+  /** log 缺省回退 console；stats：召回统计侧表（接线层传 .state/recall-stats.json），给 undefined 就不记召回；usage：使用信号（接线层传操作日志库），不给就不记不读。 */
+  constructor(table: MemoryTable, log: MemoryLogger | undefined, stats: BatchKvTable<RecallStats> | undefined, usage?: UsageSignalLog, options: MemoryStoreOptions = {}) {
     this.table = table
     this.retentionMs = options.retentionMs ?? (() => RETENTION_MS)
     this.log = log ?? console
@@ -521,7 +521,7 @@ export class MemoryStore {
   async markRecalled(ids: string[], now = Date.now()): Promise<void> {
     try {
       // 读当前行、加一、写回整段在侧表的读改写里。同一次调用里重复出现的 id 依次累加
-      await this.stats.mergeMany(ids, (row, id) => ({ id, recallCount: (row?.recallCount ?? 0) + 1, lastRecalledAt: now }))
+      await this.stats?.mergeMany(ids, (row, id) => ({ id, recallCount: (row?.recallCount ?? 0) + 1, lastRecalledAt: now }))
     } catch (err) {
       this.log.error('[plastic-memory] 召回统计更新失败:', err)
     }
