@@ -3,7 +3,7 @@ import { act, render } from '@testing-library/react'
 import { createFakeGateway } from '../gateway.fake.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
-import { Dialog } from '../settings/controls.tsx'
+import { Dialog } from './controls.tsx'
 import { PanelShell, PM_CSS } from './PanelShell.tsx'
 
 describe('PanelShell 样式', () => {

@@ -1,6 +1,6 @@
 /**
  * 网关：组件与宿主之间唯一的边。组件只认 MemoryGateway 接口（借哪个会话、订阅视图、执行命令），
- * DSH 的实现在 gateway-dsh.ts，内存假实现在 gateway.fake.ts（测试唯一的 mock 边界）。
+ * DSH 的实现在 hosts/dsh/gateway-dsh.ts，内存假实现在 gateway.fake.ts（测试唯一的 mock 边界）。
  * 这个文件不 import 任何一份实现。
  */
 import { createContext, useContext } from 'react'
@@ -9,12 +9,18 @@ import {
   checkupViewSchema, deletedViewSchema, healthViewSchema, libraryViewSchema, pendingViewSchema, projectsViewSchema, sessionViewSchema, sessionWorkspaceMapViewSchema, workspaceMapViewSchema,
   type MemoryCommand, type MemoryCommandResult, type ProjectName,
 } from '../src/gui/contract.ts'
-import type { HostCredentialState, RootStandardProps } from './host.ts'
 import type { Deletions } from './deletions.ts'
 import { workspaceOf, type BorrowedSession, type WorkspaceMap } from './session-pick.ts'
-import type { PluginConfig } from './settings/config.ts'
+import type { PluginConfig } from './plugin-config.ts'
 
-export type { BorrowedSession, Deletions, HostCredentialState, PluginConfig, WorkspaceMap }
+export type { BorrowedSession, Deletions, PluginConfig, WorkspaceMap }
+
+/** 凭据库里一个引用名的状态：configured 有值；writable 能不能在这里写；source 值从哪来（file 是凭据文件，env、project-env、user-env 是环境变量或 .env，宿主对它们也报 writable）。 */
+export interface HostCredentialState {
+  configured: boolean
+  writable: boolean
+  source?: string
+}
 
 /** 宿主凭据库里一个引用名：state 是读到的状态（凭据通道还没到、读不出时为 undefined），写、删宿主接受为 true，之后重读一次状态。 */
 export interface Credential {
@@ -193,6 +199,3 @@ export function viewPath(memoryRoot: string, name: ViewName, sessionId: string):
 
 /** 命令整行的开头（`/` 加命令名），后面接子命令和参数。 */
 export const COMMAND_PREFIX = `/${MEMORY_COMMAND_NAME}`
-
-/** 网关绑定函数：插槽根组件用自己的标准 props 绑定一份网关。 */
-export type BindGateway = (props: RootStandardProps) => MemoryGateway

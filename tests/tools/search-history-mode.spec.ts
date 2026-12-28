@@ -20,7 +20,7 @@ import type { MemoryRecord } from '../../src/record-schema.ts'
 import { record } from '../helpers/record.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { FAKE_SECRET, generatePrivateKeyPem } from '../helpers/secrets.ts'
-import { toolSummary } from '../../client/chat/tool-summary.ts'
+import { toolSummary } from '../../client/hosts/dsh/chat/tool-summary.ts'
 
 // memory_search 的历史模式：按 id 列历史版本、按版本标识读一版，参数组合的合法表，以及普通检索结果标历史版本数。
 // 走工具执行器 executeSearch 和渲染 renderSearchResult；真实临时目录上的文件表和侧表。

@@ -166,7 +166,7 @@ export const mutations: Mutation[] = [
     before: 'at <= savedAt || ',
     after: '',
     tests: {
-      'client/chat/chat-cards.spec.tsx': ['交付卡与其他界面共用删除状态 > Agent 在对话里彻底删除（两份视图里都没有了） > 视图生成在记下之前（刚记下、视图还没写）：不判彻底删除'],
+      'client/hosts/dsh/chat/chat-cards.spec.tsx': ['交付卡与其他界面共用删除状态 > Agent 在对话里彻底删除（两份视图里都没有了） > 视图生成在记下之前（刚记下、视图还没写）：不判彻底删除'],
     },
   },
   {
@@ -176,7 +176,7 @@ export const mutations: Mutation[] = [
     before: 'const at = deleted?.at !== undefined && deleted.at === library?.at ? deleted.at : undefined',
     after: 'const at = deleted?.at',
     tests: {
-      'client/chat/chat-cards.spec.tsx': ['交付卡与其他界面共用删除状态 > Agent 在对话里彻底删除（两份视图里都没有了） > 两份视图不是同一次收集写的：不判彻底删除'],
+      'client/hosts/dsh/chat/chat-cards.spec.tsx': ['交付卡与其他界面共用删除状态 > Agent 在对话里彻底删除（两份视图里都没有了） > 两份视图不是同一次收集写的：不判彻底删除'],
     },
   },
   {
@@ -186,7 +186,7 @@ export const mutations: Mutation[] = [
     before: 'const at = deleted?.at !== undefined && deleted.at === library?.at ? deleted.at : undefined',
     after: 'const at = deleted !== undefined && deleted.at === library?.at ? deleted.at ?? Infinity : undefined',
     tests: {
-      'client/chat/chat-cards.spec.tsx': ['交付卡与其他界面共用删除状态 > Agent 在对话里彻底删除（两份视图里都没有了） > 旧视图文件没有 generatedAt：不判彻底删除'],
+      'client/hosts/dsh/chat/chat-cards.spec.tsx': ['交付卡与其他界面共用删除状态 > Agent 在对话里彻底删除（两份视图里都没有了） > 旧视图文件没有 generatedAt：不判彻底删除'],
     },
   },
 ]

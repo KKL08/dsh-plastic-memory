@@ -15,7 +15,7 @@ import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
 import type { PendingDecision, ScanCacheEntry } from '../../src/governance/schema.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
-import { countSearchHits } from '../../client/chat/tool-summary.ts'
+import { countSearchHits } from '../../client/hosts/dsh/chat/tool-summary.ts'
 
 // 检索输出预算：配置的上限（C'，默认 7500）和宿主工具结果裁剪阈值留 5% 余量后取较小，下限 3000；没有裁剪服务时就是 C'，读不出阈值时 C' 再按默认值封顶。
 

@@ -28,7 +28,7 @@ import { useCommandRunner, type RunHandlers } from '../command/useCommandRunner.
 import { EditPanel, type EditDraft } from './edit.tsx'
 import { BatchEdit, toBatchItems, type BatchApplication } from '../library/batch-edit.tsx'
 import { useReturnFocus } from '../ui/focus-return.ts'
-import { Dialog } from '../settings/controls.tsx'
+import { Dialog } from '../ui/controls.tsx'
 import { baseOf, canHandToModel, draftOf, isEditable } from './card-edit.ts'
 import type { TodoItem } from './items.ts'
 import { ModelEditPanel } from './model-edit.tsx'

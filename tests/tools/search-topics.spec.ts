@@ -26,7 +26,7 @@ import { indexTree } from '../helpers/topic-index.ts'
 import { FAKE_SECRET } from '../helpers/secrets.ts'
 import { breakTopicIndex, removeTopicIndex, writeTopicIndex } from '../helpers/topic-fixture.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
-import { toolSummary } from '../../client/chat/tool-summary.ts'
+import { toolSummary } from '../../client/hosts/dsh/chat/tool-summary.ts'
 
 // memory_search 的主题检索：只给主题按索引顺序列出成员行并翻页；关键词检索的每条结果带所属主题和「同主题还有 N 条」，
 // 关键词命中主题名、曾用名或说明时先给「匹配的主题」，零命中或命中弱时附主题目录；条数和注入同口径。

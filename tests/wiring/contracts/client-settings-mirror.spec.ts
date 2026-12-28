@@ -2,14 +2,16 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { parse } from 'yaml'
+import { BUILTIN_TYPE_NAMES, PRESET_TYPE_NAMES, RETIRED_TYPE_NAMES, TYPE_DEFINITIONS } from '../../../client/memory-types.ts'
+import { OVERFLOW_MODES, PROMOTE_TARGETS } from '../../../client/plugin-config.ts'
 import {
-  BUILTIN_TYPE_NAMES, ENTRY_ID, OVERFLOW_MODES, PACKAGE_NAME, PRESET_SCENES as CLIENT_PRESET_SCENES, PRESET_TYPE_NAMES, PROMOTE_TARGETS,
-  RETIRED_TYPE_NAMES, SENSITIVITY_NUMBERS, TYPE_DEFINITIONS, buildOps, builtinTypeOf, fieldsOf, removeType, toPluginConfig, withBuiltinType, withDecayDays,
+  ENTRY_ID, PACKAGE_NAME, PRESET_SCENES as CLIENT_PRESET_SCENES,
+  SENSITIVITY_NUMBERS, buildOps, builtinTypeOf, fieldsOf, removeType, toPluginConfig, withBuiltinType, withDecayDays,
   DREAMS_FOCUS_DEFAULT, DREAMS_TIERS, SEARCH_OUTPUT_DEFAULT_CHARS, SEARCH_OUTPUT_FLOOR_CHARS, STEP_RANGES, focusTypesIn,
-} from '../../../client/settings/config.ts'
+} from '../../../client/hosts/dsh/settings/config.ts'
 import { DREAMS_TIERS as SERVER_DREAMS_TIERS, FOCUS_TYPES_DEFAULT } from '../../../src/governance/dreams-tiers.ts'
 import { DREAMS_DEFAULTS, resolveDreamsConfig } from '../../../src/governance/dreams-gate.ts'
-import { applyOps, DEFAULT_SECTION } from '../../../client/settings/config-form.fake.ts'
+import { applyOps, DEFAULT_SECTION } from '../../../client/hosts/dsh/settings/config-form.fake.ts'
 import { Config } from '../../../src/index.ts'
 import { SENSITIVITY_PRESETS } from '../../../src/governance/health-presets.ts'
 import { resolveTokenCap, SCAN_TOKEN_CAP_DEFAULT } from '../../../src/governance/checkup-plan.ts'

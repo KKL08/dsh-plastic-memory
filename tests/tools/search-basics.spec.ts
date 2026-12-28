@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { fakeExec } from '../helpers/exec.ts'
 import { executeSearch, renderSearchResult, truncationNote, type SearchToolDeps } from '../../src/tools/search.ts'
-import { countSearchHits } from '../../client/chat/tool-summary.ts'
+import { countSearchHits } from '../../client/hosts/dsh/chat/tool-summary.ts'
 import { MemoryStore } from '../../src/store.ts'
 import { buildTypeRegistry } from '../../src/type-registry.ts'
 import { runSavePipeline } from '../../src/pipeline.ts'

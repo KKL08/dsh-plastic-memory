@@ -7,11 +7,12 @@ import {
 } from '../../src/gui/contract.ts'
 import { createFakeGateway, type FakeGatewayInit } from '../gateway.fake.ts'
 import type { MemoryGateway } from '../gateway.ts'
-import { PROBE_INCOMPLETE } from '../gateway-dsh.ts'
+import { PROBE_INCOMPLETE } from '../hosts/dsh/gateway-dsh.ts'
+import { openMemoryPage } from '../hosts/dsh/nav.ts'
 import { createTranslator } from '../i18n.tsx'
 import { en, zh } from '../locales.ts'
 import { MemoryPage } from '../MemoryPage.tsx'
-import { createNavStore, openMemoryPage, type NavTarget } from '../nav.ts'
+import { createNavStore, type NavTarget } from '../nav.ts'
 import { deferred, gatewayViaChannel, gatewayViaCommand, memory, NOW, PING_OK, renderInShell, stubPrototype } from '../test-utils.tsx'
 import { checkupScope, checkupView, healthLayer, healthView, libraryView, pendingView } from '../test-views.ts'
 import { slotCss } from '../styles.ts'
@@ -20,7 +21,7 @@ import { FLASH_MS } from '../library/shared.tsx'
 import { useCheckupRuns } from './runs.ts'
 import { causeText } from './cause.ts'
 import { CheckupPage } from './CheckupPage.tsx'
-import { StatusCard, summarize } from '../settings/StatusCard.tsx'
+import { StatusCard, summarize } from '../hosts/dsh/settings/StatusCard.tsx'
 
 const GLOBAL: Scope = { kind: 'global' }
 const APP: Scope = { kind: 'workspace', workspacePath: '/w/app' }

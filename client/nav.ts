@@ -5,7 +5,6 @@
  */
 import { useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'react'
 import { sameScope, type PendingLevel, type RecentAction, type Scope, type ScopeOrAll } from '../src/gui/contract.ts'
-import type { HostContext } from './host.ts'
 import { formatNumber, type Translate } from './i18n.tsx'
 import { compareProjects, projectLabel } from './project-name.tsx'
 
@@ -212,10 +211,4 @@ export function useSectionJump(nav: NavStore, section: NonNullable<NavTarget['se
 /** hook：出口能不能用；服务来去时重渲染。 */
 export function useCanOpen(nav: NavStore, exit: HostExit): boolean {
   return useSyncExternalStore(nav.subscribe, () => nav.canOpen(exit))
-}
-
-/** 入口直达记忆页：先写目标（旧目标先映射），再切面板。 */
-export function openMemoryPage(ctx: Pick<HostContext, 'layout'>, nav: NavStore, target: NavTarget | LegacyNavTarget): void {
-  nav.enter(target)
-  ctx.layout.selectPanel(PANEL_ID)
 }

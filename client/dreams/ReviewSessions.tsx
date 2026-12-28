@@ -12,7 +12,7 @@ import { isOutcomeUnknown } from '../command/protocol.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { formatNumber, useT } from '../i18n.tsx'
 import { Button } from '../ui/Button.tsx'
-import { Dialog } from '../settings/controls.tsx'
+import { Dialog } from '../ui/controls.tsx'
 
 /** mark-no-review 一次最多几个会话（契约上限）。 */
 const MAX_BATCH = 500

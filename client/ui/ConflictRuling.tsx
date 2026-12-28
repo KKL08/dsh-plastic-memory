@@ -1,7 +1,7 @@
 /**
  * 冲突裁决（DESIGN.md「Conflict Ruling」）：琥珀圆点 + 标题，A / B 字母标记（不套圆、不加底）+ 各自的记忆卡。
  * 横向冲突 A、B 下面的整块由调用方给（footer）：记忆页是处理卡的建议块、说明行和按钮行（pending/cards.tsx HorizontalActions），
- * 右侧栏是建议结论一行和「采纳建议」或去记忆页的入口（sidebar/SidebarTab.tsx）。
+ * 右侧栏是建议结论一行和「采纳建议」或去记忆页的入口（hosts/dsh/sidebar/SidebarTab.tsx）。
  * - 宽版（记忆页）：A、B 各一张描边卡并排、等高，栏头是字母和推荐标签（badgeOf），卡里只放记忆；
  * - 窄版（右侧栏）：A、B 上下排，字母在左，标签跟在原文末尾。
  * 记忆和基线（AGENTS.md / CLAUDE.md）冲突用 VerticalConflictRuling：标题下一句说明指令文件会不会被改（baselineNote，缺省是不会改、处理只针对这条记忆）。
