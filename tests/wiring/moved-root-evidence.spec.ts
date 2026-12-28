@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { join, resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { excludesPluginEvidence, type SessionLog } from '../../src/session-log.ts'
 import { evidenceKindOf } from '../../src/tools/dreams-tiers.ts'
 import { executeSave } from '../../src/tools/save.ts'
@@ -57,6 +57,24 @@ describe.each([['新位置', 'newRoot'], ['老位置（指向新位置的链接�
     home.unlinkOld()
     expect(await evidenceKindOf(readLog(old), 3, { pluginTools: [], memoryRoot: home[opened], homeDir: home.home })).toBe('memory')
   })
+})
+
+it('搬之前在老位置的上一级目录里搜过：搬完照样判不了是不是记忆之外的，不变成工具依据', async () => {
+  const above = dirname(home.oldRoot)
+  const searched: SessionLog = {
+    header: { isSeeded: false, cwd: home.home }, inheritedEventCount: 0,
+    events: [
+      { type: 'tool/call', seq: 1, data: { callId: 'c1', name: 'grep', arguments: JSON.stringify({ pattern: 'pnpm', path: above }) } },
+      { type: 'tool/result', seq: 2, data: { message: { toolCallId: 'c1', isError: false, content: [{ type: 'text', text: 'memories/global/a.md pnpm' }] } } },
+    ],
+  }
+  const kindFrom = (memoryRoot: string) => evidenceKindOf(searched, 2, { pluginTools: [], memoryRoot, homeDir: home.home })
+  const core = home.open(home.oldRoot)
+  await core.store.create(record({ id: 'mem_a', name: '甲' }))
+  await core.close()
+  expect(await kindFrom(home.oldRoot)).toBe('unknown')
+  home.moveToNew()
+  expect([await kindFrom(home.newRoot), await kindFrom(home.oldRoot)]).toEqual(['unknown', 'unknown'])
 })
 
 it('记忆根是自定义的路径：两个缺省位置下的文件都不当成记忆', () => {
