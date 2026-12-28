@@ -54,7 +54,6 @@ const ALLOWED: Allowed[] = [
   ...ledgerGet('missed', '没标上已撤销，再撤一次由内容指纹挡住', ['markUndone']),
   ...ledgerGet('missed', '空的运行条目多留一条', ['removeEmptyRun']),
   ...ledgerGet('missed', '回执多留一条，下次确认那一版不在了再拿掉', ['dropRecoveredVersion']),
-  ...ledgerGet('todo', '读不出时返回 false；处理完记忆再结清的几处没看返回值，这次的结论和撤销入口没记上也不报', ['settle']),
 
   // 别处列待决账本
   { file: 'governance/dream-snapshots.ts', fn: 'dropReraised', read: 'this.opts.decisions.list', kind: 'missed', why: '重新挂出的矛盾多留一张卡' },

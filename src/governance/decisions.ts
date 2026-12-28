@@ -584,6 +584,14 @@ export class RunReceiptsPending extends Error {
   }
 }
 
+/** 要写的条目文件在却读不出：什么都没写（见 readForWrite）。 */
+export class EntryUnreadable extends Error {
+  constructor(id: string) {
+    super(`pending decision ${id} is unreadable`)
+    this.name = 'EntryUnreadable'
+  }
+}
+
 /** 存储的 completeCopiesOf：这批 id 各在哪几个作用域里有副本，读不全时 undefined。 */
 export type CompleteCopiesOf = (ids: readonly string[]) => Promise<ReadonlyMap<string, Scope[]> | undefined>
 
@@ -913,7 +921,7 @@ export class PendingDecisionsStore {
   }
 
   /**
-   * 记下裁决。两边都留的靠指纹判断以后变没变：没有指纹的旧条目无从判断，退回直接移除，返回 false。
+   * 记下裁决。两边都留的靠指纹判断以后变没变：没有指纹的旧条目无从判断，退回直接移除，返回 false。条目不在也返回 false，读不出时抛 EntryUnreadable。
    * 删一方的留账是为了撤销，不看指纹；snapshotId 是删败方前的快照。fingerprint 给出时换掉条目上的指纹
    * （「留在本项目」按记忆此刻的内容记，不用上次体检时的）；memberScanFingerprints 给出时换掉条目上各成员的扫描指纹（冲突两边都留时按双方此刻的记）。
    * isBornSettled、misplacedIgnore、proposal 见 schema。顺手清扫超出保留窗口的条目。
@@ -925,7 +933,7 @@ export class PendingDecisionsStore {
       isBornSettled?: true; misplacedIgnore?: MisplacedIgnore; proposal?: SettledProposal; droppedLinks?: LinkIds
     } = {},
   ): Promise<boolean> {
-    let entry = await this.table.get(id)
+    let entry = await this.readForWrite(id)
     if (!entry) return false
     if (entry.kind === 'important-pending' && entry.dreamsHold !== undefined && verdict !== 'adopt') {
       entry = { ...entry, kind: entry.dreamsHold.fromKind }
@@ -1542,7 +1550,7 @@ export class PendingDecisionsStore {
   /** 写之前读一条条目：文件在却读不出时报错（不能当成条目不在，否则调用方以为没东西可记、照常往下做）。 */
   private async readForWrite(id: string): Promise<PendingDecision | undefined> {
     const checked = await this.table.getChecked(id)
-    if (!checked.isReadable) throw new Error(`pending decision ${id} is unreadable`)
+    if (!checked.isReadable) throw new EntryUnreadable(id)
     return checked.value
   }
 

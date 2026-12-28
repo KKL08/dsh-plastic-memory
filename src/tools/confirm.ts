@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { RelatedRecheckHook } from '../commit-change.ts'
-import { conflictFingerprint, entryCopies, isBaselineCurrent, isBasisCurrent, isSideCurrent, type CopyRef, type PendingDecisionsStore } from '../governance/decisions.ts'
+import { conflictFingerprint, entryCopies, isBaselineCurrent, isBasisCurrent, isSideCurrent, EntryUnreadable, type CopyRef, type PendingDecisionsStore } from '../governance/decisions.ts'
 import { baselineFor, isFileGone, ruleBasisFor, type ReadInstructions } from '../governance/instructions.ts'
 import { exceptionRowOf, exceptionSourceOf, exceptionSourceState, ruleState, type EvidenceState } from '../governance/rule-exceptions.ts'
 import type { CheckupCache } from '../storage/checkup-cache.ts'
@@ -562,11 +562,27 @@ export async function updateRuling(
 }
 
 /**
+ * 记忆已经改完之后记裁决（界面命令共用）：条目这一刻读不出时不抛错，记一条日志，返回 'unreadable'，由调用方说明；条目不在、
+ * 没有指纹直接移除的返回 'unrecorded'。记忆还没动的直接调 settle，让错误抛出去。
+ */
+export async function settleAfterWrite(
+  deps: Pick<ConfirmToolDeps, 'decisions' | 'log'>, ...[id, verdict, now, opts]: Parameters<PendingDecisionsStore['settle']>
+): Promise<'settled' | 'unrecorded' | 'unreadable'> {
+  try {
+    return await deps.decisions.settle(id, verdict, now, opts) ? 'settled' : 'unrecorded'
+  } catch (err) {
+    if (!(err instanceof EntryUnreadable)) throw err
+    ;(deps.log ?? console).warn(`[plastic-memory] 待处理发现 ${logLine(id)} 读不出，裁决（${verdict}）没有记上，这条之后可能再出现`)
+    return 'unreadable'
+  }
+}
+
+/**
  * 按组落盘的裁决结清，再去掉组的标记。条目这一刻读不出、没结清的返回错误：标记留着，下次整组撤回（见 settleOpenGroups）。
  * 条目已经不在的照旧往下走：没有可记的地方。
  */
 async function settleRuled(entry: PendingDecision, verdict: 'adopt' | 'as-versions', now: number, deps: ConfirmToolDeps): Promise<ConfirmResult | undefined> {
-  if (!(await deps.decisions.settle(entry.id, verdict, now)) && (await deps.decisions.getChecked(entry.id)).kind !== 'absent') {
+  if (await settleAfterWrite(deps, entry.id, verdict, now) === 'unreadable') {
     return { kind: 'error', message: `待处理发现 ${entry.id} 的处理结果没有记上；下次处理前会先尝试撤回对记忆的改动。` }
   }
   await closeRuledGroups(entry.id, deps)
@@ -791,7 +807,9 @@ async function resolveEntry(
     } else {
       actions.push(`已删除败方记忆 ${toDelete.id}（快照 ${forgot.snapshotId}）`)
       // 条目标 settled 留在账本里并记下快照 id，供撤销（撤销 = 去掉 settled、按快照恢复败方）
-      await deps.decisions.settle(entry.id, args.verdict, now, { snapshotId: forgot.snapshotId!, ...proposal })
+      if (await settleAfterWrite(deps, entry.id, args.verdict, now, { snapshotId: forgot.snapshotId!, ...proposal }) === 'unreadable') {
+        actions.push(`待处理发现 ${entry.id} 此刻读不出，这次裁决没有记上，它之后可能再出现`)
+      }
     }
     if (alsoCleared > 0) {
       actions.push(`另清理 ${alsoCleared} 条同样引用该记忆的待决冲突（其一方已删除，无法再裁决）`)
