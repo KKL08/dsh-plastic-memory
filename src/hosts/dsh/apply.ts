@@ -1,10 +1,12 @@
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import { assembleCore } from '../../assembly/core.ts'
 import { memoryDomainSpec } from '../../domain-spec.ts'
 import type { LegacyKvTables } from '../../storage/legacy-kv-import.ts'
+import { localStateDir as localStateDirOf } from '../../storage/paths.ts'
 import { assertFormatSupported } from '../../storage/root-contract.ts'
+import { defaultDshDataDir } from './data-dir.ts'
 import { VectorBackfill } from '../../vector/backfill.ts'
 import { createSemanticSettings } from '../../gui/semantic-settings.ts'
 import { CATCHUP_BACKGROUND_BUDGET_MS, CATCHUP_BACKGROUND_INTERVAL_MS } from '../../tools/dialogue-catchup.ts'
@@ -112,10 +114,13 @@ export async function apply(ctx: Context, config: Config) {
   // 早于核心装配：格式不认识时抛错停用插件，盘上什么都不动
   assertFormatSupported(memoryRoot)
   const homeDir = homedir()
+  const sessionStore = process.env.DSH_HOME ?? join(homeDir, '.dsh')
   const core = assembleCore({
     environment: {
-      memoryRoot, localStateDir, homeDir,
-      sessionStore: process.env.DSH_HOME ?? join(homeDir, '.dsh'),
+      memoryRoot, localStateDir, homeDir, sessionStore,
+      // 对话记录是从这个数据目录的会话日志收的。数据目录不是默认位置、记忆根又是新位置时，本机状态目录和默认位置的实例是同一个，
+      // 库放一起两边会轮流把对方收的清掉：放回这个数据目录自己那一处
+      ...(resolve(sessionStore) === defaultDshDataDir() ? {} : { dialogueRecordsDir: localStateDirOf(memoryRoot) }),
       // 从 DSH_HOME 独立解析（不从 memoryRoot 反推——自定义 root 时会指向 dsh 不读的文件）
       agentsMdFile: agentsMdPath(),
     },

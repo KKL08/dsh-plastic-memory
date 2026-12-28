@@ -69,6 +69,8 @@ export interface CoreEnvironment {
   localStateDir: string
   /** 宿主的会话日志存在哪：换了地方，对话记录库里的行就不是这批会话的了。 */
   sessionStore: string
+  /** 对话记录库放哪个目录，缺省在 localStateDir 里。本机状态目录是会话日志在别处的实例也在用的那一个时，由接线另给一处。 */
+  dialogueRecordsDir?: string
   /** 用户级指令文件，提升为全局规则的记忆写进它。 */
   agentsMdFile: string
   homeDir: string
@@ -247,7 +249,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   // 「不回看」清单在记忆根里，几个进程同一份；标上之后把这个会话已经收进本机的对话记录清掉
   const noReview = new NoReviewList(memoryRoot, sessionId => dialogueCatchup.dropSession(sessionId))
   const isDialogueEnabled = () => settings.search.source.get() !== 'memory' || settings.search.memoryQuotes.get()
-  const dialogueStore = new DialogueRecordStore({ path: join(localStateDir, DIALOGUE_RECORDS_FILE), log })
+  const dialogueStore = new DialogueRecordStore({ path: join(environment.dialogueRecordsDir ?? localStateDir, DIALOGUE_RECORDS_FILE), log })
   const dialogueCatchup = new DialogueCatchup({
     store: dialogueStore,
     host,

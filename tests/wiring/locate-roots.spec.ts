@@ -1,5 +1,6 @@
 import { chmod, lstat, mkdir, readFile, readdir, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { relocationPlaces, stateDirAtNewRoot } from '../../src/hosts/dsh/relocation.ts'
@@ -127,11 +128,32 @@ describe('不按盘上的情况定的', () => {
     expect(await exists(join(w.home, '.dsh'))).toBe(false)
   })
 
-  it('DSH_HOME 指向别处、配置里明写新位置：本机状态目录也是新位置的那一个', async () => {
-    vi.stubEnv('DSH_HOME', join(w.home, '另一处'))
+  it('DSH_HOME 指向别处、配置里明写新位置：本机状态目录也是新位置的那一个，那个数据目录下只有它自己的对话记录库', async () => {
+    const dshHome = join(w.home, '另一处')
+    vi.stubEnv('DSH_HOME', dshHome)
     await rememberAt(w.N, text)
     expect(await exists(join(w.T, 'op-journal.sqlite'))).toBe(true)
-    expect(await exists(join(w.home, '另一处'))).toBe(false)
+    const files = Object.entries(await treeOf(dshHome).catch(() => ({}))).filter(([, kind]) => kind !== '目录').map(([path]) => path)
+    expect(files.filter(path => !/^plastic-memory\/[0-9a-f]{16}\/dialogue-records\.sqlite/.test(path))).toEqual([])
+  })
+
+  it('DSH_HOME 指向别处、配置里明写新位置：对话记录各收各的，缺省实例收过的那一批不被清掉', async () => {
+    /** 这个库现在读的是第几代：整库清掉重收一次就换一代。 */
+    const generationOf = (stateDir: string) => {
+      const db = new DatabaseSync(join(stateDir, 'dialogue-records.sqlite'), { readOnly: true })
+      try {
+        return (db.prepare('SELECT gen FROM generations WHERE is_read = 1').get() as { gen: number }).gen
+      } finally { db.close() }
+    }
+    await withPlugin({}, async t => { expect(await t.readOther()).toMatchObject({ kind: 'ok' }) })
+    const generation = generationOf(w.T)
+    const dshHome = join(w.home, '另一处')
+    vi.stubEnv('DSH_HOME', dshHome)
+    await withPlugin({ memoryRoot: w.N }, async t => { expect(await t.readOther()).toMatchObject({ kind: 'ok' }) })
+    expect(await exists(join(await digestDirIn(dshHome), 'dialogue-records.sqlite'))).toBe(true)
+    vi.stubEnv('DSH_HOME', undefined)
+    await withPlugin({}, async t => { expect(await t.readOther()).toMatchObject({ kind: 'ok' }) })
+    expect(generationOf(w.T)).toBe(generation)
   })
 })
 
