@@ -233,14 +233,17 @@ export function createWorkspaceBindings({ workspaces, registryManifest, table, s
     async switchProject(workspaceId, projectKey) {
       const workspace = workspaces.list()?.find(w => w.id === workspaceId)
       const at = now()
+      let sessionIds: string[] = []
       await table.update(workspaceId, row => {
         if (row === undefined) return undefined
         const current = (workspace && reconcile(row, workspace, at)) ?? row
+        sessionIds = current.sessions.map(s => s.sessionId)
         return {
           ...current, projectKey, usage: [...current.usage, { projectKey, mainFolder: current.mainFolder }],
           reconnect: { status: 'answered', projectKey, answeredAt: at }, updatedAt: at,
         }
       })
+      return sessionIds
     },
     async declineSwitch(workspaceId) {
       const at = now()

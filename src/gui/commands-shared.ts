@@ -122,7 +122,7 @@ export interface MemoryCommandDeps {
    * switch-project 换成之后调用，在写入段里：认换下来那份（from）的对话改认换上的（to）。还有别的工作区在用 from 时不调，
    * 分不出哪些对话是这个工作区的，留给各场对话下一轮自己记。缺省不通知。
    */
-  onProjectReplaced?: (from: string, to: string) => void
+  onProjectReplaced?: (from: string, to: string, sessionIds: readonly string[]) => void
   /** 沿关联发复查信号的钩子，随变更集交给落盘原语（见 commit-change.ts）；不给就不发。 */
   relatedRecheck?: RelatedRecheckHook
   log?: MemoryLogger

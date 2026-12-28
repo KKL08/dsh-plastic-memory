@@ -85,13 +85,17 @@ describe('切换', () => {
   })
 
   it('换成了才报换下、换上的是哪两份；拒绝的、换下的那份还有别的工作区在用的都不报', async () => {
-    const replaced: Array<[from: string, to: string]> = []
-    const w = world({ onProjectReplaced: (from, to) => { replaced.push([from, to]) } })
+    const replaced: Array<[from: string, to: string, sessionIds: readonly string[]]> = []
+    const w = world({ onProjectReplaced: (from, to, sessionIds) => { replaced.push([from, to, sessionIds]) } })
     const { id, key } = await rebuilt(w)
+    w.host.createSession('s1')
+    w.host.attachSession(id, 's1')
+    await w.move(id, A)
     err(await w.switchTo(id, C))
     expect(replaced).toEqual([])
     ok(await w.switchTo(id, A))
-    expect(replaced).toEqual([[key, A]])
+    // 只带这个工作区账上的对话：别的对话也可能认着换下的那份
+    expect(replaced).toEqual([[key, A, ['s1']]])
 
     // 另一个工作区也用着 A：认 A 的对话分不出是谁的
     const other = w.host.createWorkspace(B)

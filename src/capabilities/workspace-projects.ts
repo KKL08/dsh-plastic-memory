@@ -25,8 +25,8 @@ export interface WorkspaceProjects {
   listChecked(): Promise<{ workspaces: WorkspaceProject[]; isComplete: boolean } | undefined>
   /** 这个项目是不是在这个文件夹上建的。 */
   isFromFolder(projectKey: string, folder: string): boolean
-  /** 让这个工作区改用这个项目，并记成问过了。能不能换由调用方先核对；没有对照的不动。 */
-  switchProject(workspaceId: string, projectKey: string): Promise<void>
+  /** 让这个工作区改用这个项目，并记成问过了，给出它账上的对话。能不能换由调用方先核对；没有对照的不动。 */
+  switchProject(workspaceId: string, projectKey: string): Promise<string[]>
   /** 用户不换，记成问过了。没有对照的不动。 */
   declineSwitch(workspaceId: string): Promise<void>
 }

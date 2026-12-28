@@ -343,7 +343,7 @@ describe('给界面用的：各工作区用哪份、切换、不再提醒', () =
     w.host.attachSession(id, 's1')
     await w.keyOf(id)
     w.host.moveMainDirectory(id, B)
-    await w.bindings.switchProject(id, C)
+    expect(await w.bindings.switchProject(id, C)).toEqual(['s1'])
     const at = expect.any(Number)
     expect(await w.table.get(id)).toStrictEqual({
       id, projectKey: C, mainFolder: B,

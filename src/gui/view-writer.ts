@@ -320,8 +320,8 @@ interface AttributionMap {
   readonly viewOf: (entries: Record<string, string>) => WorkspaceMapView | SessionWorkspaceMapView
   /** 待写进对照的条目。 */
   readonly queued: Map<string, string>
-  /** 待写的整体改动：盘上认前一个项目的条目都改认后一个，按先后做，做完再合并 queued。 */
-  readonly replacements: Array<readonly [from: string, to: string]>
+  /** 待写的整体改动：盘上认前一个项目的条目改认后一个（给了 keys 的只改这些条目），按先后做，做完再合并 queued。 */
+  readonly replacements: Array<readonly [from: string, to: string, keys?: ReadonlySet<string>]>
   /** 最近一次落盘或读到的条目，只用来跳过和它一样的请求；写时总是重读磁盘再合并。 */
   known: Record<string, string> | undefined
 }
@@ -411,14 +411,16 @@ export class ViewWriter {
   }
 
   /**
-   * 一个工作区从 from 换到 to：两份对照里认 from 的条目都改认 to，没再说话的对话不用等它下一轮自己记。
-   * 只看条目认哪个项目，不看是谁的对话：还有别的工作区在用 from 时不要调。
+   * 一个工作区从 from 换到 to：两份对照里认 from 的条目改认 to，没再说话的对话不用等它下一轮自己记。
+   * 按对话 id 的那份只改 sessionIds（这个工作区账上的对话）：别的对话也可能认着 from，比如已删工作区留下的。
+   * 按目录的那份分不出是谁的对话，认 from 的都改：还有别的工作区在用 from 时不要调。
    */
-  replaceProject(from: string, to: string): Promise<void> {
+  replaceProject(from: string, to: string, sessionIds: readonly string[]): Promise<void> {
     if (this.disposed) return Promise.resolve()
-    for (const map of [this.byCwd, this.bySession]) {
-      for (const [key, workspacePath] of map.queued) if (workspacePath === from) map.queued.set(key, to)
-      map.replacements.push([from, to])
+    const own = new Set(sessionIds)
+    for (const [map, keys] of [[this.byCwd, undefined], [this.bySession, own]] as const) {
+      for (const [key, workspacePath] of map.queued) if (workspacePath === from && (keys?.has(key) ?? true)) map.queued.set(key, to)
+      map.replacements.push([from, to, keys])
     }
     return this.schedule()
   }
@@ -515,8 +517,8 @@ export class ViewWriter {
     let merged: Record<string, string> | undefined
     await this.replace(map.file, async () => {
       const onDisk = await this.readAttributions(map)
-      const replaced = (workspacePath: string) => replacements.reduce((now, [from, to]) => (now === from ? to : now), workspacePath)
-      const next = Object.fromEntries([...Object.entries(onDisk.entries).map(([key, workspacePath]) => [key, replaced(workspacePath)] as const), ...entries])
+      const replaced = (key: string, workspacePath: string) => replacements.reduce((now, [from, to, keys]) => (now === from && (keys?.has(key) ?? true) ? to : now), workspacePath)
+      const next = Object.fromEntries([...Object.entries(onDisk.entries).map(([key, workspacePath]) => [key, replaced(key, workspacePath)] as const), ...entries])
       merged = next
       // 磁盘上是旧版本号的：客户端按版本认，不认就退回原始 cwd，内容没变也重写一次
       if (!onDisk.isOutdated && Object.entries(next).every(([key, workspacePath]) => onDisk.entries[key] === workspacePath)) return undefined
