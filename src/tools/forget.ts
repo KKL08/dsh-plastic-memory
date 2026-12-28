@@ -15,7 +15,7 @@ import {
 import { ledgerLabel, scopeKey, scopeOfMemory, sessionScopeOf, writeTargetOf, type Scope } from '../scope.ts'
 import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import { unreadableAtDelete, unreadableTarget, type UnreadableTarget } from './unreadable-target.ts'
-import { leftoverSentences, packDirLeftover, packLeftovers, snapshotLeftovers, undecidedSnapshots, type Leftover } from './leftovers.ts'
+import { ledgerLeftover, leftoverSentences, packDirLeftover, packLeftovers, snapshotLeftovers, undecidedSnapshots, warnLedgerUnread, type Leftover } from './leftovers.ts'
 
 /** memory_forget 工具的依赖，纯逻辑层与框架绑定层共用。 */
 export interface ForgetToolDeps {
@@ -237,8 +237,11 @@ export async function executeForget(
     ...(options.keepDecisionId !== undefined ? { keep: options.keepDecisionId } : {}), isSoftDelete,
   })
   const removed = found.filter(r => forgotten.includes(r.id))
-  const clearedDecisions = await clear([...removed.filter(r => hardDeleted.includes(r.id)).map(copyRefOf), ...alsoRemoved], false)
-    + await clear(removed.filter(r => !hardDeleted.includes(r.id)).map(copyRefOf), true)
+  const hardCleared = await clear([...removed.filter(r => hardDeleted.includes(r.id)).map(copyRefOf), ...alsoRemoved], false)
+  const softCleared = await clear(removed.filter(r => !hardDeleted.includes(r.id)).map(copyRefOf), true)
+  const clearedDecisions = hardCleared.cleared + softCleared.cleared
+  if (forgotten.length > 0 && !(hardCleared.isComplete && softCleared.isComplete)) warnLedgerUnread(forgotten, deps.log)
+  if (hardDeleted.length > 0 && !hardCleared.isComplete) leftovers.push(ledgerLeftover(deps.store))
 
   ;(deps.log ?? console).info(`[plastic-memory] 遗忘 ${forgotten.length} 条记忆（${forgotten.join('、')}），其中硬删 ${hardDeleted.length} 条，原因：${reason}`)
   if (hardDeleted.length > 0 && options.purgePacks !== undefined) leftovers.push(...await options.purgePacks(new Set(hardDeleted), hardDeletedCopies))

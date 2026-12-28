@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { RelatedRecheckHook } from '../commit-change.ts'
-import { conflictFingerprint, entryCopies, isBaselineCurrent, isBasisCurrent, isSideCurrent, type CopyRef, type PendingDecisionsStore } from '../governance/decisions.ts'
+import { conflictFingerprint, entryCopies, isBaselineCurrent, isBasisCurrent, isSideCurrent, EntryUnreadable, type CopyRef, type PendingDecisionsStore } from '../governance/decisions.ts'
 import { baselineFor, isFileGone, ruleBasisFor, type ReadInstructions } from '../governance/instructions.ts'
 import { exceptionRowOf, exceptionSourceOf, exceptionSourceState, ruleState, type EvidenceState } from '../governance/rule-exceptions.ts'
 import type { CheckupCache } from '../storage/checkup-cache.ts'
@@ -23,7 +23,7 @@ import { copyRefOf, crossWorkspaceNote, gateRecords, legacyIdsOf, locateCopy, lo
 import { scopeOfLedger, scopeOfMemory, sessionScopeOf, visibleScope, writeTargetOf, type Scope } from '../scope.ts'
 import { unreadableTarget } from './unreadable-target.ts'
 import { executeForget, hardDeletionOutcome, purgeDreamPacks, type DeletedCopy, type DreamPackPurgeDeps } from './forget.ts'
-import type { Leftover } from './leftovers.ts'
+import { warnLedgerUnread, type Leftover } from './leftovers.ts'
 import { memberScanFingerprints } from '../governance/checkup-plan.ts'
 import { errorLogLine, hasCriticalSecret, hasSecret, logLine, maskSecretSurface } from '../secrets.ts'
 import { copyKey } from '../governance/changeset.ts'
@@ -172,7 +172,7 @@ export interface ConfirmOptions {
  * otherWorkspaces：带参数放行、属于其他项目的记录；error 带 code 时 rejected 列出被拒记录。
  * isUnrecorded：两边都留，但条目没有指纹、也现算不出（垂直冲突取不到或没有这条记忆对应的指令文件），结论没记下，条目已移出账本。
  * isHardDeleted：败方含高危密钥，已物理删除，条目已移出账本，没有撤销。
- * isPartial：只和 isHardDeleted 一起出现，有快照、副本、历史版本或记忆梦境的快照没处理到，里面可能还有原文，在哪里写在 message 里。
+ * isPartial：只和 isHardDeleted 一起出现，有快照、副本、历史版本、记忆梦境的快照或待处理条目没处理到，里面可能还有原文，在哪里写在 message 里。
  */
 export type ConfirmResult =
   | SettleResult
@@ -562,11 +562,27 @@ export async function updateRuling(
 }
 
 /**
+ * 记忆已经改完之后记裁决（界面命令共用）：条目这一刻读不出时不抛错，记一条日志，返回 'unreadable'，由调用方说明；条目不在、
+ * 没有指纹直接移除的返回 'unrecorded'。记忆还没动的直接调 settle，让错误抛出去。
+ */
+export async function settleAfterWrite(
+  deps: Pick<ConfirmToolDeps, 'decisions' | 'log'>, ...[id, verdict, now, opts]: Parameters<PendingDecisionsStore['settle']>
+): Promise<'settled' | 'unrecorded' | 'unreadable'> {
+  try {
+    return await deps.decisions.settle(id, verdict, now, opts) ? 'settled' : 'unrecorded'
+  } catch (err) {
+    if (!(err instanceof EntryUnreadable)) throw err
+    ;(deps.log ?? console).warn(`[plastic-memory] 待处理发现 ${logLine(id)} 读不出，裁决（${verdict}）没有记上，这条之后可能再出现`)
+    return 'unreadable'
+  }
+}
+
+/**
  * 按组落盘的裁决结清，再去掉组的标记。条目这一刻读不出、没结清的返回错误：标记留着，下次整组撤回（见 settleOpenGroups）。
  * 条目已经不在的照旧往下走：没有可记的地方。
  */
 async function settleRuled(entry: PendingDecision, verdict: 'adopt' | 'as-versions', now: number, deps: ConfirmToolDeps): Promise<ConfirmResult | undefined> {
-  if (!(await deps.decisions.settle(entry.id, verdict, now)) && (await deps.decisions.getChecked(entry.id)).kind !== 'absent') {
+  if (await settleAfterWrite(deps, entry.id, verdict, now) === 'unreadable') {
     return { kind: 'error', message: `待处理发现 ${entry.id} 的处理结果没有记上；下次处理前会先尝试撤回对记忆的改动。` }
   }
   await closeRuledGroups(entry.id, deps)
@@ -660,7 +676,9 @@ async function resolveVersions(
 
 /** 软删这些副本之后清账（裁决刚记下的 keepId 那条留着，已结清的撤销记录留着），返回清掉的未决条目数。 */
 async function clearDeleted(deleted: readonly CopyRef[], keepId: string, deps: ConfirmToolDeps): Promise<number> {
-  return deps.decisions.removeByCopies(deleted, { legacyIdsAmong: ids => legacyIdsOf(deps.store, deleted.filter(d => ids.includes(d.memoryId))), keep: keepId, isSoftDelete: true })
+  const { cleared, isComplete } = await deps.decisions.removeByCopies(deleted, { legacyIdsAmong: ids => legacyIdsOf(deps.store, deleted.filter(d => ids.includes(d.memoryId))), keep: keepId, isSoftDelete: true })
+  if (!isComplete) warnLedgerUnread(deleted.map(d => d.memoryId), deps.log)
+  return cleared
 }
 
 /** 成员身份定位不了的条目（缺 workspaces、或 workspaces 坏了）只能忽略：不读成员、不过跨项目门、不改记忆，只记下裁决。 */
@@ -791,7 +809,9 @@ async function resolveEntry(
     } else {
       actions.push(`已删除败方记忆 ${toDelete.id}（快照 ${forgot.snapshotId}）`)
       // 条目标 settled 留在账本里并记下快照 id，供撤销（撤销 = 去掉 settled、按快照恢复败方）
-      await deps.decisions.settle(entry.id, args.verdict, now, { snapshotId: forgot.snapshotId!, ...proposal })
+      if (await settleAfterWrite(deps, entry.id, args.verdict, now, { snapshotId: forgot.snapshotId!, ...proposal }) === 'unreadable') {
+        actions.push(`待处理发现 ${entry.id} 此刻读不出，这次裁决没有记上，它之后可能再出现`)
+      }
     }
     if (alsoCleared > 0) {
       actions.push(`另清理 ${alsoCleared} 条同样引用该记忆的待决冲突（其一方已删除，无法再裁决）`)

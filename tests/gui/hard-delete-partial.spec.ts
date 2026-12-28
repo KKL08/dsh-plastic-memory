@@ -20,6 +20,11 @@ type Env = ReturnType<typeof env>
 const snapshotsDir = () => join(root, STATE_DIR, SNAPSHOTS_DIR)
 
 const breakSnapshot = async (e: Env) => corruptFile(join(snapshotsDir(), `${(await e.snapshots.list())[0]!.id}.json`))
+/** 待处理账本里另有一条条目解析不了：认不出它指着谁。 */
+const breakLedger = async (e: Env) => {
+  const { entry } = await e.decisions.upsert({ kind: 'overflow', memoryIds: [], summary: '超出上限', fingerprint: '1' }, 1)
+  return corruptFile(join(root, STATE_DIR, 'pending', `${entry.id}.json`))
+}
 /** 同一条记忆在另一个项目的那一份（也拍进了快照），那个项目的目录读不到：分不清快照里那份历史是谁的。 */
 const breakOtherProject = async (e: Env) => breakDirectory((await e.store.scopeDirs({ kind: 'workspace', workspacePath: OTHER_WS }))[0]!)
 
@@ -68,6 +73,17 @@ describe.each<[string, Partial<MemoryRecord>, boolean]>([
     expect(warned[0]).toContain('快照未能确认脱敏')
     expect(warned[0]).not.toContain(FAKE_SECRET.sk)
     expect((await e.snapshots.list()).flatMap(s => s.data.map(r => r.content))).toContain(partial.content)
+  })
+
+  it('待处理账本有一条读不出：记忆删掉了，报只做成一部分，记一行警告，读不出的那条留着', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { e, result, isLeft } = await deleted(partial, isArchived, breakLedger)
+    const warned = warn.mock.calls.map(c => String(c[0])).filter(m => m.includes('彻底删除有地方没处理到'))
+    warn.mockRestore()
+    expect(isLeft).toBe(false)
+    expect(result).toMatchObject({ memoryIds: ['mem_a'], isPartial: true })
+    expect(warned).toEqual([expect.stringContaining('待处理账本有条目读不出')])
+    expect((await e.decisions.list()).map(d => d.kind)).toEqual(['overflow'])
   })
 
   it('快照里有另一个项目的同 id 历史，那个项目读不到、分不清是谁的：原样留着，报只做成一部分', async () => {
@@ -135,5 +151,14 @@ describe('处理冲突时删掉含密钥的一方', () => {
     const { e, result } = await resolved(breakSnapshot)
     expect(result).toMatchObject({ isHardDeleted: true, isPartial: true })
     expect((await e.snapshots.list()).flatMap(s => s.data.map(r => r.content))).toContain(FAKE_SECRET.sk)
+  })
+
+  it('待处理账本有一条读不出：记忆删掉了，报只做成一部分', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { result } = await resolved(breakLedger)
+    const warned = warn.mock.calls.map(c => String(c[0]))
+    warn.mockRestore()
+    expect(result).toMatchObject({ isHardDeleted: true, isPartial: true })
+    expect(warned).toContainEqual(expect.stringContaining('待处理账本有条目读不出，指向记忆 mem_b 的条目可能没清掉'))
   })
 })

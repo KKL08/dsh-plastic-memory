@@ -115,10 +115,18 @@ describe('其余清账和手动指出照旧', () => {
     expect(await table.get('pd_plain')).not.toHaveProperty('via')
   })
 
+  it('没有删掉的副本时不清账：账本里有条目读不出也算清全了', async () => {
+    const { table, s } = ledger()
+    await seed(table, entry('pd_plain', NOW), entry('pd_bad', NOW + 1))
+    table.unreadable.add('pd_bad')
+    expect(await s.removeByCopies([])).toEqual({ cleared: 0, isComplete: true })
+    expect(await s.removeByCopies([{ scopeKey: 'global', memoryId: 'mem_a' }])).toEqual({ cleared: 1, isComplete: false })
+  })
+
   it('成员被删后的清账照旧删掉用户卡和「重要、等你定」的卡', async () => {
     const { table, s } = ledger()
     await seed(table, userCard('pd_user', NOW), entry('pd_held', NOW + 1, { kind: 'important-pending', dreamsHold: HOLD }))
-    expect(await s.removeByCopies([{ scopeKey: 'global', memoryId: 'mem_a' }])).toBe(2)
+    expect(await s.removeByCopies([{ scopeKey: 'global', memoryId: 'mem_a' }])).toEqual({ cleared: 2, isComplete: true })
     expect(await ids(table)).toEqual([])
     await seed(table, userCard('pd_user2', NOW))
     expect(await s.removeByMemoryIds(['mem_b'])).toBe(1)

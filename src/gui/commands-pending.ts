@@ -14,9 +14,10 @@ import { legacyMemoryRoot, persistedPathsOf, userMemoryRoot } from '../storage/p
 import { baselineFor, ruleBasisFor, verticalSideFor } from '../governance/instructions.ts'
 import { memberScanFingerprints } from '../governance/checkup-plan.ts'
 import { isHoldCurrent } from '../governance/dreams-proposal.ts'
-import { executeConfirm, updateRuling, type ConfirmOptions } from '../tools/confirm.ts'
+import { executeConfirm, settleAfterWrite, updateRuling, type ConfirmOptions } from '../tools/confirm.ts'
 import { executePromote, type PromoteResult } from '../tools/promote.ts'
 import { hasDropped, linksOutside, withoutLinks } from '../links.ts'
+import { warnLedgerUnread } from '../tools/leftovers.ts'
 import { recordedReceiptsOf, rollBackEntry } from '../tools/changeset.ts'
 import { copyRefOf, crossWorkspaceNote, gateRecords, locateCopy, locateCopyChecked, readCopyEvidenceForDeletion, targetStateOf } from '../tools/workspace-gate.ts'
 import { conflictModelActions, mergeKeeperIndex, verdictOfAction, type MemoryCommandResult, type ProposalSource, type RequestedProposal, type ResolveVerdict } from './contract.ts'
@@ -221,9 +222,9 @@ export function pendingCommands(context: CommandContext) {
     if (open === undefined) {
       // 一步记成已结清：先记未决再结清的话，两步之间体检同步提升候选会把它当「已不是候选」清掉，撤销就找不到它
       return await act(seen, async (verdict, { fingerprint, ...opts }) => {
-        // 动手期间体检刚挂进等你决定的：结清那一条，不另记一条
+        // 动手期间体检刚挂进等你决定的：结清那一条，不另记一条；那一条读不出时照样另记，这次的结论和撤销不丢
         const raced = (await deps.decisions.list()).find(e => isCandidateEntryOf(e, seen))
-        if (raced !== undefined && await deps.decisions.settle(raced.id, verdict, now, { ...opts, ...(fingerprint !== undefined ? { fingerprint } : {}) })) return raced.id
+        if (raced !== undefined && await settleAfterWrite(deps, raced.id, verdict, now, { ...opts, ...(fingerprint !== undefined ? { fingerprint } : {}) }) === 'settled') return raced.id
         const entry = await deps.decisions.addSettled(
           { kind: 'promote-candidate', memoryIds: [seen.id], summary: seen.summary, workspaces: [seen.workspacePath!], fingerprint: fingerprint ?? candidateFingerprint(seen) },
           verdict, now, isInPlace ? { ...opts, isBornSettled: true } : opts,
@@ -235,7 +236,7 @@ export function pendingCommands(context: CommandContext) {
       const rec = await locate(memoryId, scope)
       if ((await deps.decisions.get(open.id)) === undefined || !rec || !isEligible(rec)) return notFound(memoryId)
       return await act(rec, async (verdict, opts) => {
-        await deps.decisions.settle(open.id, verdict, now, opts)
+        await settleAfterWrite(deps, open.id, verdict, now, opts)
         return open.id
       }, async () => {
         await deps.decisions.remove(open.id)
@@ -441,7 +442,8 @@ export function pendingCommands(context: CommandContext) {
         const found = scope === undefined ? undefined : await locateCopyChecked(deps.store, w.memoryId, scope)
         if (found?.isReadable === false) warnUnread(w.memoryId)
         if (found?.isReadable === true && found.value === undefined) {
-          await deps.decisions.dropDependingOn(new Set(changes.flatMap(c => (c.snapshotId !== undefined ? [c.snapshotId] : []))), w.memoryId)
+          const { isComplete } = await deps.decisions.dropDependingOn(new Set(changes.flatMap(c => (c.snapshotId !== undefined ? [c.snapshotId] : []))), w.memoryId)
+          if (!isComplete) warnLedgerUnread([w.memoryId], deps.log)
         }
       }
       await clearDeleted(deps, writes.filter(w => w.op === 'forget').map(w => copyRefOf(w.written)), entry.id, true)
@@ -556,7 +558,7 @@ export function pendingCommands(context: CommandContext) {
       if (r.taken.length > 0) return fail(cmd, 'target-taken', r.message)
       if (r.promoted.length === 0) return fail(cmd, 'failed', r.message)
       // 提升为全局留账供保留期内撤销；写进 AGENTS.md 后插件不再管理它，条目移出账本
-      if (command.target === 'global') await deps.decisions.settle(entry.id, 'promoted', now, promotedSettle(r))
+      if (command.target === 'global') await settleAfterWrite(deps, entry.id, 'promoted', now, promotedSettle(r))
       else await deps.decisions.remove(entry.id)
       return { ok: true, cmd, decisionId: entry.id, memoryIds: r.promoted.map(p => p.id), ...(r.snapshotId !== null ? { snapshotId: r.snapshotId } : {}), ...droppedField(r.droppedLinks) }
     },
@@ -644,7 +646,7 @@ export function pendingCommands(context: CommandContext) {
       const workspacePath = entry.workspaces?.[0]
       // 同就地留下：只认候选所在的那一层
       return await keepLocal(entry.memoryIds[0]!, workspacePath, command.allowCrossWorkspace, async (verdict, opts) => {
-        await deps.decisions.settle(entry.id, verdict, now, opts)
+        await settleAfterWrite(deps, entry.id, verdict, now, opts)
         return entry.id
       }, workspacePath === undefined ? {} : { target: { kind: 'workspace', workspacePath } })
     },

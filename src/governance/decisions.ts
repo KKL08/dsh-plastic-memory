@@ -584,6 +584,14 @@ export class RunReceiptsPending extends Error {
   }
 }
 
+/** 要写的条目文件在却读不出：什么都没写（见 readForWrite）。 */
+export class EntryUnreadable extends Error {
+  constructor(id: string) {
+    super(`pending decision ${id} is unreadable`)
+    this.name = 'EntryUnreadable'
+  }
+}
+
 /** 存储的 completeCopiesOf：这批 id 各在哪几个作用域里有副本，读不全时 undefined。 */
 export type CompleteCopiesOf = (ids: readonly string[]) => Promise<ReadonlyMap<string, Scope[]> | undefined>
 
@@ -913,7 +921,7 @@ export class PendingDecisionsStore {
   }
 
   /**
-   * 记下裁决。两边都留的靠指纹判断以后变没变：没有指纹的旧条目无从判断，退回直接移除，返回 false。
+   * 记下裁决。两边都留的靠指纹判断以后变没变：没有指纹的旧条目无从判断，退回直接移除，返回 false。条目不在也返回 false，读不出时抛 EntryUnreadable。
    * 删一方的留账是为了撤销，不看指纹；snapshotId 是删败方前的快照。fingerprint 给出时换掉条目上的指纹
    * （「留在本项目」按记忆此刻的内容记，不用上次体检时的）；memberScanFingerprints 给出时换掉条目上各成员的扫描指纹（冲突两边都留时按双方此刻的记）。
    * isBornSettled、misplacedIgnore、proposal 见 schema。顺手清扫超出保留窗口的条目。
@@ -925,7 +933,7 @@ export class PendingDecisionsStore {
       isBornSettled?: true; misplacedIgnore?: MisplacedIgnore; proposal?: SettledProposal; droppedLinks?: LinkIds
     } = {},
   ): Promise<boolean> {
-    let entry = await this.table.get(id)
+    let entry = await this.readForWrite(id)
     if (!entry) return false
     if (entry.kind === 'important-pending' && entry.dreamsHold !== undefined && verdict !== 'adopt') {
       entry = { ...entry, kind: entry.dreamsHold.fromKind }
@@ -1542,7 +1550,7 @@ export class PendingDecisionsStore {
   /** 写之前读一条条目：文件在却读不出时报错（不能当成条目不在，否则调用方以为没东西可记、照常往下做）。 */
   private async readForWrite(id: string): Promise<PendingDecision | undefined> {
     const checked = await this.table.getChecked(id)
-    if (!checked.isReadable) throw new Error(`pending decision ${id} is unreadable`)
+    if (!checked.isReadable) throw new EntryUnreadable(id)
     return checked.value
   }
 
@@ -1900,13 +1908,16 @@ export class PendingDecisionsStore {
    * 彻底删除前清依赖条目：撤销要靠的那份快照副本马上就没了（snapshotIds 是含被抹那条的快照），指向它们、涉及这条记忆的条目清掉，
    * 之后恢复不再说冲突会回到待处理。同一份快照里别的记忆的副本还在，只涉及它们的撤销条目留着。
    * 记忆梦境的运行条目不动：运行记录、回看补记的稿都挂在它上面，撤不了的组由撤销和报告按现状推出（见 undo.ts memberDeletedOps）。
+   * isComplete 为假：有条目读不出，没清，里面可能就有该清的。
    */
-  async dropDependingOn(snapshotIds: ReadonlySet<string>, memoryId: string): Promise<void> {
-    for (const [key, e] of await this.table.list()) {
+  async dropDependingOn(snapshotIds: ReadonlySet<string>, memoryId: string): Promise<{ isComplete: boolean }> {
+    const { entries, isComplete } = await this.table.listChecked()
+    for (const [key, e] of entries) {
       if (e.kind === 'brewing-dreams-run') continue
       const snapshotId = snapshotIdFor(e, memoryId)
       if (snapshotId !== undefined && snapshotIds.has(snapshotId) && e.memoryIds.includes(memoryId)) await this.table.delete(key)
     }
+    return { isComplete }
   }
 
   /**
@@ -1914,14 +1925,18 @@ export class PendingDecisionsStore {
    * 其余条目（缺作用域、damaged）只按 legacyIdsAmong 答的 id 清：问的是这些条目里出现的被删 id（没有这样的条目就不问），
    * 调用方按「这个 id 的副本都在被删的那个作用域里」答（见 workspace-gate.ts legacyIdsOf）。不给就不按 id 清。
    * 含已裁决条目，keep 里的除外。记忆梦境的运行条目不动（理由同 dropDependingOn）。isSoftDelete：这次删的进了最近删除，
-   * 只清未决条目（最近删除里的记忆不该还挂着卡），留作撤销的已结清条目留着，恢复之后还能撤；彻底删除不给，整条清。返回移除的未决条目数。
+   * 只清未决条目（最近删除里的记忆不该还挂着卡），留作撤销的已结清条目留着，恢复之后还能撤；彻底删除不给，整条清。
+   * cleared 是移除的未决条目数；isComplete 为假：有条目读不出，没清，里面可能就有该清的。
    */
   async removeByCopies(
     deleted: readonly CopyRef[],
     opts: { legacyIdsAmong?: (ids: string[]) => Promise<readonly string[]>; keep?: string | readonly string[]; isSoftDelete?: boolean } = {},
-  ): Promise<number> {
+  ): Promise<{ cleared: number; isComplete: boolean }> {
+    // 没删掉什么就没有要清的：不读账本，读不出的条目和这一次无关
+    if (deleted.length === 0) return { cleared: 0, isComplete: true }
     const kept = opts.keep === undefined ? [] : typeof opts.keep === 'string' ? [opts.keep] : opts.keep
-    const entries = (await this.table.list())
+    const listed = await this.table.listChecked()
+    const entries = listed.entries
       .filter(([key, e]) => !kept.includes(key) && e.kind !== 'brewing-dreams-run' && !(opts.isSoftDelete === true && isUndoable(e)))
     const isLegacy = (e: PendingDecision) => entryCopies(e).kind !== 'copies'
     const asked = [...new Set(deleted.map(d => d.memoryId))].filter(id => entries.some(([, e]) => isLegacy(e) && e.memoryIds.includes(id)))
@@ -1931,7 +1946,7 @@ export class PendingDecisionsStore {
       : deleted.some(copy => hasCopy(e, copy)))
     const hit = entries.filter(([, e]) => isHit(e))
     for (const [key] of hit) await this.table.delete(key)
-    return hit.filter(([, e]) => !e.settled).length
+    return { cleared: hit.filter(([, e]) => !e.settled).length, isComplete: listed.isComplete }
   }
 
   /** 悬空引用清理：任一被删记忆出现在条目里，整条移除（含已裁决条目，keep 里的除外）。返回移除的未决条目数。 */
