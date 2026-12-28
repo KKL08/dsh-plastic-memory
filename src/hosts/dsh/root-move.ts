@@ -84,8 +84,7 @@ export async function moveLegacyRoot(places: RelocationPlaces, log: MemoryLogger
     logOnce(log, `[plastic-memory] 记忆库没有搬到新位置，照旧用 ${legacy.memoryRoot}：${reason}`)
     return 'kept' as const
   }
-  // 重试的时候不重写标记：刚写的文件会被杀毒软件打开来看，每次都写就每次都改不了名
-  let isMarked = false
+  const startedAt = Date.now()
   let renameError: unknown
   try {
     return await withLock(userDir(), log, async () => {
@@ -98,8 +97,11 @@ export async function moveLegacyRoot(places: RelocationPlaces, log: MemoryLogger
         const blocker = await findBlocker(places, log).catch((err: unknown) => `检查能不能搬时出错（${describeError(err)}）`)
         if (blocker !== undefined) return keep(blocker)
         try {
-          if (!isMarked) await writeRelocationMarker(legacy.memoryRoot, { version: 1, from: legacy, to: current, startedAt: Date.now() })
-          isMarked = true
+          // 重试时这次写的标记还在就不重写：刚写的文件会被杀毒软件打开来看，每次都写就每次都改不了名。
+          // 要看盘上那一份：等的时候老记忆根可能被换成了另一个，里面没有标记，搬过去就接不上
+          const marker = await readRelocationMarker(legacy.memoryRoot)
+          const isMarked = marker.kind === 'valid' && marker.value.startedAt === startedAt && isUnfinishedMove(marker.value, legacy, current)
+          if (!isMarked) await writeRelocationMarker(legacy.memoryRoot, { version: 1, from: legacy, to: current, startedAt })
         } catch (err) {
           return keep(`没有改成名（${describeError(err)}）`)
         }
@@ -299,25 +301,19 @@ async function moveStateDir({ legacy, current }: RelocationPlaces, log: MemoryLo
   const [oldDir, newDir] = [legacy.localStateDir, current.localStateDir]
   const isMoved = (await requireMarker(current.memoryRoot)).stateMovedAt !== undefined
   const hasNew = await placeOf(newDir) !== 'missing'
-  // 新的在、老的是空的：老的不会是真的那一份。Windows 上建目录联接要先建空目录，断在中间就是这样
+  // 新的在、老的是空的：老的里面没有要保留的本机文件，优先留新的。Windows 上建目录联接要先建空目录，断在中间就是这样
   if (!isMoved && await placeOf(oldDir) === 'directory' && !(hasNew && (await readdir(oldDir)).length === 0)) {
     if (hasNew) setAside(newDir, log)
     // 改名和建链接挨着，记标记排在后面：断在中间时老位置已经是链接，旧进程不会再建一个出来，让下次启动错认
-    let isRenamed = false
-    try {
-      await retryWhileOccupied(() => {
-        if (!isRenamed) renameSync(oldDir, newDir)
-        isRenamed = true
+    await retryWhileOccupied(() => {
+      renameSync(oldDir, newDir)
+      try {
         linkOver(newDir, oldDir, log)
-      })
-    } catch (err) {
-      // 链接没建成，但真的那一份已经在新位置：不记下来，老位置又被重建时，下次启动会把真的当成挡路的挪走
-      if (isRenamed) await stampMarker(current.memoryRoot, 'stateMovedAt')
-      throw err
-    }
+      } catch { /* 先记下已经搬了，再在下面接着建 */ }
+    })
   }
   await mkdir(newDir, { recursive: true })
-  // 到这里真的那一份在新位置：先记下来，下面的链接没建成，下次启动也不会认错
+  // 到这里真的那一份在新位置。要在等着重试建链接之前记下来：不记，老位置又被重建时，下次启动会把真的当成挡路的挪走
   if (!isMoved) await stampMarker(current.memoryRoot, 'stateMovedAt')
   const place = await placeOf(oldDir)
   if (place === 'missing' || place === 'directory') {

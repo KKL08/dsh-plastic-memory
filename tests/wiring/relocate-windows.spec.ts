@@ -1,6 +1,6 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { lstat, readdir, readFile, readlink, realpath, rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -113,6 +113,21 @@ describe('照 Windows 的规矩改名', () => {
     await locate()
     await expectMovedIn(w)
     expect(written).toBe(1)
+  })
+
+  it('重试的间隙里用户把老记忆根换成了另一个：给新的这个重写标记，搬过去之后接得上', async () => {
+    await rememberAt(w.O, text)
+    const state = await treeOf(w.S)
+    onRename(w.N, 1, () => {
+      renameSync(w.O, join(w.home, '用户拿走的'))
+      mkdirSync(join(w.O, 'global'), { recursive: true })
+      writeFileSync(join(w.O, 'global/旧进程记的.md'), '正文')
+      throw occupied('EPERM')
+    })
+    expect((await locate()).roots).toEqual(pair(w.N, w.T))
+    expect(await readFile(join(w.N, 'global/旧进程记的.md'), 'utf8')).toBe('正文')
+    expect(await treeOf(w.T)).toEqual(state)
+    await expectMovedIn(w)
   })
 
   it('改了名、重新去拿新位置的写锁，锁被别的进程占着：不启动，本机状态目录没动；放开之后做完', async () => {
@@ -230,6 +245,19 @@ describe('照 Windows 的规矩改名', () => {
     expect(rest).toEqual([])
     expect(await readdir(join(w.userDir, 'stray', stray!))).toEqual(['重建的.sqlite'])
     await expectUsable(id)
+  })
+
+  it('本机状态目录改了名、联接第一次没建成：先记下已经搬了，再等着重试', async () => {
+    await rememberAt(w.O, text)
+    const stamped: boolean[] = []
+    writeFaults.before = (op, path) => {
+      if (op !== 'symlink' || path !== w.S) return
+      stamped.push('stateMovedAt' in (JSON.parse(readFileSync(join(w.N, '.state/relocation.json'), 'utf8')) as object))
+      if (stamped.length <= 2) throw occupied('EPERM')
+    }
+    expect((await locate()).roots).toEqual(pair(w.N, w.T))
+    expect(stamped).toEqual([false, true, true])
+    await expectMovedIn(w)
   })
 
   // 建目录联接是先建一个空目录、再把它变成联接，进程可能死在中间

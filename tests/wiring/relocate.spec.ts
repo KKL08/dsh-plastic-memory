@@ -406,6 +406,18 @@ describe('搬', () => {
     expect(writes[writes.indexOf(`rename ${w.T}`) + 1]).toBe(`symlink ${w.S}`)
   })
 
+  it('老记忆根里有一份以前没搬完的标记（用户把新位置的那份挪了回来）：换成这次的，本机状态照常搬', async () => {
+    const id = await rememberAt(w.O, text)
+    const state = await treeOf(w.S)
+    await writeFile(join(w.O, MARKER), JSON.stringify({ version: 1, from: pair(w.O, w.S), to: pair(w.N, w.T), startedAt: 1, stateMovedAt: 2 }))
+    expect(await locate()).toEqual(pair(w.N, w.T))
+    expect(await treeOf(w.T)).toEqual(state)
+    expect(await strays()).toEqual([])
+    expect((await markerAt(w.N)).startedAt).toBeGreaterThan(1)
+    await expectMoved()
+    await expectUsable(id)
+  })
+
   it('改名的时候拿着记忆根的写锁：别的进程写不进去', async () => {
     await rememberAt(w.O, text)
     const isLocked = (root: string) => {
