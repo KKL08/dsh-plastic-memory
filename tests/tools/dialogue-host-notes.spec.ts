@@ -50,7 +50,7 @@ async function search(query: string, talks: Record<string, string[]>, { inContex
 }
 
 it('放宽时不说各词的条数，照说一条都没命中的和太常见没用来放宽的', async () => {
-  const found = await search('部署 缓存 回滚', { s: ['别的'], a: ['部署'], b: ['部署'], c: ['缓存失效'], d: ['别的'] })
+  const found = await search('部署 缓存 回滚', { s: ['别的'], a: ['部署'], b: ['部署'], c: ['缓存失效'], d: ['部署'] })
   expect(found.notes).toEqual([DIALOGUE_LOW_COVERAGE_NOTE, '范围内一条都没命中的：回滚。太常见、没有用来放宽的：部署。'])
 })
 

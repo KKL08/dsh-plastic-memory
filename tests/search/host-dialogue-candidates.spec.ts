@@ -232,8 +232,8 @@ describe('只中一部分词的怎么排', () => {
   })
 
   it('有全中的消息时，只中了常见词的也不进补位', async () => {
-    // 放行 10 个会话，命中 3 个就算常见
-    const corpus = [...talkIn('a', 'common rare'), ...talkIn('b', 'rare'), ...talkIn('c', 'common'), ...talkIn('d', 'common'), ...'efghij'.split('').flatMap(id => talkIn(id, '无关'))]
+    // 放行 10 个会话，命中 5 个就算常见
+    const corpus = [...talkIn('a', 'common rare'), ...talkIn('b', 'rare'), ...talkIn('c', 'common'), ...'def'.split('').flatMap(id => talkIn(id, 'common')), ...'ghij'.split('').flatMap(id => talkIn(id, '无关'))]
     const found = await find('common rare', corpus)
     expect(found.messages.map(m => m.sessionId)).toEqual(['a', 'b'])
     expect(found).toMatchObject({ fillCount: 1, relaxation: { isRelaxed: false } })
@@ -258,7 +258,7 @@ describe('只中一部分词的怎么排', () => {
   it('保留项超过 8 个：照样按覆盖的保留项数排，中了常见词不加分', async () => {
     const rare = Array.from({ length: 9 }, (_, i) => `rare${'abcdefghi'[i]}`)
     const long = '别的话'.repeat(40)
-    const texts: Record<string, string> = { a: 'common', b: 'common', c: `common rarea rareb rarec ${long}`, d: 'rarea rareb rarec', e: 'raree', f: rare.slice(5).join(' '), g: 'rared' }
+    const texts: Record<string, string> = { a: 'common', b: 'common', c: `common rarea rareb rarec ${long}`, d: 'rarea rareb rarec', e: 'raree', f: rare.slice(5).join(' '), g: 'rared', h: 'common' }
     const corpus = Object.entries(texts).map(([sessionId, text]) => ({ sessionId, seq: 1, text }))
     for (const m of corpus) collect(m.sessionId, [user(m.seq, m.text)])
     const found = await find([...rare, 'common', 'nothing'].join(' '), corpus)

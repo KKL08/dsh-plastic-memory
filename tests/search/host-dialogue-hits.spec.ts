@@ -216,8 +216,8 @@ describe('取候选', () => {
   })
 
   it('词的会话数按宿主交回的全部会话算，代表命中不能返回的也算', async () => {
-    const found = await run(new CorpusHost(some(0, 3, 'redis')), { sessionIds: ids(9), query: 'redis 缓存' }, ({ sessionId }) => sessionId === 's0' ? 'returnable' : 'dropped')
-    expect(found.words).toEqual([{ literal: 'redis', sessionCount: 3, isCommon: true }, { literal: '缓存', sessionCount: 0, isCommon: false }])
+    const found = await run(new CorpusHost(some(0, 5, 'redis')), { sessionIds: ids(9), query: 'redis 缓存' }, ({ sessionId }) => sessionId === 's0' ? 'returnable' : 'dropped')
+    expect(found.words).toEqual([{ literal: 'redis', sessionCount: 5, isCommon: true }, { literal: '缓存', sessionCount: 0, isCommon: false }])
   })
 
   it('第二次起的跨会话查询都标成后续查询', async () => {
@@ -232,27 +232,27 @@ const NINE = 'alpha bravo charlie delta echo foxtrot golf hotel india'.split(' '
 const drilled = (host: CorpusHost) => new Set(host.inside.flatMap(q => q.terms))
 
 describe('常见词', () => {
-  it('超过 8 个词、放行 30 个会话：命中 9 个会话的词不参与挑会话，命中 8 个的参与', async () => {
-    const host = new CorpusHost(merge(some(0, 9, 'alpha'), some(20, 28, 'bravo')))
+  it('超过 8 个词、放行 30 个会话：命中 15 个会话的词不参与挑会话，命中 14 个的参与', async () => {
+    const host = new CorpusHost(merge(some(0, 15, 'alpha'), some(15, 29, 'bravo')))
     const found = await run(host, { sessionIds: ids(30), query: NINE.join(' ') })
-    expect(host.inside.map(q => q.sessionId)).toEqual(ids(28).slice(20))
+    expect(host.inside.map(q => q.sessionId)).toEqual(ids(25).slice(15))
     expect(drilled(host)).toEqual(new Set(['bravo']))
-    expect(new Set(found.hits.map(h => h.sessionId))).toEqual(new Set(ids(28).slice(20)))
-    expect(found.words.slice(0, 3)).toEqual([{ literal: 'alpha', sessionCount: 9, isCommon: true }, { literal: 'bravo', sessionCount: 8, isCommon: false }, { literal: 'charlie', sessionCount: 0, isCommon: false }])
+    expect(new Set(found.hits.map(h => h.sessionId))).toEqual(new Set(ids(29).slice(15)))
+    expect(found.words.slice(0, 3)).toEqual([{ literal: 'alpha', sessionCount: 15, isCommon: true }, { literal: 'bravo', sessionCount: 14, isCommon: false }, { literal: 'charlie', sessionCount: 0, isCommon: false }])
   })
 
   it('全部词都常见时一个不剔', async () => {
-    const host = new CorpusHost(merge(...NINE.map(word => some(0, 9, word))))
+    const host = new CorpusHost(merge(...NINE.map(word => some(0, 15, word))))
     const found = await run(host, { sessionIds: ids(30), query: NINE.join(' ') })
     expect(found.words.every(w => w.isCommon)).toBe(true)
     expect(drilled(host)).toEqual(new Set(NINE))
   })
 
   it('8 个词时不剔，常见的照样报', async () => {
-    const host = new CorpusHost(merge(some(0, 9, 'alpha'), some(20, 28, 'bravo')))
+    const host = new CorpusHost(merge(some(0, 15, 'alpha'), some(20, 28, 'bravo')))
     const found = await run(host, { sessionIds: ids(30), query: NINE.slice(0, 8).join(' ') })
     expect(drilled(host)).toEqual(new Set(['alpha', 'bravo']))
-    expect(found.words[0]).toEqual({ literal: 'alpha', sessionCount: 9, isCommon: true })
+    expect(found.words[0]).toEqual({ literal: 'alpha', sessionCount: 15, isCommon: true })
   })
 
   it('放行 3 个会话、一个词没有命中、其余都常见：一个不剔，挑得出会话', async () => {
@@ -265,6 +265,16 @@ describe('常见词', () => {
   it('只命中 1 个会话的词不算常见，放行的会话再少也一样', async () => {
     const found = await run(new CorpusHost(some(0, 1, '缓存')), { sessionIds: ids(3) })
     expect(found.words).toEqual([{ literal: '缓存', sessionCount: 1, isCommon: false }])
+  })
+
+  it('放行 6 个会话：两个会话里出现过的词不算常见，三个的算', async () => {
+    const found = await run(new CorpusHost(merge(some(0, 2, 'redis'), some(2, 5, '缓存'))), { sessionIds: ids(6), query: 'redis 缓存' })
+    expect(found.words).toEqual([{ literal: 'redis', sessionCount: 2, isCommon: false }, { literal: '缓存', sessionCount: 3, isCommon: true }])
+  })
+
+  it('没有放行的会话时没有词算常见', async () => {
+    const found = await run(new CorpusHost({}), { sessionIds: [], query: 'redis 缓存' })
+    expect(found.words).toEqual([{ literal: 'redis', sessionCount: 0, isCommon: false }, { literal: '缓存', sessionCount: 0, isCommon: false }])
   })
 
   it('放行的会话再多，命中够 100 个会话就算常见', async () => {
@@ -373,8 +383,8 @@ describe('当前会话', () => {
   })
 
   it('读不出序号时，算常见词的放行会话数不含当前会话', async () => {
-    const found = await run(new CorpusHost(some(0, 3, '缓存')), { sessionIds: [...ids(10), 'a'], current: now(undefined) })
-    expect(found.words).toEqual([{ literal: '缓存', sessionCount: 3, isCommon: true }])
+    const found = await run(new CorpusHost(some(0, 5, '缓存')), { sessionIds: [...ids(10), 'a'], current: now(undefined) })
+    expect(found.words).toEqual([{ literal: '缓存', sessionCount: 5, isCommon: true }])
   })
 
   it('别的会话里序号相同的消息不受影响', async () => {

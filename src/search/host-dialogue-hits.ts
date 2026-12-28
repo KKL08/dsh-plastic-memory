@@ -14,8 +14,8 @@ const MATCHES_PER_SESSION = 20
 const ENOUGH_WHOLE_HITS = 100
 /** 查询的词超过这么多个，常见词才不参与挑会话。 */
 const COMMON_WORDS_KEPT_UP_TO = 8
-/** 命中的会话达到放行会话的这个比例，就算常见词。取和自建检索按消息数算时相同的比例。 */
-const COMMON_WORD_SESSION_RATIO = 0.3
+/** 命中的会话达到放行会话的这个比例，就算常见词。取一半：再低的话，只有几个会话的项目里，两个会话都提到的词就会被当成常见词剔掉。 */
+const COMMON_WORD_SESSION_RATIO = 0.5
 
 /** 一处命中：哪个会话的第几号消息、中在哪个字段。 */
 export interface HostHitPlace {
