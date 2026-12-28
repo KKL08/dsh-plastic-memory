@@ -42,8 +42,9 @@ export async function locateRoots(configured: string, log: MemoryLogger): Promis
   const [oldPlace, newPlace] = [await placeOf(oldRoot), await placeOf(newRoot)]
 
   if (isUsable(newPlace)) {
-    // 老位置是真实目录、标记又不是没写完成，才可能是另一份记忆，要比两边有没有用户的东西
-    if (oldPlace !== 'directory' || await isInterrupted(places)) return openCurrent(places, log)
+    // 老位置是真实目录，或者是用户自己接到别处的链接，标记又不是没写完成，才可能是另一份记忆，要比两边有没有用户的东西
+    const isSeparate = oldPlace === 'directory' || (oldPlace === 'link' && !(await linksTo(oldRoot, newRoot)))
+    if (!isSeparate || await isInterrupted(places)) return openCurrent(places, log)
     const isOldUsed = await hasUserContent(oldRoot)
     if (!(await hasUserContent(newRoot))) {
       if (!isOldUsed) return openCurrent(places, log)

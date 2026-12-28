@@ -189,6 +189,26 @@ describe('缺省情形，按盘上的情况定', () => {
     expect(await exists(w.T)).toBe(false)
   })
 
+  it('老位置是用户自己接到别处的链接、里面有记忆，新位置用过但没记过东西：读到链接那一份，新位置原样没动', async () => {
+    const elsewhere = join(w.home, '网盘/memories')
+    await link(elsewhere, w.O)
+    await mkdir(elsewhere, { recursive: true })
+    const id = await rememberAt(w.O, text)
+    // 链接的目标有一次没挂上，新位置就是那次启动建出来的
+    await rename(elsewhere, `${elsewhere}-没挂上`)
+    await useOnce()
+    await rename(`${elsewhere}-没挂上`, elsewhere)
+    const [newRoot, newState] = [await treeOf(w.N), await treeOf(w.T)]
+    await withPlugin({}, async t => {
+      expect(await t.search('海边')).toMatchObject([{ id, content: text }])
+      await t.freeze()
+      await t.sync()
+    })
+    expect((await lstat(w.O)).isSymbolicLink()).toBe(true)
+    expect(await treeOf(w.N)).toEqual(newRoot)
+    expect(await treeOf(w.T)).toEqual(newState)
+  })
+
   it('两处各有记忆：用新位置，老位置那一对原样不动，每次启动都有一行带两个路径的警告', async () => {
     const id = await withPlugin({}, t => t.remember(text))
     const oldId = await rememberAt(w.O, otherText)
