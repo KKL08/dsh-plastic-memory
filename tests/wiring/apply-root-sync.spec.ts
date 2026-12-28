@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { RegistryManifest } from '../../src/hosts/dsh/registry-manifest.ts'
 import { RootSync } from '../../src/hosts/dsh/root-sync.ts'
+import { SHARED_SETTING_DEFAULTS } from '../../src/assembly/settings.ts'
 import { apply, Config } from '../../src/index.ts'
 import { listHosts, readSharedSettings, sharedSetting } from '../../src/storage/root-contract.ts'
 import { fakeExec } from '../helpers/exec.ts'
@@ -200,6 +201,13 @@ describe('例行同步什么时候写、写什么', () => {
     await t.update({ retention: { days: 40 }, snapshotTokenBudget: 9000, brewingDreams: { tier: 'trust' } })
     expect(await writesDuring(files, clock.step)).toEqual([0, 0])
     expect(await readFile(files[1]!, 'utf8')).toBe(before)
+  })
+
+  it('什么都没改过的配置，发出去的 values 和核心的出厂常量逐键相同', async () => {
+    const memoryRoot = await makeTmpRoot()
+    const clock = await boot({ memoryRoot })
+    await clock.step()
+    expect(await valuesIn(memoryRoot)).toStrictEqual(JSON.parse(JSON.stringify(SHARED_SETTING_DEFAULTS)))
   })
 
   it('自定义类型改成和内置类型重名：决定类型表的六项仍是原来那份，同一次改的别的设置照发', async () => {
