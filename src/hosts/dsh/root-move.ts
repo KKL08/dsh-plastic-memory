@@ -13,7 +13,7 @@ import {
   isSamePair, isUnfinishedMove, readRelocationMarker, relocationMarkerPath, writeRelocationMarker, type RelocationMarker, type RootPair,
 } from '../../storage/relocation-marker.ts'
 import { mayHoldUserContent } from '../../storage/root-content.ts'
-import { DSH_HOST } from '../../storage/root-contract.ts'
+import { DSH_HOST, assertFormatSupported } from '../../storage/root-contract.ts'
 import { createCrossProcessLock } from '../../storage/root-lock.ts'
 import { SidecarStore } from '../../storage/sidecar.ts'
 import { describeError, errnoCode } from '../../storage/state-files.ts'
@@ -94,6 +94,8 @@ export async function moveLegacyRoot(places: RelocationPlaces, log: MemoryLogger
       return retryWhileOccupied(() => moveAway<MoveOutcome>(legacy.memoryRoot, log, async () => {
         // 以前的版本不认搬家锁，等记忆根的写锁时也可能变
         if (!(await isOnlyLegacy(places))) return 'changed'
+        // 等锁的时候更新的版本可能升了格式
+        assertFormatSupported(legacy.memoryRoot)
         const blocker = await findBlocker(places, log).catch((err: unknown) => `检查能不能搬时出错（${describeError(err)}）`)
         if (blocker !== undefined) return keep(blocker)
         try {
@@ -138,7 +140,8 @@ export async function resumeMove(places: RelocationPlaces, log: MemoryLogger): P
 async function finishLocked(places: RelocationPlaces, log: MemoryLogger): Promise<void> {
   try {
     await withLock(places.current.memoryRoot, log, async () => {
-      // 等锁的时候别的进程可能已经做完了
+      // 等锁的时候别的进程可能已经做完了，更新的版本也可能升了格式
+      assertFormatSupported(places.current.memoryRoot)
       if (await isInterrupted(places)) await tryFinish(places, log)
     })
   } catch (err) {

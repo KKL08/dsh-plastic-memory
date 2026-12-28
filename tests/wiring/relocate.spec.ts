@@ -9,6 +9,7 @@ import { GUI_VIEW_DIR, GUI_VIEW_FILES } from '../../src/gui/contract.ts'
 import { locateRoots } from '../../src/hosts/dsh/relocation.ts'
 import type { Scope } from '../../src/scope.ts'
 import { layerOf } from '../../src/storage/history.ts'
+import { writeFormatVersion } from '../../src/storage/root-contract.ts'
 import { createCrossProcessLock } from '../../src/storage/root-lock.ts'
 import { writePointerCandidate } from '../../src/storage/user-pointer.ts'
 import { coreInputs } from '../helpers/core-inputs.ts'
@@ -274,6 +275,23 @@ describe('不能搬的时候照旧用老位置', () => {
       await mkdir(w.T)
     })
     expect(await located).toEqual(pair(w.O, w.S))
+    expect((await lstat(w.O)).isDirectory()).toBe(true)
+    expect(await exists(w.N)).toBe(false)
+  })
+
+  it('等锁的时候记忆库被更新的版本升了格式：不搬，不启动，盘上不动', async () => {
+    await rememberAt(w.O, text)
+    let located!: Promise<unknown>
+    await whileLocked(w.O, async () => {
+      const isWaiting = new Promise<void>(resolve => {
+        writeFaults.before = (op, path) => { if (op === 'mkdir' && path === join(w.O, '.state/lock')) resolve() }
+      })
+      located = locate().then(() => undefined, (err: unknown) => err)
+      await isWaiting
+      await writeFormatVersion(w.O, { version: 1, read: 2, write: 2 })
+    })
+    expect(await located).toBeInstanceOf(Error)
+    expect(await exists(join(w.O, '.state/relocation.json'))).toBe(false)
     expect((await lstat(w.O)).isDirectory()).toBe(true)
     expect(await exists(w.N)).toBe(false)
   })
