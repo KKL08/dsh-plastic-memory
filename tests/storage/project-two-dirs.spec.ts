@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { chmod, cp, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, cp, mkdir, mkdtemp, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { basename, join, relative } from 'node:path'
 import { SnapshotCache } from '../../src/runtime.ts'
 import { PARTIAL_MEMORY_TEXT } from '../../src/snapshot.ts'
 import { FileTable } from '../../src/storage/file-table.ts'
@@ -16,7 +16,7 @@ import type { MemoryRecord } from '../../src/record-schema.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { linkProjectOutside } from '../helpers/linked-project.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
-import { breakDirectory, clearReadFaults, failRead, type ReadFault } from '../helpers/read-faults.ts'
+import { breakDirectory, breakMidway, clearReadFaults, failRead, type ReadFault } from '../helpers/read-faults.ts'
 import { record } from '../helpers/record.ts'
 import { placement, rowOf } from '../helpers/topic-placement.ts'
 
@@ -130,6 +130,68 @@ describe('彻底删除', () => {
     expect(removedCopies).toEqual([IN_WS])
     expect(unprocessed).toEqual([])
     expect(await visible()).toEqual(['mem_new', 'mem_old'])
+  })
+
+  // 这次删除一共读 5 次链接上的标记，换目标的时机逐个试
+  it.each([1, 2, 3, 4, 5])('删到一半（第 %i 次读链接的标记之前），改名的链接被换成指向别的项目的目录：那个项目的同 id 记忆和历史版本都留着', async (nth) => {
+    await twoDirs('link')
+    await store.create(inWs('mem_a'))
+    await store.create(record({ id: 'mem_a', name: '别的项目的', scope: 'workspace', workspacePath: OTHER, createdAt: T0, updatedAt: T0, lastConfirmedAt: T0 }))
+    const other = join(root, workspaceDirName(OTHER))
+    await new FileVersionHistory().write({ dir: other, loc: { scope: 'workspace', workspacePath: OTHER } }, {
+      versionId: '20231114T221320000Z', record: inWs('mem_a', { workspacePath: OTHER, content: '别的项目的旧版' }), extras: {}, startedAt: 1, endedAt: 2, kind: STATE_CHANGE_VERSION, writes: [],
+    })
+    const swapped = breakMidway({ read: join(renamed(), WORKSPACE_MARKER), nth }, async () => {
+      await rm(renamed())
+      await symlink(other, renamed(), 'junction')
+      return { restore: async () => {} }
+    })
+    expect(await store.hardDelete({ id: 'mem_a', workspacePath: WS }, { at: IN_WS })).toBe(true)
+    expect(swapped.isBroken()).toBe(true)
+    expect(await store.get('mem_a', IN_WS)).toBeUndefined()
+    expect((await store.get('mem_a', { kind: 'workspace', workspacePath: OTHER }))?.name).toBe('别的项目的')
+    expect(await table.history.memoryIds(other)).toEqual(['mem_a'])
+  })
+
+  it.skipIf(!canDenyAccess)('换过去的那个项目的目录标记读得出、里面列不出：它的历史版本照样留着', async () => {
+    await twoDirs('link')
+    await store.create(inWs('mem_a'))
+    await store.create(record({ id: 'mem_a', name: '别的项目的', scope: 'workspace', workspacePath: OTHER, createdAt: T0, updatedAt: T0, lastConfirmedAt: T0 }))
+    const other = join(root, workspaceDirName(OTHER))
+    await new FileVersionHistory().write({ dir: other, loc: { scope: 'workspace', workspacePath: OTHER } }, {
+      versionId: '20231114T221320000Z', record: inWs('mem_a', { workspacePath: OTHER, content: '别的项目的旧版' }), extras: {}, startedAt: 1, endedAt: 2, kind: STATE_CHANGE_VERSION, writes: [],
+    })
+    const swapped = breakMidway({ read: join(renamed(), WORKSPACE_MARKER), nth: 3 }, async () => {
+      await rm(renamed())
+      await symlink(other, renamed(), 'junction')
+      await chmod(other, 0o100)
+      return { restore: async () => {} }
+    })
+    try {
+      expect(await store.hardDelete({ id: 'mem_a', workspacePath: WS }, { at: IN_WS })).toBe(true)
+      expect(swapped.isBroken()).toBe(true)
+    } finally {
+      await chmod(other, 0o755)
+    }
+    expect(await table.history.memoryIds(other)).toEqual(['mem_a'])
+  })
+
+  // 要删的那条只在改名的链接里；别的项目有一条名字相同（文件名也相同）、id 不同的记忆
+  it.each([1, 2, 3, 4, 5])('要删的那条在改名的链接里，删到一半（第 %i 次读链接的标记之前）链接被换成指向别的项目的目录：那个项目同名的文件留着，没删成的不说成删了', async (nth) => {
+    await twoDirs('link')
+    await store.create(record({ id: 'mem_b', name: 'mem_old', scope: 'workspace', workspacePath: OTHER, createdAt: T0, updatedAt: T0, lastConfirmedAt: T0 }))
+    const other = join(root, workspaceDirName(OTHER))
+    const theirs = (await store.locate('mem_b', { kind: 'workspace', workspacePath: OTHER }))!.filePath
+    const mine = await realpath((await store.locate('mem_old', IN_WS))!.filePath)
+    expect(basename(theirs)).toBe(basename(mine))
+    const swapped = breakMidway({ read: join(renamed(), WORKSPACE_MARKER), nth }, async () => {
+      await rm(renamed())
+      await symlink(other, renamed(), 'junction')
+      return { restore: async () => {} }
+    })
+    const isDeleted = await store.hardDelete({ id: 'mem_old', workspacePath: WS }, { at: IN_WS }).catch(() => false)
+    const exists = (path: string) => stat(path).then(() => true, () => false)
+    expect({ isSwapped: swapped.isBroken(), theirs: await exists(theirs), mine: await exists(mine) }).toEqual({ isSwapped: true, theirs: true, mine: !isDeleted })
   })
 
   it('改名目录这一刻断了：标准目录那份照删，说出改名目录没处理到', async () => {

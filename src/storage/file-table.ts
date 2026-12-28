@@ -1499,7 +1499,7 @@ export class FileTable implements MemoryTable {
    * 某一层读不全、分不出那里的历史是不是它的：历史留着。isStrict 时记进 unprocessed、接着删别的，否则同样返回 false，这条下次再清。
    * 根下核实不了的条目（断链之类）看不到里面，跳过，不算拿不准：有的用户长期留着这样的链接。给了 unprocessed 就把它们记进去。
    */
-  private async removeOwnedHistory(id: string, cleared: ReadonlySet<string>, isStrict: boolean, unprocessed?: UnprocessedPlace[]): Promise<boolean> {
+  private async removeOwnedHistory(id: string, cleared: ReadonlySet<string>, isStrict: boolean, unprocessed?: UnprocessedPlace[], owner?: string): Promise<boolean> {
     if (id === '') return true   // 空 id 的记忆不留历史
     let isClean = true
     const fail = (err: unknown) => {
@@ -1519,10 +1519,13 @@ export class FileTable implements MemoryTable {
     }
     // 读不了、缺标记的项目目录也看：它的 .history/ 里可能有
     const layers = new Set([this.globalDir, ...cleared, ...listing.entries.map(e => e.dir), ...listing.directoryNotes.filter(isIncompleteNote).map(n => n.path)])
+    // 要清的项目目录这一刻标着别的项目（链接换了目标）：不再当成要清的，按「以前住过的层」判
+    // 标记读得出、里面列不出的目录也按读到的归属算
+    const taken = new Set(owner === undefined ? [] : [...listing.entries, ...listing.unreadable ?? []].filter(e => e.workspacePath !== owner).map(e => e.dir))
     for (const layer of layers) {
       try {
         if (!(await this.history.memoryIds(layer)).includes(id)) continue
-        if (!cleared.has(layer)) {
+        if (!cleared.has(layer) || taken.has(layer)) {
           const holds = await this.holdsCopy(layer, id)
           if (holds === true) continue
           if (holds !== false) {
@@ -1572,15 +1575,17 @@ export class FileTable implements MemoryTable {
   /**
    * 写、彻底删除该 id 之后清掉可见集合（dirs，含各自 .archive/）里的其余副本；其他项目的副本不动。
    * 给了 known（写路径传 locate 读到的副本）就只删其中此后没变过的：读之后才出现或被改过的是别的进程刚写的，两边都删对方的副本会一份不剩，
-   * 留下的同 id 副本由读路径取舍、下一次写清掉。不给（删除路径）就当场扫、读得出的全删，读不出的留着、记进 unread。返回删过副本的记忆目录。
+   * 留下的同 id 副本由读路径取舍、下一次写清掉。不给（删除路径）就当场扫、读得出的全删，读不出的留着、记进 unread；给了 owner 时只扫这一刻仍标着这个项目的目录。返回删过副本的记忆目录。
    */
   private async removeOtherCopies(
-    id: string, keepPath: string, dirs: ReadonlySet<string>, known?: readonly Slot[], changes?: Array<{ path: string; id?: string }>, unread?: UnreadPlace[],
+    id: string, keepPath: string, dirs: ReadonlySet<string>, known?: readonly Slot[], changes?: Array<{ path: string; id?: string }>, unread?: UnreadPlace[], owner?: string,
   ): Promise<Set<string>> {
     const scan = async () => {
       const { scopeDirs, directoryNotes } = await this.resolveDirs([...dirs])
       if (unread !== undefined) for (const n of directoryNotes) noteUnread(unread, 'unlisted', n.path)
-      return this.scanForId(id, scopeDirs, true, unread)
+      // 这一刻标着别的项目的目录不扫：里面的同 id 是那个项目的
+      const own = scopeDirs.filter(d => owner === undefined || d.loc.scope !== 'workspace' || d.loc.workspacePath === owner)
+      return this.scanForId(id, own, true, unread)
     }
     const copies = known ?? await scan()
     const removedFrom = new Set<string>()
@@ -2544,7 +2549,13 @@ export class FileTable implements MemoryTable {
       // 要删的是 dirs 里这个 id 的全部副本，这几层的历史直接删；它以前住过的层也删。
       // 有哪一层删不掉就在这里报错，记忆文件不动；分不出是不是它的留着，记进 unprocessed
       if (opts.isHistoryCarried === true && !(await this.carryHistory(slot.record))) throw new Error(`记忆 ${id} 并成的那一版没能放到它并入的那条名下，未删除`)
-      await this.removeOwnedHistory(id, dirs, true, opts.unprocessed)
+      const owner = slot.record.scope === 'global' ? undefined : slot.record.workspacePath
+      await this.removeOwnedHistory(id, dirs, true, opts.unprocessed, owner)
+      // 定位之后它所在的目录换成了别的项目的（链接换了目标）：这个路径上现在是那个项目的文件，不删
+      if (owner !== undefined && slot.dir !== this.globalDir) {
+        const marker = await this.readMarker(slot.dir).catch(() => undefined)
+        if (marker !== undefined && marker !== owner) throw new Error(`记忆 ${id} 所在的目录刚换成了别的项目的，未删除：${slot.dir}`)
+      }
       await this.removeFile(slot.filePath)
       if (recent !== undefined && this.isJournaling()) {
         const { kind: _kind, ...change } = recent
@@ -2554,7 +2565,7 @@ export class FileTable implements MemoryTable {
       // （含 .archive/）一并物理删除；给作用域时只删这个作用域里的，别的作用域里的同 id 副本是另一张卡
       const removed: Array<{ path: string }> = [{ path: slot.filePath }]
       const lost = unread.filter(u => u.reason === 'unlisted')   // 分不出是哪个项目的目录不算：和这条记忆未必有关
-      const removedFrom = await this.removeOtherCopies(id, slot.filePath, dirs, undefined, removed, lost)
+      const removedFrom = await this.removeOtherCopies(id, slot.filePath, dirs, undefined, removed, lost, owner)
       opts.unprocessed?.push(...lost.map(u => ({ ...u, what: 'copy' as const })))
       opts.removedCopies?.push(...this.scopesOfRemoved(removedFrom, byPosition(slot)))
       // 派生库里不留彻底删掉的文件名
