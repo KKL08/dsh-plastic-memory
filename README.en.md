@@ -154,8 +154,8 @@ Bug reports and feature suggestions are welcome in [Issues](https://github.com/K
 
 **Stored on your computer**
 
-- Memories are local files, stored by default in `~/.dsh/memories`.
-- To search past conversations, the plugin copies their text into a local SQLite database, `dialogue-records.sqlite`, stored by default in a subfolder of `~/.dsh/plastic-memory/`. If you don't want past conversations searched, or only need to search memories, set Search strategy to Memories only and turn off Attach source quotes to memories on the settings page, then select Delete… under Conversation archive to remove the stored copy.
+- Memories are local files, stored by default in `~/.lightcone/plastic-memory/memories`. When you upgrade from 0.2.2 or earlier, memories in `~/.dsh/memories` are moved there automatically, and the old location becomes a link to the new one.
+- To search past conversations, the plugin copies their text into a local SQLite database, `dialogue-records.sqlite`, stored by default in `~/.lightcone/plastic-memory/state/`. If you don't want past conversations searched, or only need to search memories, set Search strategy to Memories only and turn off Attach source quotes to memories on the settings page, then select Delete… under Conversation archive to remove the stored copy.
 - The same folder also holds working data such as indexes and checkup results, without the text of your memories.
 
 **Sent to models**
