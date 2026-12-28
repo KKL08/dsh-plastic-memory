@@ -46,6 +46,11 @@ export function isUnfinishedMove(marker: RelocationMarker, from: RootPair, to: R
   return marker.completedAt === undefined && isSamePair(marker.from, from) && isSamePair(marker.to, to)
 }
 
+/** 从 from 整对搬到了 to，而且搬完了。只搬了记忆根、本机状态目录留在原处的不算：那种也有 completedAt，但没有 stateMovedAt。 */
+export function isCompletedMove(marker: RelocationMarker, from: RootPair, to: RootPair): boolean {
+  return marker.completedAt !== undefined && marker.stateMovedAt !== undefined && isSamePair(marker.from, from) && isSamePair(marker.to, to)
+}
+
 /** 两对路径写得一样；路径都是解析过的绝对路径，不看盘。 */
 export function isSamePair(a: RootPair, b: RootPair): boolean {
   return a.memoryRoot === b.memoryRoot && a.localStateDir === b.localStateDir

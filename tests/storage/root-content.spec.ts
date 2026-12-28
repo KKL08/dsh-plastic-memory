@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { chmod, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileTable } from '../../src/storage/file-table.ts'
 import { NoReviewList } from '../../src/storage/no-review.ts'
 import { ARCHIVE_DIR, WORKSPACE_MARKER, workspaceDirName } from '../../src/storage/paths.ts'
-import { hasUserContent, mayHoldUserContent } from '../../src/storage/root-content.ts'
+import { countMemories, hasUserContent, mayHoldUserContent } from '../../src/storage/root-content.ts'
 import { InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
 import { record } from '../helpers/record.ts'
@@ -134,5 +134,36 @@ describe('挪走之前更保守的那一问', () => {
   it('只有「不回看」的会话：有', async () => {
     await new NoReviewList(root).mark('s1', 100)
     expect(await mayHoldUserContent(root)).toBe(true)
+  })
+})
+
+describe('有几条在用的记忆', () => {
+  it.each(['._旧名字.md', '.#旧名字.md'])('%s 里是合法记忆就数，是系统或编辑器生成的不数', async name => {
+    const memory = record({ scope: 'global' })
+    await table().create(memory)
+    const [file] = (await readdir(join(root, 'global'))).filter(entry => entry.endsWith('.md') && entry !== 'MEMORY.md')
+    await rename(join(root, 'global', file!), join(root, 'global', name))
+    // 核心读得到，数出来也要有
+    expect((await table().readScope([join(root, 'global')])).records).toHaveLength(1)
+    expect(await countMemories(root)).toBe(1)
+    await writeFile(join(root, 'global', name), '二进制')
+    expect(await countMemories(root)).toBe(0)
+  })
+
+  it('全局层和各项目层的都数；归档里的、不是项目的文件夹里的、系统的伴生文件不数', async () => {
+    expect(await countMemories(join(root, '不在'))).toBe(0)
+    await table().create(record({ scope: 'global' }))
+    await table().create(record({ scope: 'workspace', workspacePath: project }))
+    await table().create(record({ scope: 'workspace', workspacePath: project, status: 'deleted' }))
+    await writeFile(join(root, 'global', '._x.md'), '')
+    await mkdir(join(root, '笔记'))
+    await writeFile(join(root, '笔记', 'README.md'), '说明')
+    expect(await countMemories(root)).toBe(2)
+  })
+
+  it('有一个项目接到别处、现在跟不到：数不准，不给数', async () => {
+    await table().create(record({ scope: 'global' }))
+    await symlink(join(root, '没挂载', 'app'), join(root, 'app'), 'junction')
+    expect(await countMemories(root)).toBeUndefined()
   })
 })

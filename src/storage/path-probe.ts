@@ -45,3 +45,13 @@ export async function probePath(path: string): Promise<PathProbe> {
 export async function absoluteLinkTarget(link: string, target: string): Promise<string> {
   return resolve(await realpath(dirname(link)).catch(() => dirname(link)), target)
 }
+
+/** 两个路径是不是同一个地方：写法一样，或者跟随链接之后一样。有一个跟不到时只比写法。 */
+export async function isSamePath(a: string, b: string): Promise<boolean> {
+  if (resolve(a) === resolve(b)) return true
+  try {
+    return await realpath(a) === await realpath(b)
+  } catch {
+    return false
+  }
+}

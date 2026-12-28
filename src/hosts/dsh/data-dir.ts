@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { pathDigest, resolveEnvDir } from '../../storage/paths.ts'
+import { resolveEnvDir, stateDirIn } from '../../storage/paths.ts'
 
 /** 宿主没设 DSH_HOME 时的数据目录。 */
 export function defaultDshDataDir(): string {
@@ -24,10 +24,10 @@ export function resolveMemoryRoot(configured: string): string {
 
 /**
  * 本机状态目录：只和这台机器有关、不随记忆根同步的库（操作日志、派生索引）住这里，在记忆根之外。
- * 按记忆根的绝对路径分目录，目录名是路径的摘要：换一个记忆根就是另一份。
+ * 目录名怎么来的见 stateDirIn。
  */
 export function localStateDir(memoryRoot: string): string {
-  return join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'plastic-memory', pathDigest(memoryRoot))
+  return stateDirIn(process.env.DSH_HOME ?? join(homedir(), '.dsh'), memoryRoot)
 }
 
 /** 独立解析 $DSH_HOME（与 resolveMemoryRoot 同源），不从 memoryRoot 反推：

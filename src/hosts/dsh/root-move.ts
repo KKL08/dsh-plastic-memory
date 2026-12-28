@@ -12,6 +12,7 @@ import { probePath } from '../../storage/path-probe.ts'
 import {
   isSamePair, isUnfinishedMove, readRelocationMarker, relocationMarkerPath, writeRelocationMarker, type RelocationMarker, type RootPair,
 } from '../../storage/relocation-marker.ts'
+import type { RelocationPlaces } from '../../storage/relocation-places.ts'
 import { mayHoldUserContent } from '../../storage/root-content.ts'
 import { DSH_HOST, assertFormatSupported } from '../../storage/root-contract.ts'
 import { createCrossProcessLock } from '../../storage/root-lock.ts'
@@ -31,12 +32,6 @@ import { createPointer, deletePointerCandidate, readPointer, readPointerCandidat
  * Windows 上走同一套，机制上只差三处：老位置留的是目录联接（linkDir）；改名之前先放开目录里的写锁（moveAway）；
  * 改名遇到文件被占用时等一会儿再试（retryWhileOccupied），一直占着就和别的改名失败一样处理。
  */
-
-/** 缺省的两对位置，都是绝对路径。legacy 固定在 ~/.dsh 下，不看 DSH_HOME；current 在用户目录下。 */
-export interface RelocationPlaces {
-  legacy: RootPair
-  current: RootPair
-}
 
 type Place = 'missing' | 'directory' | 'link' | 'broken-link' | 'other'
 

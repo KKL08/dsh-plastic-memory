@@ -1,8 +1,8 @@
 import { lstatSync, readFileSync } from 'node:fs'
-import { readdir } from 'node:fs/promises'
+import { readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { absolutePath, parseContract, readContractFile, readFailure, writeContractFile, type ContractRead } from './contract-file.ts'
+import { absolutePath, createContractFile, parseContract, readContractDir, readContractFile, readFailure, writeContractFile, type ContractRead } from './contract-file.ts'
 import { STATE_DIR, pathDigest } from './paths.ts'
 import { folderPresence } from './project-folder.ts'
 import { errnoCode } from './state-files.ts'
@@ -92,18 +92,21 @@ export async function writeFormatVersion(memoryRoot: string, value: FormatVersio
 
 /**
  * 宿主自述（`.state/hosts/<宿主名>.json`）：写这个记忆根的宿主各写各的一份。文件在就算这个宿主登记过，所以除了版本都可缺。
+ * - usesGlobal：DSH 以外的宿主用不用全局记忆，用户接入时写下。读不到这一项、读不到整份，都当不用，也不自动补写。DSH 不写这一项。
  */
 const hostDescriptionSchema = z.looseObject({
   version: z.literal(1),
   host: z.string().optional(),
   pluginVersion: z.string().optional(),
+  usesGlobal: z.boolean().optional(),
 })
 export type HostDescription = z.infer<typeof hostDescriptionSchema>
 
 /** DSH 的宿主名：宿主自述的文件名、各样里「谁写的」都用它。写成别的，DSH 会被当成另一个宿主。 */
 export const DSH_HOST = 'dsh'
 
-const hostDescriptionPath = (memoryRoot: string, host: string) => join(memoryRoot, STATE_DIR, HOSTS_DIR, `${host}.json`)
+/** 宿主自述的位置：报错文案里要给出它。 */
+export const hostDescriptionPath = (memoryRoot: string, host: string) => join(memoryRoot, STATE_DIR, HOSTS_DIR, `${host}.json`)
 
 export async function readHostDescription(memoryRoot: string, host: string): Promise<ContractRead<HostDescription>> {
   return readContractFile(hostDescriptionPath(memoryRoot, host), hostDescriptionSchema)
@@ -111,6 +114,11 @@ export async function readHostDescription(memoryRoot: string, host: string): Pro
 
 export async function writeHostDescription(memoryRoot: string, host: string, value: HostDescription): Promise<void> {
   await writeContractFile(hostDescriptionPath(memoryRoot, host), value)
+}
+
+/** 本来就没有也算删成。 */
+export async function deleteHostDescription(memoryRoot: string, host: string): Promise<void> {
+  await rm(hostDescriptionPath(memoryRoot, host), { force: true })
 }
 
 /** 登记过的宿主名：目录里有谁的文件就算谁，不看内容，坏了的也算。目录不在就是一个都没有。 */
@@ -152,6 +160,11 @@ export async function writeSharedSettings(memoryRoot: string, value: SharedSetti
   await writeContractFile(sharedSettingsPath(memoryRoot), value)
 }
 
+/** 只创建、不覆盖：已经有一份（哪怕坏了）就一个字节不动，返回 false。 */
+export async function createSharedSettings(memoryRoot: string, value: SharedSettings): Promise<boolean> {
+  return createContractFile(sharedSettingsPath(memoryRoot), value)
+}
+
 /**
  * 从共享设置里取一项，key 是配置的键名，层级用点隔开（`retention.days`）。缺了只算这一项读不到，别的照用；
  * 使用方不能拿缺省值顶上：缺的可能是别的版本没写，用户设的值不一定是缺省值。
@@ -190,6 +203,12 @@ const registryFilePath = (memoryRoot: string, instance: string) => join(memoryRo
 
 export async function readRegistryFile(memoryRoot: string, instance: string): Promise<ContractRead<RegistryFile>> {
   return readContractFile(registryFilePath(memoryRoot, instance), registryFileSchema)
+}
+
+/** 这个记忆根上的全部登记清单，读不出的单列路径。在不在本机有效另问 registryPresence。 */
+export async function listRegistryFiles(memoryRoot: string): Promise<{ registries: RegistryFile[]; unreadable: string[] }> {
+  const { values, unreadable } = await readContractDir(join(memoryRoot, STATE_DIR, REGISTRIES_DIR), registryFileSchema)
+  return { registries: values, unreadable }
 }
 
 export async function writeRegistryFile(memoryRoot: string, value: RegistryFile): Promise<void> {
