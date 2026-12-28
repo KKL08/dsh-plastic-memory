@@ -29,7 +29,7 @@ import { createIndexedCandidates } from '../search/dialogue-candidates.ts'
 import { dialogueTokenizer } from '../search/dialogue-tokenizer.ts'
 import { FullTextLedger } from '../search/full-text-ledger.ts'
 import { createHostCandidates } from '../search/host-dialogue-candidates.ts'
-import { createAgentsMdWriter } from '../storage/agents-md.ts'
+import { createAgentsMdWriter, type AgentsMdWriter } from '../storage/agents-md.ts'
 import { CheckupCache, readExceptionRows } from '../storage/checkup-cache.ts'
 import { DerivedIndex } from '../storage/derived-index.ts'
 import { DialogueRecordStore } from '../storage/dialogue-records.ts'
@@ -59,21 +59,21 @@ import { thresholdRaiseWarner } from '../tools/search-budget.ts'
 import type { SearchToolDeps } from '../tools/search.ts'
 import type { ReadEventFn } from '../tools/source.ts'
 import { goneCopies } from '../tools/workspace-gate.ts'
-import { buildTypeRegistry, type TypeRegistry, type TypeRegistryConfig } from '../type-registry.ts'
 import { VectorLayer } from '../vector/lifecycle.ts'
 import type { CoreSettings } from './settings.ts'
+import { createTypeTable } from './type-table.ts'
 
 /** 这台机器上各样东西的位置，由接线解析好。 */
 export interface CoreEnvironment {
   memoryRoot: string
   /** 这个记忆根的本机状态目录：操作日志、派生索引、体检结果、对话记录和向量的库都在里面。 */
   localStateDir: string
-  /** 宿主的会话日志存在哪：换了地方，对话记录库里的行就不是这批会话的了。 */
-  sessionStore: string
+  /** 宿主的会话日志存在哪：换了地方，对话记录库里的行就不是这批会话的了。不给就是没有原话来源：不建对话记录库，设置怎么写都只查记忆。 */
+  sessionStore?: string
   /** 对话记录库放哪个目录，缺省在 localStateDir 里。本机状态目录是会话日志在别处的实例也在用的那一个时，由接线另给一处。 */
   dialogueRecordsDir?: string
-  /** 用户级指令文件，提升为全局规则的记忆写进它。 */
-  agentsMdFile: string
+  /** 用户级指令文件，提升为全局规则的记忆写进它。不给就没有写入器，只能提升到全局记忆。 */
+  agentsMdFile?: string
   homeDir: string
 }
 
@@ -119,36 +119,29 @@ export interface CoreCleanup {
   run(): void | Promise<void>
 }
 
+/** 原话来源和指令文件都有的宿主给的输入。 */
+type FullInputs = CoreInputs & { environment: { sessionStore: string; agentsMdFile: string } }
+/** 装配的结果。对话记录和指令文件写入器在宿主没有时是 undefined。 */
+type Core = ReturnType<typeof buildCore>
+
 /**
  * 核心装配：建出存储和各用例的依赖，不认识宿主。从头到尾同步跑完、不碰磁盘；返回之前外面拿不到任何对象，
  * 所以补做步骤的处理器一定先于第一次写入登记好。
  */
-export function assembleCore({ environment, settings, usesGlobal, log, capabilities, callbacks }: CoreInputs) {
-  const { memoryRoot, localStateDir } = environment
+export function assembleCore(inputs: FullInputs): Core & { dialogueStore: DialogueRecordStore; dialogueCatchup: DialogueCatchup; agentsMd: AgentsMdWriter }
+export function assembleCore(inputs: CoreInputs): Core
+export function assembleCore(inputs: CoreInputs): Core {
+  return buildCore(inputs)
+}
+
+function buildCore({ environment, settings, usesGlobal, log, capabilities, callbacks }: CoreInputs) {
+  const { memoryRoot, localStateDir, sessionStore, agentsMdFile } = environment
   const { host, getReadEvent, hostSearch } = capabilities
   const cleanups: CoreCleanup[] = []
 
-  // 类型表随 template / customTypes / scenes / removedPresetTypes / builtinDecayDays / builtinTypeOverrides 热更新重建；各处拿到的是转发到当前表的同一个对象。
-  // 场景配置写错只警告（按通用或截断运行），不让插件加载失败
-  let typeSettings: TypeRegistryConfig
-  const buildRegistry = () => {
-    const from = {
-      template: settings.template.get(), customTypes: settings.customTypes.get(), scenes: settings.scenes.get(),
-      removedPresetTypes: settings.removedPresetTypes.get(), builtinDecayDays: settings.builtinDecayDays.get(),
-      builtinTypeOverrides: settings.builtinTypeOverrides.get(),
-    }
-    const built = buildTypeRegistry(from)
-    typeSettings = from
-    for (const warning of built.warnings) log.warn(`[plastic-memory] ${warning}`)
-    return built
-  }
-  let currentRegistry = buildRegistry() // 重名内置类型在这里抛错，加载即失败
-  const registry: TypeRegistry = {
-    get: name => currentRegistry.get(name),
-    has: name => currentRegistry.has(name),
-    all: () => currentRegistry.all(),
-    renderSaveDescription: () => currentRegistry.renderSaveDescription(),
-  }
+  // 重名内置类型在这里抛错，加载即失败
+  const typeTable = createTypeTable(settings, log)
+  const { registry } = typeTable
 
   // 记忆根写锁（写入段）：一个插件实例一把，注入文件表、侧表、待决账本、视图写入器、指令文件写入器（进程内也互斥，段内再进不等待）。
   // 漏传不报错：那个对象退回另一把锁，和别的写入不再互斥。
@@ -247,10 +240,13 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   const loadTokenizer = () => dialogueTokenizer(tokenizer)
   // 对话记录库：过往对话的本地副本，在记忆根之外、每台机器一份，能从会话日志整份重建。检索来源含原话或记忆带原话时才建、才读会话日志。
   // 「不回看」清单在记忆根里，几个进程同一份；标上之后把这个会话已经收进本机的对话记录清掉
-  const noReview = new NoReviewList(memoryRoot, sessionId => dialogueCatchup.dropSession(sessionId))
-  const isDialogueEnabled = () => settings.search.source.get() !== 'memory' || settings.search.memoryQuotes.get()
-  const dialogueStore = new DialogueRecordStore({ path: join(environment.dialogueRecordsDir ?? localStateDir, DIALOGUE_RECORDS_FILE), log })
-  const dialogueCatchup = new DialogueCatchup({
+  const noReview = new NoReviewList(memoryRoot, sessionId => { dialogueCatchup?.dropSession(sessionId) })
+  const searchSource = () => sessionStore === undefined ? 'memory' : settings.search.source.get()
+  const memoryQuotes = () => sessionStore !== undefined && settings.search.memoryQuotes.get()
+  const isDialogueEnabled = () => searchSource() !== 'memory' || memoryQuotes()
+  const dialogueStore = sessionStore === undefined ? undefined
+    : new DialogueRecordStore({ path: join(environment.dialogueRecordsDir ?? localStateDir, DIALOGUE_RECORDS_FILE), log })
+  const dialogueCatchup = sessionStore === undefined || dialogueStore === undefined ? undefined : new DialogueCatchup({
     store: dialogueStore,
     host,
     noReview,
@@ -260,10 +256,10 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
     isEnabled: isDialogueEnabled,
     // 走宿主那条路时用不上自建的全文索引，不写；和检索问同一个判定
     writeFullTextIndex: () => (hostSearch?.routing.current() ?? 'self-built') === 'self-built',
-    sessionStore: environment.sessionStore,
+    sessionStore,
     log,
   })
-  cleanups.push({ label: 'dialogue records', run: () => { dialogueCatchup.stop() } })
+  cleanups.push({ label: 'dialogue records', run: () => { dialogueCatchup?.stop() } })
 
   // 超限提醒进待决账本（治理关闭时也记：它是待处理里的提醒，不是体检结果）。
   // 上限、超限处理、溯源档位是 getter：每次构建快照时现读配置（SnapshotCache 一次构建只取一次）。
@@ -273,8 +269,8 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
     get budget() { return settings.snapshotTokenBudget.get() },
     get overflow() { return settings.snapshotOverflow.get() },
     get evidenceLookup() { return settings.evidenceLookup.get() },
-    get memoryQuotes() { return settings.search.memoryQuotes.get() },
-    get searchSource() { return settings.search.source.get() },
+    get memoryQuotes() { return memoryQuotes() },
+    get searchSource() { return searchSource() },
     get historyRetention() { return historyRetention() },
     // 冻结读例外表走只读连接（不等锁、不动体检用的那条连接），读到的行按这次预读的记录核对
     exceptionNotesOf: (workspacePath, records, now) => exceptionNotes(workspacePath, readExceptionRows(checkupCachePath, workspacePath), records, now),
@@ -284,7 +280,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   cleanups.push({ label: 'history thinning', run: () => snapshotCache.dispose() })
 
   // 工具和 /memory promote 共用一个写入器（进程内串行）
-  const agentsMd = createAgentsMdWriter(environment.agentsMdFile, rootLock)
+  const agentsMd = agentsMdFile === undefined ? undefined : createAgentsMdWriter(agentsMdFile, rootLock)
   const saveHints = new Map<string, SaveHints>()
   const saveHintsIn = (sessionId: string) => {
     let hints = saveHints.get(sessionId)
@@ -312,14 +308,13 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
     saveHintsIn, tokenizer,
     mergeWindowMinutes: () => settings.history.mergeWindowMinutes.get(),
     // 核对 messageRef：和 memory_source 按引用读接同一组
-    noReview, workspacesOf, dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled,
+    noReview, workspacesOf, dialogueEvidence: dialogueCatchup?.evidence, isDialogueEnabled,
   }
   const search: SearchToolDeps = {
     store, registry, host, sessionRecall: snapshotCache, callCap, fullTextLedger, vectors,
-    searchSource: () => settings.search.source.get(),
-    memoryQuotes: () => settings.search.memoryQuotes.get(),
+    searchSource, memoryQuotes,
     outputBudget, onRaiseFailed,
-    dialogue: {
+    dialogue: dialogueCatchup && {
       candidates: createIndexedCandidates({ store: dialogueCatchup.readStore, tokenizer: loadTokenizer }), evidence: dialogueCatchup.evidence, catchup: dialogueCatchup, host, noReview,
       ...hostSearch && { hostSearch: { candidates: createHostCandidates({ search: hostSearch.search, tokenizer: loadTokenizer }), routing: hostSearch.routing } },
       workspacesOf,
@@ -332,7 +327,7 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
   const forget: ForgetToolBindingDeps = { store, snapshots, decisions, dreamSnapshots, log, host }
   const source: SourceToolBindingDeps = {
     store, host, noReview, workspacesOf,
-    dialogueEvidence: dialogueCatchup.evidence, isDialogueEnabled, dialogueToolResults: () => settings.search.dialogueToolResults.get(),
+    dialogueEvidence: dialogueCatchup?.evidence, isDialogueEnabled, dialogueToolResults: () => settings.search.dialogueToolResults.get(),
   }
   const snapshot: SnapshotToolBindingDeps = { store, snapshots, host }
   // 垂直冲突对照每条记忆所在项目的指令文件，和触发调用的会话无关
@@ -363,18 +358,10 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
         log.error('[plastic-memory] 删除旧的向量文件失败:', err)
       }
     },
-    /** 重建类型表，返回成没成功。自定义类型与内置重名时不成功：原类型表照用，按它注册的工具也不用动。 */
-    types: () => {
-      try {
-        currentRegistry = buildRegistry()
-        return true
-      } catch (err) {
-        log.error('[plastic-memory] 类型配置热更新失败，沿用原类型表:', err)
-        return false
-      }
-    },
+    /** 重建类型表，返回成没成功。不成功时按原类型表注册的工具也不用动。 */
+    types: typeTable.rebuild,
     /** 原话功能关掉：在途的建库停下、关连接；库文件留着，要删走 delete-dialogue-records。 */
-    dialogueSource: () => { if (!isDialogueEnabled()) dialogueCatchup.stop() },
+    dialogueSource: () => { if (!isDialogueEnabled()) dialogueCatchup?.stop() },
     snapshotContent: () => { snapshotCache.markAllStale() },
     /** 清掉疏化的节流记录，各范围的下一次冻结按新规则疏化（冻结的快照文本不受影响，不标过期）。 */
     historyRetention: () => { snapshotCache.resetThinning() },
@@ -398,6 +385,6 @@ export function assembleCore({ environment, settings, usesGlobal, log, capabilit
     cleanups,
     settingChanges,
     /** 当前类型表是用哪份设置建的：改坏的类型配置重建不成功，这里仍是原来那份。 */
-    typeSettings: () => typeSettings,
+    typeSettings: typeTable.source,
   }
 }

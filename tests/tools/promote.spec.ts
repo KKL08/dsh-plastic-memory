@@ -89,6 +89,23 @@ describe('executePromote', () => {
   })
 
   // AGENTS.md 原文注入所有项目的会话、不归插件管：含密钥的记忆写进去就是明文外泄，原记忆进回收站后留下的只剩这份明文
+  it('target=agents-md 但没有指令文件写入器：不拍快照，记忆原样留着，每条只计一次 skipped 并说明原因', async () => {
+    const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
+    const records = [record({ id: 'mem_a' }), record({ id: 'mem_sec', content: `密钥 ${FAKE_SECRET}` })]
+    for (const r of records) await store.put(r)
+    const before = await Promise.all(records.map(r => store.get(r.id)))
+    const snapshots = makeSnapshots()
+    const r = await executePromote({ confirmedIds: ['mem_a', 'mem_sec', 'mem_ghost'], target: 'agents-md' }, { workspacePath: '/proj' }, { store, snapshots })
+    expect(r).toMatchObject({ promoted: [], snapshotId: null })
+    expect([...r.skipped].sort()).toEqual(['mem_a', 'mem_ghost', 'mem_sec'])
+    expect(r.message).toContain('没有指令文件可写')
+    expect(await snapshots.list()).toEqual([])
+    expect(await Promise.all(records.map(r => store.get(r.id)))).toEqual(before)
+
+    // 不想提升和写去哪无关，照常清标记
+    expect(await executePromote({ confirmedIds: ['mem_a'], target: 'agents-md', dismiss: true }, { workspacePath: '/proj' }, { store, snapshots })).toMatchObject({ dismissed: ['mem_a'], skipped: [] })
+  })
+
   it('target=agents-md：含 critical 密钥的记录拒绝写入，AGENTS.md 不动、记忆仍 active、计入 skipped 并说明原因', async () => {
     const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
     await store.put(record({ id: 'mem_sec', name: '部署凭证', content: `token ${FAKE_SECRET.sk}` }))

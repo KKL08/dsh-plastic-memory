@@ -5,6 +5,9 @@ import { dirname, join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { RegistryManifest } from '../../src/hosts/dsh/registry-manifest.ts'
 import { RootSync } from '../../src/hosts/dsh/root-sync.ts'
+import { SHARED_SETTING_DEFAULTS } from '../../src/assembly/settings.ts'
+import { createSharedSettings } from '../../src/assembly/shared-settings.ts'
+import { createTypeTable } from '../../src/assembly/type-table.ts'
 import { apply, Config } from '../../src/index.ts'
 import { listHosts, readSharedSettings, sharedSetting } from '../../src/storage/root-contract.ts'
 import { fakeExec } from '../helpers/exec.ts'
@@ -200,6 +203,57 @@ describe('例行同步什么时候写、写什么', () => {
     await t.update({ retention: { days: 40 }, snapshotTokenBudget: 9000, brewingDreams: { tier: 'trust' } })
     expect(await writesDuring(files, clock.step)).toEqual([0, 0])
     expect(await readFile(files[1]!, 'utf8')).toBe(before)
+  })
+
+  it('什么都没改过的配置，发出去的 values 和核心的出厂常量逐键相同', async () => {
+    const memoryRoot = await makeTmpRoot()
+    const clock = await boot({ memoryRoot })
+    await clock.step()
+    expect(await valuesIn(memoryRoot)).toStrictEqual(JSON.parse(JSON.stringify(SHARED_SETTING_DEFAULTS)))
+  })
+
+  describe('配置校验放行的类型设置，同步出去之后都读得回来', () => {
+    const regulation = { label: '规章', description: '办事的规矩', whenToSave: '说到规矩时', recall: 'search', decayDays: 30, governancePriority: 'low' }
+    const base = { template: 'mine', customTypes: { regulation }, scenes: { mine: { label: '我的', types: ['knowledge', 'regulation'] } } }
+
+    async function readBack(raw: object) {
+      expect(Config['~standard'].validate(raw)).not.toHaveProperty('issues')
+      const memoryRoot = await makeTmpRoot()
+      const clock = await boot({ memoryRoot, ...raw })
+      await clock.step()
+      const shared = createSharedSettings(memoryRoot)
+      expect(await shared.reload([])).toEqual({ kind: 'ready' })
+      return { values: await valuesIn(memoryRoot), registry: createTypeTable(shared.settings, { info() {}, warn() {}, error() {} }).registry }
+    }
+
+    it('自定义类型没写确认周期：同步出去没有这个键，读回来是没设周期，类型可用', async () => {
+      const { decayDays: _days, ...unset } = regulation
+      const { values, registry } = await readBack({ ...base, customTypes: { regulation: unset } })
+      expect(values.customTypes).toEqual({ regulation: unset })
+      expect(registry.all().map(t => t.name)).toEqual(['knowledge', 'regulation'])
+      expect(registry.get('regulation')).toStrictEqual({ name: 'regulation', ...regulation, decayDays: null })
+    })
+
+    // YAML 里只写键名不写值，读进来是 null；.inf 写进 JSON 也是 null
+    it.each<[string, object]>([
+      ['自定义类型的用法留空', { customTypes: { regulation: { ...regulation, howToUse: null } } }],
+      ['自定义类型的确认周期留空', { customTypes: { regulation: { ...regulation, decayDays: null } } }],
+      ['自定义类型的确认周期是无穷', { customTypes: { regulation: { ...regulation, decayDays: Infinity } } }],
+      ['自定义类型多出不认识的键', { customTypes: { regulation: { ...regulation, color: 'red' } } }],
+      ['场景的类型列表有空项', { scenes: { mine: { label: '我的', types: ['knowledge', 'regulation', null] } } }],
+      ['删掉的预设有空项', { removedPresetTypes: [null, 'decision'] }],
+      ['内置类型的确认周期留空', { builtinDecayDays: { knowledge: null } }],
+      ['内置类型的确认周期是无穷', { builtinDecayDays: { knowledge: Infinity } }],
+      ['内置类型的覆盖项整项留空', { builtinTypeOverrides: { knowledge: null } }],
+      ...['howToUse', 'recall', 'governancePriority'].map(key => [`内置类型覆盖项的 ${key} 留空`, { builtinTypeOverrides: { knowledge: { [key]: null } } }] as [string, object]),
+      ...['description', 'whenToSave'].map(key => [`不在当前场景里的内置类型，覆盖项的 ${key} 留空`, { builtinTypeOverrides: { profile: { [key]: null } } }] as [string, object]),
+      ['内置类型的覆盖项多出不归它管的键', { builtinTypeOverrides: { knowledge: { label: 3, decayDays: '七天' } } }],
+      ['六项整项留空', { template: null, customTypes: null, scenes: null, removedPresetTypes: null, builtinDecayDays: null, builtinTypeOverrides: null }],
+    ])('%s', async (_name, raw) => {
+      const { registry } = await readBack({ ...base, ...raw })
+      expect(registry.has('knowledge')).toBe(true)
+      expect(registry.get('knowledge').decayDays).toBe(90)
+    })
   })
 
   it('自定义类型改成和内置类型重名：决定类型表的六项仍是原来那份，同一次改的别的设置照发', async () => {

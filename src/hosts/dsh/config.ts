@@ -1,20 +1,14 @@
 import z from '@deepseek-ai/schemastery'
 import type { Volatile } from '@deepseek-ai/cordis'
+import { SETTING_DEFAULTS } from '../../assembly/settings.ts'
 import type { MemoryTypeDefinition } from '../../types.ts'
-import { PRESET_SCENES, type BuiltinTypeOverride, type SceneConfig } from '../../type-registry.ts'
-import { SCAN_TOKEN_CAP_DEFAULT } from '../../governance/checkup-plan.ts'
-import { SUBAGENT_MAX_SAVES_DEFAULT } from '../../pipeline.ts'
+import type { BuiltinTypeOverride, SceneConfig } from '../../type-registry.ts'
 import { OVERFLOW_MODES, type OverflowMode } from '../../contract-codes.ts'
 import type { HealthSensitivity } from '../../governance/health-presets.ts'
-import { MERGE_WINDOW_MINUTES_DEFAULT } from '../../commit-change.ts'
-import { INDEX_MAX_TOPICS_DEFAULT } from '../../topic-index.ts'
-import { HISTORY_RETENTION_DEFAULTS, RETENTION_DAYS_DEFAULT } from '../../retention.ts'
-import { DREAMS_DEFAULTS } from '../../governance/dreams-gate.ts'
 import { FOCUS_TYPES_DEFAULT } from '../../governance/dreams-tiers.ts'
 import { DRILL_MAX_DEFAULT } from '../../governance/drill-down.ts'
 import { ACCENTS, type Accent } from '../../gui/contract.ts'
 import { SEARCH_SOURCES, type SearchSource } from '../../contract-codes.ts'
-import { SEARCH_OUTPUT_DEFAULT_CHARS } from '../../tools/search-budget.ts'
 
 /**
  * 进 GUI 的字段标 `.volatile()`：插件页或 yaml 改了它们，宿主 Loader 把新值写进运行中的引用、发 `loader/volatile-update`，
@@ -142,10 +136,10 @@ export interface Config {
 
 export const Config = z.object({
   writeMode: z.const('proactive').default('proactive'),
-  snapshotTokenBudget: z.number().default(4000).volatile(),
-  snapshotOverflow: z.union(OVERFLOW_MODES).default('relax').volatile(),
-  evidenceLookup: z.union(['off', 'strict', 'active'] as const).default('strict').volatile(),
-  template: z.string().default('custom').volatile(),
+  snapshotTokenBudget: z.number().default(SETTING_DEFAULTS.snapshotTokenBudget).volatile(),
+  snapshotOverflow: z.union(OVERFLOW_MODES).default(SETTING_DEFAULTS.snapshotOverflow).volatile(),
+  evidenceLookup: z.union(['off', 'strict', 'active'] as const).default(SETTING_DEFAULTS.evidenceLookup).volatile(),
+  template: z.string().default(SETTING_DEFAULTS.template).volatile(),
   customTypes: z.dict(z.object({
     label: z.string().required(),
     description: z.string().required(),
@@ -154,15 +148,15 @@ export const Config = z.object({
     recall: z.union(['core', 'search', 'passive'] as const).required(),
     decayDays: z.union([z.number(), z.const(null)]).default(null),
     governancePriority: z.union(['high', 'medium', 'low'] as const).required(),
-  })).default({}).volatile(),
+  })).default(SETTING_DEFAULTS.customTypes).volatile(),
   scenes: z.dict(z.object({
     label: z.string().required(),
     types: z.array(z.string()).required(),
-  })).default(PRESET_SCENES).volatile(),
+  })).default(SETTING_DEFAULTS.scenes).volatile(),
   // 不用 union 校验名字：预设名单以后变了，老配置照样能加载（类型表忽略不认识的并警告）
-  removedPresetTypes: z.array(z.string()).default([]).volatile(),
+  removedPresetTypes: z.array(z.string()).default([...SETTING_DEFAULTS.removedPresetTypes]).volatile(),
   // 天数范围、类型名由类型表校验（不对的忽略并警告）；值的类型在这里校验
-  builtinDecayDays: z.dict(z.number()).default({}).volatile(),
+  builtinDecayDays: z.dict(z.number()).default(SETTING_DEFAULTS.builtinDecayDays).volatile(),
   // 类型名由类型表校验（不是通用类型的忽略并警告）；字段取值同 customTypes，全部选填
   builtinTypeOverrides: z.dict(z.object({
     description: z.string(),
@@ -170,65 +164,65 @@ export const Config = z.object({
     howToUse: z.string(),
     recall: z.union(['core', 'search', 'passive'] as const),
     governancePriority: z.union(['high', 'medium', 'low'] as const),
-  })).default({}).volatile(),
+  })).default(SETTING_DEFAULTS.builtinTypeOverrides).volatile(),
   governance: z.object({
-    enabled: z.boolean().default(true).volatile(),
+    enabled: z.boolean().default(SETTING_DEFAULTS.governance.enabled).volatile(),
     health: z.object({
-      sensitivity: z.union(['conservative', 'normal', 'proactive'] as const).default('normal').volatile(),
-    }).default({ sensitivity: 'normal' }),
-    globalPromoteTarget: z.union(['plugin-global', 'agents-md'] as const).default('plugin-global').volatile(),
+      sensitivity: z.union(['conservative', 'normal', 'proactive'] as const).default(SETTING_DEFAULTS.governance.health.sensitivity).volatile(),
+    }).default(SETTING_DEFAULTS.governance.health),
+    globalPromoteTarget: z.union(['plugin-global', 'agents-md'] as const).default(SETTING_DEFAULTS.governance.globalPromoteTarget).volatile(),
     // 0、负数：体检回落默认值并记日志（governance/checkup-plan.ts resolveTokenCap）；类型不对、非有限数（.inf、.nan）由配置校验报错
     scan: z.object({
-      tokenCap: z.number().default(SCAN_TOKEN_CAP_DEFAULT).volatile(),
+      tokenCap: z.number().default(SETTING_DEFAULTS.governance.scan.tokenCap).volatile(),
     }),
-    relatedRecheck: z.boolean().default(false).volatile(),
+    relatedRecheck: z.boolean().default(SETTING_DEFAULTS.governance.relatedRecheck).volatile(),
     toolLoading: z.union(['on-demand', 'eager'] as const).default('on-demand').volatile(),
   }),
   search: z.object({
     semantic: z.object({
-      enabled: z.boolean().default(false).volatile(),
-      baseUrl: z.string().default('').volatile(),
-      model: z.string().default('').volatile(),
-      apiKeyRef: z.string().role('credential-ref').default('PLASTIC_MEMORY_EMBEDDING_API_KEY').volatile(),
+      enabled: z.boolean().default(SETTING_DEFAULTS.search.semantic.enabled).volatile(),
+      baseUrl: z.string().default(SETTING_DEFAULTS.search.semantic.baseUrl).volatile(),
+      model: z.string().default(SETTING_DEFAULTS.search.semantic.model).volatile(),
+      apiKeyRef: z.string().role('credential-ref').default(SETTING_DEFAULTS.search.semantic.apiKeyRef).volatile(),
       // 不设默认值：没设过和清空过要分得开。也不设上限，模型不支持的数由接口拒绝
       dimensions: z.natural().volatile(),
     }),
     userDictionaryPath: z.string().volatile(),
-    source: z.union(SEARCH_SOURCES).default('both').volatile(),
+    source: z.union(SEARCH_SOURCES).default(SETTING_DEFAULTS.search.source).volatile(),
     dialogueTokenBudget: z.number().volatile(),
-    memoryQuotes: z.boolean().default(true).volatile(),
-    dialogueToolResults: z.boolean().default(false).volatile(),
-    outputCharBudget: z.number().default(SEARCH_OUTPUT_DEFAULT_CHARS).volatile(),
+    memoryQuotes: z.boolean().default(SETTING_DEFAULTS.search.memoryQuotes).volatile(),
+    dialogueToolResults: z.boolean().default(SETTING_DEFAULTS.search.dialogueToolResults).volatile(),
+    outputCharBudget: z.number().default(SETTING_DEFAULTS.search.outputCharBudget).volatile(),
   }),
   retention: z.object({
-    days: z.natural().min(1).default(RETENTION_DAYS_DEFAULT).volatile(),
+    days: z.natural().min(1).default(SETTING_DEFAULTS.retention.days).volatile(),
   }),
   // 保留天数不在这里拦：清理会删文件，坏值在用的时候按「这次不清理」处理（resolveHistoryRetention），不让整份配置加载失败。
   // 配置文件里可能还留着早先的 retention、thinEveryDays、keepRecent：schema 不认识的键原样带过、不报错，也不起作用
   history: z.object({
-    mergeWindowMinutes: z.number().default(MERGE_WINDOW_MINUTES_DEFAULT).volatile(),
-    cleanupOldVersions: z.boolean().default(HISTORY_RETENTION_DEFAULTS.cleanupOldVersions).volatile(),
-    keepAllDays: z.number().default(HISTORY_RETENTION_DEFAULTS.keepAllDays).volatile(),
+    mergeWindowMinutes: z.number().default(SETTING_DEFAULTS.history.mergeWindowMinutes).volatile(),
+    cleanupOldVersions: z.boolean().default(SETTING_DEFAULTS.history.cleanupOldVersions).volatile(),
+    keepAllDays: z.number().default(SETTING_DEFAULTS.history.keepAllDays).volatile(),
   }),
   // 取值范围不在这里拦：坏值在用的时候换成默认值并记日志（resolveDreamsConfig），不让整份配置加载失败
   brewingDreams: z.object({
-    minIntervalDays: z.number().default(DREAMS_DEFAULTS.minIntervalDays).volatile(),
-    minChanges: z.number().default(DREAMS_DEFAULTS.minChanges).volatile(),
-    minNewMessages: z.number().default(DREAMS_DEFAULTS.minNewMessages).volatile(),
-    idleMinutes: z.number().default(DREAMS_DEFAULTS.idleMinutes).volatile(),
-    weeklyTokenCap: z.number().default(DREAMS_DEFAULTS.weeklyTokenCap).volatile(),
-    maxChangeRatio: z.number().default(DREAMS_DEFAULTS.maxChangeRatio).volatile(),
+    minIntervalDays: z.number().default(SETTING_DEFAULTS.brewingDreams.minIntervalDays).volatile(),
+    minChanges: z.number().default(SETTING_DEFAULTS.brewingDreams.minChanges).volatile(),
+    minNewMessages: z.number().default(SETTING_DEFAULTS.brewingDreams.minNewMessages).volatile(),
+    idleMinutes: z.number().default(SETTING_DEFAULTS.brewingDreams.idleMinutes).volatile(),
+    weeklyTokenCap: z.number().default(SETTING_DEFAULTS.brewingDreams.weeklyTokenCap).volatile(),
+    maxChangeRatio: z.number().default(SETTING_DEFAULTS.brewingDreams.maxChangeRatio).volatile(),
     tier: z.string().default('gatekeep').volatile(),
     focusTypes: z.array(z.string()).default([...FOCUS_TYPES_DEFAULT]).volatile(),
     // 一次运行最多回原对话下钻几处；坏值在用的时候换成默认值（resolveMaxDrillDowns）
     maxDrillDowns: z.number().default(DRILL_MAX_DEFAULT).volatile(),
-    restoreSnapshots: z.boolean().default(true).volatile(),
+    restoreSnapshots: z.boolean().default(SETTING_DEFAULTS.brewingDreams.restoreSnapshots).volatile(),
   }),
   index: z.object({
-    maxTopics: z.natural().min(1).default(INDEX_MAX_TOPICS_DEFAULT).volatile(),
+    maxTopics: z.natural().min(1).default(SETTING_DEFAULTS.index.maxTopics).volatile(),
   }),
   subagent: z.object({
-    maxSavesPerSession: z.number().default(SUBAGENT_MAX_SAVES_DEFAULT).volatile(),
+    maxSavesPerSession: z.number().default(SETTING_DEFAULTS.subagent.maxSavesPerSession).volatile(),
   }),
   accent: z.union(ACCENTS).default('ella').volatile(),
   timelineView: z.boolean().default(true).volatile(),
