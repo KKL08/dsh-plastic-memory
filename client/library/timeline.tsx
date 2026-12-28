@@ -10,7 +10,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject } from 'react'
 import { scopeKey, type MemoryCard, type Scope, type Timeline, type TimelineLane, type TimelineSegment } from '../../src/gui/contract.ts'
 import { readFailure, type ReasonText } from '../command/reason.ts'
-import { Switch } from '../settings/controls.tsx'
+import { Switch } from '../ui/controls.tsx'
 import { useGateway, type BorrowedSession, type ExecutionResult } from '../gateway.ts'
 import { formatCalendarDay, formatDay, formatNumber, useT, type Translate } from '../i18n.tsx'
 import { Chip } from '../ui/Chip.tsx'

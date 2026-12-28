@@ -20,7 +20,7 @@ import {
   type BuiltinTypeName, type CustomType, type CustomTypeDraft, type FilledTypeDraft, type MigrationAction, type Migrations, type Pool, type Scene, type SettingsFields,
 } from './config.ts'
 import { Icon } from '../ui/Icon.tsx'
-import { Dialog, TextField } from './controls.tsx'
+import { Dialog, TextField } from '../ui/controls.tsx'
 import { TypeFormFields, isPeriodInvalid } from './CustomTypes.tsx'
 import { typeLabel } from '../type-label.ts'
 

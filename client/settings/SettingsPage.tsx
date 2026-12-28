@@ -30,7 +30,7 @@ import {
   stepDreamsCap, stepInRange, shownDimensions,
   DREAMS_TIERS, type ConfigForm, type ListFields, type MemoryCounts, type Migrations, type SettingsFields, type StepField,
 } from './config.ts'
-import { Dialog, InfoPopover, Stepper, Switch, TextField, aboutInfo } from './controls.tsx'
+import { Dialog, InfoPopover, Stepper, Switch, TextField, aboutInfo } from '../ui/controls.tsx'
 import { DialogueRecordsItem, useDialogueRecords } from './DialogueRecords.tsx'
 import { DimensionsNotice, NO_KEY_DRAFT, SemanticItems, SemanticNotice, isKeyClearable, isKeyDraftDirty, isKeyFromEnv, isReceiverChanged, useSemanticState, type KeyDraft } from './SemanticSearch.tsx'
 import { ModelPicker, type PickerValue } from './ModelPicker.tsx'

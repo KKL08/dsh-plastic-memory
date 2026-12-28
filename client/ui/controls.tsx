@@ -1,5 +1,5 @@
 /**
- * 设置页用到的宿主控件对齐版（标记与 CSS 对齐宿主 0.2.1-rc.2 ui-primitives，技能禁止外部插件 require 它）：
+ * 设置页和记忆页用到的宿主控件对齐版（标记与 CSS 对齐宿主 0.2.1-rc.2 ui-primitives，技能禁止外部插件 require 它）：
  * 文本输入（settings-form/fields 的 .input / .invalid）、Dialog（Modal.tsx 的居中弹层）、开关（Switch）。
  * 步进（Stepper）宿主没有，借分段控件的轨道：两头各一个方按钮，中间是当前值。
  * 项名后的「i」（InfoPopover）对齐宿主设置页操作卡片那一行的信息按钮（ghost 小按钮 + 点击钉住的说明气泡）。
@@ -9,8 +9,8 @@ import { createPortal } from 'react-dom'
 import { useGateway } from '../gateway.ts'
 import type { Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
-import { Icon } from '../ui/Icon.tsx'
-import { SettingsHint, useSettingsHintId } from '../ui/Settings.tsx'
+import { Icon } from './Icon.tsx'
+import { SettingsHint, useSettingsHintId } from './Settings.tsx'
 
 /** 文本输入；`error` 非空时描红并在下方就地写原因（替换说明）。 */
 export function TextField({ id, value, onChange, error, hint, multiline = false, readOnly = false, disabled = false, inputMode, isSecret = false, label }: {

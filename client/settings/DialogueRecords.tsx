@@ -11,7 +11,7 @@ import { useGateway } from '../gateway.ts'
 import { formatNumber, useT } from '../i18n.tsx'
 import { Button } from '../ui/Button.tsx'
 import { SettingsHinted, SettingsItem } from '../ui/Settings.tsx'
-import { aboutInfo } from './controls.tsx'
+import { aboutInfo } from '../ui/controls.tsx'
 
 type Status = NonNullable<Extract<MemoryCommandResult, { ok: true }>['dialogueRecords']>
 /** 页面上的状态：loading = 还在取，failed = 取不到（库读不出或命令失败）。 */

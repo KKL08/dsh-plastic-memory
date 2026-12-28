@@ -12,7 +12,7 @@ import type { PageScope } from './nav.ts'
 import { shortFolder } from './path.ts'
 import { projectOf } from './project-name.tsx'
 import { memoryCountText } from './pending/project-switch.tsx'
-import { Dialog } from './settings/controls.tsx'
+import { Dialog } from './ui/controls.tsx'
 import { Button } from './ui/Button.tsx'
 import { PickList } from './ui/PickList.tsx'
 

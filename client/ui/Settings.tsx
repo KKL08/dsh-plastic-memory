@@ -12,7 +12,7 @@
  *   SettingsSideItem 是左右排的一项：标签、说明、状态行在左，控件在右、垂直居中（同宿主「字号」一行）；控件多的（复选框、长输入框、记录库）用上下排的 SettingsItem。
  *   项的动作按钮（删除）放在项名那一行的行尾（action）；跳转链接由调用方写在控件位置。
  *   说明带 id，项里的控件经 useSettingsHintId 挂上 aria-describedby（读屏念完名字接着念说明）。
- *   项名后可跟一个「i」（info，调用方传 settings/controls 的 InfoPopover），点开看背景；它在标签外面，不进控件的名字和说明。
+ *   项名后可跟一个「i」（info，调用方传 controls 的 InfoPopover），点开看背景；它在标签外面，不进控件的名字和说明。
  * - 「记什么」的卡片里是两段小卡（.pm-subgroup：场景、记忆类型），段与段之间同样一条细线；每段前一个小标题（.pm-subgroup-title），
  *   小卡排成网格（.pm-tiles，同宿主 Agent 预设的卡片网格），卡身 .pm-tile-main、卡脚 .pm-tile-foot（细线隔开的操作），
  *   单选卡的整个卡身是单选框（.pm-tile-radio 盖满卡身），选中同宿主外观方块：平台底色 + bluish-400 描边；新建是网格最后一张虚线卡（.pm-tile-add）。

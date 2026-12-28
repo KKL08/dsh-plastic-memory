@@ -16,7 +16,7 @@ import { formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import { Button } from '../ui/Button.tsx'
 import { SettingsHinted, SettingsItem, SettingsMore, SettingsSwitchItem } from '../ui/Settings.tsx'
 import { SEMANTIC_FIELDS, parseDimensions, semanticProblem, shownDimensions, type SemanticVector, type SettingsFields } from './config.ts'
-import { Switch, TextField } from './controls.tsx'
+import { Switch, TextField } from '../ui/controls.tsx'
 
 /** 进度或规模：idle 还没取（关着时不取），failed 取不到（没有会话、命令失败）。 */
 export type SemanticLoad = { status: 'idle' } | { status: 'loading' } | { status: 'failed' } | { status: 'ready'; data: SemanticState }

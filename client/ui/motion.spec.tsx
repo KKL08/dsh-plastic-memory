@@ -8,7 +8,7 @@ import { disclosureRowCss } from './DisclosureRow.tsx'
 import { runCheckupCss } from '../checkup/RunCheckup.tsx'
 import { editCss } from '../pending/edit.tsx'
 import { pendingCss } from '../pending/PendingTab.tsx'
-import { controlsCss } from '../settings/controls.tsx'
+import { controlsCss } from './controls.tsx'
 import { dialogueRecordsCss } from '../settings/DialogueRecords.tsx'
 import { segmentedCss } from './Segmented.tsx'
 

@@ -9,7 +9,7 @@ import { useT } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
 import { SegmentedControl } from '../ui/Segmented.tsx'
 import { DECAY_DAYS_MAX, PRIORITIES, RECALL_MODES, parsePeriodText, type CustomTypeDraft, type CustomTypeError } from './config.ts'
-import { TextField } from './controls.tsx'
+import { TextField } from '../ui/controls.tsx'
 
 const ERROR_KEY: Record<CustomTypeError, LocaleKey> = {
   'required': 'settings.type.error.required',
