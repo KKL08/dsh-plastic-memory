@@ -106,4 +106,16 @@ describe.skipIf(!canRunShellScripts)('发布包白名单', { timeout: 60_000 }, 
     expect(r.status).toBe(0)
     expect(existsSync(out) ? readdirSync(out) : []).toEqual([`dsh-plastic-memory-${String(realPkg.version)}.tgz`])
   })
+
+  it('files 带进脚本、工作区、指南、基准或点开头的目录时逐个报出', () => {
+    const unexpected = ['.hidden/a.md', 'bench/a.js', 'guide/a.md', 'lib/.cache/a.js', 'packages/a/index.js', 'scripts/a.js']
+    const r = check(packageCopy(pkg => {
+      pkg.files = [...pkg.files as string[], '.hidden', 'bench', 'guide', 'packages', 'scripts']
+    }, unexpected))
+    expect(r.status).not.toBe(0)
+    // 文件清单本身会先打印一遍，只看汇总行之后报出来的；清单由 sort 排，次序随系统语言变，这里不看次序
+    const reported = r.output.split(/^tarball: .*\n/m)[1]?.trim().split('\n') ?? []
+    expect(reported.at(-1)).toBe('unexpected files in the package')
+    expect(reported.slice(0, -1).sort()).toEqual(unexpected)
+  })
 })
