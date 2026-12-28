@@ -56,6 +56,13 @@ describe('处理建议的出处回查', () => {
     expect(asked[0]).toEqual({ sessionId: 'sess-a', seq: 10, before: 2, after: 4 })
   })
 
+  it('别的宿主写下的出处不读：这边有同名会话也不问', async () => {
+    const { readEvent, asked } = sessions({ 'sess-a': [userMessage(11, '同名会话里的话')] })
+    const a = mem('a')
+    expect(await readSuggestionSources({ workspaces: [P], records: [{ ...a, sourceTrail: [{ ...a.source!, at: 1, change: 'create', host: 'antigravity' }] }] }, readEvent)).toEqual([undefined])
+    expect(asked).toEqual([])
+  })
+
   it('按疑似级遮盖密钥后再截断：截断不会把半截密钥留下', async () => {
     const long = `${'前文'.repeat(190)}token ${FAKE_SECRET.github} 和 api_key=abcdefghijklmnop1234 ${'后文'.repeat(50)}`
     const { readEvent } = sessions({ 'sess-a': [userMessage(11, long)], 'sess-b': [userMessage(11, '用 npm')] })

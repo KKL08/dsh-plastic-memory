@@ -63,6 +63,21 @@ const only = async (e: CheckupEnv): Promise<PendingDecision> => {
   return open[0]!
 }
 
+describe('有一边是别的宿主写下的', () => {
+  it('不拿它的会话 id 去读这边的同名会话：两边都不读，照报冲突并标明出处读不到', async () => {
+    const e = await env()
+    const source = { sessionId: 's_mem_b', eventRange: [0, 1] as [number, number], sourceMode: 'user-explicit' as const }
+    await seedPair(e, { source, sourceTrail: [{ ...source, at: 1, change: 'create', host: 'antigravity', digest: 'ab'.repeat(32) }] })
+    const host = fakeHost()
+    e.deps.sources = host.sources
+    const m = findingModel({ findings: [CONFLICT_AB] })
+    await e.scan({ llm: m })
+    expect(host.reads).toEqual([])
+    expect(m.verifyCalls).toHaveLength(0)
+    expect(await only(e)).toMatchObject({ memoryIds: ['mem_a', 'mem_b'], sourceCheck: 'unreadable' })
+  })
+})
+
 describe('两边都读得到', () => {
   it('回查判成漏记的变化：改挂成漏记的变化，带回查标记、方案和回查给的文字；两段原话都发给了模型', async () => {
     const e = await env()

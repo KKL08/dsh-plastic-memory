@@ -251,6 +251,15 @@ describe('和已有记忆的关系', () => {
     expect(await activeOf(w)).toHaveLength(1)
   })
 
+  it('目标的出处是别的宿主的同名会话、同一个步骤号：不算已有这处出处，照常补证', async () => {
+    const [target] = await seed(w, [{ ...near, sourceTrail: [{ sessionId: 's1', eventRange: [1, 1], sourceMode: 'user-explicit', at: sec(1), change: 'create', host: 'antigravity', digest: 'ab'.repeat(32) }] }])
+    w.reviewReplies.push({ items: [ENGLISH] })
+    w.relationReplies.push({ relations: [{ item: 1, relation: 'same-holds', target: 1 }] })
+    const r = await dream(w)
+    expect(anchorsOf((await w.store.get(target!.id, W))!).map(a => a.host)).toEqual([undefined, 'antigravity'])
+    expect((await reviewOf(r.entryId)).items).toEqual([expect.objectContaining({ action: 'corroborated' })])
+  })
+
   it('目标已有同会话同区间的出处：不再补证，算处理过', async () => {
     const [target] = await seed(w, [{ ...near, sourceTrail: [{ sessionId: 's1', eventRange: [1, 1], sourceMode: 'user-explicit', at: sec(1), change: 'create' }] }])
     w.reviewReplies.push({ items: [ENGLISH] })

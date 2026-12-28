@@ -37,7 +37,7 @@ export const sourceAnchorSchema = z.object({
   kind: z.string().optional(),
   /** 多句依据里最后一句的时间，定位出处仍用起点。排在已知键最后：旧版本把不认识的键写在后面，两边写出的字节一致。 */
   saidAt: z.number().optional(),
-  /** 写下这个锚的宿主；DeepSeek Harness 不写，缺省就是它。开放取值，不看会话 id 的写法。和 digest 同样排在已知键最后 */
+  /** 写下这个锚的宿主；DeepSeek Harness 不写，缺省就是它。开放取值，读取用 anchorHostOf，不看会话 id 的写法。和 digest 同样排在已知键最后 */
   host: z.string().optional(),
   /**
    * 事件范围终点那一行原文的 SHA-256 十六进制：对文件里的原始字节算，去掉行尾那一个换行符，由调用方算好传进来。
@@ -240,6 +240,33 @@ export function effectiveRecall(record: Pick<MemoryRecord, 'recall' | 'type'>, t
 /** 锚的来源方式。以后的版本加的、这一版不认识的，按模型推断读（最弱的一档）。 */
 export function anchorSourceMode(anchor: Pick<SourceAnchor, 'sourceMode'>): SourceMode {
   return Object.hasOwn(CONFIDENCE_BY_SOURCE, anchor.sourceMode) ? anchor.sourceMode as SourceMode : 'agent-inferred'
+}
+
+/** DeepSeek Harness 在锚上的宿主取值：没写 host 的锚都算它的。 */
+export const DSH_HOST = 'dsh'
+const HOST_NAMES = new Map([[DSH_HOST, 'DeepSeek Harness'], ['antigravity', 'Antigravity']])
+
+/** 锚是哪个宿主写下的。 */
+export function anchorHostOf(anchor: Pick<SourceAnchor, 'host'>): string {
+  return anchor.host ?? DSH_HOST
+}
+
+/** 是不是 DeepSeek Harness 写下的：只有它们能拿会话 id 去查它的会话。 */
+export function isDshAnchor(anchor: Pick<SourceAnchor, 'host'>): boolean {
+  return anchorHostOf(anchor) === DSH_HOST
+}
+
+/** 宿主的名称；不认识的照锚上写的给（文件里可手改，展示前由调用方折行、遮盖）。 */
+export function hostNameOf(host: string): string {
+  return HOST_NAMES.get(host) ?? host
+}
+
+/**
+ * 出处去重的键里宿主和原文摘要那两项：同一场会话同一个步骤号，可能是回退前后两句不同的话。
+ * DeepSeek Harness 的锚没有摘要，这里是空的，键和没有这两项时一样。各处去重都取这一份。
+ */
+export function anchorHostKey(anchor: Pick<SourceAnchor, 'host' | 'digest'>): readonly string[] {
+  return isDshAnchor(anchor) && anchor.digest === undefined ? [] : [anchorHostOf(anchor), anchor.digest ?? '']
 }
 
 /** 可选的时刻（毫秒）：不是有限正数、构造不出有效日期的按缺省读，不让所在的整条解析失败。 */

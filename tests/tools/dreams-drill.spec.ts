@@ -749,6 +749,25 @@ describe('存档会话', () => {
     expect(log.unreadable).toEqual([])
   })
 
+  it('别的宿主写下的锚：不查存档、不列会话、不读这边的同名会话，不占名额；报告里记来自别的宿主，同一行只记一次', async () => {
+    const log = newDrillLog()
+    const foreign = { ...live, host: 'antigravity', digest: 'ab'.repeat(32) }
+    for (const a of [foreign, foreign, { ...foreign, digest: 'cd'.repeat(32) }]) {
+      expect(await drillRead(req(a, 'fill-gap'), log, pairDeps())).toEqual({ kind: 'unreadable', reason: 'other-host' })
+    }
+    expect([listCalls, readCalls, log.used]).toEqual([0, [], 0])
+    expect(log.attempted.has(drillAnchorKey(live))).toBe(false)
+    expect(log.unreadable).toEqual([{ memoryId: 'mem_d', sessionId: 's1', eventRange: [0, 3], at: sec(0), reason: 'other-host' }])
+  })
+
+  it('一次运行里选中别的宿主写下的锚：不读会话，运行照常做完，报告记来自别的宿主', async () => {
+    await seed([{ ...DECISION, sourceTrail: [anchor('s1', [0, 3], sec(0), { host: 'antigravity', digest: 'ab'.repeat(32) })] }])
+    requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]
+    expect((await dream()).kind).toBe('completed')
+    expect(readCalls).toEqual([])
+    expect((await entryOf('run_1'))?.drillDown?.unreadable.map(u => [u.memoryId, u.reason])).toEqual([['mem_d', 'other-host']])
+  })
+
   it('确认读不到的锚也算试过；名额满了拒绝（没读到日志的不算名额）', async () => {
     const log = newDrillLog()
     const gone: DrillAnchor = { sessionId: 's_gone', eventRange: [0, 1], at: sec(0) }

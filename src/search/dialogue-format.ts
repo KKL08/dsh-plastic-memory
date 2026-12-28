@@ -1,4 +1,6 @@
 import type { DialogueNoteCode, DialogueSpeaker } from '../contract-codes.ts'
+import { hostNameOf } from '../record-schema.ts'
+import { injectionText } from '../text.ts'
 import { formatValidity } from '../validity.ts'
 import type { TermHitCount } from './coverage.ts'
 import type { HostIncompleteReason } from './host-dialogue-hits.ts'
@@ -93,6 +95,10 @@ export function foldToLine(text: string): string {
 // 记忆带原话取不到时各自的说明，互不混用
 /** 出处的会话在宿主里已经没有了。 */
 export const QUOTE_SESSION_GONE = '出处的会话已不在'
+/** 出处是别的宿主写下的：对话在那边，这里不去查，也不说成会话没了。 */
+export function otherHostSourceNote(host: string): string {
+  return `这条出处来自 ${injectionText(hostNameOf(host))}，在这里看不到原文`
+}
 /** 对话记录库还没收到这一轮。 */
 export const QUOTE_PENDING = '原话还在整理，稍后再查'
 /** 用户把出处的会话标成了不回看。 */

@@ -1,5 +1,5 @@
 import type { CandidateTier } from '../search/memory-candidates.ts'
-import { anchorsOf, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
+import { anchorHostOf, anchorsOf, isDshAnchor, type MemoryRecord, type SourceAnchor } from '../record-schema.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
 import type { DialogueSpeaker } from '../contract-codes.ts'
 import { marksOf, messageKey, segmentKey, turnKey } from '../search/message-identity.ts'
@@ -11,7 +11,7 @@ import {
 } from '../search/memory-quotes.ts'
 import {
   QUOTE_NOT_COLLECTED, QUOTE_NO_REVIEW, QUOTE_PENDING, QUOTE_SESSIONS_UNAVAILABLE, QUOTE_SESSION_GONE, QUOTE_UNLOCATED, TURN_NOT_INDEXED_NOTE,
-  memoryQuoteStatus, writtenBodyChars,
+  memoryQuoteStatus, otherHostSourceNote, writtenBodyChars,
 } from '../search/dialogue-format.ts'
 import type { SearchContext } from './search.ts'
 import { checkAnchor, quoteReadPolicy, sessionReadPolicy, type SessionTable } from './session-access.ts'
@@ -265,6 +265,7 @@ function quoteAnchor(record: MemoryRecord, isExcerpt: boolean, anchor: SourceAnc
   const status = (note: string): AnchorOutcome => ({ kind: 'status', note })
   const checked = checkAnchor(record, anchor.sessionId, context)
   if (!checked.ok) return checked.kind === 'rejected' ? status(checked.reason) : { kind: 'skip' }
+  if (!isDshAnchor(anchor)) return status(otherHostSourceNote(anchorHostOf(anchor)))
   const policy = quoteReadPolicy(checked.anchor, reader.table)
   if (!policy.ok) return status(policy.kind === 'gone' ? QUOTE_SESSION_GONE : policy.kind === 'no-review' ? QUOTE_NO_REVIEW : QUOTE_SESSIONS_UNAVAILABLE)
   // 区间写坏：先回定位不到，不去判收录、不读段

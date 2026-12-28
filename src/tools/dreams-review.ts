@@ -1,7 +1,7 @@
 import type { MemoryStore } from '../store.ts'
 import type { MemoryLogger } from '../storage/table.ts'
 import { isCompleteRead, newWriteOp } from '../storage/table.ts'
-import { anchorsOf, newMemoryId, type MemoryRecord } from '../record-schema.ts'
+import { anchorsOf, isDshAnchor, newMemoryId, type MemoryRecord } from '../record-schema.ts'
 import { initialProvenance, type ChangeAnchor } from '../change.ts'
 import { historyWithMerged } from '../merged-history.ts'
 import type { MemoryTypeDefinition } from '../types.ts'
@@ -699,7 +699,7 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
             for (const c of conclusions) await deps.dreams.commitReviewConclusion(workspacePath, sessionId, c)
             return { kind: 'applied', op }
           }
-          if (!update && current !== undefined && anchorsOf(current).some(a => a.sessionId === sessionId && isOverlapping(a.eventRange, anchor.eventRange))) return { kind: 'already-anchored' }
+          if (!update && current !== undefined && anchorsOf(current).some(a => isDshAnchor(a) && a.sessionId === sessionId && isOverlapping(a.eventRange, anchor.eventRange))) return { kind: 'already-anchored' }
           const id = `review-${p.key.slice(0, 12)}`
           const op: ChangeOp = update ? updateOp(id, goal, update, p.draft.factTime)
             : { id, kind: 'corroborate', memoryId: goal.id, scopeKey: scopeOfGoal, basis: [basisOf(goal)] }
