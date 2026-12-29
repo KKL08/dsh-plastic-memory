@@ -420,6 +420,10 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       }
       return ids
     }
+    const parseIndexResponse = (r: { text?: string }) => {
+      const parsed = memoryCommandResultSchema.safeParse(JSON.parse(r.text ?? 'null'))
+      return parsed.success ? parsed.data : `结果不合 GUI 契约: ${r.text}`
+    }
     const seedIndex = async (sel: ModelOpts) => {
       const ws = mkWs('organize')
       const ids: string[] = []
@@ -442,9 +446,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const isExactlyOnce = (seen: { members: string[] } | undefined) => seen !== undefined && JSON.stringify(seen.members) === JSON.stringify([...ids].sort())
       const run = async (line: string) => {
         const r = await runMemoryCommand(ws, line, sel)
-        if (typeof r === 'string') return r
-        const parsed = memoryCommandResultSchema.safeParse(JSON.parse(r.text ?? 'null'))
-        return parsed.success ? parsed.data : `结果不合 GUI 契约: ${r.text}`
+        return typeof r === 'string' ? r : parseIndexResponse(r)
       }
       return { ids, scope, lines, isExactlyOnce, run }
     }
@@ -2611,21 +2613,53 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     // H35 整理索引：一个项目里存六条记忆（三件事各两条），界面同一条路发 /memory organize-index，由真会话的模型给操作。
     // 模型怎么分不验，只验结构：命令成功、结果合契约；整理后每条记忆在索引里恰好一行；做成过操作就再发 undo，撤完同样每条恰好一行。
     await attempt('H35-ORGANIZE-INDEX', async () => {
-      const gate = semanticGate(); if (gate) return gate
-      const seeded = await seedIndex(sel)
-      if (typeof seeded === 'string') return { ok: false, detail: seeded }
-      const { scope, lines, isExactlyOnce, run } = seeded
-      const organized = await run(`/memory organize-index ${JSON.stringify({ scope })}`)
-      if (typeof organized === 'string') return { ok: false, detail: organized }
-      if (!organized.ok) return { ok: false, detail: `organize-index → ${organized.code}: ${organized.detail ?? ''}` }
-      const after = await lines()
-      const summary = `applied=${organized.organized?.applied} skipped=${organized.organized?.skipped} partial=${organized.isPartial === true} topics=${after?.topics.length}`
-      if (organized.organized === undefined || !isExactlyOnce(after)) return { ok: false, detail: `${summary} members=${JSON.stringify(after?.members)}` }
-      if (organized.decisionId === undefined) return { ok: organized.organized.applied === 0, detail: `${summary}（没有可撤的记录）` }
-      const undone = await run(`/memory undo ${JSON.stringify({ decisionId: organized.decisionId })}`)
-      if (typeof undone === 'string') return { ok: false, detail: `${summary}；undo → ${undone}` }
-      const restored = await lines()
-      return { ok: undone.ok && isExactlyOnce(restored), detail: `${summary}；undo ok=${undone.ok} topics=${restored?.topics.length} undoSkipped=${undone.ok ? undone.undoSkipped ?? 0 : '—'}` }
+      let stage = '准备'
+      const fail = (detail: string, signal = '') => {
+        const kind = /超时|\b(?:timeout(?:error)?|timed out|ETIMEDOUT|ESOCKETTIMEDOUT|UND_ERR_\w+_TIMEOUT)\b/i.test(signal) ? '超时'
+          : /传输错误|传输失败|\b(?:ECONNRESET|ECONNREFUSED|EPIPE|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|UND_ERR_SOCKET|fetch failed|socket hang up)\b/i.test(signal) ? '传输错误'
+          : '未知'
+        return { ok: false, detail: `阶段=${stage} 类别=${kind}；${detail}` }
+      }
+      try {
+        const gate = semanticGate(); if (gate) return gate.ok ? gate : fail(gate.detail)
+        const seeded = await seedIndex(sel)
+        if (typeof seeded === 'string') return fail(seeded)
+        const { scope, lines, isExactlyOnce, run } = seeded
+        stage = '命令执行'
+        const response = await runMemoryCommand(scope.workspacePath, `/memory organize-index ${JSON.stringify({ scope })}`, sel)
+        if (typeof response === 'string') return fail(response, response)
+        stage = '响应解析'
+        const organized = parseIndexResponse(response)
+        if (typeof organized === 'string') return fail(organized)
+        // 能解析的失败回执说明命令没做成。只按错误信息分类，原始响应里可能含有记忆正文。
+        if (!organized.ok) {
+          stage = '命令执行'
+          const detail = `organize-index → ${organized.code}: ${organized.detail ?? ''}`
+          return fail(detail, detail)
+        }
+        if (organized.organized === undefined) return fail('organize-index 回执缺少 organized')
+        stage = '成员检查'
+        const after = await lines()
+        const summary = `applied=${organized.organized.applied} skipped=${organized.organized.skipped} partial=${organized.isPartial === true} topics=${after?.topics.length}`
+        if (!isExactlyOnce(after)) return fail(`${summary} members=${JSON.stringify(after?.members)}`)
+        stage = '撤销'
+        if (organized.decisionId === undefined) {
+          const detail = `${summary}（没有可撤的记录）`
+          return organized.organized.applied === 0 ? { ok: true, detail } : fail(detail)
+        }
+        const undone = await run(`/memory undo ${JSON.stringify({ decisionId: organized.decisionId })}`)
+        if (typeof undone === 'string') return fail(`${summary}；undo → ${undone}`)
+        const restored = await lines()
+        const detail = `${summary}；undo ok=${undone.ok} topics=${restored?.topics.length} undoSkipped=${undone.ok ? undone.undoSkipped ?? 0 : '—'}`
+        if (!undone.ok) return fail(`${detail}；${undone.code}: ${undone.detail ?? ''}`, undone.detail)
+        if (!isExactlyOnce(restored)) return fail(`${detail} members=${JSON.stringify(restored?.members)}`)
+        return { ok: true, detail }
+      } catch (e) {
+        // JSON 语法错误会引用原文，其中的超时字样不能当作请求失败的依据。
+        const signal = e instanceof SyntaxError ? ''
+          : e instanceof Error ? `${e.name} ${e.message} ${errorCode(e)} ${errorCode(e.cause)}` : errorCode(e)
+        return fail(`异常: ${e instanceof Error ? e.stack ?? e.message : String(e)}`, signal)
+      }
     })
     // H20 处理建议回查出处（真模型）：现场见 seedSourcedConflict，界面同一条路发 /memory suggest，由真模型给建议。
     // 两条都回查到出处时建议记 isSourced；输出合格式。固定回复的那条是第三趟的 H20b。
