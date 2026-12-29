@@ -57,6 +57,20 @@ describe('maskSecretSurface：四个面按片段遮盖', () => {
   })
 })
 
+describe('通用密钥赋值', () => {
+  it.each(['：', '＝'])('全角分隔符「%s」后有 16 位凭据时只报疑似密钥', separator => {
+    for (const label of ['api_key', 'access_token', 'secret']) {
+      const text = `${label}${separator}TESTONLY12345678`
+      expect(detectSecrets(text), text).toEqual([{ name: '通用 api_key/token/secret 赋值', severity: 'suspected' }])
+    }
+  })
+
+  it.each(['：', '＝'])('全角分隔符「%s」后的 15 位短串和自然语言描述不命中', separator => {
+    expect(detectSecrets(`api_key${separator}TESTONLY1234567`)).toEqual([])
+    expect(detectSecrets(`access_token${separator}由部署服务在启动时从凭据库里自动读取`)).toEqual([])
+  })
+})
+
 describe('severity: suspected：疑似密钥也遮（对话卡用），缺省口径不变', () => {
   const text = '部署账号 password: Hunter2-2026，api_key=abcdef1234567890abcd 也在这'
 
