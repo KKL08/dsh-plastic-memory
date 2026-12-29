@@ -15,7 +15,7 @@ import { kindOf, snapshotIdFor, verdictLoser, type IndexReceipt, type MemorySnap
 import type { MemoryRecord } from '../record-schema.ts'
 import { RecordNotFoundError } from '../errors.ts'
 import { sameScope, scopeAt, scopeOfLedger, scopeOfMemory, sessionScopeOf, writeTargetOf, type Scope } from '../scope.ts'
-import { LINK_UNDONE_STEP, indexReceiptUndoneStep, ledgerSteps, linkUndoneStep } from '../governance/op-steps.ts'
+import { LINK_UNDONE_STEP, LinkUndoUnrecorded, indexReceiptUndoneStep, ledgerSteps, linkUndoneStep } from '../governance/op-steps.ts'
 import { newWriteOp, type LocatedRecord, type UnprocessedPlace, type UnreadPlace } from '../storage/table.ts'
 import { layerOf } from '../storage/history.ts'
 import type { RecoveredVersionReceipt } from '../governance/schema.ts'
@@ -76,8 +76,9 @@ export interface UndoBlock {
 
 export type UndoError = { kind: 'error'; code: UndoErrorCode; reason?: UndoReason; rejected?: CrossWorkspaceRejection[]; undoBlock?: UndoBlock; writeFailure?: RuleEditWriteFailure; message: string }
 /** skipped：整理索引的撤销里，之后又被改过、没撤的操作数；它们的回执留在条目上。 */
+/** isUnrecorded：记忆已还原，待处理条目此刻读不出、状态没改成（它仍显示为已处理，再撤一次会补上）。 */
 /** droppedLinks：撤销换作用域时，放回原作用域后仍越界、去掉的关联和前提（撤销提升、撤销移到项目时才有，没去掉的不列）。 */
-export type UndoResult = { kind: 'undone'; decisionId: string; restored: string[]; snapshotId?: string; skipped?: number; droppedLinks?: Array<{ id: string } & DroppedLinks> } | UndoError
+export type UndoResult = { kind: 'undone'; decisionId: string; restored: string[]; snapshotId?: string; skipped?: number; isUnrecorded?: true; droppedLinks?: Array<{ id: string } & DroppedLinks> } | UndoError
 /** executeUndo 的结果：另有 reverted-unrecorded，改指令文件里的一句已换回原来的整行，但条目没能回到未决（fileName 是那份文件）。 */
 export type UndoOutcome = UndoResult | { kind: 'reverted-unrecorded'; decisionId: string; fileName: string }
 
@@ -554,11 +555,18 @@ async function revertReceipts(
   return restored
 }
 
+/** 记忆已还原，条目状态没改成：照常算撤销做成（视图要跟着重写），结果里带上、日志记一行。 */
+function noteUnrecorded(deps: UndoDeps, id: string): { isUnrecorded: true } {
+  ;(deps.log ?? console).warn(`[plastic-memory] 撤销已还原记忆，待处理条目 ${id} 此刻读不出，状态没有更新`)
+  return { isUnrecorded: true }
+}
+
 /** 撤后条目的去向：回到待处理、移出账本、标已撤销留到保留窗口结束。 */
 async function settleUndo(entry: UndoableEntry, rule: UndoRule, deps: UndoDeps, restored: string[]): Promise<UndoResult> {
+  let isRecorded = true
   if (rule.fate === 'remove') await deps.decisions.remove(entry.id)
-  else if (rule.fate === 'mark-undone') await deps.decisions.markUndone(entry.id)
-  else await deps.decisions.unsettle(entry.id)
+  else if (rule.fate === 'mark-undone') isRecorded = await deps.decisions.markUndone(entry.id)
+  else isRecorded = await deps.decisions.unsettle(entry.id)
   const { snapshotId, verdict, at } = entry.settled
   // 只删败方的融合没有保留方的改写回执。采纳纠错没有败方，内容时间已随回执还原。
   const loser = verdictLoser(entry, verdict)
@@ -573,7 +581,7 @@ async function settleUndo(entry: UndoableEntry, rule: UndoRule, deps: UndoDeps, 
     const scopeKey = entry.workspaces?.[entry.memoryIds.indexOf(kept)]
     if (scopeKey !== undefined) await updateRuling(deps, { memoryId: kept, scopeKey }, at, 'undo')
   }
-  return { kind: 'undone', decisionId: entry.id, restored, ...(snapshotId !== undefined ? { snapshotId } : {}) }
+  return { kind: 'undone', decisionId: entry.id, restored, ...(snapshotId !== undefined ? { snapshotId } : {}), ...(isRecorded ? {} : noteUnrecorded(deps, entry.id)) }
 }
 
 /** 改前快照：先清一遍过了保留窗口的，过期的就当不在。 */
@@ -886,7 +894,7 @@ async function unlink(entry: UndoableEntry, allow: boolean | undefined, context:
   if (rejected.length > 0) return crossWorkspace(rejected)
   const stillThere = (r: MemoryRecord) => (r.related ?? []).some(id => added.related.includes(id)) || (r.premises ?? []).some(p => added.premises.includes(p.id))
   if (!deps.store.hasStep(LINK_UNDONE_STEP)) deps.store.registerSteps(ledgerSteps(deps.decisions))
-  const outcome = await deps.store.writeSection(async (): Promise<'removed' | 'changed' | 'already-undone'> => {
+  const outcome = await deps.store.writeSection(async (): Promise<'removed' | 'changed' | 'already-undone' | 'unrecorded'> => {
     // 进写入段时补做过被打断的撤销：回执已经结清，说明上一次去掉链接那步其实做成了
     const fresh = (await deps.decisions.listSettled()).find(d => d.id === entry.id)
     if (fresh?.settled?.isUndone === true) return 'already-undone'
@@ -900,6 +908,7 @@ async function unlink(entry: UndoableEntry, allow: boolean | undefined, context:
       await deps.store.finishOp(op, written)
       return 'removed'
     } catch (err) {
+      if (err instanceof LinkUndoUnrecorded) return 'unrecorded'
       if (!(err instanceof RecordNotFoundError)) throw err
       return 'changed'
     }
@@ -908,7 +917,7 @@ async function unlink(entry: UndoableEntry, allow: boolean | undefined, context:
   if (outcome === 'changed') return blockedOn(memoryId, current)
   // 回执已由写入提交后的那一步结清，这里不再结第二次
   const { snapshotId } = entry.settled
-  return { kind: 'undone', decisionId: entry.id, restored: [memoryId], ...(snapshotId !== undefined ? { snapshotId } : {}) }
+  return { kind: 'undone', decisionId: entry.id, restored: [memoryId], ...(snapshotId !== undefined ? { snapshotId } : {}), ...(outcome === 'unrecorded' ? noteUnrecorded(deps, entry.id) : {}) }
 }
 
 /**
