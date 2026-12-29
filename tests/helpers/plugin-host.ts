@@ -164,18 +164,22 @@ export async function startupViews(memoryRoot: string): Promise<void> {
   }, { timeout: 3_000 })
 }
 
-/** 启动那遍视图写入的完成信号：触发时经原型上的透传 spy 拿到那次请求的返回值（写完或写失败记日志后兑现），等它之后再核对四个全局视图都在。 */
-export async function startupViewsWritten(memoryRoot: string, trigger: () => unknown): Promise<void> {
+/** 只等触发期间发出的全局视图请求。写入失败也会兑现，调用方仍要读文件核对。 */
+export async function globalViewsWritten<T>(trigger: () => T | Promise<T>): Promise<T> {
   const requests = vi.spyOn(ViewWriter.prototype, 'request')
-  let written: unknown[]
   try {
-    trigger()
-    written = requests.mock.results.map(r => r.value)
+    const result = await trigger()
+    expect(requests).toHaveBeenCalledTimes(1)
+    await requests.mock.results[0]!.value
+    return result
   } finally {
     requests.mockRestore()
   }
-  expect(written).toHaveLength(1)
-  await written[0]
+}
+
+/** 等启动那遍写入结束，再核对四个全局视图都在。 */
+export async function startupViewsWritten(memoryRoot: string, trigger: () => unknown): Promise<void> {
+  await globalViewsWritten(trigger)
   await startupViews(memoryRoot)
 }
 

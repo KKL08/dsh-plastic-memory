@@ -17,7 +17,7 @@ import { GUI_VIEW_DIR, GUI_VIEW_FILES, pendingViewSchema, type PendingView } fro
 import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
 import { defaultJiebaLoader } from '../../src/search/jieba-segmenter.ts'
 import { fsTrace } from '../helpers/fs-trace.ts'
-import { registerPluginCleanup, mockCtx, makeTmpRoot, seedProjectMemory, sidecarAt } from '../helpers/plugin-host.ts'
+import { registerPluginCleanup, mockCtx, makeTmpRoot, seedProjectMemory, sidecarAt, globalViewsWritten } from '../helpers/plugin-host.ts'
 import { RECONCILE_INTERVAL_MS } from '../../src/tools/dialogue-catchup.ts'
 import { messageFrom, readUserTurn } from '../helpers/session-log.ts'
 import { dialogueTimer, setup, globalView } from '../helpers/plugin-setup.ts'
@@ -583,7 +583,7 @@ describe('配置热生效（loader/volatile-update）', () => {
   it('调高上限：超限提醒当场按新上限重算（不等下一次组装），用量回到上限以内就了结，视图跟着重写', async () => {
     const t = await setup({ snapshotTokenBudget: 20 })
     await t.putGlobal({ id: 'mem_long', type: 'preference', name: '长偏好', summary: '长偏好', content: '回答先给结论再讲理由，'.repeat(30) })
-    await t.withSessionView('write', t.assembleOnce)
+    await globalViewsWritten(() => t.withSessionView('write', t.assembleOnce))
     const { usedTokens, workspacePath } = await t.sessionView(v => expect(v.usedTokens).toBeGreaterThan(40))
     await globalView(t, 'pending', pendingViewSchema, v => expect(v.items.map(i => i.kind)).toEqual(['overflow']))
     const readNow = async <T>(name: keyof typeof GUI_VIEW_FILES, schema: { parse(v: unknown): T }) =>
@@ -653,16 +653,16 @@ describe('配置热生效（loader/volatile-update）', () => {
     await globalView(t, 'pending', pendingViewSchema, v => expect(staleIds(v)).toEqual(['mem_proj']))
 
     expect(await t.update({ builtinDecayDays: { project: 60 } })).toEqual([['builtinDecayDays']])
+    await globalView(t, 'pending', pendingViewSchema, v => expect(staleIds(v)).toEqual([]))
     const after = await t.assembleOnce()
     expect(after).toContain('[mem_proj]')
     expect(after).toContain('### 未整理（1 条）')
     expect(await searchHits(t, { query: '答辩' })).toEqual([{ id: 'mem_proj', type: 'project', stalenessNote: '' }])
-    await globalView(t, 'pending', pendingViewSchema, v => expect(staleIds(v)).toEqual([]))
 
     // 调短到 5 天：知识类 10 天没确认也算很久没确认
     await t.putGlobal({ id: 'mem_know', type: 'knowledge', name: '报销截止', content: '报销每月 25 日截止', summary: '报销截止', lastConfirmedAt: Date.now() - 10 * DAY_MS })
     await t.update({ builtinDecayDays: { project: 60, knowledge: 5 } })
-    expect(await searchHits(t, { query: '报销' })).toEqual([{ id: 'mem_know', type: 'knowledge', stalenessNote: STALENESS_NOTE(10) }])
     await globalView(t, 'pending', pendingViewSchema, v => expect(staleIds(v)).toEqual(['mem_know']))
+    expect(await searchHits(t, { query: '报销' })).toEqual([{ id: 'mem_know', type: 'knowledge', stalenessNote: STALENESS_NOTE(10) }])
   })
 })

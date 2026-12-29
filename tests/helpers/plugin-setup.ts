@@ -136,13 +136,12 @@ export async function setup(raw: object = {}, services: Record<string, unknown> 
   return { memoryRoot, defs, agentDefs, warnings, llmRequests: base.llmRequests, llmScript: base.llmScript, config, session, listeners: ctx.listeners, dispose: base.dispose, assembleOnce, snapshotCount, update, tool, exec, save, command, withSessionView, sessionView, putGlobal, endCompaction }
 }
 
-/** 全局视图是旁路写入：等它满足条件。 */
-export const globalView = <T>(t: Awaited<ReturnType<typeof setup>>, name: keyof typeof GUI_VIEW_FILES, schema: { parse(v: unknown): T }, check: (v: T) => void) =>
-  vi.waitFor(async () => {
-    const v = schema.parse(JSON.parse(await readFile(join(t.memoryRoot, GUI_VIEW_DIR, GUI_VIEW_FILES[name]), 'utf8')))
-    check(v)
-    return v
-  })
+/** 在本轮写入结束后读文件核对，写入器会记录错误并正常返回。 */
+export const globalView = async <T>(t: Awaited<ReturnType<typeof setup>>, name: keyof typeof GUI_VIEW_FILES, schema: { parse(v: unknown): T }, check: (v: T) => void) => {
+  const v = schema.parse(JSON.parse(await readFile(join(t.memoryRoot, GUI_VIEW_DIR, GUI_VIEW_FILES[name]), 'utf8')))
+  check(v)
+  return v
+}
 
 /** 按视图中的层和条目顺序取出记忆标识。 */
 export const libraryIds = (v: LibraryView) => v.layers.flatMap(l => l.items.map(m => m.id))
