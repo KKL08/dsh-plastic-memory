@@ -50,7 +50,7 @@ describe('配置热生效（loader/volatile-update）', () => {
       logger: { info() {}, warn() {}, error: (...args: unknown[]) => { errors.push(args) } },
       tools: {
         register: (def: { name: string }) => {
-          if (isRegisterBroken) throw new Error('宿主拒绝注册工具')
+          if (isRegisterBroken) throw new Error('宿主拒绝注册工具\napi_key＝TESTONLY12345678')
           return base.tools.register(def)
         },
       },
@@ -58,7 +58,7 @@ describe('配置热生效（loader/volatile-update）', () => {
     await apply(ctx as never, new Config({ memoryRoot: await makeTmpRoot() } as never))
     isRegisterBroken = true
     await expect(ctx.listeners.get('loader/volatile-update')!([['governance', 'enabled']])).resolves.toBeUndefined()
-    expect(errors.some(args => args.some(a => a instanceof Error && a.message === '宿主拒绝注册工具'))).toBe(true)
+    expect(errors).toContainEqual(['[plastic-memory] 处理配置热更新出错:', expect.stringMatching(/^Error: 宿主拒绝注册工具 \[已隐藏\] +at [^\r\n]+$/)])
   })
 
   it('热更新换模型、关语义检索时，即使本次启动还没打开向量库也删除旧文件', async () => {

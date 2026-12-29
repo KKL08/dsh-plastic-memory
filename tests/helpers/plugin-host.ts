@@ -75,6 +75,8 @@ export function mockCtx(opts: {
   const collect = (dispose: unknown) => { if (typeof dispose === 'function') disposers.push(dispose as () => unknown) }
   liveCtxs.push(dispose)
   return {
+    // 宿主总会提供日志器；用例要断言日志时自己换掉
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
     registered, listeners, listenerOptions, llmRequests, llmScript,
     tools: { register: (def: { name: string }) => { registered.push(def.name); return () => { registered.splice(registered.indexOf(def.name), 1) } } },
     on: (event: string, fn: (...args: unknown[]) => unknown, options?: unknown) => {

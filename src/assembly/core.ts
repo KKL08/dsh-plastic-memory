@@ -302,7 +302,7 @@ function buildCore({ environment, settings, usesGlobal, log, capabilities, callb
 
   // 各工具执行器的依赖。带 getter 的几份用到时才读设置：接线原样传给工具定义，不展开、不复制
   const save: SaveToolDeps = {
-    store, registry, host, snapshots, decisions, relatedRecheck, onSaved: callbacks.onSaved, memoryRoot, homeDir: environment.homeDir,
+    store, registry, host, snapshots, decisions, relatedRecheck, log, onSaved: callbacks.onSaved, memoryRoot, homeDir: environment.homeDir,
     maxTopics: () => settings.index.maxTopics.get(),
     maxSubagentSaves: () => settings.subagent.maxSavesPerSession.get(),
     saveHintsIn, tokenizer,
@@ -329,7 +329,7 @@ function buildCore({ environment, settings, usesGlobal, log, capabilities, callb
     store, host, noReview, workspacesOf,
     dialogueEvidence: dialogueCatchup?.evidence, isDialogueEnabled, dialogueToolResults: () => settings.search.dialogueToolResults.get(),
   }
-  const snapshot: SnapshotToolBindingDeps = { store, snapshots, host }
+  const snapshot: SnapshotToolBindingDeps = { store, snapshots, host, log }
   // 垂直冲突对照每条记忆所在项目的指令文件，和触发调用的会话无关
   const scan: ScanToolDeps = {
     dreams, dreamsConfig: () => dreamsConfig().config,
