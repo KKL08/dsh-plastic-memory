@@ -267,6 +267,19 @@ const scopeOfRequest = (req: GenerateOptions) => {
 }
 
 describe('自动体检调度：计时', () => {
+  it('检查中多次触发返回同一个 Promise，等补查一次后才结束', async () => {
+    let rounds = 0
+    const e = env({ wrapStatus: read => async () => {
+      rounds++
+      return read()
+    } })
+    const run = e.scheduler.recheck()
+    expect(e.scheduler.recheck()).toBe(run)
+    expect(e.scheduler.recheck()).toBe(run)
+    await run
+    expect(rounds).toBe(2)
+  })
+
   it('启动后 8 分钟第一次检查，之后每 10 分钟检查一次；卸载后定时器全部停掉', async () => {
     const e = env()
     e.scheduler.start()
@@ -1416,6 +1429,29 @@ describe('梦境职责过滤', () => {
     expect(e.llm.requests.map(scopeOfRequest)).toEqual([OTHER_B])
     expect(await e.completed()).toEqual({ [OTHER_B]: expect.objectContaining({ by: 'auto' }) })
   }
+
+  it('两个项目都到期，甲体检中交给梦境后停止，乙在同一轮照常完成', async () => {
+    // 甲一直等到取消，乙的请求直接放行。
+    let first = true
+    const llm = fakeHostLlm({ gate: () => {
+      if (!first) return Promise.resolve()
+      first = false
+      return new Promise<void>(() => {})
+    } })
+    const e = env({ llm })
+    await twoDueProjects(e)
+    const run = e.scheduler.recheck()
+    await llm.nthStarted(1)
+    expect(llm.requests.map(scopeOfRequest)).toEqual([OTHER_A])
+    await e.dreams.setEnabled(ws(OTHER_A), true)
+    e.timers.advance(10_000)
+    await run
+    expect(llm.requests.map(scopeOfRequest)).toEqual([OTHER_A, OTHER_B])
+    expect(llm.requests[0]?.signal?.aborted).toBe(true)
+    expect(llm.requests[1]?.signal?.aborted).toBe(false)
+    expect(await e.checkups.isInProgress(ws(OTHER_A))).toBe(false)
+    expect(await e.completed()).toEqual({ [OTHER_B]: expect.objectContaining({ by: 'auto' }) })
+  })
 
   it('项目甲的梦境记录坏了，只体检跟随默认关闭的项目乙', async () => {
     const e = env()

@@ -1,4 +1,5 @@
 import type { MemoryLogger } from '../store.ts'
+import { SingleFlightLoop } from '../base/single-flight-loop.ts'
 import type { SemanticLlm } from '../governance/semantic-scan.ts'
 import { ModelSelectionUnreadable, type ResolvedLlm } from '../governance/background-llm.ts'
 import { scopeKey, type Scope } from '../scope.ts'
@@ -80,14 +81,16 @@ export class AutoCheckupScheduler {
   private readonly deps: AutoCheckupSchedulerDeps
   private readonly log: MemoryLogger
   private readonly stops: Array<() => void> = []
-  private running: Promise<void> | undefined
-  private isRerunRequested = false
-  private controller: AbortController | undefined
+  private readonly loop: SingleFlightLoop
   private isDisposed = false
 
   constructor(deps: AutoCheckupSchedulerDeps) {
     this.deps = deps
     this.log = deps.log ?? console
+    this.loop = new SingleFlightLoop(signal => {
+      const checking: CheckingAt = {}
+      return this.checkOnce(checking, signal).catch((err: unknown) => this.recordUnexpected(err, checking.current))
+    }, this.log)
   }
 
   /** 排上第一次检查（8 分钟后），之后每 10 分钟一次。 */
@@ -99,47 +102,25 @@ export class AutoCheckupScheduler {
     }, AUTO_CHECKUP_FIRST_CHECK_MS))
   }
 
-  /**
-   * 立刻检查一次（设置改了、体检开关打开时也调它）。正在检查或体检时不另起一个：等这一轮做完再查一遍。
-   * 返回这一轮（含补的那遍）做完的时刻；不会 reject：发起方（宿主计时器、设置改动的回调）都不接，
-   * 冒出去的 rejection 会让宿主整个退出，所以一轮里没兜住的错误在这里接住（见 recordUnexpected）。
-   */
+  /** 立刻检查一次。运行中多次触发只补查一轮，返回同一个 Promise，等补查也做完才结束。 */
   recheck(): Promise<void> {
-    if (this.isDisposed) return Promise.resolve()
-    if (this.running !== undefined) {
-      this.isRerunRequested = true
-      return this.running
-    }
-    const run = (async () => {
-      try {
-        do {
-          this.isRerunRequested = false
-          const checking: CheckingAt = {}
-          await this.checkOnce(checking).catch((err: unknown) => this.recordUnexpected(err, checking.current))
-        } while (this.isRerunRequested && !this.isDisposed)
-      } finally {
-        this.running = undefined
-      }
-    })()
-    this.running = run
-    return run
+    return this.loop.trigger()
   }
 
-  /** 正在进行的这一轮做完（没有在跑就立刻）。 */
+  /** 等到正在进行的检查和补查都做完，空闲时立即返回。 */
   whenIdle(): Promise<void> {
-    return this.running ?? Promise.resolve()
+    return this.loop.whenIdle()
   }
 
   /** 插件卸载：停掉定时器，取消正在跑的体检并等它收尾。 */
   async dispose(): Promise<void> {
     this.isDisposed = true
     for (const stop of this.stops.splice(0)) stop()
-    this.controller?.abort(new DOMException('plugin unloaded', 'AbortError'))
-    await this.running
+    await this.loop.dispose()
   }
 
-  /** checking：这轮检查走到了哪，出错时 recheck 据它给正在处理的范围记失败。 */
-  private async checkOnce(checking: CheckingAt): Promise<void> {
+  /** checking 记下这轮检查走到了哪，出错时据此给正在处理的范围记失败。 */
+  private async checkOnce(checking: CheckingAt, signal: AbortSignal): Promise<void> {
     // 这轮检查的开始时间：下面的到期范围都按这时读到的状态定
     const startedAt = this.deps.now()
     let status: CheckupView
@@ -163,15 +144,15 @@ export class AutoCheckupScheduler {
       checking.current = undefined
       if (await this.readDuty(scope) !== 'full') continue
       checking.current = { scope, since: startedAt }
-      if (this.isDisposed || !this.deps.isGovernanceEnabled()) return
+      if (signal.aborted || !this.deps.isGovernanceEnabled()) return
       // 每次开跑现读选择和默认模型：用户在两次之间换了模型（别的进程里换的也算）就用新的
       const { llm, isSelected, fellBack, reason } = await this.deps.resolveLlm()
       // 取模型期间插件卸载了：这时还没有可取消的体检，在这里停下
-      if (this.isDisposed) return
+      if (signal.aborted) return
       if (fellBack) this.log.warn('[plastic-memory] 自动体检选的模型现在用不了，这次改用默认模型', reason)
       const outcome = llm === null
         ? { modelUnavailable: { kind: 'no-default-model' as const } }
-        : await this.run(scope, llm, fellBack ? { reason: reason ?? 'provider-gone' } : undefined, isSelected)
+        : await this.run(scope, llm, fellBack ? { reason: reason ?? 'provider-gone' } : undefined, isSelected, signal)
       if (outcome === undefined) continue
       // 模型用不了：别的到期范围不再白试，都记上同一个原因（别的进程正在查的不碰），下一次检查再试。
       // 这个范围一次体检已经记过，这里再记一遍：没开跑（拿不到模型）、或一次体检没记成时靠这里记上
@@ -225,17 +206,18 @@ export class AutoCheckupScheduler {
    * 没做完的由一次体检记失败；碰上模型用不了，一次体检给这个范围记上「模型用不了」（不算失败），再返回原因交给调用方。
    * 取消（插件卸载、认领被接手、已不到期）什么都不记。
    */
-  private async run(scope: Scope, llm: SemanticLlm, modelFallback: CheckupResult['modelFallback'], isSelectedModel: boolean): Promise<{ modelUnavailable: CheckupCause } | undefined> {
-    const controller = new AbortController()
-    this.controller = controller
+  private async run(scope: Scope, llm: SemanticLlm, modelFallback: CheckupResult['modelFallback'], isSelectedModel: boolean, roundSignal: AbortSignal): Promise<{ modelUnavailable: CheckupCause } | undefined> {
+    // 卸载取消整轮，交给梦境只取消这个范围及其后续建议，下一范围仍可体检。
+    const duty = new AbortController()
+    const signal = AbortSignal.any([roundSignal, duty.signal])
     const stopDutyCheck = this.deps.timer.interval(() => {
-      void this.readDuty(scope).then(duty => {
-        if (duty === 'dreams') controller.abort(new CheckupDutyChanged())
+      void this.readDuty(scope).then(current => {
+        if (current === 'dreams') duty.abort(new CheckupDutyChanged())
       })
     }, CHECKUP_DUTY_REREAD_MS)
     try {
       const outcome = await runCheckup({
-        target: scope, by: 'auto', llm, signal: controller.signal, isSelectedModel,
+        target: scope, by: 'auto', llm, signal, isSelectedModel,
         // 选的模型用不了、改用了默认模型：结果里说明
         ...(modelFallback !== undefined ? { modelFallback } : {}),
         confirmHeld: () => this.isStillDue(scope),
@@ -249,11 +231,10 @@ export class AutoCheckupScheduler {
       })
       // 体检已经做完、认领已放掉：后续段在这里接着跑，卸载时同一个取消信号停下它（不等在途的模型调用）。
       // 它自己兜住异常，不进这个范围的失败计数；等它跑完再查下一个范围，这个调度器内的模型调用依次进行
-      await this.deps.suggestions?.run({ target: scope, by: 'auto', llm, outcome, signal: controller.signal })
+      await this.deps.suggestions?.run({ target: scope, by: 'auto', llm, outcome, signal })
       return outcome.kind === 'model-unavailable' ? { modelUnavailable: outcome.cause } : undefined
     } finally {
       stopDutyCheck()
-      this.controller = undefined
     }
   }
 
