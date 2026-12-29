@@ -515,6 +515,60 @@ describe('还原中断', () => {
 describe('还原入口和拒绝的情形', () => {
   const runOf = async (e: Env, id = 'run_1') => (await reportOf(e)).runs.find(r => r.entryId === id)!
 
+  for (const action of ['继续还原', '撤回还原'] as const) {
+    it(`还原记录的格式版本更高时拒绝${action}，提示升级并原样保留记录和记忆`, async () => {
+      const e = world()
+      await seed(e)
+      const chain = await dream(e, 'run_1', async run => apply(e, run, [editOp(await must(e, 'mem_a'), 'o-a', { summary: '梦境改的' })]))
+      if (action === '继续还原') {
+        await expect(breakingSnapshots(e, 'update', 1).restore(G, chain, { decisions: e.decisions, snapshots: e.snapshots })).rejects.toThrow('还原中断')
+      } else {
+        ok(await restore(e, chain))
+      }
+      const path = join(restoreDir(G), 'restore.json')
+      const text = JSON.stringify({ ...JSON.parse(await readFile(path, 'utf8')), formatVersion: 2 }, null, 2)
+      await writeFile(path, text)
+      const before = await must(e, 'mem_a')
+      const result = action === '继续还原' ? await e.run({ cmd: 'resume-dreams-restore', scope: G, choice: 'continue' }) : await undoRestore(e)
+      expect(err(result)).toMatchObject({ code: 'failed', detail: expect.stringMatching(/还原记录.*更新的版本.*升级插件/) })
+      expect(await readFile(path, 'utf8')).toBe(text)
+      expect(await must(e, 'mem_a')).toEqual(before)
+    })
+  }
+
+  it('新版还原记录的字段有变化时，仍提示升级插件', async () => {
+    const e = world()
+    await mkdir(restoreDir(G), { recursive: true })
+    const path = join(restoreDir(G), 'restore.json')
+    const text = JSON.stringify({ formatVersion: 2, state: 'paused' })
+    await writeFile(path, text)
+    expect(err(await e.run({ cmd: 'resume-dreams-restore', scope: G, choice: 'continue' })).detail).toContain('升级插件')
+    expect(await readFile(path, 'utf8')).toBe(text)
+  })
+
+  for (const changed of [false, true]) {
+    it(`新版快照不出还原入口且提示升级，较早的一串不能连带还原它，之后的一串仍可还原（${changed ? '说明字段也变了' : '只升版本号'}）`, async () => {
+      const warnings: string[] = []
+      const e = world({ log: { ...quiet, warn: message => warnings.push(message) } })
+      await seed(e)
+      for (const id of ['a', 'b', 'c']) {
+        await dream(e, `run_${id}`, async run => apply(e, run, [editOp(await must(e, `mem_${id}`), `o-${id}`, { summary: '梦境改的' })]))
+        e.clock.now += 1
+      }
+      const path = join(restoreDir(G), 'run_b.json')
+      const note = changed ? {} : await noteOf('run_b')
+      const text = JSON.stringify({ ...note, formatVersion: 2 })
+      await writeFile(path, text)
+      const { runs } = await reportOf(e)
+      expect(runs.filter(r => r.isRestorable).map(r => r.entryId)).toEqual(['run_c'])
+      expect(warnings).toContainEqual(expect.stringMatching(/快照.*更新的版本.*升级插件/))
+      expect(err(await restore(e, 'run_a')).code).toBe('stale')
+      ok(await restore(e, 'run_c'))
+      expect(await readFile(path, 'utf8')).toBe(text)
+      expect(await readdir(restoreDir(G))).toContain('run_b.tgz')
+    })
+  }
+
   it('做完的一串有入口；还原后写「已还原」和时刻、不再有入口，再还原回 stale', async () => {
     const e = world()
     await seed(e)

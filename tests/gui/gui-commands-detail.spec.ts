@@ -219,9 +219,9 @@ describe('memory-detail：历史版本', () => {
     }
   })
 
-  it('含疑似密钥的旧条目经「用新的替换旧的」并成版本后在最近删除里彻底删除：成功，不放那一版，它的文件、历史和快照里的副本都不在', async () => {
+  it.each(['=', '＝'])('含疑似密钥（分隔符「%s」）的旧条目经「用新的替换旧的」并成版本后在最近删除里彻底删除：成功，不放那一版，它的文件、历史和快照里的副本都不在', async separator => {
     const e = env()
-    const suspected = 'api_key = TESTONLYqwertyuiop1234'
+    const suspected = `api_key ${separator} TESTONLYqwertyuiop1234`
     const keeper = ws({ id: 'mem_keeper', name: '留下的', content: '甲一' })
     const old = ws({ id: 'mem_old', name: '旧状态', content: `连接用 ${suspected}` })
     await e.store.create(keeper)

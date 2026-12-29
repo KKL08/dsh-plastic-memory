@@ -74,6 +74,9 @@ export function linkChangeStep(input: { added: LinkIds; at: number; origin: Orig
  */
 export const LINK_UNDONE_STEP = 'ledger-link-undone'
 
+/** 关联已去掉，条目没标成已撤销。抛出后操作日志保留这一步，供下次补做。 */
+export class LinkUndoUnrecorded extends Error {}
+
 interface LinkUndoneStep extends OpStep { kind: typeof LINK_UNDONE_STEP; entryId: string }
 
 export function linkUndoneStep(entryId: string): LinkUndoneStep {
@@ -220,7 +223,8 @@ export function ledgerSteps(decisions: PendingDecisionsStore, log: MemoryLogger 
       await decisions.addLinkChange(record, { added: step.added, workspace: scope === undefined ? '' : ledgerLabel(scope), origin: step.origin }, step.at, step.entryId)
     },
     [LINK_UNDONE_STEP]: async (raw) => {
-      await decisions.markUndone((raw as LinkUndoneStep).entryId)
+      const { entryId } = raw as LinkUndoneStep
+      if (!await decisions.markUndone(entryId)) throw new LinkUndoUnrecorded(`条目 ${entryId} 没能标成已撤销`)
     },
     [CHANGE_RECEIPT_STEP]: async (raw, { op, record, isIntact }) => {
       const step = raw as ChangeReceiptStep

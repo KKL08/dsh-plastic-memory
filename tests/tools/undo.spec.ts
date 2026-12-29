@@ -1,10 +1,10 @@
 import { sidecarSchemas } from '../helpers/sidecar-schemas.ts'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { chmod, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileTable } from '../../src/storage/file-table.ts'
-import { SidecarStore } from '../../src/storage/sidecar.ts'
+import { SidecarStore, STATE_DIR } from '../../src/storage/sidecar.ts'
 import { workspaceDirName } from '../../src/storage/paths.ts'
 import { createAgentsMdWriter } from '../../src/storage/agents-md.ts'
 import { MemoryStore } from '../../src/store.ts'
@@ -27,10 +27,13 @@ import { RETENTION_MS } from '../../src/retention.ts'
 import { scopeAt, type Scope } from '../../src/scope.ts'
 import { candidate, record } from '../helpers/record.ts'
 import { noInstructions } from '../helpers/instructions.ts'
+import { breakMidway, clearReadFaults, failRead } from '../helpers/read-faults.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
 
 // 撤销执行模块：种类 × 现状的表格测试，走真实文件表与 .state 侧表。条目都经真实的写入路径记下（裁决、提升、管线、账本按种类的方法），
 // 交错用透传包装插进去（先做真写再插别处的动作），不替换自己的模块。
+
+vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
 const NOW = 10 * RETENTION_MS
 const WS = '/tmp/pm-undo-session'
@@ -41,7 +44,7 @@ const registry = buildTypeRegistry({ template: 'coding', customTypes: {} })
 
 let root: string
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pm-undo-')) })
-afterEach(async () => { await rm(root, { recursive: true, force: true }) })
+afterEach(async () => { await clearReadFaults(); await rm(root, { recursive: true, force: true }) })
 
 function env() {
   const clock = { now: NOW }
@@ -117,6 +120,19 @@ async function seedRewrite(e: Env) {
   await e.store.create(record({ id: 'mem_w', name: '名-mem_w', content: '改前的内容', ...at(WS) }))
   expect((await save(e, { action: 'update', change: 'correct', id: 'mem_w', name: '名-mem_w', content: '模型改写后的' })).kind).toBe('updated')
   return modelChangeOf(e)
+}
+
+async function seedLink(e: Env) {
+  await e.store.create(record({ id: 'mem_r', name: '壬' }))
+  await e.store.create(record({ id: 'mem_l', name: '癸', related: ['mem_r'] }))
+  const entry = await e.decisions.addLinkChange((await copy(e, 'mem_l'))!, {
+    added: { related: ['mem_r'], premises: [] }, workspace: 'global', origin: { sessionId: 's1', callId: 'c1' },
+  }, NOW)
+  return entry.id
+}
+
+async function checkUnlinked(e: Env) {
+  expect((await copy(e, 'mem_l'))!.related ?? []).toEqual([])
 }
 
 async function seedSupersede(e: Env) {
@@ -196,6 +212,7 @@ describe('原样可撤：按种类的机制与撤后去向', () => {
     ['移到项目：搬回全局，条目移出账本', async (e: Env) => seedMove(e), 'remove', async (e: Env) => {
       expect([await copy(e, 'mem_m', WS), (await copy(e, 'mem_m'))?.scope]).toEqual([undefined, 'global'])
     }],
+    ['添加关联：去掉关联，条目标已撤销', seedLink, 'mark-undone', checkUnlinked],
     ['模型改写：回到改前，条目标已撤销', seedRewrite, 'mark-undone', async (e: Env) => expect(await contentOf(e, 'mem_w', WS)).toBe('改前的内容')],
     ['模型替代：旧记忆回到在用，条目标已撤销', async (e: Env) => (await seedSupersede(e)).id, 'mark-undone', async (e: Env) => expect(await copy(e, 'mem_old', WS)).toMatchObject({ status: 'active', ruledAt: [NOW] })],
   ] as const)('%s', async (_label, seed, fate, check) => {
@@ -207,6 +224,29 @@ describe('原样可撤：按种类的机制与撤后去向', () => {
     if (fate === 'remove') expect(await allEntries(e)).not.toContainEqual(expect.objectContaining({ id }))
     else if (fate === 'mark-undone') expect(settled?.settled?.isUndone).toBe(true)
     else expect([settled, (await e.decisions.get(id))?.id]).toEqual([undefined, id])
+  })
+
+  it.each([
+    ['冲突裁决', async (e: Env) => seedConflict(e), async (e: Env) => {
+      expect((await copy(e, 'mem_b'))?.status).toBe('active')
+      expect((await copy(e, 'mem_a'))!.ruledAt).toBeUndefined()
+    }],
+    ['模型改写', seedRewrite, async (e: Env) => expect(await contentOf(e, 'mem_w', WS)).toBe('改前的内容')],
+    ['添加关联', seedLink, checkUnlinked],
+  ] as const)('撤销%s时记忆写回后条目读不出，说明记忆已还原、条目状态未更新', async (_label, seed, check) => {
+    const e = env()
+    const id = await seed(e)
+    const before = await settledOf(e, id)
+    let fault: ReturnType<typeof failRead> | undefined
+    breakMidway({ written: path => path.endsWith('.md') }, () => {
+      fault = failRead(join(root, STATE_DIR, 'pending', `${id}.json`))
+      return fault
+    })
+    const result = await e.undo(id)
+    expect(fault?.failed).toBe(1)
+    await check(e)
+    expect(await settledOf(e, id)).toEqual(before)
+    expect(result).toMatchObject({ kind: 'undone', decisionId: id, isUnrecorded: true })
   })
 
   it('改写、替代用户改过的记忆后撤销：内容、状态都回到用户改的那版；替代时新写的那条保留', async () => {

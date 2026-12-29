@@ -1,4 +1,4 @@
-import type { CasKvTable, CheckedGetKvTable, CheckedListKvTable } from '../kv-table.ts'
+import type { CasKvTable, CheckedGet, CheckedGetKvTable, CheckedListKvTable } from '../kv-table.ts'
 import type { RootLock } from '../root-lock.ts'
 import type { DreamMarks, DreamsRecord, DreamsCheckup } from '../storage/schema.ts'
 import { scopeKey, type Scope } from '../scope.ts'
@@ -12,7 +12,7 @@ import {
  * 记忆梦境的侧表读写：范围开关、每个范围的运行记录（含用户撤销过的梦境合并和矛盾处理的结论）、变化基线、用量。表由接线层注入（storage/sidecar.ts 的 dreams、dreamMarks）。
  *
  * 读一律带完整性（listChecked）：有条目读不出时不知道它是不是单独关掉的开关、是不是别的进程刚写的运行记录，
- * 调用方这一轮不跑。写都是单条的读改写（update），收尾的写入核对运行 id，认领过期后被别的进程接着跑时旧的那次不改记录。
+ * 梦境这一轮不跑。自动体检只需确认本范围的开关，可以按键复读。写都是单条的读改写（update），收尾的写入核对运行 id，认领过期后被别的进程接着跑时旧的那次不改记录。
  */
 
 /** 用量记在这个键下（不是范围）。 */
@@ -34,8 +34,10 @@ export function chainIdOf(previous: DreamsUnfinished | undefined, runId: string)
 }
 
 export interface DreamsState {
-  /** 为假：有条目读不出，开关和运行记录都不能当真。 */
+  /** 为假：不能把没读到的开关和运行记录当成没有。 */
   isComplete: boolean
+  /** 目录列得出，只有部分条目读不出。整表读不出时不给。 */
+  hasUnreadEntries?: true
   /**
    * 开关目录里有文件名和里面的 id 对不上的条目（同一范围另有一份副本、改过名的文件）：读到的开关不一定是正式那份。
    * 只有挂账时直接忽略例外的授权按读不全看它（见 tools/scan.ts dreamsDismissal）；其余读开关的地方照 isComplete。
@@ -96,7 +98,7 @@ export class DreamsStore {
   }
 
   async read(): Promise<DreamsState> {
-    const { entries, isComplete, misnamed } = await this.records.listChecked()
+    const { entries, isComplete, misnamed, unread } = await this.records.listChecked()
     const settings = new Map<string, boolean>()
     const records = new Map<string, DreamsRecord>()
     const reviewSettings = new Map<string, boolean>()
@@ -113,8 +115,14 @@ export class DreamsStore {
     }
     return {
       isComplete, settings, records, usageRuns, reviewSettings, reviewEpochs,
+      ...(unread.length > 0 ? { hasUnreadEntries: true as const } : {}),
       ...(reviewSwitchRev !== undefined ? { reviewSwitchRev } : {}), ...(misnamed !== undefined ? { hasMisnamedRecords: true as const } : {}),
     }
+  }
+
+  /** 自动体检复读清单里缺的键，区分没设开关和开关读不出。 */
+  getChecked(key: string): Promise<CheckedGet<DreamsRecord>> {
+    return this.records.getChecked(key)
   }
 
   /** 写一个范围的开关（scope 给 'all' 是默认值）；follow 去掉单独设置。记录里的其他内容不动，回看补记的开关代次跟着有效值走。 */

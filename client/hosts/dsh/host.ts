@@ -197,6 +197,8 @@ export interface HostContext extends Partial<OptionalServices> {
     workspaceFiles: {
       /** location 是文件的绝对路径：到宿主 0.3.x 为止只收字符串，0.4.0 起只收带 path 的对象。 */
       read(sessionId: string, location: string | { path: string }, range: { offset?: number; limit?: number }): Promise<RemoteResult<WorkspaceFileText>>
+      /** 传空选项读取整份文件。宿主提供此方法，只读小文件的测试替身可省略。 */
+      readBytes?(sessionId: string, location: string | { path: string }, options: Record<string, never>): Promise<RemoteResult<{ data: Uint8Array }>>
     }
     /**
      * 不带会话，宿主核对路径后交给本机打开或在文件管理器里显示。DeepSeek Harness 0.2.x 是 session.openWorkspacePath，

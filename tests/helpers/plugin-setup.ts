@@ -11,7 +11,7 @@ import { encodeRecord } from '../../src/storage/frontmatter.ts'
 import { record } from './record.ts'
 import { SNAPSHOT_SOURCE_KIND, lastVisibleSnapshot } from '../../src/snapshot-message.ts'
 import { GUI_VIEW_DIR, GUI_VIEW_FILES, sessionViewFile, sessionViewSchema, type LibraryView } from '../../src/gui/contract.ts'
-import { mockCtx, makeTmpRoot, startupViews } from './plugin-host.ts'
+import { mockCtx, makeTmpRoot, sessionViewWritten, startupViews } from './plugin-host.ts'
 
 /** 插件向宿主登记的工具的形状；插件作用域和 agent 作用域的替身都用它。 */
 export type ToolDef = { name: string; description: string; parameters: { properties: Record<string, { enum?: string[]; description?: string }> }; execute(args: unknown, exec: unknown): Promise<unknown> }
@@ -117,13 +117,13 @@ export async function setup(raw: object = {}, services: Record<string, unknown> 
     return { kind: r.kind, body: JSON.parse(r.text!) as Record<string, unknown> }
   }
   const sessionViewPath = join(memoryRoot, GUI_VIEW_DIR, sessionViewFile('sess-hot'))
-  /** 会话视图是旁路写入：等它满足条件。 */
-  const sessionView = (check: (v: ReturnType<typeof sessionViewSchema.parse>) => void) =>
-    vi.waitFor(async () => {
-      const v = sessionViewSchema.parse(JSON.parse(await readFile(sessionViewPath, 'utf8')))
-      check(v)
-      return v
-    })
+  const withSessionView = <T>(expected: 'write' | 'unchanged', trigger: () => Promise<T>) =>
+    sessionViewWritten(session.header.id, expected, trigger)
+  const sessionView = async (check: (v: ReturnType<typeof sessionViewSchema.parse>) => void) => {
+    const v = sessionViewSchema.parse(JSON.parse(await readFile(sessionViewPath, 'utf8')))
+    check(v)
+    return v
+  }
   const putGlobal = async (r: Parameters<typeof record>[0]) => {
     await mkdir(join(memoryRoot, 'global'), { recursive: true })
     await writeFile(join(memoryRoot, 'global', `${r!.id}.md`), encodeRecord(record(r), {}), 'utf8')
@@ -133,16 +133,15 @@ export async function setup(raw: object = {}, services: Record<string, unknown> 
     { type: 'compaction/end', time, data: { compactionId: 'cmp_1', turn: 1, ...(error === undefined ? {} : { error }) } })
   /** 会话里一共发过几份快照消息（含已被后来那份取代的）。 */
   const snapshotCount = () => session.deriveMessages().filter(m => m.source.kind === SNAPSHOT_SOURCE_KIND).length
-  return { memoryRoot, defs, agentDefs, warnings, llmRequests: base.llmRequests, llmScript: base.llmScript, config, session, listeners: ctx.listeners, dispose: base.dispose, assembleOnce, snapshotCount, update, tool, exec, save, command, sessionView, putGlobal, endCompaction }
+  return { memoryRoot, defs, agentDefs, warnings, llmRequests: base.llmRequests, llmScript: base.llmScript, config, session, listeners: ctx.listeners, dispose: base.dispose, assembleOnce, snapshotCount, update, tool, exec, save, command, withSessionView, sessionView, putGlobal, endCompaction }
 }
 
-/** 全局视图是旁路写入：等它满足条件。 */
-export const globalView = <T>(t: Awaited<ReturnType<typeof setup>>, name: keyof typeof GUI_VIEW_FILES, schema: { parse(v: unknown): T }, check: (v: T) => void) =>
-  vi.waitFor(async () => {
-    const v = schema.parse(JSON.parse(await readFile(join(t.memoryRoot, GUI_VIEW_DIR, GUI_VIEW_FILES[name]), 'utf8')))
-    check(v)
-    return v
-  })
+/** 在本轮写入结束后读文件核对，写入器会记录错误并正常返回。 */
+export const globalView = async <T>(t: Awaited<ReturnType<typeof setup>>, name: keyof typeof GUI_VIEW_FILES, schema: { parse(v: unknown): T }, check: (v: T) => void) => {
+  const v = schema.parse(JSON.parse(await readFile(join(t.memoryRoot, GUI_VIEW_DIR, GUI_VIEW_FILES[name]), 'utf8')))
+  check(v)
+  return v
+}
 
 /** 按视图中的层和条目顺序取出记忆标识。 */
 export const libraryIds = (v: LibraryView) => v.layers.flatMap(l => l.items.map(m => m.id))

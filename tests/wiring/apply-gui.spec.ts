@@ -16,7 +16,7 @@ import { ViewWriter } from '../../src/gui/view-writer.ts'
 import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
 import { fsTrace } from '../helpers/fs-trace.ts'
 import { hostSession } from '../helpers/host-session.ts'
-import { registerPluginCleanup, mockCtx, makeTmpRoot, seedProjectMemory, sidecarAt, startupViewsWritten, workspaceMapWritten } from '../helpers/plugin-host.ts'
+import { registerPluginCleanup, mockCtx, makeTmpRoot, seedProjectMemory, sidecarAt, globalViewsWritten, startupViewsWritten, workspaceMapWritten } from '../helpers/plugin-host.ts'
 import { dialogueTimer, setup, globalView, libraryIds } from '../helpers/plugin-setup.ts'
 
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/fs-trace.ts')).tracePromises(await importOriginal()))
@@ -282,8 +282,8 @@ describe('GUI 命令接线', () => {
 
   it('模型 memory_save 后全部记忆里就有这条：右侧栏「这次对话新记的」按会话视图的 savedIds 到全部记忆里取卡片，两边都要到位', async () => {
     const t = await setup()
-    await t.assembleOnce()
-    const saved = await t.save({ type: 'project', name: '冻结到 3 月', content: 'merge freeze 到 3 月 5 日' })
+    await t.withSessionView('write', t.assembleOnce)
+    const saved = await globalViewsWritten(() => t.withSessionView('write', () => t.save({ type: 'project', name: '冻结到 3 月', content: 'merge freeze 到 3 月 5 日' })))
     const id = saved.record!.id
     await t.sessionView(v => expect(v.savedIds).toEqual([id]))
     const library = await globalView(t, 'library', libraryViewSchema, v => expect(libraryIds(v)).toContain(id))
@@ -294,13 +294,13 @@ describe('GUI 命令接线', () => {
 
   it('模型 memory_forget / memory_snapshot 恢复后，全部记忆与最近删除跟着变', async () => {
     const t = await setup({ governance: { toolLoading: 'eager' } })
-    const saved = await t.save({ type: 'project', name: '冻结到 3 月', content: 'merge freeze 到 3 月 5 日' })
+    const saved = await globalViewsWritten(() => t.save({ type: 'project', name: '冻结到 3 月', content: 'merge freeze 到 3 月 5 日' }))
     const id = saved.record!.id
     await globalView(t, 'library', libraryViewSchema, v => expect(libraryIds(v)).toContain(id))
-    const forgot = await t.tool('memory_forget').execute({ ids: [id], reason: '不再需要' }, t.exec) as { snapshotId: string }
+    const forgot = await globalViewsWritten(() => t.tool('memory_forget').execute({ ids: [id], reason: '不再需要' }, t.exec)) as { snapshotId: string }
     await globalView(t, 'library', libraryViewSchema, v => expect(libraryIds(v)).not.toContain(id))
     await globalView(t, 'deleted', deletedViewSchema, v => expect(v.items.map(i => i.memory.id)).toEqual([id]))
-    await t.tool('memory_snapshot').execute({ action: 'restore', snapshotId: forgot.snapshotId, memoryIds: [id] }, t.exec)
+    await globalViewsWritten(() => t.tool('memory_snapshot').execute({ action: 'restore', snapshotId: forgot.snapshotId, memoryIds: [id] }, t.exec))
     await globalView(t, 'library', libraryViewSchema, v => expect(libraryIds(v)).toContain(id))
     await globalView(t, 'deleted', deletedViewSchema, v => expect(v.items).toEqual([]))
   })
@@ -308,11 +308,11 @@ describe('GUI 命令接线', () => {
   it('模型 memory_scan / memory_promote / memory_confirm 后，待处理与全部记忆跟着变', async () => {
     const t = await setup({ governance: { toolLoading: 'eager' } })
     // 在项目会话里存 global：管线降级为本项目 + 提升候选
-    const saved = await t.save({ type: 'preference', scope: 'global', name: '都用 vitest', content: '所有项目都用 vitest' })
+    const saved = await globalViewsWritten(() => t.save({ type: 'preference', scope: 'global', name: '都用 vitest', content: '所有项目都用 vitest' }))
     const id = saved.record!.id
-    await t.tool('memory_scan').execute({ layers: 'rule' }, t.exec)
+    await globalViewsWritten(() => t.tool('memory_scan').execute({ layers: 'rule' }, t.exec))
     await globalView(t, 'pending', pendingViewSchema, v => expect(v.items.map(i => i.kind)).toEqual(['promote-candidate']))
-    await t.tool('memory_promote').execute({ ids: [id], target: 'global' }, t.exec)
+    await globalViewsWritten(() => t.tool('memory_promote').execute({ ids: [id], target: 'global' }, t.exec))
     await globalView(t, 'pending', pendingViewSchema, v => expect(v.items).toEqual([]))
     await globalView(t, 'library', libraryViewSchema, v => expect(v.layers.find(l => l.layer.kind === 'global')!.items.map(m => m.id)).toEqual([id]))
 
@@ -324,7 +324,7 @@ describe('GUI 命令接线', () => {
     // 这两条的确认时间很早，另有「很久没确认」的建议整理，与账本无关，不看
     const ledgerKinds = (v: PendingView) => v.items.filter(i => i.kind !== 'advice').map(i => i.kind)
     await globalView(t, 'pending', pendingViewSchema, v => expect(ledgerKinds(v)).toEqual(['conflict-horizontal']))
-    await t.tool('memory_confirm').execute({ action: 'resolve', decisionId: entry.id, verdict: 'keep-both' }, t.exec)
+    await globalViewsWritten(() => t.tool('memory_confirm').execute({ action: 'resolve', decisionId: entry.id, verdict: 'keep-both' }, t.exec))
     await globalView(t, 'pending', pendingViewSchema, v => expect(ledgerKinds(v)).toEqual([]))
   })
 })

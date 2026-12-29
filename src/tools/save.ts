@@ -4,7 +4,7 @@ import { similarGuide, type SimilarMemory } from '../create-gate.ts'
 import type { SaveHints } from '../save-signals.ts'
 import type { QueryTokenizerOptions } from '../search/jieba-segmenter.ts'
 import type { CallHandle } from '../capabilities/call.ts'
-import type { MemoryStore } from '../store.ts'
+import type { MemoryLogger, MemoryStore } from '../store.ts'
 import type { TypeRegistry } from '../type-registry.ts'
 import type { SnapshotStore } from '../governance/snapshots.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
@@ -41,6 +41,7 @@ export interface SaveToolDeps {
   /** 接线层按会话提供提示记账。 */
   saveHintsIn?: (sessionId: string) => SaveHints
   store: MemoryStore
+  log?: MemoryLogger
   registry: TypeRegistry
   /** listSessions 只在核对 messageRef 时用（现查会话表），缺了按这次读不到会话信息处理。 */
   host: { saveContextOf(call: CallHandle): Promise<SaveContext> } & Pick<SessionLogs, 'readSessionLog'> & Partial<Pick<SessionLogs, 'listSessions'>>
@@ -199,6 +200,7 @@ export async function executeSave(
     session: context.session,
     snapshots: deps.snapshots,
     decisions: deps.decisions,
+    log: deps.log,
     relatedRecheck: deps.relatedRecheck,
     callId: String(exec.callId ?? ''),
     // 委派信息只从上下文来：args 里同名字段不进候选、也不传到这里

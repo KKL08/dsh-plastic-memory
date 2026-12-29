@@ -125,6 +125,50 @@ async function allMemoryText(): Promise<string> {
   return texts.join('\n')
 }
 
+describe('使用全角分隔符的疑似密钥', () => {
+  const value = 'TESTONLY12345678'
+  const content = `access_token＝"${value}"`
+
+  it('保存前要求确认，未确认时不落盘', async () => {
+    const { store, snapshots } = harness()
+    const deps = { store, snapshots, registry, workspacePath: WS, session: { id: 's', lastSeq: 1 } }
+    const result = await runSavePipeline(candidate({ scope: 'workspace', content }), deps)
+    expect(result).toMatchObject({ kind: 'rejected', code: SECRET_SUSPECTED_REJECT })
+    expect(await store.query({ scope: scopeAt(WS) })).toHaveLength(0)
+  })
+
+  it('确认后保存原文并保留疑似密钥警告', async () => {
+    const { store, snapshots } = harness()
+    const deps = { store, snapshots, registry, workspacePath: WS, session: { id: 's', lastSeq: 1 } }
+    const result = await runSavePipeline(candidate({ scope: 'workspace', content, allowSecret: true }), deps)
+    if (result.kind !== 'saved') throw new Error(result.kind)
+    expect(result.warnings?.map(w => w.code)).toEqual([SECRET_SUSPECTED_WARNING])
+    expect((await store.get(result.record.id, scopeAt(WS)))?.content).toBe(content)
+  })
+
+  it('工具遗忘已有条目时物理删除文件，归档里也不留副本', async () => {
+    const h = harness()
+    await h.store.create(wsRec({ id: 'mem_key', name: '部署凭证', content }))
+    expect((await h.forget(['mem_key'])).hardDeleted).toEqual(['mem_key'])
+    expect((await listTree(wsDir())).filter(p => p.endsWith('.md') && !isIndexPath(join(wsDir(), p)))).toEqual([])
+  })
+
+  it('工具遗忘时，既有快照和本次快照里的疑似密钥都脱敏', async () => {
+    const h = harness()
+    await h.store.create(wsRec({ id: 'mem_key', content: `api_key：${value}` }))
+    const manual = await h.snapshot({ action: 'create', memoryIds: ['mem_key'] })
+    if (manual.kind !== 'created') throw new Error(manual.kind)
+    expect((await rawSnapshot(manual.snapshotId)).text).toContain(value)
+
+    const result = await h.forget(['mem_key'])
+    for (const id of [manual.snapshotId, result.snapshotId!]) {
+      const { text, json } = await rawSnapshot(id)
+      expect(text).not.toContain(value)
+      expect(json.data[0]).toMatchObject({ id: 'mem_key', redacted: true, content: REDACTED_PLACEHOLDER })
+    }
+  })
+})
+
 describe('密钥硬删', () => {
   it('forget 对每条目标跑密钥检测，命中任一级 → 物理删除文件（顶层与 .archive/ 都没有），结果注明硬删条目', async () => {
     const h = harness()

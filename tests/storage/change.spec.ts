@@ -172,6 +172,24 @@ describe('出处清单', () => {
     expect(r.sourceTrail!.at(-1)).toMatchObject({ sessionId: 's0', change: 'create' })
   })
 
+  it.each([
+    ['user-explicit', 'agent-action-confirmed', 'user-behavior'],
+    ['user-behavior', 'environment-observed', 'agent-inferred'],
+  ])('封顶时从同档的 %s 和 %s 中保留最近一次补证，后续的 %s 挤不掉它和内容、原话锚', (older, newer, weaker) => {
+    let r = base(initialProvenance(anchor(0), 'main', T0, anchor(99)))
+    r = applyChange(r, change('corroborate', { anchor: anchor(1, older) }))
+    r = applyChange(r, change('corroborate', { anchor: anchor(2, newer) }))
+    r = applyChange(r, change('corroborate', { anchor: anchor(3, weaker) }))
+    for (let i = 4; i <= 11; i++) r = applyChange(r, change('corroborate', { anchor: anchor(i), at: NOW + i }))
+    expect(r.sourceTrail!.map(a => a.sessionId)).toEqual(['s11', 's10', 's9', 's8', 's7', 's2', 's0', 's99'])
+  })
+
+  it('最高档出处也是原话锚时只占一个位置，留足六个最新补证锚', () => {
+    let r = base(initialProvenance(anchor(0), 'main', T0, anchor(99, 'user-explicit')))
+    for (let i = 1; i <= 9; i++) r = applyChange(r, change('corroborate', { anchor: anchor(i), at: NOW + i }))
+    expect(r.sourceTrail!.map(a => a.sessionId)).toEqual(['s9', 's8', 's7', 's6', 's5', 's4', 's0', 's99'])
+  })
+
   it('封顶：留下的锚里已有写下内容的，最旧的照常丢掉', () => {
     let r = applyChange(base(), change('refine', { anchor: anchor(1), at: NOW + 1 }))
     for (let i = 2; i <= SOURCE_TRAIL_CAP; i++) r = applyChange(r, change('corroborate', { anchor: anchor(i), at: NOW + i }))

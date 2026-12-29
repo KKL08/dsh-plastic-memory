@@ -1,4 +1,4 @@
-import type { MemoryStore } from '../store.ts'
+import type { MemoryLogger, MemoryStore } from '../store.ts'
 import { sessionScopeOf, visibleScope, writeTargetOf } from '../scope.ts'
 import type { SnapshotStore, SnapshotDiffEntry } from '../governance/snapshots.ts'
 import { retentionDays } from '../retention.ts'
@@ -10,6 +10,7 @@ import { withdrawVersion } from './undo.ts'
 
 export interface SnapshotToolDeps {
   store: MemoryStore
+  log?: MemoryLogger
   snapshots: SnapshotStore
   now?: () => number
 }
@@ -137,7 +138,7 @@ export async function executeSnapshotTool(
   // 恢复到一次状态变化之前：那次留下的历史版本和恢复回来的内容是同一份，撤掉。收尾读不出快照时说不准恢复算不算数，历史留着
   for (const id of isSettled ? restored : []) {
     const before = snap.data.find(r => r.id === id)
-    if (before !== undefined) await deps.store.writeSection(() => withdrawVersion(deps.store, before, snap.id))
+    if (before !== undefined) await deps.store.writeSection(() => withdrawVersion(deps.store, before, snap.id, deps.log))
   }
   const changedCount = skipped.length - redacted.length - unreadable.length
   const skippedNote = changedCount > 0

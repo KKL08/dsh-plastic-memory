@@ -222,6 +222,16 @@ describe('executeSave', () => {
       expect(await contentOf(shared, update.id)).toBe('提交规范：提交信息用英文')
     })
 
+    it('同一会话里只改全局记忆的正文，更新时间不变，确认码也会变', async () => {
+      const deps = makeDeps()
+      const target = record({ id: 'mem_commit', type: 'preference', name: '提交规范', content: '提交信息用英文' })
+      const update = { ...base, action: 'update' as const, change: 'correct' as const, id: target.id, name: target.name, summary: target.summary, content: '提交信息用英文祈使句' }
+      await deps.store.put(target)
+      const before = confirmCodeOf(await executeSave(update, fakeExec(), deps))
+      await deps.store.put({ ...target, content: '提交信息用中文' })
+      expect(confirmCodeOf(await executeSave(update, fakeExec(), deps))).not.toBe(before)
+    })
+
     it('引导和重发之间被手改过：多回一次引导，用新码重发就写', async () => {
       const deps = makeDeps()
       const update = await globalMemory(deps)

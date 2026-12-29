@@ -3,13 +3,15 @@ import { anchorsOf, anchorSourceMode, readChangeKind, type MemoryRecord } from '
 import { injectionText } from '../index-line.ts'
 import { isExpired } from '../record-freshness.ts'
 import { SEVERITY_BY_TYPE, type Finding } from './schema.ts'
-import { maskDiagnostic, maskSecretSurface, maskSecrets } from '../secrets.ts'
+import { modelError } from '../ask-model.ts'
+import { maskSecretSurface, maskSecrets } from '../secrets.ts'
 import { estimateTokens } from '../snapshot.ts'
 import { formatValidity } from '../validity.ts'
 import { scanTimes } from './memory-timeline.ts'
 import { SCAN_CONTENT_FIELDS, type ScanContentField } from './changeset.ts'
 import type { SemanticLlm } from '../capabilities/models.ts'
 
+export { modelError }
 export type { SemanticLlm }
 
 /** 宿主流 usage 块的形状（宿主 TokenUsage 的子集）：各项互不重叠，缓存读写不算进 inputTokens。 */
@@ -286,19 +288,6 @@ export function parseSemanticFindings(raw: string, knownIds: Set<string>, contex
 export type SemanticFailure =
   | { kind: 'model-error'; hostCode?: string; message?: string }
   | { kind: 'unparseable' }
-
-/** 抛出的错误自带的错误码（宿主适配层挂在 code 上的字符串），没有为 undefined。 */
-function errorCode(err: unknown): string | undefined {
-  const code = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined
-  return typeof code === 'string' && code.length > 0 ? code : undefined
-}
-
-/** 模型调用抛错换成没做成的原因（脱敏口径见 SemanticFailure）：处理建议的生成共用。 */
-export function modelError(err: unknown): SemanticFailure {
-  const hostCode = errorCode(err)
-  if (hostCode === 'AUTH') return { kind: 'model-error', hostCode }
-  return { kind: 'model-error', ...(hostCode !== undefined ? { hostCode } : {}), message: maskDiagnostic(err instanceof Error ? err.message : String(err)) }
-}
 
 /**
  * 语义层扫描：按 token 预算分批（planSemanticBatches），每批一次调用，解析失败带提示重试一次。

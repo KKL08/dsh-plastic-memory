@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { askModel } from '../ask-model.ts'
+import { maskDiagnostic } from '../secrets.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { SemanticLlm } from '../governance/semantic-scan.ts'
 import type { DraftPlanOp, MemoryDraft } from './contract.ts'
@@ -79,12 +81,8 @@ export function parsePlanDraftOutput(raw: string, ids: readonly string[]):
 export async function generatePlanDrafts(input: PlanDraftInput, llm: SemanticLlm): Promise<
   { ok: true; drafts: { memoryId: string; draft: MemoryDraft }[] } | { ok: false; code: 'llm-failed' | 'llm-invalid-output'; detail: string }
 > {
-  let raw: string
-  try {
-    raw = await llm.complete(buildPlanDraftPrompt(input))
-  } catch (error) {
-    return { ok: false, code: 'llm-failed', detail: error instanceof Error ? error.message : String(error) }
-  }
-  const r = parsePlanDraftOutput(raw, input.ops.map(op => op.memoryId))
-  return r.ok ? r : { ok: false, code: 'llm-invalid-output', detail: r.detail }
+  const reply = await askModel(() => llm.complete(buildPlanDraftPrompt(input)))
+  if (!reply.ok) return { ok: false, code: 'llm-failed', detail: reply.detail }
+  const r = parsePlanDraftOutput(reply.raw, input.ops.map(op => op.memoryId))
+  return r.ok ? r : { ok: false, code: 'llm-invalid-output', detail: maskDiagnostic(r.detail) }
 }

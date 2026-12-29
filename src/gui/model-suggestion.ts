@@ -1,7 +1,8 @@
 import { basename } from 'node:path'
 import { z } from 'zod'
+import { askModel } from '../ask-model.ts'
 import type { MemoryRecord } from '../record-schema.ts'
-import { modelError, type SemanticLlm } from '../governance/semantic-scan.ts'
+import type { SemanticLlm } from '../capabilities/models.ts'
 import type { PendingDecision, ProposalOp, SuggestionFailure } from '../governance/schema.ts'
 import { isUserRaised } from '../governance/decisions.ts'
 import { hasForeignSecret as isForeignSecretIn } from '../governance/changeset.ts'
@@ -210,13 +211,9 @@ type Reply<T> = { ok: true; data: T } | { ok: false; cause: SuggestionFailure['c
 
 /** 调一次模型并按 schema 读回复。 */
 async function askOnce<T extends z.ZodType>(llm: SemanticLlm, prompt: { system: string; user: string }, schema: T): Promise<Reply<z.infer<T>>> {
-  let raw: string
-  try {
-    raw = await llm.complete(prompt)
-  } catch (error) {
-    return { ok: false, cause: modelError(error) }
-  }
-  const parsed = parseReply(schema, raw)
+  const reply = await askModel(() => llm.complete(prompt))
+  if (!reply.ok) return { ok: false, cause: reply.cause }
+  const parsed = parseReply(schema, reply.raw)
   return parsed.ok ? parsed : { ok: false, cause: unparseable(parsed) }
 }
 

@@ -1656,32 +1656,74 @@ describe('createHostGateway', () => {
     /** 服务名带点的宿主：第二个参数只收路径字符串。 */
     function dotHost() {
       const ctx = fakeCtx()
-      return { ctx, read: ctx.remote.workspaceFiles.read as ReturnType<typeof vi.fn> }
+      const readBytes = vi.fn()
+      ctx.remote.workspaceFiles.readBytes = readBytes
+      return { ctx, read: ctx.remote.workspaceFiles.read as ReturnType<typeof vi.fn>, readBytes }
     }
     /** 服务名带冒号的宿主：带点的旧写法也查得到，第二个参数只收带 path 的对象。 */
     function colonHost() {
       const dot = dotHost()
       const read = vi.fn((sessionId: string, location: { path: string }) => dot.read(sessionId, location.path))
-      const base = fakeCtx({ remote: { workspaceFiles: { read } } })
+      const readBytes = dot.readBytes
+      const base = fakeCtx({ remote: { workspaceFiles: { read, readBytes } } })
       const ctx: HostContext = { ...base, get: name => base.get(name.replaceAll(':', '.')) }
-      return { ctx, read }
+      return { ctx, read, readBytes }
     }
 
+    const tooLarge = { ok: false, error: { code: 'workspace-file/too-large', message: '文本超限' } } as const
+
+    it('中英文视图超过文本上限时整文件读取，保留完整内容并按视图契约去掉未知字段', async () => {
+      const { ctx, read, readBytes } = colonHost()
+      const view = pendingView({ typeLabels: { note: '记忆abc'.repeat(240_000) + '末尾' } })
+      const data = new TextEncoder().encode(JSON.stringify({ ...view, extra: true }))
+      expect(data.byteLength).toBeGreaterThan(2 * 1024 * 1024)
+      read.mockResolvedValue(tooLarge)
+      readBytes.mockResolvedValue({ ok: true, value: { data } })
+      const gateway = createHostGateway(ctx)(props)
+      const { result } = renderHook(() => gateway.useView(gateway.useSession(undefined), 'pending'))
+      await waitFor(() => { expect(result.current.status).not.toBe('loading') })
+      expect(read.mock.calls).toEqual([['s1', { path: pendingPath }, {}]])
+      expect(readBytes.mock.calls).toEqual([['s1', { path: pendingPath }, {}]])
+      expect(result.current).toEqual({ status: 'ready', data: view })
+    })
+
+    it.each(['workspace-file/too-large', 'thrown'])('整文件读取失败（%s）时保留宿主错误', async (code) => {
+      const { ctx, read, readBytes } = dotHost()
+      read.mockResolvedValue(tooLarge)
+      readBytes.mockResolvedValue({ ok: false, error: { code, message: '整文件读取失败' } })
+      const gateway = createHostGateway(ctx)(props)
+      const { result } = renderHook(() => gateway.useView(gateway.useSession(undefined), 'pending'))
+      await waitFor(() => { expect(result.current.status).toBe('error') })
+      expect(result.current).toEqual({ status: 'error', message: `${code}: 整文件读取失败` })
+      expect(readBytes.mock.calls).toEqual([['s1', pendingPath, {}]])
+    })
+
+    it('文本读取因其他原因失败时直接报错', async () => {
+      const { ctx, read, readBytes } = dotHost()
+      read.mockResolvedValue({ ok: false, error: { code: 'thrown', message: '读取失败' } })
+      const gateway = createHostGateway(ctx)(props)
+      const { result } = renderHook(() => gateway.useView(gateway.useSession(undefined), 'pending'))
+      await waitFor(() => { expect(result.current).toEqual({ status: 'error', message: 'thrown: 读取失败' }) })
+      expect(readBytes).not.toHaveBeenCalled()
+    })
+
     it('取得到 remote:workspaceFiles：读视图和读任意文件都传 { path }', async () => {
-      const { ctx, read } = colonHost()
+      const { ctx, read, readBytes } = colonHost()
       const gateway = createHostGateway(ctx)(props)
       const { result } = renderHook(() => gateway.useView(gateway.useSession(undefined), 'pending'))
       await waitFor(() => { expect(result.current).toEqual({ status: 'ready', data: pending }) })
       expect(await gateway.readFile('s1', notePath)).toBe('正文')
+      expect(readBytes).not.toHaveBeenCalled()
       expect(read.mock.calls).toEqual([['s1', { path: pendingPath }, {}], ['s1', { path: notePath }, {}]])
     })
 
     it('取不到 remote:workspaceFiles：读视图和读任意文件都传路径字符串', async () => {
-      const { ctx, read } = dotHost()
+      const { ctx, read, readBytes } = dotHost()
       const gateway = createHostGateway(ctx)(props)
       const { result } = renderHook(() => gateway.useView(gateway.useSession(undefined), 'pending'))
       await waitFor(() => { expect(result.current).toEqual({ status: 'ready', data: pending }) })
       expect(await gateway.readFile('s1', notePath)).toBe('正文')
+      expect(readBytes).not.toHaveBeenCalled()
       expect(read.mock.calls).toEqual([['s1', pendingPath, {}], ['s1', notePath, {}]])
     })
 

@@ -9,7 +9,7 @@ import { commitChange, isSameRecord, type RelatedRecheckHook } from './commit-ch
 import { UNKNOWN_SESSION_ID } from './session-id.ts'
 import type { SaveDelegation } from './capabilities/call.ts'
 import { anchorRangeOf, type AnchorFacts } from './session-log.ts'
-import type { MemoryStore, QueryScope } from './store.ts'
+import type { MemoryLogger, MemoryStore, QueryScope } from './store.ts'
 import { newWriteOp, type TopicIntent } from './storage/table.ts'
 import { isQuickCorrection } from './storage/usage-signals.ts'
 import { INDEX_RECEIPT_STEP, IndexReceiptUnrecorded, LINK_CHANGE_STEP, MODEL_CHANGE_STEP, ledgerSteps, linkChangeStep, modelChangeStep, recordIndexReceipt } from './governance/op-steps.ts'
@@ -610,7 +610,7 @@ async function saveTopicWarnings(input: SaveInput, deps: PipelineDeps, scope: Sc
 
 /** 只改主题在同一写入段复核目标，再交给已有索引操作和回执机制提交。 */
 async function runTopicOnly(input: SaveInput, deps: PipelineDeps, now: number): Promise<PipelineResult> {
-  const { store } = deps
+  const { store, log = console } = deps
   const read = input.id === undefined ? undefined : await store.get(input.id, { workspacePath: deps.workspacePath })
   const notWritable = deps.delegation ? subagentTargetProblem(input.id ?? '(缺 id)', read, deps.session.id) : undefined
   if (notWritable !== undefined) return { kind: 'rejected', ...notWritable }
@@ -655,13 +655,13 @@ async function runTopicOnly(input: SaveInput, deps: PipelineDeps, now: number): 
     } catch (err) {
       // 回执没记上，索引没动：说主题没换成，不把整次保存报成失败
       if (!(err instanceof IndexReceiptUnrecorded)) throw err
-      console.warn('[plastic-memory] 换主题没有做：这一步的回执没记上', err)
+      log.warn('[plastic-memory] 换主题没有做：这一步的回执没记上', err)
       return result(topicNote('topic-skipped'))
     } finally {
       // 主题换没换成已经定了，收尾没做成只记日志，记录和回执都还在
       if (decisions) {
         await decisions.finishIndexRun(entry!.id, op => store.isOpPending(op))
-          .catch((err: unknown) => console.warn('[plastic-memory] 换主题的记录没收尾', err))
+          .catch((err: unknown) => log.warn('[plastic-memory] 换主题的记录没收尾', err))
       }
     }
   })
@@ -780,6 +780,7 @@ export async function runSavePipeline(
     snapshots: SnapshotStore
     /** 改写、替代后记一条已结清的撤销记录（对话卡、右侧栏据此显示与撤销）；要和 snapshots 一起给，缺省不记。 */
     decisions?: PendingDecisionsStore
+    log?: MemoryLogger
     /** 这次 memory_save 的工具调用 id，记进撤销记录，对话卡按它认领。 */
     callId?: string
     /** 子 agent 会话的委派上下文；新建的记录据此带 delegation（待确认）。 */

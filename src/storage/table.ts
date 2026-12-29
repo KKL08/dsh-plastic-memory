@@ -54,7 +54,7 @@ export function newWriteOp(init: { initiator?: string; batch?: string; steps?: r
   }
 }
 
-/** 纯逻辑层的日志注入口：接线层（hosts/dsh/apply.ts）传入 ctx.logger，缺省回退 console，
+/** 纯逻辑层的日志注入口：接线层（hosts/dsh/apply.ts）传入遮过密钥的宿主日志器，缺省回退 console，
  *  保证测试与独立使用场景仍有输出。file-table.ts / forget.ts 复用此形状，保持三层注入风格一致。 */
 export interface MemoryLogger {
   info(message: string, detail?: unknown): void

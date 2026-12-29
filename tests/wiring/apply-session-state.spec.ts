@@ -22,7 +22,7 @@ it('会话事件、发送点、工具执行认同一个会话对象：带入过�
 
   // 会话事件开始计数，发送点带入；工具执行两样都看得到
   onEvent(CALL_CAP_RESET_EVENTS.turnStart)
-  await t.assembleOnce()
+  await t.withSessionView('write', t.assembleOnce)
   for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) {
     const found = await search(t.session)
     expect(isLimited(found)).toBe(false)
@@ -38,6 +38,6 @@ it('会话事件、发送点、工具执行认同一个会话对象：带入过�
 
   // 压缩结束后，发送点按压缩后重新带入
   t.endCompaction(6_000)
-  await t.assembleOnce()
+  await t.withSessionView('write', t.assembleOnce)
   await t.sessionView(v => expect(v).toMatchObject({ origin: 'compacted', compactedAt: 6_000, injectedIds: ['mem_core'] }))
 })

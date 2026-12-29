@@ -40,7 +40,7 @@ import type { ReadInstructions } from '../../src/governance/instructions.ts'
 import type { MemoryLogger } from '../../src/store.ts'
 import { breakModelSelection } from '../helpers/model-selection-file.ts'
 import { canDenyAccess } from '../helpers/platform.ts'
-import { clearReadFaults, corruptFile, failRead } from '../helpers/read-faults.ts'
+import { breakDirectory, clearReadFaults, corruptFile, failRead } from '../helpers/read-faults.ts'
 
 vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
 
@@ -267,6 +267,19 @@ const scopeOfRequest = (req: GenerateOptions) => {
 }
 
 describe('自动体检调度：计时', () => {
+  it('检查中多次触发返回同一个 Promise，等补查一次后才结束', async () => {
+    let rounds = 0
+    const e = env({ wrapStatus: read => async () => {
+      rounds++
+      return read()
+    } })
+    const run = e.scheduler.recheck()
+    expect(e.scheduler.recheck()).toBe(run)
+    expect(e.scheduler.recheck()).toBe(run)
+    await run
+    expect(rounds).toBe(2)
+  })
+
   it('启动后 8 分钟第一次检查，之后每 10 分钟检查一次；卸载后定时器全部停掉', async () => {
     const e = env()
     e.scheduler.start()
@@ -1403,6 +1416,128 @@ describe('自动体检调度：体检状态与视图核对', () => {
 
 
 describe('梦境职责过滤', () => {
+  const dreamsFile = (key: string) => join(root, STATE_DIR, 'dreams', `${createHash('sha1').update(key).digest('hex')}.json`)
+
+  async function twoDueProjects(e: ReturnType<typeof env>) {
+    await e.store.create(record({ id: 'mem_a', content: '项目 a 的记忆', scope: 'workspace', workspacePath: OTHER_A }))
+    await e.store.create(record({ id: 'mem_b', content: '项目 b 的记忆', scope: 'workspace', workspacePath: OTHER_B }))
+    await e.set(ws(OTHER_A), 1)
+    await e.set(ws(OTHER_B), 1)
+  }
+
+  async function expectOnlyBChecked(e: ReturnType<typeof env>) {
+    expect(e.llm.requests.map(scopeOfRequest)).toEqual([OTHER_B])
+    expect(await e.completed()).toEqual({ [OTHER_B]: expect.objectContaining({ by: 'auto' }) })
+  }
+
+  it('两个项目都到期，甲体检中交给梦境后停止，乙在同一轮照常完成', async () => {
+    // 甲一直等到取消，乙的请求直接放行。
+    let first = true
+    const llm = fakeHostLlm({ gate: () => {
+      if (!first) return Promise.resolve()
+      first = false
+      return new Promise<void>(() => {})
+    } })
+    const e = env({ llm })
+    await twoDueProjects(e)
+    const run = e.scheduler.recheck()
+    await llm.nthStarted(1)
+    expect(llm.requests.map(scopeOfRequest)).toEqual([OTHER_A])
+    await e.dreams.setEnabled(ws(OTHER_A), true)
+    e.timers.advance(10_000)
+    await run
+    expect(llm.requests.map(scopeOfRequest)).toEqual([OTHER_A, OTHER_B])
+    expect(llm.requests[0]?.signal?.aborted).toBe(true)
+    expect(llm.requests[1]?.signal?.aborted).toBe(false)
+    expect(await e.checkups.isInProgress(ws(OTHER_A))).toBe(false)
+    expect(await e.completed()).toEqual({ [OTHER_B]: expect.objectContaining({ by: 'auto' }) })
+  })
+
+  it('项目甲的梦境记录坏了，只体检跟随默认关闭的项目乙', async () => {
+    const e = env()
+    await twoDueProjects(e)
+    await e.dreams.setEnabled(ws(OTHER_A), true)
+    await corruptFile(dreamsFile(OTHER_A))
+    await e.scheduler.recheck()
+    await expectOnlyBChecked(e)
+  })
+
+  it('认领项目甲后才读不出它的梦境开关，放掉甲，继续体检乙', async () => {
+    let fault: ReturnType<typeof failRead> | undefined
+    const e = env({ afterClaimChanged: async () => {
+      fault ??= failRead(dreamsFile(OTHER_A), Infinity)
+    } })
+    await twoDueProjects(e)
+    await e.dreams.setEnabled(ws(OTHER_A), false)
+    await e.scheduler.recheck()
+    expect(fault?.failed).toBeGreaterThan(0)
+    await expectOnlyBChecked(e)
+    expect(await e.checkups.isInProgress(ws(OTHER_A))).toBe(false)
+  })
+
+  it('默认开启梦境，列清单时漏读项目乙，复读确认乙单独关闭后只体检乙', async () => {
+    const e = env()
+    await twoDueProjects(e)
+    await e.dreams.setEnabled('all', true)
+    await e.dreams.setEnabled(ws(OTHER_B), false)
+    const fault = failRead(dreamsFile(OTHER_B))
+    await e.scheduler.recheck()
+    expect(fault.failed).toBe(1)
+    await expectOnlyBChecked(e)
+  })
+
+  it('默认梦境开关坏了，跳过跟随默认值的项目甲，照常体检单独关闭的项目乙', async () => {
+    const e = env()
+    await twoDueProjects(e)
+    await e.dreams.setEnabled('all', true)
+    await e.dreams.setEnabled(ws(OTHER_A), 'follow')
+    await e.dreams.setEnabled(ws(OTHER_B), false)
+    await corruptFile(dreamsFile('all'))
+    await e.scheduler.recheck()
+    await expectOnlyBChecked(e)
+  })
+
+  it('梦境记录目录读不出时，所有到期项目都不体检', async () => {
+    const e = env()
+    await twoDueProjects(e)
+    await e.dreams.setEnabled(ws(OTHER_B), false)
+    await breakDirectory(join(root, STATE_DIR, 'dreams'))
+    expect((await e.dreams.read()).isComplete).toBe(false)
+    await e.scheduler.recheck()
+    expect(e.llm.requests).toEqual([])
+    expect(await e.checkups.list()).toEqual([])
+  })
+
+  it('取不到模型时项目甲的梦境开关刚好读不出，跳过甲，给后面的项目乙补记原因', async () => {
+    const e = env({ wrapDefaultLlm: () => () => {
+      writeFileSync(dreamsFile(OTHER_A), '{')
+      return null
+    } })
+    await twoDueProjects(e)
+    await e.dreams.setEnabled(ws(OTHER_A), false)
+    await e.scheduler.recheck()
+    expect((await e.dreams.read()).isComplete).toBe(false)
+    expect(await e.checkups.list()).toEqual([{ id: OTHER_B, modelUnavailable: { kind: 'no-default-model' }, modelUnavailableStartedAt: NOW }])
+  })
+
+  it('默认开启梦境但全局开关读不出时，项目体检发现的全局例外留给用户处理', async () => {
+    const llm = fakeHostLlm({ findings: () => [{ type: 'exception', memoryIds: ['mem_g1', 'mem_g2'], summary: '老脚本是注释规则的例外', suggestedAction: '处理' }] })
+    const e = env({ llm })
+    await e.store.create(record({ id: 'mem_g1', name: '注释', content: '注释用中文' }))
+    await e.store.create(record({ id: 'mem_g2', name: '老脚本', content: '老脚本注释用拼音' }))
+    await e.store.create(record({ id: 'mem_b', content: '项目 b 的记忆', scope: 'workspace', workspacePath: OTHER_B }))
+    await e.set(ws(OTHER_B), 1)
+    await e.dreams.setEnabled('all', true)
+    await e.dreams.setEnabled({ kind: 'global' }, false)
+    await e.dreams.setEnabled(ws(OTHER_B), false)
+    await corruptFile(dreamsFile('global'))
+    await e.scheduler.recheck()
+    const entries = (await e.sidecar.pending.list()).map(([, entry]) => entry)
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({ kind: 'exception', memoryIds: ['mem_g1', 'mem_g2'] })
+    expect(entries[0]?.settled).toBeUndefined()
+  })
+
   it('开梦境的范围不取模型不认领且三个失败字段不变', async () => {
     let resolutions = 0
     const e = env({ wrapDefaultLlm: real => () => { resolutions++; return real() } })

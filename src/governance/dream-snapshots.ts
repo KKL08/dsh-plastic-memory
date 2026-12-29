@@ -40,10 +40,16 @@ import { CONTENT_PATCH_FIELDS, fieldDigest, sha1, type ChangeReceipt } from './c
  * 换上新包前在段内核对包没变；拍包、还原、清扫、清包各自的改动因此一段一段来，谁也不把谁刚写的盖掉、删掉的复活。
  */
 
-/** 说明文件的格式版本；读到更高的版本时还原拒绝、提示升级。 */
+/** 说明文件和还原记录的格式版本；读到更高的版本时拒绝还原、提示升级。 */
 export const DREAM_SNAPSHOT_FORMAT_VERSION = 1
 /** 每个范围最多留这么多份运行前包：自动运行的间隔可设成 1 天，份数上限这时先于保留天数生效，管住体积。 */
 export const PRE_RUN_PACKS_MAX = 5
+
+const isNewerFormat = (version: unknown) => typeof version === 'number' && version > DREAM_SNAPSHOT_FORMAT_VERSION
+const NEWER_SNAPSHOT = '这份运行前快照由更新的版本写入，请升级插件后再还原。'
+
+/** 新版说明连字段也变了，仍能按文件名认出这一串的第一个运行。 */
+class NewerSnapshotNoteError extends Error {}
 
 /**
  * 一串的说明：格式版本、原始范围键（读取时和目录名核对）、串的运行 id（第一个是包名，续跑开始时追加）、拍的时刻、条数（包里顶层加归档的记忆文件数）。
@@ -619,18 +625,27 @@ export class DreamSnapshots {
   /**
    * 这个范围此刻能出还原入口的串（调用方另外确认范围里没有没做完的运行）。账本读不全时一串都没有：读不出的那条可能正是之后留下回执的运行。
    * 每一串单独按入口条件判：包在有效期内（按拍的时刻加保留期）且文件还在（份数超了、一并还原时被删掉的不算）、批次条目还在、没有 restoredAt、
-   * 开关开着、说明的格式版本这一版认得。之后有别的运行不挡它：还原它时之后各串一并还原（见 planRestore）。entries 是账本里已结清的条目。
+   * 开关开着、这一串和要一并还原的之后各串的说明版本都认得（见 planRestore）。entries 是账本里已结清的条目。
    */
   async restorableChains(scope: Scope, listing: CheckedLedger): Promise<Set<string>> {
     const out = new Set<string>()
     if (!this.opts.isEnabled() || !listing.isComplete) return out
     const runs = runsIn(scope, listing.entries)
     const now = this.opts.now()
-    const files = new Set(await readdir(this.dirOf(scope)).catch(noDir))
-    for (const { chainId, note } of await this.notesOf(scope)) {
-      if (note.formatVersion > DREAM_SNAPSHOT_FORMAT_VERSION || note.takenAt === undefined || note.restoredAt !== undefined) continue
+    const dir = this.dirOf(scope)
+    const files = new Set(await readdir(dir).catch(noDir))
+    const { notes, broken } = await this.notesIn(dir)
+    this.warnBroken(broken)
+    const newerRunIds = new Set(notes.filter(n => isNewerFormat(n.note.formatVersion)).flatMap(n => n.note.runIds))
+    if (newerRunIds.size > 0) this.opts.log.warn(`[plastic-memory] ${NEWER_SNAPSHOT}（${logLine(dir)}）`)
+    for (const b of broken) if (b.error instanceof NewerSnapshotNoteError) newerRunIds.add(basename(b.path, '.json'))
+    for (const { chainId, note } of notes) {
+      if (newerRunIds.has(chainId) || note.takenAt === undefined || note.restoredAt !== undefined) continue
       if (note.takenAt + this.opts.retentionMs() < now || !files.has(`${chainId}.tgz`)) continue
-      if (runs.some(e => note.runIds.includes(e.id))) out.add(chainId)
+      if (!runs.some(e => note.runIds.includes(e.id))) continue
+      // 还原较早的一串也会改写之后各串的说明、删掉它们的包。
+      if (newerRunIds.size > 0 && this.cascadeOf(scope, notes, note, listing.entries).entries.some(e => newerRunIds.has(e.id))) continue
+      out.add(chainId)
     }
     return out
   }
@@ -1333,16 +1348,19 @@ export class DreamSnapshots {
     return this.readRecordIn(this.dirOf(scope))
   }
 
-  /** 一个范围目录里的还原记录；没有时为空。读不出、对不上格式的抛出，报错里带上文件路径（同 readNextRunNote）。 */
+  /** 一个范围目录里的还原记录；没有时为空。版本更高时提示升级，其他读不出、对不上格式的报错里带上文件路径。 */
   private async readRecordIn(dir: string): Promise<RestoreRecord | undefined> {
     const path = join(dir, RESTORE_FILE)
     const raw = await readFile(path, 'utf8').catch(noFile)
     if (raw === undefined) return undefined
     try {
-      return restoreRecordSchema.parse(JSON.parse(raw))
+      // 新版的其余字段可能也变了，先看版本，免得把需要升级报成文件损坏。
+      const value = JSON.parse(raw)
+      if (!isNewerFormat(value?.formatVersion)) return restoreRecordSchema.parse(value)
     } catch (err) {
       throw new Error(`还原记录读不出：${path}`, { cause: err })
     }
+    throw new Error('这份还原记录由更新的版本写入，请升级插件后再试。')
   }
 
   /**
@@ -1423,7 +1441,13 @@ export class DreamSnapshots {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined
       throw err
     }
-    const note = dreamSnapshotNoteSchema.parse(JSON.parse(text))
+    const value = JSON.parse(text)
+    const parsed = dreamSnapshotNoteSchema.safeParse(value)
+    if (!parsed.success) {
+      if (isNewerFormat(value?.formatVersion)) throw new NewerSnapshotNoteError(NEWER_SNAPSHOT)
+      throw parsed.error
+    }
+    const note = parsed.data
     return dirNameOf(note.scopeKey) === basename(dir) && note.runIds[0] === chainId ? note : undefined
   }
 
@@ -1439,7 +1463,10 @@ export class DreamSnapshots {
   }
 
   private warnBroken(broken: readonly BrokenNote[]): void {
-    for (const b of broken) this.opts.log.warn(`[plastic-memory] 运行前快照的说明文件读不出，跳过：${logLine(b.path)}`, errorLogLine(b.error))
+    for (const b of broken) {
+      if (b.error instanceof NewerSnapshotNoteError) this.opts.log.warn(`[plastic-memory] ${NEWER_SNAPSHOT}（${logLine(b.path)}）`)
+      else this.opts.log.warn(`[plastic-memory] 运行前快照的说明文件读不出，跳过：${logLine(b.path)}`, errorLogLine(b.error))
+    }
   }
 
   private writeNote(scope: Scope, chainId: string, note: DreamSnapshotNote): Promise<void> {

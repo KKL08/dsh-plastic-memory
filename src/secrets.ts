@@ -122,7 +122,7 @@ export const SECRET_PATTERNS: SecretPattern[] = [
   // 「硬编码密码」逐处判定，见 hardcodedPasswords。
   { name: '硬编码密码', matches: hardcodedPasswords, severity: 'suspected' },
   // 引号改为可选：记忆内容是散文而非代码，"api_key: 1234567890abcdef" 这种写法不该被漏检。
-  { name: '通用 api_key/token/secret 赋值', re: /\b(?:api[_-]?key|access[_-]?token|secret)\s*[:=]\s*['"]?(?<value>[A-Za-z0-9_-]{16,})['"]?/i, severity: 'suspected' },
+  { name: '通用 api_key/token/secret 赋值', re: /\b(?:api[_-]?key|access[_-]?token|secret)\s*[:=＝：]\s*['"]?(?<value>[A-Za-z0-9_-]{16,})['"]?/i, severity: 'suspected' },
 ]
 
 export function detectSecrets(text: string): Array<{ name: string; severity: SecretSeverity }> {

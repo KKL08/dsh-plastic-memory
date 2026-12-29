@@ -151,12 +151,13 @@ export function ScopeMenu({ label, value, aria, title, foot, failedNote, align =
     isOpenNow.current = true
     setOpen(true)
   }
-  const onMenuKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape') {
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (isOpen && event.key === 'Escape') {
       event.preventDefault()
       close(true)
-      return
     }
+  }
+  const onMenuKey = (event: KeyboardEvent<HTMLDivElement>) => {
     // 菜单项上的回车、空格：当场选中（不等按钮的原生激活，空格要到松开才触发）
     const active = event.target
     if ((event.key === 'Enter' || event.key === ' ') && active instanceof HTMLButtonElement && menu.current?.contains(active)) {
@@ -173,14 +174,12 @@ export function ScopeMenu({ label, value, aria, title, foot, failedNote, align =
     const next = at === -1 ? (step === 1 ? 0 : list.length - 1) : (at + step + list.length) % list.length
     list[next]?.focus()
   }
-  const onMenuBlur = (event: FocusEvent<HTMLDivElement>) => {
-    const next = event.relatedTarget as Node | null
-    if (next !== null && (menu.current?.contains(next) || next === trigger.current)) return
-    dismiss()
+  const onBlur = (event: FocusEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) dismiss()
   }
 
   return (
-    <div ref={root} className="pm-auto">
+    <div ref={root} className="pm-auto" onKeyDown={onKeyDown} onBlur={onBlur}>
       {failedNote !== undefined ? <p className="pm-auto-failed" role="status">{failedNote}</p> : null}
       <button
         ref={trigger}
@@ -206,7 +205,6 @@ export function ScopeMenu({ label, value, aria, title, foot, failedNote, align =
             tabIndex={-1}
             className={['pm-auto-menu', isStartAligned ? 'pm-auto-menu--start' : '', isUp ? 'pm-auto-menu--up' : ''].filter(Boolean).join(' ')}
             onKeyDown={onMenuKey}
-            onBlur={onMenuBlur}
           >
             <p id={`${menuId}-title`} className="pm-auto-menu-title">{title}</p>
             {children({ close })}
