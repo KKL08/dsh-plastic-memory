@@ -8,7 +8,7 @@ import type { CheckupRecordStore } from '../governance/checkup-records.ts'
 import type { CheckupCause, CheckupResult, CheckupView, ModelUnavailableCause } from './contract.ts'
 import { CheckupDutyChanged, runCheckup, type CheckupRunDeps, type IntervalTimer } from './checkup-run.ts'
 import type { CheckupSuggestions } from './checkup-suggestions.ts'
-import { checkupDuty, readCheckupDuties } from '../governance/dreams-gate.ts'
+import { readAutoCheckupDuties } from '../governance/dreams-gate.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
 
 /** 插件启动后等这么久第一次检查（不跟首轮对话抢资源）；比梦境晚五分钟，让梦境先查。错开只降低重叠机会，单次运行超过五分钟仍可能重叠。 */
@@ -27,7 +27,7 @@ export interface AutoCheckupTimer {
 
 export interface AutoCheckupSchedulerDeps {
   /** 梦境开关与运行记录，缺省保留完整体检。 */
-  dreams?: Pick<DreamsStore, 'read'>
+  dreams?: Pick<DreamsStore, 'read' | 'getChecked'>
   /** 体检核心里和会话无关的依赖（含按范围取指令文件）；模型、所属项目由调度器按无会话给。 */
   scan: CheckupRunDeps['scan']
   /** 体检记录表：一次体检认领、写完成记录、最近一次结果和失败；调度器自己只读状态、记「模型用不了」。 */
@@ -149,18 +149,19 @@ export class AutoCheckupScheduler {
       this.log.warn('[plastic-memory] 自动体检读不到设置或体检记录，下次检查再试', err)
       return
     }
-    const duties = await readCheckupDuties(this.deps.dreams)
-    if (!duties.isComplete) { this.log.warn('[plastic-memory] 梦境设置读不全，这轮自动体检不运行'); return }
+    const duties = await readAutoCheckupDuties(this.deps.dreams, status.scopes.map(s => s.scope))
+    if (duties.includes('unknown')) {
+      this.log.warn('[plastic-memory] 梦境设置读不全，自动体检跳过职责未知的范围')
+      if (duties.every(duty => duty === 'unknown')) return
+    }
     await this.deps.onChecked?.()
     const now = this.deps.now()
     // 到期、且没在等失败后的重试时间的范围
-    const dueNow = await Promise.all(status.scopes.map(s => this.isDue(s, now)))
-    const due = status.scopes.filter((s, i) => checkupDuty(duties, s.scope) === 'full' && dueNow[i])
+    const dueNow = await Promise.all(status.scopes.map((s, i) => duties[i] === 'full' && this.isDue(s, now)))
+    const due = status.scopes.filter((_, i) => dueNow[i])
     for (const [i, { scope }] of due.entries()) {
       checking.current = undefined
-      const currentDuties = await readCheckupDuties(this.deps.dreams)
-      if (!currentDuties.isComplete) { this.log.warn('[plastic-memory] 梦境设置读不全，这轮自动体检不运行'); return }
-      if (checkupDuty(currentDuties, scope) !== 'full') continue
+      if (await this.readDuty(scope) !== 'full') continue
       checking.current = { scope, since: startedAt }
       if (this.isDisposed || !this.deps.isGovernanceEnabled()) return
       // 每次开跑现读选择和默认模型：用户在两次之间换了模型（别的进程里换的也算）就用新的
@@ -190,7 +191,7 @@ export class AutoCheckupScheduler {
     this.log.warn('[plastic-memory] 自动体检这一轮出错，稍后再试', err)
     if (current === undefined) return
     try {
-      if (checkupDuty(await readCheckupDuties(this.deps.dreams), current.scope) !== 'full') return
+      if (await this.readDuty(current.scope) !== 'full') return
       // 原话进体检记录和视图：先遮掉疑似密钥。这轮开始之后这个范围已有体检做完、或已记过失败，就不再记（见 recordRoundFailure）
       // 选择读不出带上 code，界面写成中英文说明，不只给服务端原话
       const code = err instanceof ModelSelectionUnreadable ? { code: err.code } : {}
@@ -204,9 +205,7 @@ export class AutoCheckupScheduler {
   private async recordModelUnavailable(scopes: readonly Scope[], cause: ModelUnavailableCause, since: number): Promise<void> {
     try {
       for (const scope of scopes) {
-        const duties = await readCheckupDuties(this.deps.dreams)
-        if (!duties.isComplete) return
-        if (checkupDuty(duties, scope) !== 'full') continue
+        if (await this.readDuty(scope) !== 'full') continue
         try {
           await this.deps.checkups.recordRoundModelUnavailable(scope, cause, since)
         } catch (err) {
@@ -230,8 +229,8 @@ export class AutoCheckupScheduler {
     const controller = new AbortController()
     this.controller = controller
     const stopDutyCheck = this.deps.timer.interval(() => {
-      void readCheckupDuties(this.deps.dreams).then(state => {
-        if (checkupDuty(state, scope) === 'dreams') controller.abort(new CheckupDutyChanged())
+      void this.readDuty(scope).then(duty => {
+        if (duty === 'dreams') controller.abort(new CheckupDutyChanged())
       })
     }, CHECKUP_DUTY_REREAD_MS)
     try {
@@ -258,6 +257,11 @@ export class AutoCheckupScheduler {
     }
   }
 
+  private async readDuty(scope: Scope) {
+    const [duty] = await readAutoCheckupDuties(this.deps.dreams, [scope])
+    return duty
+  }
+
   /** 迟到的完成记录盖不住更新的失败；重试时间仍按当前频率计算。 */
   private async isDue(status: CheckupView['scopes'][number], now: number): Promise<boolean> {
     if (!status.isCheckable || status.frequency === 'manual') return false
@@ -269,7 +273,7 @@ export class AutoCheckupScheduler {
 
   /** 认领到之后重读体检记录：这个范围此刻还到期（别的进程刚查完的不到期；别的进程刚记了失败、还没到重试时间的也不跑）。 */
   private async isStillDue(target: Scope): Promise<boolean> {
-    if (checkupDuty(await readCheckupDuties(this.deps.dreams), target) !== 'full') return false
+    if (await this.readDuty(target) !== 'full') return false
     const { scopes } = await this.deps.status()
     const now = this.deps.now()
     const status = scopes.find(({ scope }) => scopeKey(scope) === scopeKey(target))

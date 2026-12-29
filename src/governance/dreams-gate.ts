@@ -177,6 +177,35 @@ export async function readCheckupDuties(dreams?: Pick<DreamsStore, 'read'>): Pro
   try { return await dreams.read() } catch { return { ...empty, isComplete: false } }
 }
 
+/**
+ * 按传入顺序返回各范围的自动体检职责。整表读不出时全为未知；只有部分条目读不出时，复读清单里缺的键。
+ * 挂账时自动忽略例外仍须读全整表，不能用这里的结果授权。
+ */
+export async function readAutoCheckupDuties(dreams: Pick<DreamsStore, 'read' | 'getChecked'> | undefined, scopes: readonly Scope[]): Promise<Array<ReturnType<typeof checkupDuty>>> {
+  const state = await readCheckupDuties(dreams)
+  if (dreams === undefined || !state.hasUnreadEntries) return scopes.map(scope => checkupDuty(state, scope))
+
+  const unread = new Set<string>()
+  const { settings, records } = state
+  const reread = async (key: string) => {
+    const got = await dreams.getChecked(key)
+    if (!got.isReadable) unread.add(key)
+    else if (got.value?.enabled !== undefined) settings.set(key, got.value.enabled)
+  }
+  let needsDefault = false
+  for (const scope of scopes) {
+    const key = scopeKey(scope)
+    if (!records.has(key)) await reread(key)
+    if (!unread.has(key) && !settings.has(key)) needsDefault = true
+  }
+  if (needsDefault && !settings.has(DREAMS_ALL_KEY)) await reread(DREAMS_ALL_KEY)
+  return scopes.map(scope => {
+    const { isOwn, isEnabled } = resolveDreamsEnabled(settings, scope)
+    if (unread.has(scopeKey(scope)) || (!isOwn && unread.has(DREAMS_ALL_KEY))) return 'unknown'
+    return isEnabled ? 'dreams' : 'full'
+  })
+}
+
 /** 横向配对归项目成员所在范围，两条全局记忆归全局。 */
 export function pairOwner(records: readonly [MemoryRecord, MemoryRecord]): Scope {
   return scopeOfMemory(records.find(r => r.scope === 'workspace') ?? records[0])!
