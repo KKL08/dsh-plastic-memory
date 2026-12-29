@@ -145,7 +145,7 @@ function normalize(text: string): string {
  * 其他段整段保留：路径、文件名、标识符的分隔符交给 unicode61 拆，词序靠短语查询保住。
  * 代价：混排的词典词（如 4s店）不作为一个词，查它等于各段都要命中。
  */
-function segments(text: string): Segment[] {
+export function segments(text: string): Segment[] {
   const out: Segment[] = []
   for (const [seg, han, kanaHangul] of text.matchAll(SEGMENT)) {
     if (han !== undefined) out.push({ text: seg, kind: 'han' })
