@@ -1083,6 +1083,35 @@ describe('自动体检菜单：每 N 天的输入', () => {
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
+  const returnToTrigger = () => {
+    const { gateway } = setup()
+    daysInput().focus()
+    fireEvent.change(daysInput(), { target: { value: '12' } })
+    // jsdom 不执行 Shift+Tab 的默认焦点移动。
+    autoButton().focus()
+    expect(autoButton()).toHaveFocus()
+    expect(menu()).toBeInTheDocument()
+    expect(gateway.executed).toEqual([])
+    return gateway
+  }
+
+  it('Shift+Tab 回到按钮后按 Esc 关闭菜单，再点外面也不提交天数', () => {
+    const gateway = returnToTrigger()
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(autoButton()).toHaveFocus()
+    fireEvent.pointerDown(document.body)
+    expect(gateway.executed).toEqual([])
+  })
+
+  it('Shift+Tab 回到按钮后焦点继续移出组件，收起菜单并提交改过的合法天数', async () => {
+    const gateway = returnToTrigger()
+    await act(async () => { runButton().focus() })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(runButton()).toHaveFocus()
+    expect(gateway.executed.map(e => e.command)).toEqual([{ cmd: 'set-auto-checkup', scope: { kind: 'all' }, frequency: 12 }])
+  })
+
   it('Esc 放弃改了一半的天数', () => {
     const { gateway } = setup()
     fireEvent.change(daysInput(), { target: { value: '12' } })
