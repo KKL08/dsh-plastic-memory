@@ -196,3 +196,17 @@ export async function workspaceMapWritten(cwd: string, trigger: () => unknown): 
     requests.mockRestore()
   }
 }
+
+/** 只等触发期间该会话的写入。压缩失败时快照沿用上一份，应当没有新请求。写入失败也会兑现，调用方仍要读文件核对。 */
+export async function sessionViewWritten<T>(sessionId: string, expected: 'write' | 'unchanged', trigger: () => Promise<T>): Promise<T> {
+  const requests = vi.spyOn(ViewWriter.prototype, 'requestSession')
+  try {
+    const result = await trigger()
+    const writes = requests.mock.results.filter((_, i) => requests.mock.calls[i]![0].sessionId === sessionId)
+    expect(writes).toHaveLength(expected === 'write' ? 1 : 0)
+    await Promise.all(writes.map(r => r.value))
+    return result
+  } finally {
+    requests.mockRestore()
+  }
+}

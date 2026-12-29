@@ -102,7 +102,7 @@ describe('配置热生效（loader/volatile-update）', () => {
   it('改上限、超限处理、溯源档位后，同一会话下一次组装就按新值（不等压缩）', async () => {
     const t = await setup()
     await t.putGlobal({ id: 'mem_k', type: 'knowledge', name: '报销截止', content: '报销截止每月 25 日', summary: '报销截止日' })
-    const first = await t.assembleOnce()
+    const first = await t.withSessionView('write', t.assembleOnce)
     expect(first).toContain(defaultGuidance('strict'))
     expect(first).toContain('mem_k')
     await t.sessionView(v => expect(v).toMatchObject({ budget: 4000, overflowMode: 'relax', injectedIds: ['mem_k'], omittedCount: 0 }))
@@ -110,7 +110,7 @@ describe('配置热生效（loader/volatile-update）', () => {
 
     const paths = await t.update({ snapshotTokenBudget: 1.5, snapshotOverflow: 'strict', evidenceLookup: 'active' })
     expect(paths).toEqual([['snapshotTokenBudget'], ['snapshotOverflow'], ['evidenceLookup']])
-    const second = await t.assembleOnce()
+    const second = await t.withSessionView('write', t.assembleOnce)
     expect(second).toContain(defaultGuidance('active'))
     expect(second).not.toContain(defaultGuidance('strict'))
     expect(second).not.toContain('- [mem_k]') // 严格按 1.5 token 的上限：这条装不下
@@ -198,12 +198,12 @@ describe('配置热生效（loader/volatile-update）', () => {
   it('热更新后组装出的文本没变就不发：只在文本变了时恰好多一份', async () => {
     const t = await setup()
     await t.putGlobal({ id: 'mem_k', type: 'knowledge', name: '报销截止', content: '报销截止每月 25 日', summary: '报销截止日' })
-    const first = await t.assembleOnce()
+    const first = await t.withSessionView('write', t.assembleOnce)
     expect(t.snapshotCount()).toBe(1)
 
     // 放宽上限：这条本来就装得下，文本不变；会话视图换成新上限，说明这次热更新确实重新组装过
     expect(await t.update({ snapshotTokenBudget: 8000 })).toEqual([['snapshotTokenBudget']])
-    expect(await t.assembleOnce()).toBe(first)
+    expect(await t.withSessionView('write', t.assembleOnce)).toBe(first)
     await t.sessionView(v => expect(v).toMatchObject({ budget: 8000, injectedIds: ['mem_k'] }))
     expect(t.snapshotCount()).toBe(1)
 
@@ -551,27 +551,29 @@ describe('配置热生效（loader/volatile-update）', () => {
   it('快照来历：首次冻结是对话开始时；失败的压缩不改；配置热更新后文本变了是对话中重新带入；成功压缩后重建是压缩后，压缩前新写入的进了带入', async () => {
     const t = await setup()
     await t.putGlobal({ id: 'mem_p', type: 'preference', content: '测试里不要 mock 数据库' })
-    await t.assembleOnce()
+    await t.withSessionView('write', t.assembleOnce)
     await t.sessionView(v => expect(v).toMatchObject({ origin: 'start', coreIds: ['mem_p'], injectedIds: ['mem_p'] }))
-    const saved = await t.save({ type: 'project', name: '冻结到 3 月', content: 'merge freeze 到 3 月 5 日' })
+    const saved = await t.withSessionView('write', () => t.save({ type: 'project', name: '冻结到 3 月', content: 'merge freeze 到 3 月 5 日' }))
     const id = saved.record!.id
 
     // 失败的压缩不标过期、不重建，视图还是首次冻结那份
-    t.endCompaction(4_000, 'summarizer failed')
-    await t.assembleOnce()
+    await t.withSessionView('unchanged', () => {
+      t.endCompaction(4_000, 'summarizer failed')
+      return t.assembleOnce()
+    })
     const unchanged = await t.sessionView(v => expect(v).toMatchObject({ origin: 'start', savedIds: [id] }))
     expect(unchanged.compactedAt).toBeUndefined()
 
-    // 配置热更新重建：期间新记了一条，文本变了要补发，来历是对话中重新带入。会话视图是旁路节流写入，条件都放进等待里
+    // 配置热更新重建：期间新记了一条，文本变了要补发，来历是对话中重新带入
     await t.update({ evidenceLookup: 'active' })
-    await t.assembleOnce()
+    await t.withSessionView('write', t.assembleOnce)
     await t.sessionView(v => {
       expect(v).toMatchObject({ origin: 'refreshed', savedIds: [id] })
       expect(v.compactedAt).toBeUndefined()
     })
 
     t.endCompaction(5_000)
-    await t.assembleOnce()
+    await t.withSessionView('write', t.assembleOnce)
     await t.sessionView(v => {
       expect(v).toMatchObject({ origin: 'compacted', compactedAt: 5_000, savedIds: [id] })
       expect(v.injectedIds).toContain(id)
@@ -581,7 +583,7 @@ describe('配置热生效（loader/volatile-update）', () => {
   it('调高上限：超限提醒当场按新上限重算（不等下一次组装），用量回到上限以内就了结，视图跟着重写', async () => {
     const t = await setup({ snapshotTokenBudget: 20 })
     await t.putGlobal({ id: 'mem_long', type: 'preference', name: '长偏好', summary: '长偏好', content: '回答先给结论再讲理由，'.repeat(30) })
-    await t.assembleOnce()
+    await t.withSessionView('write', t.assembleOnce)
     const { usedTokens, workspacePath } = await t.sessionView(v => expect(v.usedTokens).toBeGreaterThan(40))
     await globalView(t, 'pending', pendingViewSchema, v => expect(v.items.map(i => i.kind)).toEqual(['overflow']))
     const readNow = async <T>(name: keyof typeof GUI_VIEW_FILES, schema: { parse(v: unknown): T }) =>

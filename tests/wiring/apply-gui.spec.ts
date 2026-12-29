@@ -282,8 +282,8 @@ describe('GUI 命令接线', () => {
 
   it('模型 memory_save 后全部记忆里就有这条：右侧栏「这次对话新记的」按会话视图的 savedIds 到全部记忆里取卡片，两边都要到位', async () => {
     const t = await setup()
-    await t.assembleOnce()
-    const saved = await t.save({ type: 'project', name: '冻结到 3 月', content: 'merge freeze 到 3 月 5 日' })
+    await t.withSessionView('write', t.assembleOnce)
+    const saved = await t.withSessionView('write', () => t.save({ type: 'project', name: '冻结到 3 月', content: 'merge freeze 到 3 月 5 日' }))
     const id = saved.record!.id
     await t.sessionView(v => expect(v.savedIds).toEqual([id]))
     const library = await globalView(t, 'library', libraryViewSchema, v => expect(libraryIds(v)).toContain(id))

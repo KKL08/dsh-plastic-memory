@@ -17,7 +17,7 @@ import { IN_SNAPSHOT_NOTE } from '../../src/tools/search.ts'
 import { DIALOGUE_QUOTE_TAG } from '../../src/search/dialogue-format.ts'
 import { GUI_VIEW_DIR, sessionViewFile, sessionViewSchema } from '../../src/gui/contract.ts'
 import { openUserTurn } from '../helpers/session-log.ts'
-import { registerPluginCleanup, mockCtx, makeTmpRoot } from '../helpers/plugin-host.ts'
+import { registerPluginCleanup, mockCtx, makeTmpRoot, sessionViewWritten } from '../helpers/plugin-host.ts'
 import { setup } from '../helpers/plugin-setup.ts'
 
 registerPluginCleanup()
@@ -117,8 +117,8 @@ describe('注入链接线', () => {
     const search = async (session: Session, query: string) =>
       (await defs.get('memory_search')!.execute({ query }, fakeExec({ agent: { session } as unknown as ToolRunContext['agent'] }))) as { hits: Array<{ id: string; content: string }> }
     const recallStats = () => readFile(join(memoryRoot, STATE_DIR, RECALL_STATS_FILE), 'utf8').catch(() => '')
-    const sessionView = (sessionId: string) => vi.waitFor(async () =>
-      sessionViewSchema.parse(JSON.parse(await readFile(join(memoryRoot, GUI_VIEW_DIR, sessionViewFile(sessionId)), 'utf8'))))
+    const sessionView = async (sessionId: string) =>
+      sessionViewSchema.parse(JSON.parse(await readFile(join(memoryRoot, GUI_VIEW_DIR, sessionViewFile(sessionId)), 'utf8')))
     const listens = (name: string) => ctx.listeners.has(name)
     const tool = (name: string) => defs.get(name)!
     return { memoryRoot, errors, preStep, step, failRequest, finishRequest, compact, addMemory, search, recallStats, sessionView, listens, tool }
@@ -481,37 +481,40 @@ describe('注入链接线', () => {
     const t = await boot({ memories: [{ id: 'mem_core', type: 'preference', content: '测试里不要 mock 数据库' }] })
     expect(t.listens('system-prompt/assemble')).toBe(false)
     const session = hostSession('sess-1')
-    await t.step(session, 1, { messages: [userSaid('你好')] })
+    await sessionViewWritten(session.header.id, 'write', () => t.step(session, 1, { messages: [userSaid('你好')] }))
     await t.addMemory()
-    await t.step(session, 2, { inner: () => t.compact(session) })
+    await sessionViewWritten(session.header.id, 'write', () => t.step(session, 2, { inner: () => t.compact(session) }))
     expect(visibleSnapshots(session)).toEqual([expect.stringContaining('压缩后新增的偏好 zebra')])
     expect((await t.search(session, 'zebra')).hits[0]!.content).toBe(IN_SNAPSHOT_NOTE)
-    await vi.waitFor(async () => expect(await t.sessionView('sess-1')).toMatchObject({ origin: 'compacted' }))
+    expect(await t.sessionView('sess-1')).toMatchObject({ origin: 'compacted' })
   })
 
   it('快照来历：首次发送是对话开始时；成功压缩后补发是压缩后、带压缩时刻；失败的压缩不改', async () => {
     const t = await boot()
     const session = hostSession('sess-1')
-    await t.step(session, 1, { messages: [userSaid('你好')] })
-    await vi.waitFor(async () => expect(await t.sessionView('sess-1')).toMatchObject({ origin: 'start' }))
-    await t.step(session, 2, { inner: () => t.compact(session, { error: 'summarizer failed', time: 4_000 }) })
-    expect((await t.sessionView('sess-1')).compactedAt).toBeUndefined()
-    await t.step(session, 3, { inner: () => t.compact(session, { time: 5_000 }) })
-    await vi.waitFor(async () => expect(await t.sessionView('sess-1')).toMatchObject({ origin: 'compacted', compactedAt: 5_000 }))
+    await sessionViewWritten(session.header.id, 'write', () => t.step(session, 1, { messages: [userSaid('你好')] }))
+    const initial = await t.sessionView('sess-1')
+    expect(initial).toMatchObject({ origin: 'start' })
+    await sessionViewWritten(session.header.id, 'unchanged', () => t.step(session, 2, { inner: () => t.compact(session, { error: 'summarizer failed', time: 4_000 }) }))
+    const unchanged = await t.sessionView('sess-1')
+    expect(unchanged).toEqual(initial)
+    expect(unchanged.compactedAt).toBeUndefined()
+    await sessionViewWritten(session.header.id, 'write', () => t.step(session, 3, { inner: () => t.compact(session, { time: 5_000 }) }))
+    expect(await t.sessionView('sess-1')).toMatchObject({ origin: 'compacted', compactedAt: 5_000 })
   })
 
   it('快照来历读 turnBoundary 投影：本实例首次冻结时会话已过第 1 轮记为重新带入，即使可见历史里已有同文本快照、这次没发', async () => {
     const first = await boot()
     const session = hostSession('sess-1')
-    await first.step(session, 1, { messages: [userSaid('你好')] })
+    await sessionViewWritten(session.header.id, 'write', () => first.step(session, 1, { messages: [userSaid('你好')] }))
 
     // 插件重载（新实例、同一记忆目录），续上同一段历史，已到第 3 轮
     const projections = { stateOf: (_s: object, key: string) => (key === 'turnBoundary' ? { openTurnStartSeq: 1, lastTurn: 3 } : undefined) }
     const second = await boot({ memoryRoot: first.memoryRoot, get: name => (name === 'sessionProjections' ? projections : undefined) })
     const resumed = hostSession('sess-1', {}, session.snapshotEvents())
     const next: Decision = { kind: 'enter', messages: [userSaid('继续')] }
-    expect(await second.step(resumed, 1, { decision: next, turn: 3 })).toBe(next)
-    await vi.waitFor(async () => expect(await second.sessionView('sess-1')).toMatchObject({ origin: 'resumed' }))
+    expect(await sessionViewWritten(resumed.header.id, 'write', () => second.step(resumed, 1, { decision: next, turn: 3 }))).toBe(next)
+    expect(await second.sessionView('sess-1')).toMatchObject({ origin: 'resumed' })
   })
 
   it('同一记忆目录上的两个插件实例（两个进程）：一边 memory_save 存下的记忆，另一边新开的会话第一步就带入、能搜到', async () => {
@@ -538,8 +541,8 @@ describe('注入链接线', () => {
   it('投影读不到（服务缺席或读取抛错）按对话开始时', async () => {
     const t = await boot({ get: () => { throw new Error('no such service') } })
     const session = hostSession('sess-none')
-    await t.step(session, 1, { messages: [userSaid('你好')] })
-    await vi.waitFor(async () => expect(await t.sessionView('sess-none')).toMatchObject({ origin: 'start' }))
+    await sessionViewWritten(session.header.id, 'write', () => t.step(session, 1, { messages: [userSaid('你好')] }))
+    expect(await t.sessionView('sess-none')).toMatchObject({ origin: 'start' })
   })
 
   it('快照消息写进会话失败：只记日志，decision 原样返回；下一个发送点再发', async () => {
@@ -566,9 +569,9 @@ describe('注入链接线', () => {
   it('快照冻结写该会话的视图；这次对话 memory_save 新记的 id 追加进去', async () => {
     const t = await setup()
     await t.putGlobal({ id: 'mem_p', type: 'preference', content: '测试里不要 mock 数据库' })
-    await t.assembleOnce()
+    await t.withSessionView('write', t.assembleOnce)
     const frozen = await t.sessionView(v => expect(v).toMatchObject({ sessionId: 'sess-hot', injectedIds: ['mem_p'], savedIds: [] }))
-    const saved = await t.save({ type: 'project', name: '冻结到 3 月', content: 'merge freeze 到 3 月 5 日' })
+    const saved = await t.withSessionView('write', () => t.save({ type: 'project', name: '冻结到 3 月', content: 'merge freeze 到 3 月 5 日' }))
     expect(saved.kind).toBe('saved')
     await t.sessionView(v => expect(v).toEqual({ ...frozen, savedIds: [saved.record!.id] }))
   })
