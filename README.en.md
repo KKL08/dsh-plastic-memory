@@ -152,9 +152,9 @@ Issues are welcome and help us improve the plugin. Please choose the template th
 
 - [Bug report](https://github.com/KKL08/dsh-plastic-memory/issues/new?template=bug_report.yml): something isn't working as expected
 - [Feature request](https://github.com/KKL08/dsh-plastic-memory/issues/new?template=feature_request.yml): suggest a new feature or an improvement
-- [Other](https://github.com/KKL08/dsh-plastic-memory/issues/new/choose): questions, or anything that doesn't fit the two templates above
+- [Other](https://github.com/KKL08/dsh-plastic-memory/issues/new/choose): questions and other feedback
 
-You can also ask your agent to draft it using the [issue templates](https://github.com/KKL08/dsh-plastic-memory/tree/main/.github/ISSUE_TEMPLATE). Please check the draft for private information before submitting.
+You can also ask your agent to draft it using the [issue templates](https://github.com/KKL08/dsh-plastic-memory/tree/main/.github/ISSUE_TEMPLATE). Remember to check it for private information before submitting.
 
 You can browse existing feedback in [Issues](https://github.com/KKL08/dsh-plastic-memory/issues). At this stage of the project, outside pull requests are not open yet.
 

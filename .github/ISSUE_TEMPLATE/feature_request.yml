@@ -5,9 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢建议！简单几句话也很有帮助。Issue 公开可见，请不要包含 API key 和隐私信息。
+        感谢你的建议！
 
-        Thanks for the suggestion! Even a few sentences are helpful. Issues are public, so please leave out API keys and private information.
+        Thanks for your suggestion!
 
   - type: textarea
     id: problem
@@ -25,6 +25,6 @@ body:
     attributes:
       label: 建议方案 / Proposed solution
       description: |
-        如果已经有具体的想法，欢迎描述你希望它如何工作，也可以附上截图或示例。
+        你希望它如何工作？可以附上截图或示例。
 
-        If you have something in mind, please describe how you'd like it to work. Screenshots and examples are welcome.
+        How would you like it to work? Screenshots and examples are welcome.
