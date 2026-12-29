@@ -1,4 +1,4 @@
-import { anchorSourceMode, anchorsOf, hasStaleFactTime, isQuoteAnchor, QUOTE_ANCHOR_KIND, type ChangeKind, type ChangeTrailEntry, type MemoryRecord, type SourceAnchor } from './record-schema.ts'
+import { anchorSourceMode, anchorsOf, CONFIDENCE_BY_SOURCE, hasStaleFactTime, isQuoteAnchor, QUOTE_ANCHOR_KIND, type ChangeKind, type ChangeTrailEntry, type MemoryRecord, type SourceAnchor } from './record-schema.ts'
 import type { ContentAsOf } from './record-schema.ts'
 import { clipText } from './save-signals.ts'
 import { maskSecrets } from './secrets.ts'
@@ -92,13 +92,16 @@ function stampedAnchors(change: Pick<Change, 'anchor' | 'quote' | 'by' | 'at'>, 
 }
 
 /**
- * 出处清单封顶（新的在前），保住两种锚：最近一个写下内容的锚（不是补证），最近一个原话出处锚。
+ * 出处清单封顶（新的在前），保住最近的内容锚、最近的原话锚和最高档里最近的锚。
  * 注入的无人值守标注看的是最近一次写下内容的锚，原话出处是回到原对话的唯一入口，补证多了两者都不能被挤没。
+ * 读盘时把握受现存出处的最高档限制，弱补证不能挤掉这一档的最后一个锚。
  * 截取前几个之后，受保护的锚落在截掉的部分里，就按新旧顺序放回末尾，挤掉留下部分里最旧的不受保护的锚。
  */
 function cappedTrail(trail: readonly SourceAnchor[]): SourceAnchor[] {
   const kept = trail.slice(0, SOURCE_TRAIL_CAP)
-  const guarded = new Set([trail.find(a => a.change !== 'corroborate'), trail.find(isQuoteAnchor)].filter(a => a !== undefined))
+  const strongest = trail.reduce((best, a) =>
+    CONFIDENCE_BY_SOURCE[anchorSourceMode(a)] > CONFIDENCE_BY_SOURCE[anchorSourceMode(best)] ? a : best)
+  const guarded = new Set([trail.find(a => a.change !== 'corroborate'), trail.find(isQuoteAnchor), strongest].filter(a => a !== undefined))
   const restored = trail.filter(a => guarded.has(a) && !kept.includes(a))
   for (let i = 0; i < restored.length; i++) kept.splice(kept.findLastIndex(a => !guarded.has(a)), 1)
   return [...kept, ...restored]

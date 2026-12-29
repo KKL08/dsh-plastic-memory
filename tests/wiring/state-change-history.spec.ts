@@ -122,6 +122,16 @@ describe('补证', () => {
     expect((await current(e, made.id)).confidence).toBe(0.9)
   })
 
+  it('推断来的记忆经用户确认后再连续弱补证九次，重新读盘时把握仍是 0.9', async () => {
+    const e = env()
+    const made = await create(e, { sourceMode: 'agent-inferred' })
+    expect(made.confidence).toBe(0.5)
+    updated(await update(e, made.id, { change: 'corroborate', sourceMode: 'user-explicit' }))
+    expect((await current(e, made.id)).confidence).toBe(0.9)
+    for (let i = 0; i < 9; i++) updated(await update(e, made.id, { change: 'corroborate', sourceMode: 'agent-inferred' }))
+    expect((await current(env(), made.id)).confidence).toBe(0.9)
+  })
+
   it('给了把握就按给的算：低于这次依据的上限时只升到给的值', async () => {
     const e = env()
     const made = await create(e, { sourceMode: 'agent-inferred' })
