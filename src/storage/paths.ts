@@ -117,6 +117,9 @@ export const CHECKUP_CACHE_FILE = 'checkup-cache.sqlite'
 /** 对话记录库的文件名（在本机状态目录下）。 */
 export const DIALOGUE_RECORDS_FILE = 'dialogue-records.sqlite'
 
+/** 对话关键词索引按版本和代分文件，清理时用同一前缀认出旧文件。 */
+export const DIALOGUE_KEYWORDS_PREFIX = 'dialogue-keywords-v'
+
 /** APFS 等大小写不敏感文件系统上，memory.md 会与索引 MEMORY.md 相互覆盖——文件命名处必须避让。 */
 export function isReservedFileName(fileName: string): boolean {
   return fileName.toLowerCase() === INDEX_FILE.toLowerCase()
