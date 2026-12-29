@@ -14,7 +14,7 @@
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-DeepSeek%20Harness%20v0.2.2--rc.1%20%E2%80%93%20v0.4.0--rc.1-4D6BFF)
 
-[Installation](#installation) · [Getting started](#getting-started) · [Guides](#guides)
+[Installation](#installation) · [Getting started](#getting-started) · [Guides](#guides) · [Feedback](#feedback)
 
 </div>
 
@@ -148,7 +148,15 @@ The guides are currently available in Chinese only.
 
 ## Feedback
 
-Bug reports and feature suggestions are welcome in [Issues](https://github.com/KKL08/dsh-plastic-memory/issues). At this stage of the project, outside pull requests are not open yet.
+Issues are welcome and help us improve the plugin. Please choose the template that best fits your feedback:
+
+- [Bug report](https://github.com/KKL08/dsh-plastic-memory/issues/new?template=bug_report.yml): something isn't working as expected
+- [Feature request](https://github.com/KKL08/dsh-plastic-memory/issues/new?template=feature_request.yml): suggest a new feature or an improvement
+- [Other](https://github.com/KKL08/dsh-plastic-memory/issues/new/choose): questions, or anything that doesn't fit the two templates above
+
+You can also ask your agent to draft it using the [issue templates](https://github.com/KKL08/dsh-plastic-memory/tree/main/.github/ISSUE_TEMPLATE). Please check the draft for private information before submitting.
+
+You can browse existing feedback in [Issues](https://github.com/KKL08/dsh-plastic-memory/issues). At this stage of the project, outside pull requests are not open yet.
 
 ## Data and privacy
 

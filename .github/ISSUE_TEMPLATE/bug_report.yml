@@ -1,0 +1,32 @@
+name: Bug 反馈 / Bug report
+description: 反馈使用中遇到的问题 / Report something that isn't working as expected
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！这是一份建议模板，只有「问题描述」需要填写，其他内容知道多少写多少就好。Issue 公开可见，请不要包含 API key 和隐私信息。
+
+        Thanks for the report! This is a suggested template: only the description is required, and you can fill in whatever else you know. Issues are public, so please leave out API keys and private information.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 问题描述 / Describe the bug
+      description: 遇到了什么问题，预期是怎样的？可以直接粘贴截图或报错。 / What happened, and what did you expect? Feel free to paste screenshots or error messages.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: 使用环境 / Environment
+      value: |
+        - 插件版本 / Plugin version:
+        - DeepSeek Harness 版本 / DeepSeek Harness version:
+        - 操作系统 / OS:

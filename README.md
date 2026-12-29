@@ -14,7 +14,7 @@
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-DeepSeek%20Harness%20v0.2.2--rc.1%20%E2%80%93%20v0.4.0--rc.1-4D6BFF)
 
-[安装](#安装) · [上手](#上手) · [使用指南](#使用指南)
+[安装](#安装) · [上手](#上手) · [使用指南](#使用指南) · [反馈](#反馈与建议)
 
 </div>
 
@@ -135,7 +135,15 @@ dsh plugin --profile web add dsh-plastic-memory
 
 ## 反馈与建议
 
-欢迎在 [Issues](https://github.com/KKL08/dsh-plastic-memory/issues) 里反馈 bug 与提出新功能想法。目前出于项目阶段考虑，暂时未开放外部 PR。
+欢迎提交 Issue，帮助我们改进这个插件。请根据反馈类型，点击对应的入口模板填写：
+
+- [Bug 反馈](https://github.com/KKL08/dsh-plastic-memory/issues/new?template=bug_report.yml)：使用中遇到了错误或异常
+- [功能建议](https://github.com/KKL08/dsh-plastic-memory/issues/new?template=feature_request.yml)：希望增加新功能，或改进现有功能
+- [其他问题](https://github.com/KKL08/dsh-plastic-memory/issues/new/choose)：使用上的疑问，或不属于以上两类的反馈
+
+也可以让 agent 帮你整理：请它参考[反馈模板](https://github.com/KKL08/dsh-plastic-memory/tree/main/.github/ISSUE_TEMPLATE)填写，提交前请检查一遍，确认没有隐私信息。
+
+已有的反馈可以在 [Issues](https://github.com/KKL08/dsh-plastic-memory/issues) 中查看。目前出于项目阶段考虑，暂时未开放外部 PR。
 
 ## 数据与隐私
 

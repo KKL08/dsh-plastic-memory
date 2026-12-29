@@ -1,0 +1,30 @@
+name: 功能建议 / Feature request
+description: 提出新功能或改进建议 / Suggest a new feature or an improvement
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢建议！简单几句话也很有帮助。Issue 公开可见，请不要包含 API key 和隐私信息。
+
+        Thanks for the suggestion! Even a few sentences are helpful. Issues are public, so please leave out API keys and private information.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景 / Use case
+      description: |
+        你会在什么情况下用到这个功能？期望可以解决什么问题？
+
+        When would you use this feature, and what problem do you hope it would solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: 建议方案 / Proposed solution
+      description: |
+        如果已经有具体的想法，欢迎描述你希望它如何工作，也可以附上截图或示例。
+
+        If you have something in mind, please describe how you'd like it to work. Screenshots and examples are welcome.
