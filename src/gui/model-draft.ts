@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { askModel } from '../ask-model.ts'
 import { jsonObjectIn } from '../json-reply.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import type { SemanticLlm } from '../governance/semantic-scan.ts'
@@ -121,13 +122,9 @@ export function parseDraftOutput(raw: string): MemoryDraft | null {
 export async function generateDraft(input: DraftInput, llm: SemanticLlm): Promise<
   { ok: true; draft: MemoryDraft } | { ok: false; code: 'llm-failed' | 'llm-invalid-output'; detail: string }
 > {
-  let raw: string
-  try {
-    raw = await llm.complete(buildDraftPrompt(input))
-  } catch (error) {
-    return { ok: false, code: 'llm-failed', detail: error instanceof Error ? error.message : String(error) }
-  }
-  const draft = parseDraftOutput(raw)
+  const reply = await askModel(() => llm.complete(buildDraftPrompt(input)))
+  if (!reply.ok) return { ok: false, code: 'llm-failed', detail: reply.detail }
+  const draft = parseDraftOutput(reply.raw)
   return draft === null ? { ok: false, code: 'llm-invalid-output', detail: '模型的输出不是要求的 JSON 格式' } : { ok: true, draft: withPreviousLabels(draft, input.previous) }
 }
 

@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { askModel } from '../ask-model.ts'
+import { maskDiagnostic } from '../secrets.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { idsToNames, type SemanticLlm } from '../governance/semantic-scan.ts'
 import { PLAN_ACTIONS, type EditPlan, type PlanOp } from './contract.ts'
@@ -92,14 +94,10 @@ export function parsePlanOutput(raw: string, ids: readonly string[]): { ok: true
 export async function generatePlan(input: PlanInput, llm: SemanticLlm): Promise<
   { ok: true; plan: EditPlan } | { ok: false; code: 'llm-failed' | 'llm-invalid-output'; detail: string }
 > {
-  let raw: string
-  try {
-    raw = await llm.complete(buildPlanPrompt(input))
-  } catch (error) {
-    return { ok: false, code: 'llm-failed', detail: error instanceof Error ? error.message : String(error) }
-  }
-  const r = parsePlanOutput(raw, input.records.map(rec => rec.id))
-  return r.ok ? { ok: true, plan: withNamesForIds(r.plan, input.records) } : { ok: false, code: 'llm-invalid-output', detail: r.detail }
+  const reply = await askModel(() => llm.complete(buildPlanPrompt(input)))
+  if (!reply.ok) return { ok: false, code: 'llm-failed', detail: reply.detail }
+  const r = parsePlanOutput(reply.raw, input.records.map(rec => rec.id))
+  return r.ok ? { ok: true, plan: withNamesForIds(r.plan, input.records) } : { ok: false, code: 'llm-invalid-output', detail: maskDiagnostic(r.detail) }
 }
 
 /** 给用户看的文字里模型仍写了记忆 id 的，换成「名称」。 */
