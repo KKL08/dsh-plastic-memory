@@ -1574,6 +1574,12 @@ describe('交付卡与其他界面共用删除状态', () => {
       expect(chatCard().getByRole('button', { name: '删除这条记忆' })).toBeInTheDocument()
     })
 
+    it('两份完整视图都在保存时刻生成且都没有这条记忆，不判彻底删除', () => {
+      vanish(emptyViews(NOW))
+      expect(chatCard().queryByText(PURGED)).toBeNull()
+      expect(chatCard().getByRole('button', { name: '删除这条记忆' })).toBeInTheDocument()
+    })
+
     it('旧视图文件没有 generatedAt：不判彻底删除', () => {
       vanish(emptyViews(undefined))
       expect(chatCard().queryByText(PURGED)).toBeNull()
