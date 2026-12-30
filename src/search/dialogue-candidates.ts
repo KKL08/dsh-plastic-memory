@@ -37,7 +37,7 @@ export interface DialogueCandidateInput {
   evidence: DialogueEvidenceRead
   /** 当前会话；读不出它有哪些消息在上下文里时，contextFilter 里没有它。用宿主搜索的一路要，自建的不用。 */
   currentSessionId?: string
-  /** 到这个时刻（毫秒时间戳）不再等宿主的查询，带着已拿到的命中返回。用宿主搜索的一路要，自建的不用。 */
+  /** 到这个时刻（毫秒时间戳）停止等待宿主或核对关键词，带着已核对的命中返回。 */
   deadline?: number
 }
 
@@ -59,7 +59,7 @@ export interface DialogueCandidates extends DialogueQueryTerms {
   /**
    * 向量找到、不在 messages 里的一条消息，按整条正文（segments 是它的全部段）算不算这一路漏给的命中：算的交回命中项和挑好的含词段，
    * 接在 messages 后面，当作两路都找到；不算的答 undefined。
-   * 用宿主搜索的一路在没有全中消息时才给：宿主一次只给有限个会话，常见的词命中的会话给不全。
+   * 没有全中消息时才给：宿主一次只给有限个会话，自己的索引只交出排在前面的候选，都可能漏掉含词的消息。
    */
   missedHit?(segments: readonly DialogueSegment[]): Pick<DialogueMessageCandidate, 'matched' | 'segments'> | undefined
   /** 实际查的查询：超过长度上限时是截断后的。 */
@@ -108,6 +108,8 @@ export const COMMON_TERM_RATIO = 0.3
 export const DIALOGUE_CANDIDATE_LIMIT = 100
 /** 消息命中项数排序的项数上限，由基准定。 */
 export const COVERAGE_ORDER_MAX_TERMS = 8
+/** 向量找到的消息里有这么多个查询词，才算候选漏给的命中：只有一个词时多半是「用」「做」这类常见词碰巧出现。 */
+export const MISSED_HIT_MIN_WORDS = 2
 /** 按码点限制原话查询长度，控制计数和全文表达式的大小。 */
 export const DIALOGUE_QUERY_MAX_CHARS = 2048
 /**
@@ -116,7 +118,7 @@ export const DIALOGUE_QUERY_MAX_CHARS = 2048
  */
 export const DIALOGUE_EVIDENCE_MAX_TOKENS = 100_000
 
-/** 首轮放宽信息供输出说明使用；全词命中或空查询时 counts 为 undefined（全词命中且补位时也计数，但只用来挑补位的保留项，不放进这里）。 */
+/** 首轮放宽信息供输出说明使用。关键词索引给出各项条数，空查询时省略；旧全文索引全中时也省略。 */
 export interface DialogueRelaxation {
   isRelaxed: boolean
   /** 实际参与放宽的检索项，按原查询顺序。 */
@@ -124,7 +126,10 @@ export interface DialogueRelaxation {
   /** 没有用于放宽的常见词，不含剔光后加回的那一项。 */
   commonTerms: string[]
   /** 条数顺序对应原查询去重后的检索项；用宿主搜索的一路给不出条数，恒为 undefined。 */
-  counts: DialogueMessageCounts | undefined
+  counts: (DialogueMessageCounts & {
+    /** 和 terms 同序，为真时该词只报索引条数的上界。 */
+    upperBounds?: boolean[]
+  }) | undefined
   /** 给不出条数的一路：一条全中的都没有时，范围内一条都没命中的检索项。 */
   unmatchedTerms?: string[]
   isLimited: boolean

@@ -1,6 +1,6 @@
 import { createSegmentRanker } from '../../src/search/dialogue-rank.ts'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { keywordText, keywordTerms, keywordFrequency, keywordWhole } from '../../src/search/dialogue-keyword-text.ts'
+import { keywordBody, keywordHits, keywordText, keywordTerms, keywordFrequency, keywordWhole } from '../../src/search/dialogue-keyword-text.ts'
 import type { KeywordTerm } from '../../src/search/dialogue-keyword-text.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import type { DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
@@ -277,4 +277,33 @@ describe('原话索引和正文核对', () => {
       })
     }
   })
+})
+
+it('只规整查询用到的写法时，短词、拼合和分隔写法的词频和整词判断与整条一致', () => {
+  const raw = 'ß ＵｓｅｒＩｄ get_user_name userId i_d use-rid const{a,b,c,d,e,f}=get_user_name(x) 3月 café 人工合成 iPhone 17'
+  const doc = keywordText(raw)
+  for (const query of ['人工 合成', 'getusername', 'id 3', 'video ab xyz café', 'cafe iPhone17', 'get_user_name 合成 id']) {
+    const words = terms(query)
+    const body = keywordBody(raw, words)
+    expect(body.bodyLength).toBe(doc.bodyLength)
+    expect(keywordHits(raw, words)).toEqual(words.filter(word => keywordFrequency(doc, word)))
+    for (const word of words) {
+      expect(keywordFrequency(body, word)).toBe(keywordFrequency(doc, word))
+      expect(keywordWhole(body, word)).toBe(keywordWhole(doc, word))
+    }
+  }
+})
+
+it('筛选标识符时，词头夹分隔符、变音字母和同一串里的多个名字都能定位', () => {
+  const raw = '前缀 g_et_user_name(x)  c_afé  中间 get_user_name+get_user_name'
+  const words = terms('getusername cafe')
+  const doc = keywordBody(raw, words)
+  expect(words.map(word => keywordFrequency(doc, word))).toEqual([3, 1])
+  expect(keywordHits(raw, words)).toEqual(words)
+})
+
+it('短词表记下三个字以上的字母数字整词，和标识符拆出的段；太长的不记', () => {
+  const words = keywordText(`用age排序 Café ＡＰＩ getUserName ${'a'.repeat(64)} ${'b'.repeat(65)}`).words.split(' ')
+  expect(words).toEqual(expect.arrayContaining(['age', 'cafe', 'api', 'getusername', 'get', 'user', 'name', 'a'.repeat(64)]))
+  expect(words).not.toContain('b'.repeat(65))
 })

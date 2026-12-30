@@ -316,12 +316,14 @@ describe('独立文件和清理', () => {
     // 大量不同的三字符组把两端的标记隔开。两端分别只被长词表收为一个完整的组。
     const filler = Array.from({ length: 30000 }, (_, i) => String.fromCodePoint(0x20000 + i) + 'x').join('')
     const last = '𰀀𰀀𰀀'
-    store.commitBatch(batch(['abc', last]))
+    // 标点只进长词表，不会在短词表里另留一份整词。
+    const first = '!!!'
+    store.commitBatch(batch([first, last]))
     store.commitBatch(batch([filler], b))
     store.dropSession('a')
     const residual = () => {
       const bytes = readFileSync(path)
-      return ['abc', last].map(word => bytes.includes(word))
+      return [first, last].map(word => bytes.includes(word))
     }
     expect(residual()).toEqual([true, true])
     expect(store.tidyStep()).toBe(true)
@@ -334,7 +336,8 @@ describe('独立文件和清理', () => {
 
   it.each(['长词', '短词'])('%s表整理到一半又删会话，重置进度并抹掉两张表的新旧残词', kind => {
     // 在两张表的首尾各放一个标记。开头消失、末尾仍在，才算真正打断了这张表的合并。
-    const first = ['abc', 'qz']
+    // 长词表的标记用标点：字母数字词在短词表里还有一份整词。
+    const first = ['!!!', 'qz']
     const last = ['龘龘龘', '𠀀']
     const extra = ['xyz', 'zx']
     // 用足够多的不同字组把首尾隔开，两张表都保留足够多的行，避免删除时就合并。
@@ -372,9 +375,10 @@ describe('独立文件和清理', () => {
 
   it('只有一个会话时清空后整理也抹掉两张表里的残词', () => {
     store.commitBatch(batch(['zqxjkv 龘龘']))
+    expect(readFileSync(path).includes('zqxjkv')).toBe(true)
     store.dropSession('a')
     let steps = 0
     while (store.tidyStep()) expect(++steps).toBeLessThan(20)
-    for (const term of ['zqx', '龘龘']) expect(readFileSync(path).includes(term)).toBe(false)
+    for (const term of ['zqx', 'zqxjkv', '龘龘']) expect(readFileSync(path).includes(term)).toBe(false)
   })
 })
