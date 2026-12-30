@@ -1,5 +1,5 @@
 /**
- * 原话检索在真实宿主上走哪条路：宿主有全文搜索服务时用它，没有时用插件自建的索引。三趟启动共用一个数据目录：
+ * 原话检索在真实宿主上走哪条路：插件的关键词索引建完后优先用它，建完前可用宿主搜索。三趟启动共用一个数据目录：
  * 第一趟按宿主本来的配置，查路线、治理链路、按项目放行、删除、归档、服务晚就绪；第二趟停用宿主的搜索服务；第三趟让宿主的索引建不完。
  * 后两趟只在 0.4.0 起的宿主上有，前一趟的结果经交接文件传给后一趟。不调模型。
  *
@@ -68,9 +68,8 @@ export async function askHost(service: HostSearch, word: string, options: { sess
   throw new Error('宿主的查询没有结束帧')
 }
 
-/** 结束帧说明索引没建完：带计数，而且还有会话没收。 */
-export const isPartlyIndexed = (progress: Progress | undefined): boolean =>
-  progress?.state === 'indexing' && progress.counts !== undefined && progress.counts.indexed < progress.counts.total
+/** 结束帧说明索引还在建。没有命中时，带不带计数，走宿主那条路都会提示没建完。 */
+export const isIndexing = (progress: Progress | undefined): boolean => progress?.state === 'indexing'
 
 /** 开着却没起来的宿主配置项，写成「id:状态」。 */
 export const notActiveEntries = (loader: HostLoader): string[] =>
@@ -103,7 +102,7 @@ export async function runHostSearchCases(deps: HostSearchDeps): Promise<void> {
     if (value.kind !== 'saved' || value.record === undefined) throw new Error(`没存下：${JSON.stringify(value).slice(0, 400)}`)
     return value.record.id
   })
-  /** 说一条长消息，看只在后半段出现的词搜不搜得到，来认这次走的是哪条路。 */
+  /** 头尾各放一个不同的词，分别验证长消息两端都能命中。 */
   const longMessage = async (folder: string, label: string) => {
     const [head, tail] = [`${label}headprobe`, `${label}tailprobe`]
     const speaker = await stage.talk(folder)
@@ -117,14 +116,14 @@ export async function runHostSearchCases(deps: HostSearchDeps): Promise<void> {
       const isExpected = hasService === isAtLeast04(hostVersion)
       const folder = mkFolder('route')
       const { speaker, head, tail } = await longMessage(folder, 'route')
-      const waited = await stage.waitForTalk(folder, hasService ? tail : head, speaker)
-      const byTail = hasService ? waited : await (await stage.talk(folder)).search(tail)
+      const waited = await stage.waitForTalk(folder, head, speaker)
+      const byTail = await (await stage.talk(folder)).search(tail)
       const rows = records.session(speaker.id)
       return verdict([
         ['宿主有没有搜索服务和版本相符', isExpected, `host=${hostVersion} enabled=${hasService}`],
-        ['长消息收进来了', waited.isFound, `搜了 ${waited.tries} 次 ${clip(waited.text)}`],
-        [hasService ? '后半段搜得到' : '自建路线只收前半段，后半段搜不到', quotedSessions(byTail.text).includes(speaker.id) === hasService, clip(byTail.text)],
-        [hasService ? '收下时不写自己的全文行' : '收下时写了自己的全文行', rows.segmentIds.length > 0 && (rows.indexed === 0) === hasService, `段=${rows.segmentIds.length} 全文行=${rows.indexed}`],
+        ['长消息开头搜得到', waited.isFound, `搜了 ${waited.tries} 次 ${clip(waited.text)}`],
+        ['长消息末尾搜得到', quotedSessions(byTail.text).includes(speaker.id) && byTail.text.includes(tail), clip(byTail.text)],
+        ['长消息写进自己的关键词索引', rows.segmentIds.length > 1 && rows.indexed > 0, `段=${rows.segmentIds.length} 消息=${rows.indexed}`],
       ])
     })
     if (!hasService) return
@@ -147,6 +146,7 @@ export async function runHostSearchCases(deps: HostSearchDeps): Promise<void> {
         segmentIds: rows.segmentIds, generations: records.generations(), notActive: notActiveEntries(loader),
       }
       return verdict([
+        ['原话已写进自己的关键词索引', rows.segmentIds.length > 0 && rows.indexed > 0, `段=${rows.segmentIds.length} 消息=${rows.indexed}`],
         ['给的引用是那句话', ref === saidRef, `${ref}，应是 ${saidRef}`],
         ['从记忆回查到那句话', byMemory.kind === 'ok' && byMemory.text.includes(said), `${byMemory.kind} ${clip(byMemory.text)}`],
         ['按引用读到那句话', byRef.kind === 'ok' && byRef.text.includes(said), `${byRef.kind} ${clip(byRef.text)}`],
@@ -254,8 +254,10 @@ export async function runHostSearchCases(deps: HostSearchDeps): Promise<void> {
       const first = await stage.talk(early)
       await first.say('latebeforeprobe 服务起来之前说的')
       const withoutService = await stage.waitForTalk(early, 'latebeforeprobe', first)
+      const earlyRows = records.session(first.id)
       await setDisabled(loader, SERVICE_ENTRY, false)
       const isReady = service()?.capabilities().enabled === true
+      const byOldWord = await (await stage.talk(early)).search('latebeforeprobe')
       const later = mkFolder('late-after')
       const { speaker, tail } = await longMessage(later, 'lateafter')
       const withService = await stage.waitForTalk(later, tail, speaker)
@@ -263,9 +265,11 @@ export async function runHostSearchCases(deps: HostSearchDeps): Promise<void> {
       return verdict([
         ['插件起来时没有搜索服务', !hadService, '服务还在'],
         ['没有服务时照样搜得到', withoutService.isFound, `搜了 ${withoutService.tries} 次 ${clip(withoutService.text)}`],
+        ['服务启动前已写进自己的关键词索引', earlyRows.segmentIds.length > 0 && earlyRows.indexed > 0, `段=${earlyRows.segmentIds.length} 消息=${earlyRows.indexed}`],
         ['服务重新起来了', isReady, '服务不可用'],
-        ['之后的检索走宿主的索引', withService.isFound, `搜了 ${withService.tries} 次 ${clip(withService.text)}`],
-        ['之后收的不写自己的全文行', rows.segmentIds.length > 0 && rows.indexed === 0, `段=${rows.segmentIds.length} 全文行=${rows.indexed}`],
+        ['服务启动后仍搜得到之前的原话', quotedSessions(byOldWord.text).includes(first.id) && byOldWord.text.includes('latebeforeprobe'), clip(byOldWord.text)],
+        ['服务启动后搜得到新消息末尾', withService.isFound && withService.text.includes(tail), `搜了 ${withService.tries} 次 ${clip(withService.text)}`],
+        ['服务启动后仍写进自己的关键词索引', rows.segmentIds.length > 1 && rows.indexed > 0, `段=${rows.segmentIds.length} 消息=${rows.indexed}`],
       ])
     })
 
@@ -312,10 +316,10 @@ export async function runHostSearchCases(deps: HostSearchDeps): Promise<void> {
         ['从记忆回查到同一段正文', byMemory.text === before.readByMemory && byMemory.text.includes(said), `${byMemory.kind} 之前 ${clip(before.readByMemory)}，现在 ${clip(byMemory.text)}`],
         ['按引用读到同一段正文', byRef.text === before.readByRef && byRef.text.includes(said), `${byRef.kind} 之前 ${clip(before.readByRef)}，现在 ${clip(byRef.text)}`],
         ['记忆带着原话', quote?.includes(said) === true, clip(withQuote.text)],
-        ['走宿主索引时收的，按关键词搜不到', timesOf(byWord.text, said) === 0, clip(byWord.text)],
+        ['停用前的原话仍能按关键词找到', refsOf(byWord.text, sessionId).includes(ref) && timesOf(byWord.text, said) === 1, clip(byWord.text)],
         ['停用后收的搜得到', waited.isFound, `搜了 ${waited.tries} 次 ${clip(waited.text)}`],
         ['长消息的前半段搜得到', byHead.isFound, `搜了 ${byHead.tries} 次 ${clip(byHead.text)}`],
-        ['长消息的后半段搜不到，确实走自建索引', !quotedSessions(byTail.text).includes(speaker.id), clip(byTail.text)],
+        ['长消息的后半段搜得到', quotedSessions(byTail.text).includes(speaker.id) && byTail.text.includes(tail), clip(byTail.text)],
       ])
     })
     return
@@ -324,7 +328,9 @@ export async function runHostSearchCases(deps: HostSearchDeps): Promise<void> {
   await stage.run('HOST-SEARCH-INDEX-INCOMPLETE', async () => {
     const folder = mkFolder('partial')
     const other = await stage.talk(folder)
-    await other.say('这场对话说的是别的事')
+    await other.say('partialreadyprobe 这场对话说的是别的事')
+    // 同一数据目录重启后先让记录库追平，再用宿主的前后两次进度夹住待测查询。
+    const ready = await stage.waitFor(folder, 'partialreadyprobe', ({ text }) => quotedSessions(text).includes(other.id) && records.isReady())
     const searcher = await stage.talk(folder)
     const { first, found, last } = await searcher.turn('以前说过什么', async ({ exec }) => {
       await searcher.flush()
@@ -333,9 +339,10 @@ export async function runHostSearchCases(deps: HostSearchDeps): Promise<void> {
       return { first, found, last: await askHost(service()!, 'partialmissingprobe') }
     })
     return verdict([
-      ['检索前后宿主都报没建完，带计数', isPartlyIndexed(first.progress) && isPartlyIndexed(last.progress), `前 ${JSON.stringify(first.progress)} 后 ${JSON.stringify(last.progress)}`],
-      ['说了索引没建完', found.text.includes(DIALOGUE_INCOMPLETE_NOTES['index-incomplete']), clip(found.text)],
-      ['没说「没有找到」', !found.text.includes(DIALOGUE_NO_HIT), clip(found.text)],
+      ['检索前后宿主都报没建完', isIndexing(first.progress) && isIndexing(last.progress), `前 ${JSON.stringify(first.progress)} 后 ${JSON.stringify(last.progress)}`],
+      ['自己的索引已收录同项目的原话', ready.isFound && records.session(other.id).indexed > 0, clip(ready.text)],
+      ['不提示宿主索引没建完', !found.text.includes(DIALOGUE_INCOMPLETE_NOTES['index-incomplete']), clip(found.text)],
+      ['自己的索引已查全，明确说没有找到', found.text.includes(DIALOGUE_NO_HIT), clip(found.text)],
     ])
   })
 }

@@ -84,7 +84,6 @@ function ingest(logs: readonly SessionLog[], options: { complete?: boolean; queu
     db.commitBatch({
       gen, sessionId, revision: s.revision, dictionary: 'dict', fromWatermark: -1, watermark: intake.watermark,
       segments: intake.rows.map(r => ({ ...r, segment: r.segment })),
-      index: [...new Set(intake.rows.map(r => r.seq))].map(seq => ({ seq, w: 'w', b: '', c: '' })),
       turns: intake.turns,
     })
   }

@@ -46,7 +46,7 @@ function collect(sessionId: string, events: RawEvent[], rest: { inheritedEventCo
   const session = db.startSession(gen, sessionId, { cwd: undefined, isSubagent: false })!
   const intake = intakeOf({ header: { id: sessionId, isSeeded: true, ...rest.header }, inheritedEventCount: rest.inheritedEventCount ?? 0, events }, -1)
   if (intake.kind !== 'rows') throw new Error('预期收录')
-  expect(db.commitBatch({ gen, sessionId, revision: session.revision, dictionary: '', fromWatermark: -1, watermark: intake.watermark, segments: intake.rows, turns: intake.turns, writeFullTextIndex: false, index: [] })).toBe(true)
+  expect(db.commitBatch({ gen, sessionId, revision: session.revision, dictionary: '', fromWatermark: -1, watermark: intake.watermark, segments: intake.rows, turns: intake.turns })).toBe(true)
 }
 
 /** 命中就是 corpus 里含查询词的那些；放行的会话缺省是 corpus 里的全部。 */

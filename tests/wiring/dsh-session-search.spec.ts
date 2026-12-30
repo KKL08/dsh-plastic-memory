@@ -191,27 +191,27 @@ describe('在一个会话里查', () => {
 })
 
 describe('原话检索走哪条路', () => {
-  it('没有搜索服务、服务还没就绪：走自建；就绪后走宿主', () => {
+  it('没有服务或服务未就绪时不可用，就绪后可用', () => {
     let service: FakeSessionSearch | undefined
     const routing = createDshDialogueRouting({ get: name => (name === 'sessionSearch' ? service : undefined) })
-    expect(routing.current()).toBe('self-built')
+    expect(routing.isAvailable()).toBe(false)
     service = new FakeSessionSearch()
     service.enabled = false
-    expect(routing.current()).toBe('self-built')
+    expect(routing.isAvailable()).toBe(false)
     service.enabled = true
-    expect(routing.current()).toBe('host')
+    expect(routing.isAvailable()).toBe(true)
   })
 
-  it('走过宿主之后服务关了或撤下了：答宿主不可用，不回到自建；恢复后又可用', () => {
+  it('走过宿主之后服务关了或撤下了：当次答不可用；恢复后又可用', () => {
     const host = new FakeSessionSearch()
     let service: FakeSessionSearch | undefined = host
     const routing = createDshDialogueRouting({ get: name => (name === 'sessionSearch' ? service : undefined) })
-    expect(routing.current()).toBe('host')
+    expect(routing.isAvailable()).toBe(true)
     host.enabled = false
-    expect(routing.current()).toBe('host-unavailable')
+    expect(routing.isAvailable()).toBe(false)
     service = undefined
-    expect(routing.current()).toBe('host-unavailable')
+    expect(routing.isAvailable()).toBe(false)
     service = new FakeSessionSearch()
-    expect(routing.current()).toBe('host')
+    expect(routing.isAvailable()).toBe(true)
   })
 })

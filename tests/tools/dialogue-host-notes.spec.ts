@@ -35,9 +35,9 @@ const withDeadline = (provider: DialogueCandidateProvider): DialogueCandidatePro
   },
 })
 
-/** talks 是各会话从 1 号起的消息；当前会话是 s，inContextSeqs 是它仍在上下文里的，'unknown' 表示读不出。 */
-async function search(query: string, talks: Record<string, string[]>, { inContextSeqs = [] as number[] | 'unknown', prepare = (_: CorpusSearch) => {} } = {}) {
-  const corpus = new CorpusSearch(Object.entries(talks).flatMap(([sessionId, texts]) => texts.map((text, i) => ({ sessionId, seq: i + 1, text }))))
+/** talks 是各会话从 1 号起的消息，indexed 是宿主索引里的，不给就和 talks 一样；当前会话是 s，inContextSeqs 是它仍在上下文里的，'unknown' 表示读不出。 */
+async function search(query: string, talks: Record<string, string[]>, { inContextSeqs = [] as number[] | 'unknown', indexed = talks, prepare = (_: CorpusSearch) => {} } = {}) {
+  const corpus = new CorpusSearch(Object.entries(indexed).flatMap(([sessionId, texts]) => texts.map((text, i) => ({ sessionId, seq: i + 1, text }))))
   prepare(corpus)
   const logs = Object.fromEntries(Object.entries(talks).map(([id, texts]) => [id, { header: { id, isSeeded: false }, inheritedEventCount: 0, events: [event(0, 'turn/start'), ...texts.map((text, i) => user(i + 1, text))] }]))
   const host = { ...sourceHost(logs), listSessions: async () => Object.keys(talks).map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })) }
@@ -91,4 +91,22 @@ it('等宿主查询时记录库被删：原话这一路按不可用返回，没�
   const found = await search('部署', { s: ['别的'], a: ['部署'] }, { prepare: corpus => { corpus.beforeAnswer = () => db.destroy() } })
   expect(found).toEqual({ kind: 'unavailable', notes: [], windows: [], merged: [] })
   expect(renderDialogueSearch(found)).toBe('')
+})
+
+it('宿主只说正在建，排除上下文和常见词后没有结果，只说明已查部分', async () => {
+  const found = await search('common rare missing', { s: ['rare'], a: ['common'], b: ['common'] }, {
+    inContextSeqs: [1],
+    prepare: corpus => { corpus.coverage = { isComplete: false, progress: { state: 'indexing' } } },
+  })
+  expect(found.windows).toEqual([])
+  expect(found.notes).toEqual(['DeepSeek Harness 的会话索引还没建完，这次原话可能没查全。', '已经查到的部分里没有找到。'])
+})
+
+it('宿主只说正在建，报的命中核对正文后不在，只说明已查部分', async () => {
+  const found = await search('deploy', { s: ['别的'], a: ['other'] }, {
+    indexed: { a: ['deploy'] },
+    prepare: corpus => { corpus.coverage = { isComplete: false, progress: { state: 'indexing' } } },
+  })
+  expect(found.windows).toEqual([])
+  expect(found.notes).toEqual(['DeepSeek Harness 的会话索引还没建完，这次原话可能没查全。', '已经查到的部分里没有找到。'])
 })

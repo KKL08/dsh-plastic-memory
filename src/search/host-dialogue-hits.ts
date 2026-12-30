@@ -61,7 +61,7 @@ export interface HostHit extends HostHitPlace {
 }
 
 /** 没查全的原因：宿主索引没建完或读不出；有会话没查成；到截止时间没查完；有命中对话记录库还没收到。 */
-export type HostIncompleteReason = 'index-incomplete' | 'session-incomplete' | 'timed-out' | 'not-caught-up'
+export type HostIncompleteReason = 'indexing' | 'index-incomplete' | 'session-incomplete' | 'timed-out' | 'not-caught-up'
 
 export interface HostHits {
   /** 去重后的检索项，按查询先后，各带发给宿主的写法。 */
@@ -85,7 +85,7 @@ function hostTerms(query: string, tokenizer: DialogueTokenizer): HostHits['terms
   return [...new Set(dialogueTerms(query, tokenizer))].map(term => ({ term, literal: literals.get(term) ?? term }))
 }
 
-/** 不带计数的 indexing 日常每次搜索都会短暂出现，不算没查全；settled 同样没说缺了什么。 */
+/** 不带计数的 indexing 常会短暂出现，只有要下没找到的结论时才算没查全。 */
 const isIndexIncomplete = ({ isComplete, progress }: SessionSearchCoverage): boolean =>
   !isComplete && progress !== undefined && (progress.state === 'failed' || (progress.state === 'indexing' && progress.counts !== undefined))
 
@@ -130,6 +130,7 @@ class HostQueries {
     }))
     if (answer === undefined) return undefined
     if (isIndexIncomplete(answer.coverage)) this.incomplete.add('index-incomplete')
+    else if (!answer.coverage.isComplete && answer.coverage.progress?.state === 'indexing') this.incomplete.add('indexing')
     return { places: answer.hits.map(hit => placeOf(hit.sessionId, hit)), hasMore: answer.hasMore }
   }
 
@@ -230,6 +231,8 @@ export async function queryHostHits(query: HostHitsQuery, deps: HostHitsDeps): P
   if (literals.length === 0) return { terms, words: [], hits: [], incomplete: [] }
   return withQueries(query, deps, async queries => {
     const { words, hits } = await collectHits(literals, query, queries)
+    // 命中的消息核对正文后可能一条不剩，还在建这件事照实交出，由下结论的地方判。
+    if (queries.incomplete.has('index-incomplete')) queries.incomplete.delete('indexing')
     return { terms, words, hits, incomplete: [...queries.incomplete] }
   })
 }

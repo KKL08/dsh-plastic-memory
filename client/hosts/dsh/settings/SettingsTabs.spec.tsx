@@ -164,7 +164,7 @@ describe('「怎么用」：带入、检索、核对', () => {
     open('怎么用')
     const search = within(panel()).getByRole('heading', { name: '检索' }).closest('section')!
     const labels = [...search.querySelectorAll('.pm-setting-label')].map(el => el.textContent)
-    expect(labels).toEqual(['检索策略', '每次检索最多返回', '语义检索', '接口和模型'])
+    expect(labels).toEqual(['检索策略', '检索工具输出', '每次检索最多返回', '语义检索', '接口和模型'])
     expect(within(search).queryByRole('button', { name: '高级' })).toBeNull()
     expect(search.querySelector('.pm-setting--sub')).toBeNull()
     expect(search.lastElementChild).toHaveClass('pm-group-card')
@@ -222,6 +222,27 @@ describe('「怎么用」：带入、检索、核对', () => {
     expect(screen.getByText(/重新带入记忆/)).toBeInTheDocument()
     await clickDialogSave()
     expect(form.value.search).toMatchObject({ source: 'dialogue', memoryQuotes: false })
+  })
+
+  it('检索工具输出：排在检索策略下面，缺省关；打开后保存写配置键，不说会重新带入记忆', async () => {
+    const { form } = setup()
+    open('怎么用')
+    expect(sw('检索工具输出')).toHaveAttribute('aria-checked', 'false')
+    expect(seg('检索策略', '两路都查').compareDocumentPosition(sw('检索工具输出')) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    fireEvent.click(sw('检索工具输出'))
+    fireEvent.click(save())
+    expect(confirmLines()).toEqual(['检索工具输出：关 → 开'])
+    expect(screen.queryByText(/重新带入记忆/)).toBeNull()
+    await clickDialogSave()
+    expect(form.calls[0]!.ops).toEqual([{ op: 'set', path: ['search', 'dialogueToolResults'], value: true }])
+  })
+
+  it('检索工具输出：只查记忆时换一句说明，开关照常能改', () => {
+    setup({ value: section({ search: { source: 'memory', dialogueToolResults: true } }) })
+    open('怎么用')
+    expect(sw('检索工具输出')).toHaveAttribute('aria-checked', 'true')
+    expect(sw('检索工具输出')).toBeEnabled()
+    expect(screen.getByText('检索策略是「只查记忆」时不查原话，这项只影响 Agent 按引用查看原对话。')).toBeInTheDocument()
   })
 
   it('「附带原话」只是一个开关，没有分档', () => {
@@ -855,7 +876,7 @@ describe('小节和项的顺序', () => {
     open('怎么用')
     expect(within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['带入', '检索', '记忆溯源'])
     expect(labelsOf('带入')).toEqual(['带入上限（token）', '超出上限时'])
-    expect(labelsOf('检索')).toEqual(['检索策略', '每次检索最多返回', '语义检索', '接口和模型'])
+    expect(labelsOf('检索')).toEqual(['检索策略', '检索工具输出', '每次检索最多返回', '语义检索', '接口和模型'])
     expect(labelsOf('记忆溯源')).toEqual(['核对溯源策略', '记忆附带出处原话'])
   })
 

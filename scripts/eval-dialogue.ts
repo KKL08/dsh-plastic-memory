@@ -1,18 +1,16 @@
 /**
- * 中文原话评估：自造日志经追库、收录、切段和分词进入临时 SQLite，记忆写入临时 FileTable。
+ * 中文原话评估：测试日志经追库、收录、切段和分词进入临时 SQLite，记忆写入临时 FileTable。
  * 手动运行，不进 CI：
  *
  *   node scripts/eval-dialogue.ts
  *   node scripts/eval-dialogue.ts --rerank
  *   node scripts/eval-dialogue.ts --recall-only
- *   node scripts/eval-dialogue.ts --recall-only --all-only
  *
- * 先逐题校验生产权重下的对照路径与 executeSearch 完整输出同序，再按类别打印前五消息命中。
- * 权重对照只在 store.search 边界替换 weights，仍调用真实 SQLite 与生产排序、融合、装填。
- * 输出包含两种分词模式、两种来源、九组权重、预算复核、固定常量的跳过说明及逐题延迟。
+ * 逐题重建结构化结果，核对完整工具输出，再按类别打印前五消息命中。
+ * 输出包含两种分词模式、两种来源、预算复核、固定常量的跳过说明及逐题延迟。
  * 前五只取结构化消息中 matched 非空的独立命中；背景和记忆附带原话分别统计。
- * 普通题关闭工具结果，tool-result 题单独开启；--all-only 在数据库边界只放行原查询的全词表达式。
- * --recall-only 只运行同序自检和召回统计，不运行权重、预算与延迟对照。
+ * 普通题关闭工具结果，tool-result 题单独开启。
+ * --recall-only 只运行同序自检和召回统计。
  * 换说法只旁列；调参差异排除它。结果只打印到标准输出。
  * 规则排序逐题计时五次；--rerank 留出重排比较入口，尚未接入模型。
  * 另报四项：答案消息进没进候选、答案所在轮的名次、最终文字里有没有答案句（不带和带已知裁剪阈值各一遍）、
@@ -44,7 +42,7 @@ import { findMemoryCandidates, type MemoryCandidate } from '../src/search/memory
 import { memoryLane, quoteMemories, withDialogueSegments, type MemoryQuotes } from '../src/tools/memory-quotes.ts'
 import { finalizeSearch } from '../src/tools/search-budget.ts'
 import { segmentKey, fuseMessages } from '../src/search/dialogue-rank.ts'
-import { dialogueTokenizer, DIALOGUE_BM25_WEIGHTS } from '../src/search/dialogue-tokenizer.ts'
+import { dialogueTokenizer } from '../src/search/dialogue-tokenizer.ts'
 import { resetJieba } from '../src/search/jieba-segmenter.ts'
 import { dialogueBudgetOf, dialogueNote, formatMessageRef } from '../src/search/dialogue-format.ts'
 import { isSameAsMemory, memoryLabelOf, MEMORY_QUOTE_LIMIT } from '../src/search/memory-quotes.ts'
@@ -56,11 +54,10 @@ import { DIALOGUE_SHAPE_QUERIES as shapeQueries, DIALOGUE_SHAPE_SESSIONS as shap
 import { InMemoryKvTable, InMemoryBatchKvTable } from '../tests/helpers/in-memory-kv.ts'
 import { record } from '../tests/helpers/record.ts'
 import { readsOf } from '../tests/helpers/session-reads.ts'
-import { createIndexedCandidates, type DialogueCandidateStore } from '../src/search/dialogue-candidates.ts'
+import { createKeywordCandidates } from '../src/search/keyword-candidates.ts'
 import { createDialogueEvidence } from '../src/search/dialogue-evidence.ts'
 
 type Source = 'dialogue' | 'both'
-type Weights = readonly [number, number, number]
 type Row = { relaxed: boolean; partialThree: { tokens: number; given: number }; text: string; refs: string[]; backgroundRefs: string[]; attachedRefs: string[]; memoryIds: string[]; answers: Array<{ ref: string; candidateMessageRank: number; message?: { ref: string; text: string; tier: string }; matched: string[]; hitRank: number; background: boolean; attached: boolean }>; shape: AnswerShape[] }
 type Results = Map<string, Row>
 /** 主题目和形状样例共用的题目外形。 */
@@ -98,10 +95,7 @@ export function answerPosition(answerText: string, parts: { messages: ReadonlyAr
 }
 const exec = { signal: new AbortController().signal } as ToolRunContext
 const log = { info() {}, warn() {}, error() {} }
-/** 评测的检索依赖：另带着查候选用的库，按题换掉查库方法后重建候选提供方。 */
-interface EvalDeps extends SearchToolDeps { dialogue: DialogueSearchDeps & { store: DialogueCandidateStore } }
-const withStore = <T extends DialogueSearchDeps>(dialogue: T, store: DialogueCandidateStore) => ({ ...dialogue, store, candidates: createIndexedCandidates({ store, tokenizer: dialogue.tokenizer }) })
-let allOnly = false
+interface EvalDeps extends SearchToolDeps { dialogue: DialogueSearchDeps }
 const includesTools = (q: EvalQuery) => q.category === 'tool-result'
 const key = (ref: { sessionId: string; seq: number }) => JSON.stringify([ref.sessionId, ref.seq])
 const missingJieba = {
@@ -110,9 +104,9 @@ const missingJieba = {
 }
 
 /**
- * 建评测环境：自造日志追进临时 SQLite，记忆写进临时 FileTable，返回检索依赖。调用方负责关库、删目录。
+ * 建评测环境：测试日志追进临时 SQLite，记忆写进临时 FileTable，返回检索依赖。调用方用 catchup.stop() 关库后删目录。补建场景传 deferKeywords，推进后用 checkBuilt 核对。
  */
-export async function setup(root: string, fixture: { sessions: readonly EvalSession[]; memories: readonly EvalMemory[] } = { sessions, memories }) {
+export async function setup(root: string, fixture: { sessions: readonly EvalSession[]; memories: readonly EvalMemory[]; deferKeywords?: boolean } = { sessions, memories }) {
   const { sessions, memories } = fixture
   const tokenizer = await dialogueTokenizer({ log })
   const db = new DialogueRecordStore({ path: join(root, 'dialogue.sqlite'), log })
@@ -126,10 +120,26 @@ export async function setup(root: string, fixture: { sessions: readonly EvalSess
   }
   const noReview = { sessionIds: async () => new Set<string>(), isMarkedNoReview: async () => false }
   const workspacesOf: ProjectAttributor['ofListed'] = async sessions => sessions.map(s => s.cwd)
-  const catchup = new DialogueCatchup({ store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer,
+  const createCatchup = (keywordDir?: string) => new DialogueCatchup({ store: db, keywordDir, host, noReview, workspacesOf, tokenizer: async () => tokenizer,
     knownWorkspaces: async () => [root], isEnabled: () => true, sessionStore: join(root, 'sessions'), log })
+  let catchup = createCatchup(fixture.deferKeywords ? undefined : root)
   const ready = await catchup.beforeSearch({ sessionId: context.session.id, workspacePath: root, isSubagent: false }, 60_000, 60_000)
   assert(ready.kind === 'ready' && ready.coverage.queued === 0 && ready.isCaughtUp, '评测前必须收齐全部日志')
+  const ids = sessions.map(s => s.log.header.id!)
+  const checkBuilt = () => {
+    const status = catchup.keywordStatus(ready.gen, ids)
+    assert(status.available && status.builtAt !== undefined && !status.lagging, '关键词索引必须建全')
+  }
+  if (fixture.deferKeywords) {
+    // 模拟升级后第一次打开已有记录库，补建由检索前追赶和后台推进共同完成。
+    catchup.stop()
+    catchup = createCatchup(root)
+  } else checkBuilt()
+  const candidates = (gen: number, sessionIds: readonly string[]) => {
+    const status = catchup.keywordStatus(gen, sessionIds)
+    if (!status.available) return undefined
+    return { ...status, provider: createKeywordCandidates({ store: () => status.store, tokenizer: async () => tokenizer }) }
+  }
   const store = new MemoryStore(new FileTable({ root: join(root, 'memories'), stats: new InMemoryKvTable<RecallStats>() }), undefined, new InMemoryBatchKvTable())
   for (const m of memories) await store.put(record({
     id: m.id, name: m.name, summary: m.summary, content: m.body, scope: 'workspace', workspacePath: root,
@@ -137,36 +147,23 @@ export async function setup(root: string, fixture: { sessions: readonly EvalSess
   }))
   const deps: EvalDeps = { store, host, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }),
     tokenizer: { log }, searchSource: () => 'both', memoryQuotes: () => true,
-    dialogue: { store: db, candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, tokenizer: async () => tokenizer, includeTools: () => false, hasBackgroundTimer: () => true } }
-  return { db, deps, context, host, noReview, workspacesOf, tokenizer }
+    dialogue: { candidates, evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, tokenizer: async () => tokenizer, includeTools: () => false, hasBackgroundTimer: () => true } }
+  return { db, deps, context, host, noReview, workspacesOf, tokenizer, catchup, candidates, checkBuilt }
 }
 
-// 只替换真实数据库接受的参数；不复制召回或排序算法。
-// budget 缺省不传：和产品默认一样不单独按 token 限，自检才是拿两份相同配置互相比。
-export function variant(deps: EvalDeps, weights: Weights, budget?: number): EvalDeps {
-  const d = deps.dialogue
-  const store = d.store
-  return { ...deps, dialogue: withStore({ ...d, budget: () => budget }, {
-    countMessages: store.countMessages.bind(store), countExcluded: store.countExcluded.bind(store), termHits: store.termHits.bind(store),
-    search: (gen, match, opts) => store.search(gen, match, { ...opts, weights }),
-  }) }
+function withBudget(deps: EvalDeps, budget: number): EvalDeps {
+  return { ...deps, dialogue: { ...deps.dialogue, budget: () => budget } }
 }
-// 全词对照只在查库边界屏蔽其他表达式；真实分词、计数、排序和装填照常调用。
-async function queryDeps(q: EvalQuery, deps: EvalDeps): Promise<EvalDeps> {
-  const d = deps.dialogue
-  const store = d.store
-  const all = (await d.tokenizer()).match(q.query)?.all
-  return { ...deps, dialogue: withStore({ ...d, includeTools: () => includesTools(q) }, allOnly ? {
-    countMessages: store.countMessages.bind(store), countExcluded: store.countExcluded.bind(store), termHits: store.termHits.bind(store),
-    search: (gen, match, opts) => match === all ? store.search(gen, match, opts) : [],
-  } : store) }
+
+function queryDeps(q: EvalQuery, deps: EvalDeps): EvalDeps {
+  return { ...deps, dialogue: { ...deps.dialogue, includeTools: () => includesTools(q) } }
 }
 
 /**
  * 跑一道题，再用同一批真实函数重建结构化路径，断言和工具的最终文字一致。
  */
 export async function runOne(q: EvalQuery, source: Source, base: EvalDeps): Promise<Row> {
-  const deps = await queryDeps(q, base)
+  const deps = queryDeps(q, base)
   const result = await executeSearch({ query: q.query, source, limit: 5 }, exec, deps)
   const dialogueText = result.dialogueText
   assert(dialogueText !== undefined && !result.pathNote && !(['dialogue-unavailable', 'dialogue-timeout'] as const).some(code => dialogueText.includes(dialogueNote(code))), '原话路径必须成功')
@@ -276,15 +273,15 @@ export const mainSet: readonly DialogueEvalQuery[] = mainSetOf(queries.filter(q 
 const mainCategories = categories.filter(category => category !== 'missing-term')
 const recordedIdOf = (questionId: string, query: string) => mainSet.find(q => q.id.startsWith(`${questionId}/r`) && q.query === query)!.id
 const gated = mainSet.filter(q => q.category !== 'paraphrase')
-const weightQueries = queries.filter(q => ['bigram', 'single-char', 'mixed', 'identifier', 'fullwidth'].includes(q.category))
-const guards = queries.filter(q => ['cross-word', 'no-answer'].includes(q.category))
+
+
 
 // 带已知裁剪阈值再跑一遍完整工具，只取最终文字判答案句还在不在；结构化读数沿用不带阈值那一遍。
 async function withPruned(deps: EvalDeps, source: Source, selected: readonly EvalQuery[], rows: Results): Promise<Set<string>> {
   const pruned = { ...deps, host: { ...deps.host, toolResultPrunerOf: () => ({ config: { thresholdChars: EVAL_PRUNER_THRESHOLD_CHARS } }) } }
   const changed = new Set<string>()
   for (const q of selected) {
-    const text = renderSearchResult(await executeSearch({ query: q.query, source, limit: 5 }, exec, await queryDeps(q, pruned)))
+    const text = renderSearchResult(await executeSearch({ query: q.query, source, limit: 5 }, exec, queryDeps(q, pruned)))
     const row = rows.get(q.id)!
     if (text !== row.text) changed.add(q.id)
     for (const [i, answer] of q.answers.entries()) row.shape[i]!.isGivenPruned = isAnswerGiven(text, answer.answerText)
@@ -377,11 +374,10 @@ async function latencyTable(steps: SortStep[]) {
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { rerank: { type: 'boolean', default: false }, 'recall-only': { type: 'boolean', default: false }, 'all-only': { type: 'boolean', default: false } } })
-  allOnly = values['all-only']
+  const { values } = parseArgs({ options: { rerank: { type: 'boolean', default: false }, 'recall-only': { type: 'boolean', default: false } } })
   // 固定时区，让原话中的时间在不同机器上显示一致。
   process.env.TZ = 'UTC'
-  console.log('统计口径', JSON.stringify({ allOnly, defaultTools: false, toolQuestions: mainSet.filter(includesTools).map(q => q.id), top: 5, hitIdentity: 'DialogueMessage.matched', attached: 'separate', background: 'excluded',
+  console.log('统计口径', JSON.stringify({ defaultTools: false, toolQuestions: mainSet.filter(includesTools).map(q => q.id), top: 5, hitIdentity: 'DialogueMessage.matched', attached: 'separate', background: 'excluded',
     mainSet: { total: mainSet.length, keyword: mainSet.filter(q => !isSentence(q)).length, recorded: mainSet.filter(isSentence).length, recordedCalls: recordedCalls.length }, controls: controls.length,
     missingTerms: missingTerms.length }))
   console.log('新增指标口径', JSON.stringify({ unit: 'answer', candidate: 'retrieval.messages 里有答案消息', rankUnit: RANK_UNIT, rankTop: RANK_TOP,
@@ -398,8 +394,6 @@ async function main() {
       const baselines = new Map<Source, Results>()
       for (const source of ['dialogue', 'both'] as const) {
         const baseline = await run(deps, source, [...mainSet, ...controls, ...missingTerms])
-        const control = await run(variant(deps, DIALOGUE_BM25_WEIGHTS), source, [...mainSet, ...controls, ...missingTerms])
-        for (const q of [...mainSet, ...controls, ...missingTerms]) assert.deepEqual(control.get(q.id), baseline.get(q.id), `${mode}/${source}/${q.id} 同序自检`)
         baselines.set(source, baseline)
       }
       console.log(`同序自检通过：${mode}，两来源各 ${mainSet.length} 题主集合加 ${controls.length} 题对照、${missingTerms.length} 道缺词题`)
@@ -431,11 +425,7 @@ async function main() {
           tokens: relaxed.reduce((n, q) => n + (rule === 'windows' ? estimateTokens(baseline.get(q.id)!.text) : baseline.get(q.id)!.partialThree.tokens), 0),
           answers: relaxed.reduce((n, q) => n + q.answers.length, 0), given: relaxed.reduce((n, q) => n + (rule === 'windows' ? baseline.get(q.id)!.shape.filter(a => a.isGiven).length : baseline.get(q.id)!.partialThree.given), 0) }))
         if (values['recall-only']) continue
-        for (const b of [1, 2, 3]) for (const c of [0.5, 1, 2]) {
-          const rows = await run(variant(deps, [4, b, c]), source, [...weightQueries, ...guards])
-          console.log('权重', mode, source, `4/${b}/${c}`, JSON.stringify({ score: metrics(rows, weightQueries, baseline), guards: metrics(rows, guards, baseline) }))
-        }
-        const small = await run(variant(deps, DIALOGUE_BM25_WEIGHTS, 1000), source, mainSet)
+        const small = await run(withBudget(deps, 1000), source, mainSet)
         console.log('预算', mode, source, JSON.stringify({ configured: 1000, effective: dialogueBudgetOf(1000), score: metrics(small, gated, baseline) }))
         console.log('预算', mode, source, JSON.stringify({ configured: 1500, effective: dialogueBudgetOf(1500), score: metrics(baseline, gated, small) }))
       }
@@ -443,7 +433,7 @@ async function main() {
       for (const budget of [1000, 1500]) {
         let maxUsed = 0, evidence = 0, expanded = 0, maxChars = 0
         for (const q of mainSet) {
-          const result = await searchDialogue({ query: q.query }, context, (await queryDeps(q, variant(deps, DIALOGUE_BM25_WEIGHTS, budget))).dialogue)
+          const result = await searchDialogue({ query: q.query }, context, queryDeps(q, withBudget(deps, budget)).dialogue)
           assert.equal(result.kind, 'ready')
           assert((result.fill?.usedTokens ?? 0) <= dialogueBudgetOf(budget))
           maxUsed = Math.max(maxUsed, result.fill?.usedTokens ?? 0)
@@ -478,7 +468,7 @@ async function main() {
       console.log('重排开关', values.rerank ? '开启，等待模型适配器' : '关闭，仅规则排序')
       await latencyTable([{ name: '规则排序', run: q => runOne(q, 'both', deps) }])
     } finally {
-      env?.db.close()
+      env?.catchup.stop()
       resetJieba()
       await rm(root, { recursive: true, force: true })
     }
@@ -500,7 +490,7 @@ async function main() {
         await printShapes(`形状 ${mode} ${source}`, env.deps, source, shapeQueries, shapeCategories, rows)
       }
     } finally {
-      env?.db.close()
+      env?.catchup.stop()
       resetJieba()
       await rm(root, { recursive: true, force: true })
     }

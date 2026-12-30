@@ -5,10 +5,11 @@
  * 只用可擦除的 TypeScript 语法，由宿主进程直接加载（同 verify-plugin.ts）。
  */
 import { existsSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { DIALOGUE_QUOTE_TAG } from '../../src/search/dialogue-format.ts'
+import { listKeywordFiles } from '../../src/storage/dialogue-keywords.ts'
 import { DIALOGUE_RECORDS_FILE } from '../../src/storage/paths.ts'
 import type { AgentHandle, Agents, Exec } from './verify-plugin.ts'
 import { quotedSessions, takeTurn, type HostWorkspace, type TurnContext, type TurnStep } from './workspaces.ts'
@@ -73,7 +74,7 @@ export function longText(head: string, tail: string, chars = 16_000): string {
   return [head, ...Array.from({ length: Math.ceil(chars / paragraph.length) }, () => paragraph), tail].join('\n\n')
 }
 
-/** 插件的对话记录库里一个会话的行：段的 id、带全文行的有几段、是不是已移出。 */
+/** 插件的对话记录库里一个会话的行：段的 id、关键词索引收了几条消息、是不是已移出。 */
 export interface RecordedSession { segmentIds: number[]; indexed: number; isRemoved: boolean }
 
 /** 直接读插件的对话记录库（只读），核对它收了什么。宿主的数据目录里应当只有一个。 */
@@ -88,21 +89,38 @@ export class RecordsProbe {
     return this.read(db => JSON.stringify(db.prepare('SELECT gen, is_read FROM generations ORDER BY gen').all()))
   }
 
+  /** 新启动的宿主可能还有会话排队。先等待读取代建完、队列清空，才能用零命中核对路线。 */
+  isReady(): boolean {
+    return this.withIndex((db, index, gen) =>
+      db.prepare('SELECT 1 FROM generations WHERE gen = ? AND is_complete = 1 AND NOT EXISTS (SELECT 1 FROM queue WHERE gen = ?)').get(gen, gen) !== undefined
+      && index.prepare("SELECT 1 FROM meta WHERE key = 'built_at'").get() !== undefined) ?? false
+  }
+
   session(sessionId: string): RecordedSession {
-    return this.read(db => {
-      const gen = (db.prepare('SELECT gen FROM generations WHERE is_read = 1').get() as { gen: number } | undefined)?.gen ?? -1
-      const rows = db.prepare('SELECT id, id IN (SELECT rowid FROM messages_fts) AS indexed FROM segments WHERE gen = ? AND session_id = ? ORDER BY id').all(gen, sessionId) as Array<{ id: number; indexed: number }>
+    return this.withIndex((db, index, gen) => {
+      const rows = db.prepare('SELECT id FROM segments WHERE gen = ? AND session_id = ? ORDER BY id').all(gen, sessionId) as Array<{ id: number }>
+      const indexed = index.prepare('SELECT COUNT(*) AS n FROM messages JOIN sessions USING (session_key) WHERE session_id = ?').get(sessionId)!.n as number
       const session = db.prepare('SELECT is_removed FROM sessions WHERE gen = ? AND session_id = ?').get(gen, sessionId) as { is_removed: number } | undefined
-      return { segmentIds: rows.map(row => row.id), indexed: rows.filter(row => row.indexed === 1).length, isRemoved: session?.is_removed === 1 }
+      return { segmentIds: rows.map(row => row.id), indexed, isRemoved: session?.is_removed === 1 }
+    }) ?? { segmentIds: [], indexed: 0, isRemoved: false }
+  }
+
+  private withIndex<T>(use: (db: DatabaseSync, index: DatabaseSync, gen: number) => T): T | undefined {
+    return this.read((db, dir) => {
+      const gen = db.prepare('SELECT gen FROM generations WHERE is_read = 1').get()?.gen
+      const file = listKeywordFiles(dir).find(f => f.gen === gen && f.name.endsWith('.sqlite'))
+      if (!file) return undefined
+      const index = new DatabaseSync(join(dir, file.name), { readOnly: true })
+      try { return use(db, index, file.gen) } finally { index.close() }
     })
   }
 
-  private read<T>(use: (db: DatabaseSync) => T): T {
+  private read<T>(use: (db: DatabaseSync, dir: string) => T): T {
     const root = join(this.dataHome, 'plastic-memory')
     const files = existsSync(root) ? readdirSync(root).map(dir => join(root, dir, DIALOGUE_RECORDS_FILE)).filter(existsSync) : []
     if (files.length !== 1) throw new Error(`应当只有一个对话记录库，找到 ${files.length} 个：${files.join('、')}`)
     const db = new DatabaseSync(files[0]!, { readOnly: true })
-    try { return use(db) } finally { db.close() }
+    try { return use(db, dirname(files[0]!)) } finally { db.close() }
   }
 }
 

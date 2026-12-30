@@ -28,7 +28,7 @@ function given(text: string, name: string, args: object, output: string) {
   const { gen } = state.write
   const { revision, watermark } = db.startSession(gen, 'sess-a', { cwd: undefined, isSubagent: false })!
   const segments = splitIntoSegments(text).map((part, segment) => ({ seq: 1, segment, turnSeq: 0, speaker: 'user' as const, text: part }))
-  db.commitBatch({ gen, sessionId: 'sess-a', revision, dictionary: '', fromWatermark: watermark, watermark: 1, segments, turns: [], index: [{ seq: 1, w: '', b: '', c: '' }] })
+  db.commitBatch({ gen, sessionId: 'sess-a', revision, dictionary: '', fromWatermark: watermark, watermark: 1, segments, turns: [] })
   const ledger = new FullTextLedger()
   const session = { header: { id: 'sess-hot' } }
   recordSessionToolDialogue(

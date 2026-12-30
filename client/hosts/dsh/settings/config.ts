@@ -358,6 +358,8 @@ export interface SettingsFields {
   promoteTarget: (typeof PROMOTE_TARGETS)[number]
   /** 检索来源（search.source）。 */
   searchSource: (typeof SEARCH_SOURCES)[number]
+  /** 检索原话和按引用看原文时带上工具输出（search.dialogueToolResults）。 */
+  searchToolOutput: boolean
   /** 检索结果附带原话（search.memoryQuotes）。 */
   memoryQuotes: boolean
   semanticEnabled: boolean
@@ -409,6 +411,7 @@ const PATHS: Record<Exclude<keyof SettingsFields, ListFields>, string[]> = {
   sensitivity: ['governance', 'health', 'sensitivity'],
   promoteTarget: ['governance', 'globalPromoteTarget'],
   searchSource: ['search', 'source'],
+  searchToolOutput: ['search', 'dialogueToolResults'],
   memoryQuotes: ['search', 'memoryQuotes'],
   semanticEnabled: ['search', 'semantic', 'enabled'],
   semanticBaseUrl: ['search', 'semantic', 'baseUrl'],
@@ -442,7 +445,7 @@ const DEFAULTS: SettingsFields = {
   semanticModel: '',
   semanticDimensions: undefined,
   semanticApiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY',
-  searchSource: 'both', memoryQuotes: true, historyCleanup: HISTORY_RETENTION_DEFAULTS.cleanupOldVersions, accent: 'ella',
+  searchSource: 'both', searchToolOutput: false, memoryQuotes: true, historyCleanup: HISTORY_RETENTION_DEFAULTS.cleanupOldVersions, accent: 'ella',
   timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: undefined,
   dreamsWeeklyCap: 2_000_000,
   searchOutputBudget: 7500, dreamsIntervalDays: 7, dreamsMinChanges: 30, dreamsMinMessages: 50, dreamsIdleMinutes: 30,
@@ -660,6 +663,7 @@ export function fieldsOf(section: unknown, user?: unknown): SettingsFields {
     sensitivity: oneOf(SENSITIVITIES, at(section, PATHS.sensitivity), DEFAULTS.sensitivity),
     promoteTarget: oneOf(PROMOTE_TARGETS, at(section, PATHS.promoteTarget), DEFAULTS.promoteTarget),
     searchSource: oneOf(SEARCH_SOURCES, at(section, PATHS.searchSource), DEFAULTS.searchSource),
+    searchToolOutput: booleanOr(at(section, PATHS.searchToolOutput), DEFAULTS.searchToolOutput),
     memoryQuotes: booleanOr(at(section, PATHS.memoryQuotes), DEFAULTS.memoryQuotes),
     semanticEnabled: booleanOr(at(section, PATHS.semanticEnabled), DEFAULTS.semanticEnabled),
     semanticBaseUrl: stringOr(at(section, PATHS.semanticBaseUrl), DEFAULTS.semanticBaseUrl),

@@ -26,9 +26,9 @@ export interface DialogueEvidenceRead {
   isCurrent(): boolean
   /** 这些会话里收过、没被移出的，按传入的先后。 */
   vectorScope(sessionIds: Iterable<string>): DialogueVectorScope
-  /** 一条消息进索引的开头各段和它的总段数；消息不在了给空段、总段数 0。同一次读取里每条消息只查一次库。 */
+  /** 一条消息开头约 6000 token 的各段和它的总段数；消息不在了给空段、总段数 0。同一次读取里每条消息只查一次库。 */
   indexedSegments(message: MessageIdentity): { segments: DialogueSegment[]; segmentCount: number }
-  /** 一条消息的全部段，不限于进索引的开头；消息不在了给空段、总段数 0。每次现读：同一次读取里让出过之后，会话可能已经被移出。 */
+  /** 一条消息的全部段；消息不在了给空段、总段数 0。每次现读：同一次读取里让出过之后，会话可能已经被移出。 */
   allSegments(message: MessageIdentity): { segments: DialogueSegment[]; segmentCount: number }
   /** target 所在会话里序号在 [fromSeq, toSeq] 的全部段，按序号、段号排。凭锚读时 target 是锚终点那条。 */
   segmentsBetween(target: MessageIdentity, fromSeq: number, toSeq: number): DialogueSegment[]

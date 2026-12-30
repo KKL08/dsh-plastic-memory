@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -29,7 +30,7 @@ import { VectorLayer } from '../../src/vector/lifecycle.ts'
 import { equalEmbeddings, useVectorClock } from '../helpers/vector.ts'
 import { record } from '../helpers/record.ts'
 import { readsOf } from '../helpers/session-reads.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { keywordCandidates } from '../helpers/dialogue-batch.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 // 同一个会话里给过全文的原话段，下一次检索只留一句带引用的说明。走真实的 executeSearch 接线：
@@ -90,10 +91,11 @@ interface SetupOptions {
   isLedgerMissing?: boolean
 }
 
+const catchups: DialogueCatchup[] = []
 let dir: string
 let db: DialogueRecordStore
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'dialogue-ledger-')); db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG }) })
-afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => { vi.restoreAllMocks(); for (const item of catchups.splice(0)) item.stop(); db.close(); await rm(dir, { recursive: true, force: true }) })
 
 async function setup(opts: SetupOptions) {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
@@ -119,9 +121,10 @@ async function setup(opts: SetupOptions) {
   const noReview = new NoReviewList(dir)
   const workspacesOf = ownDirectory
   const catchup = new DialogueCatchup({
-    store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
+    keywordDir: dir, store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000,
   })
+  catchups.push(catchup)
   await catchup.advance(60_000)
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   for (const r of opts.records ?? []) await store.put(r)
@@ -131,7 +134,7 @@ async function setup(opts: SetupOptions) {
     searchSource: () => opts.source ?? 'both', memoryQuotes: () => opts.quotes ?? false,
     ...(opts.isLedgerMissing ? {} : { fullTextLedger: ledger }),
     dialogue: {
-      candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+      candidates: keywordCandidates(catchup, tokenizer), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
       ...(opts.budget === undefined ? {} : { budget: () => opts.budget! }),
     },
   }
@@ -159,19 +162,20 @@ describe('检索开头调高宿主阈值之后', () => {
   it('第一次给出的超过原阈值，之后宿主换回原阈值的新实例：第二次仍认得给过，不重复给', async () => {
     const hostPruner = () => ({ config: Object.freeze({ thresholdChars: 8192, headChars: 4096, tailChars: 1024 }) })
     const records = ['甲', '乙', '丙', '丁'].map((ch, i) => anchored('a', [10, 11], { id: `mem_r${i}`, name: `写锁${i}`, content: `写锁 ${LONG(ch, 1800)}` }))
-    const { search, state } = await setup({ sessions: LADDER, records })
+    // 各条同分同时刻，最后收录的排在前面。让要检查的 l1 两段都能装进第一次输出。
+    const { search, state } = await setup({ sessions: [...LADDER].reverse(), records })
     const raised = { outputBudget: () => 12_000 }
     state.service = hostPruner()
     const first = await search('写锁', {}, raised)
     expect([...first.text].length).toBeGreaterThan(8192)
-    expect(first.dialogueText).toContain(ladderParts(0)[0])
+    for (const part of ladderParts(0)) expect(first.dialogueText).toContain(part)
 
     // 登记的那次输出有八千多字：先读阈值再调的话，这里会按 8192 判它已被宿主裁掉、再给一遍
     const reloaded = hostPruner()
     state.service = reloaded
     const second = await search('写锁', {}, raised)
     expect(reloaded.config.thresholdChars).toBe(12_632)
-    expect(second.dialogueText).not.toContain(ladderParts(0)[0])
+    for (const part of ladderParts(0)) expect(second.dialogueText).not.toContain(part)
     expect(givenBeforeLine(second.dialogueText)).toContain('l1#11')
   })
 })
@@ -569,13 +573,15 @@ describe('句柄、入口和失败', () => {
 })
 
 describe('和补读为空的说明并存', () => {
-  /** 每次全文查询交回之后、补读之前，移出命中的会话（keep 里的除外）。 */
-  function removeAfterSearch(keep: readonly string[] = []) {
-    const search = db.search.bind(db)
-    vi.spyOn(db, 'search').mockImplementation((...args) => {
-      const hits = search(...args)
-      for (const id of new Set(hits.map(hit => hit.sessionId))) if (!keep.includes(id)) db.removeSession(id)
-      return hits
+  /** 已从索引取到命中，补读正文前移出指定会话。 */
+  function removeBeforeRead(sessionId: string) {
+    const prepare = DatabaseSync.prototype.prepare
+    const spy = vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
+      if (sql.includes('seq >= ? AND seq <= ? ORDER BY seq, segment')) {
+        spy.mockRestore()
+        db.removeSession(sessionId)
+      }
+      return prepare.call(this, sql)
     })
   }
 
@@ -589,7 +595,7 @@ describe('和补读为空的说明并存', () => {
     try {
       vectors.configure({ enabled: true, baseUrl: 'https://embed.test', model: 'test' })
       await new VectorBackfill(deps.store, vectors, { store: db, noReview, isEnabled: () => true }).advance()
-      removeAfterSearch(['d'])
+      removeBeforeRead('b')
       const { dialogueText } = await search('写锁 部署', {}, { vectors })
       expect(dialogueText).toContain(DIALOGUE_REREAD_EMPTY_NOTE)
       expect(givenBeforeLine(dialogueText)).toBe(givenBeforeNote(['d#11']))
@@ -608,7 +614,7 @@ describe('和补读为空的说明并存', () => {
     const { search, all } = await setup({ sessions: ['a', 'b'], quotes: true, records: [memory] })
     const first = await search('写锁')
     expect(first.result.hits[0]!.quote).toContain(textOf(all, 'b', 11))
-    removeAfterSearch()
+    removeBeforeRead('a')
     const second = await search('写锁')
     expect(second.result.hits[0]!.quote).toContain(GIVEN_BEFORE_NOTE)
     expect(second.dialogueText).toContain(DIALOGUE_REREAD_EMPTY_NOTE)

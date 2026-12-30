@@ -17,8 +17,7 @@ import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog, user } from '../helpers/source-host.ts'
 import { fakeExec, sessionOf } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
-import { messageBatch } from '../helpers/dialogue-batch.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { commitIndexedBatch, keywordCandidates } from '../helpers/dialogue-batch.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 // 给了 topic 的调用只走记忆这一路（source 定为 memory）：记忆带原话照设置走，按主题列出没有查询词、自然不带；
@@ -26,23 +25,24 @@ import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 const LOG = { info() {}, warn() {}, error() {} }
 
+const catchups: DialogueCatchup[] = []
 let dir: string
 let db: DialogueRecordStore
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'topic-quotes-')); db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG }) })
-afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => { for (const item of catchups.splice(0)) item.stop(); db.close(); await rm(dir, { recursive: true, force: true }) })
 
 /** 对话库里有会话 s 的第一轮；记忆 mem_a 的出处就是这一轮。设置是两者都查、记忆带原话开着。 */
 async function world() {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
-  const state = db.prepare({ segmentRule: 1, tokenizer: 1, intake: 1 }, tokenizer.dictionaryVersion ?? '', '/sessions')
+  const state = db.prepare({ segmentRule: 1, tokenizer: tokenizer.tokenizerVersion, intake: 1 }, tokenizer.dictionaryVersion ?? '', '/sessions')
   if (state.status === 'none') throw new Error('未建库')
   const gen = state.write.gen
   const s = db.startSession(gen, 's', { cwd: '/proj', isSubagent: false })!
-  db.commitBatch({ gen, sessionId: 's', revision: s.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100,
-    ...messageBatch([
+  commitIndexedBatch(dir, db, { gen, sessionId: 's', revision: s.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100,
+    segments: [
       { seq: 2, turnSeq: 1, segment: 0, speaker: 'user', text: '部署前先跑一遍测试' },
       { seq: 3, turnSeq: 1, segment: 0, speaker: 'assistant', text: '好的，部署脚本已经改好' },
-    ], tokenizer), turns: [{ turnSeq: 1 }] })
+    ], turns: [{ turnSeq: 1 }] })
   db.completeBuild(gen)
   const host = { ...sourceHost({ s: sessionLog([user(2, '部署前先跑一遍测试')]) }, { s: '会话标题' }),
     sessionOf,
@@ -50,7 +50,8 @@ async function world() {
     listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }]) }
   const noReview = new NoReviewList(dir)
   const workspacesOf = ownDirectory
-  const catchup = new DialogueCatchup({ store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
+  const catchup = new DialogueCatchup({ keywordDir: dir, store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
+  catchups.push(catchup)
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   await store.put(record({ id: 'mem_a', name: '部署规矩', content: '部署前先跑测试', summary: '部署', scope: 'workspace', workspacePath: '/proj',
     source: { sessionId: 's', eventRange: [1, 3], sourceMode: 'user-explicit' } }))
@@ -58,7 +59,7 @@ async function world() {
   const deps: SearchToolDeps = {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => 'both', memoryQuotes: () => true, callCap,
-    dialogue: { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
+    dialogue: { candidates: keywordCandidates(catchup, tokenizer), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
   }
   return { deps, catchup, callCap }
 }

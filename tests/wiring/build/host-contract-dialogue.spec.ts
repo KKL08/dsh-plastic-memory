@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { clip, headingOf, longText, RecordsProbe, refsOf, sessionOrder, verdict } from '../../../scripts/host-contract/dialogue-stage.ts'
-import { askHost, isPartlyIndexed, notActiveEntries } from '../../../scripts/host-contract/host-search.ts'
+import { askHost, isIndexing, notActiveEntries } from '../../../scripts/host-contract/host-search.ts'
 import { describeResult, isOnlyReferenced } from '../../../scripts/host-contract/session-tools.ts'
 import { DIALOGUE_SEGMENT_GAP, dialogueSessionHeading, givenBeforeNote, messageReferenceNote, renderDialogueLine, wrapDialogueQuote } from '../../../src/search/dialogue-format.ts'
 import { MESSAGE_INDEX_RULE, splitIntoSegments } from '../../../src/search/segments.ts'
+import { dialogueTokenizer } from '../../../src/search/dialogue-tokenizer.ts'
+import { DialogueKeywordStore } from '../../../src/storage/dialogue-keywords.ts'
+import { DialogueCatchup } from '../../../src/tools/dialogue-catchup.ts'
+import { ownDirectory } from '../../helpers/attribution.ts'
+import { messageFrom } from '../../helpers/session-log.ts'
 import { DialogueRecordStore } from '../../../src/storage/dialogue-records.ts'
 import { DIALOGUE_RECORDS_FILE } from '../../../src/storage/paths.ts'
 
@@ -38,7 +43,7 @@ describe('从检索结果里认出对话', () => {
 })
 
 describe('造长消息', () => {
-  it('结尾那句落在自建索引收的范围之外，开头那句在里面', () => {
+  it('长消息开头在限长的前几段里，结尾只在后面的段里', () => {
     const segments = splitIntoSegments(longText('开头headprobe', '结尾tailprobe'))
     const indexed = segments.slice(0, MESSAGE_INDEX_RULE.count(segments)).join('')
     expect(indexed).toContain('headprobe')
@@ -61,12 +66,11 @@ describe('直接问宿主的搜索服务', () => {
       .toEqual({ sessions: ['a', 'b'], isComplete: false, progress: { state: 'indexing', counts: { indexed: 1, total: 9 } } })
   })
 
-  it('带计数、还有没收的才算没建完', () => {
-    expect(isPartlyIndexed({ state: 'indexing', counts: { indexed: 1, total: 9 } })).toBe(true)
-    expect(isPartlyIndexed({ state: 'indexing' })).toBe(false)
-    expect(isPartlyIndexed({ state: 'indexing', counts: { indexed: 9, total: 9 } })).toBe(false)
-    expect(isPartlyIndexed({ state: 'failed', counts: { indexed: 1, total: 9 } })).toBe(false)
-    expect(isPartlyIndexed(undefined)).toBe(false)
+  it('宿主报还在建就算没建完，带不带计数都一样', () => {
+    expect(isIndexing({ state: 'indexing', counts: { indexed: 1, total: 9 } })).toBe(true)
+    expect(isIndexing({ state: 'indexing' })).toBe(true)
+    expect(isIndexing({ state: 'failed', counts: { indexed: 1, total: 9 } })).toBe(false)
+    expect(isIndexing(undefined)).toBe(false)
   })
 })
 
@@ -80,27 +84,61 @@ describe('核对宿主和记录库', () => {
     expect(notActiveEntries({ entries: () => entries, await: async () => {} })).toEqual(['absent:没有实例', 'waiting:0'])
   })
 
-  it('读得出插件建的库：代、段、全文行、移出', () => {
+  it('追库后按可读代列出全部段，一条长消息只计一次，移出后不再计入', async ({ onTestFinished }) => {
     const home = mkdtempSync(join(tmpdir(), 'pm-records-probe-'))
     const dir = join(home, 'plastic-memory', 'root')
     mkdirSync(dir, { recursive: true })
     const path = join(dir, DIALOGUE_RECORDS_FILE)
-    const store = new DialogueRecordStore({ path, log: { info: () => {}, warn: () => {}, error: () => {} } })
-    store.prepare({ segmentRule: 1, tokenizer: 1, intake: 1 }, '', 'sessions')
-    store.close()
-    const db = new DatabaseSync(path)
-    const { gen } = db.prepare('SELECT gen FROM generations WHERE is_read = 1').get() as { gen: number }
-    const segment = db.prepare("INSERT INTO segments(gen, session_id, turn_seq, seq, segment, at, speaker, text) VALUES (?, 's', 0, 1, ?, 0, 'user', 't')")
-    const first = Number(segment.run(gen, 0).lastInsertRowid)
-    const second = Number(segment.run(gen, 1).lastInsertRowid)
-    db.prepare("INSERT INTO messages_fts(rowid, w, b, c) VALUES (?, 't', '', '')").run(first)
-    db.prepare("INSERT INTO sessions(gen, session_id, watermark, revision, is_subagent, is_removed) VALUES (?, 'gone', -1, 1, 0, 1)").run(gen)
-    db.close()
+    const log = { info() {}, warn() {}, error() {} }
+    const store = new DialogueRecordStore({ path, log })
+    const text = longText('开头headprobe', '结尾tailprobe')
+    const catchup = new DialogueCatchup({
+      store, keywordDir: dir, log, sessionStore: join(home, 'sessions'),
+      host: {
+        listSessions: async () => ['s', 'gone'].map(id => ({ id, cwd: home, isLive: false, isSubagent: false, delegationDepth: 0, parentSessionId: undefined })),
+        readSessionLog: async id => ({ header: { id, isSeeded: false }, inheritedEventCount: 0,
+          events: [{ type: 'turn/start', seq: 0, time: 1 }, messageFrom('user', 1, id === 's' ? text : '即将移出', 2)] }),
+      },
+      noReview: { isMarkedNoReview: async () => false, sessionIds: async () => new Set() },
+      tokenizer: () => dialogueTokenizer(), workspacesOf: ownDirectory, knownWorkspaces: async () => [home], isEnabled: () => true,
+    })
+    onTestFinished(() => { catchup.stop(); rmSync(home, { recursive: true, force: true }) })
+    const ready = await catchup.advance(Infinity)
+    if (ready.kind !== 'ready') throw new Error('追库未完成')
+    const { gen } = ready
     const probe = new RecordsProbe(home)
     expect(probe.generations()).toBe(JSON.stringify([{ gen, is_read: 1 }]))
-    expect(probe.session('s')).toEqual({ segmentIds: [first, second], indexed: 1, isRemoved: false })
-    expect(probe.session('gone')).toEqual({ segmentIds: [], indexed: 0, isRemoved: true })
-    expect(() => new RecordsProbe(join(home, 'none')).generations()).toThrow('找到 0 个')
+    expect(probe.isReady()).toBe(true)
+    store.enqueue(gen, ['s'])
+    expect(probe.isReady()).toBe(false)
+    store.dequeue(gen, 's')
+    expect(probe.session('gone').indexed).toBe(1)
+    catchup.dropSession('gone')
+    catchup.stop()
+    const db = new DatabaseSync(path)
+    try {
+      const rows = db.prepare("SELECT id FROM segments WHERE gen = ? AND session_id = 's' ORDER BY id").all(gen)
+      expect(rows).toHaveLength(splitIntoSegments(text).length)
+      expect(probe.session('s')).toEqual({ segmentIds: rows.map(row => row.id), indexed: 1, isRemoved: false })
+      expect(probe.session('gone')).toEqual({ segmentIds: [], indexed: 0, isRemoved: true })
+      expect(() => new RecordsProbe(join(home, 'none')).generations()).toThrow('找到 0 个')
+
+      // 记录还在，关键词文件尚未建立，或记录库还没有可读代。
+      const empty = { segmentIds: [], indexed: 0, isRemoved: false }
+      db.exec('UPDATE generations SET is_read = 0')
+      expect(probe.session('s')).toEqual(empty)
+      expect(probe.isReady()).toBe(false)
+      db.exec('UPDATE generations SET is_read = 1')
+      const index = new DialogueKeywordStore(dir, gen)
+      index.rebuild()
+      expect(probe.session('s')).toEqual(empty)
+      expect(probe.isReady()).toBe(false)
+      // 重建刚开始，文件已经存在，尚未记下建完的时间。
+      try {
+        expect(index.builtAt()).toBeUndefined()
+        expect(probe.isReady()).toBe(false)
+      } finally { index.close() }
+    } finally { db.close() }
   })
 })
 

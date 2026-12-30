@@ -6,14 +6,13 @@ export const SEGMENT_MAX_TOKENS = 300
 export const SEGMENT_RULE_VERSION = 1
 
 /**
- * 一条消息进全文索引的文字上限（token），约 1 万汉字或 2 万英文字符：单行索引的大小有界，挑段的分词量也有界。
- * 改它会改变已有行的索引内容，要同时把分词器版本号加一，让库开新的一代重建。
+ * 一条消息从开头起挑段时最多看这么多文字（token），约 1 万汉字或 2 万英文字符，挑段的分词量因此有界。
+ * 关键词索引收整条消息，不受它限制。
  */
 export const MESSAGE_INDEX_MAX_TOKENS = 6000
 
 /**
- * 一条消息从第 0 段起进全文索引的段数：累计估算不超过 MESSAGE_INDEX_MAX_TOKENS 的那些段，第 0 段一定进。
- * 写入时算索引列、补算整词列、检索时补读都按它判，三处不能各算各的。
+ * 一条消息从第 0 段起、累计估算不超过 MESSAGE_INDEX_MAX_TOKENS 的段数，第 0 段一定算进去。
  */
 export function indexedSegmentCount(texts: readonly string[]): number {
   let used = 0
@@ -27,7 +26,7 @@ export function indexedSegmentCount(texts: readonly string[]): number {
 }
 
 /**
- * 读一条消息开头多少段就判得出进索引的段，和判定本身：给存储层按消息读索引范围用。
+ * 读一条消息开头多少段就判得出要保留的段，和判定本身：给存储层按消息有界读段用。
  * 切段的贪心合并保证相邻两段之和超过 SEGMENT_MAX_TOKENS，开头这么多段之和必超过上限，再往后读不会改变结果。
  */
 export const MESSAGE_INDEX_RULE = {

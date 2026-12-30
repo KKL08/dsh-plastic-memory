@@ -13,15 +13,15 @@ import { DIALOGUE_AS_DATA_NOTE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_OR_FALLBACK
 import { ownDirectory } from '../helpers/attribution.ts'
 import { sourceHost, sessionLog, user } from '../helpers/source-host.ts'
 import { quoteTurnKey } from '../../src/search/memory-quotes.ts'
-import { messageBatch } from '../helpers/dialogue-batch.ts'
 import { readsOf } from '../helpers/session-reads.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { commitIndexedBatch, keywordCandidates } from '../helpers/dialogue-batch.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 const LOG = { info() {}, warn() {}, error() {} }
+const catchups: DialogueCatchup[] = []
 let dir: string
 let db: DialogueRecordStore
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'dialogue-output-')); db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG }) })
-afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => { for (const item of catchups.splice(0)) item.stop(); db.close(); await rm(dir, { recursive: true, force: true }) })
 type Row = Pick<DialogueSegmentInput, 'seq' | 'turnSeq' | 'text'> & Partial<DialogueSegmentInput> & { sessionId?: string }
 async function setup(rows: Row[], query = 'alpha beta', nodes: number[] = [], includeTools = false) {
   const tokenizer = await dialogueTokenizer({ log: LOG })
@@ -30,8 +30,8 @@ async function setup(rows: Row[], query = 'alpha beta', nodes: number[] = [], in
   const gen = state.write.gen
   const add = (id: string, data: Row[]) => {
     const session = db.startSession(gen, id, { cwd: '/proj', isSubagent: false })!
-    db.commitBatch({ gen, sessionId: id, revision: session.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 10000,
-      ...messageBatch(data.map(row => ({ segment: 0, speaker: 'assistant', ...row })), tokenizer), turns: [...new Set(data.map(row => row.turnSeq))].map(turnSeq => ({ turnSeq })) })
+    commitIndexedBatch(dir, db, { gen, sessionId: id, revision: session.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 10000,
+      segments: data.map(row => ({ segment: 0, speaker: 'assistant', ...row })), turns: [...new Set(data.map(row => row.turnSeq))].map(turnSeq => ({ turnSeq })) })
   }
   const sessionIds = [...new Set(rows.map(row => row.sessionId ?? 's'))]
   for (const id of sessionIds) add(id, rows.filter(row => (row.sessionId ?? 's') === id))
@@ -40,8 +40,9 @@ async function setup(rows: Row[], query = 'alpha beta', nodes: number[] = [], in
   const host = { ...sourceHost({ ...Object.fromEntries([...sessionIds, 'filler'].map(id => [id, sessionLog([user(1, '无关')])])) }), listSessions: async () => [...sessionIds, 'filler'].map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })), sessionTitleOf: async (id: string) => '标题' + id }
   const noReview = { sessionIds: async () => new Set<string>(), isMarkedNoReview: async () => false }
   const workspacesOf = ownDirectory
-  const catchup = new DialogueCatchup({ store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
-  const deps: DialogueSearchDeps = { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), host, noReview, workspacesOf, catchup, tokenizer: async () => tokenizer, includeTools: () => includeTools, hasBackgroundTimer: () => true }
+  const catchup = new DialogueCatchup({ keywordDir: dir, store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
+  catchups.push(catchup)
+  const deps: DialogueSearchDeps = { candidates: keywordCandidates(catchup, tokenizer), evidence: createDialogueEvidence(db), host, noReview, workspacesOf, catchup, tokenizer: async () => tokenizer, includeTools: () => includeTools, hasBackgroundTimer: () => true }
   const context: SearchContext = { workspacePath: '/proj', session: { id: 's', lastSeq: 10000, ...readsOf({ surface: { nodes } }) } }
   const retrieval = await retrieveDialogue({ query }, context, deps, createContextFilter(context))
   if (retrieval.kind !== 'ready') throw new Error('未就绪')
@@ -235,7 +236,7 @@ it('当前会话在范围内时，计数范围的括注放在消息条数句号�
   expect(text).not.toContain('。（计数包含当前上下文里的消息）')
 })
 
-it('没追平且两个检索项都未命中时只给覆盖说明，不断言零条或不存在', async () => {
+it('没追平且两个检索项都未命中时只对已查部分说没有找到', async () => {
   const { finish, retrieval } = await setup([row(0, 1, 'alpha')], 'missing absent')
   retrieval.isComplete = false
   retrieval.notes = ['对话记录库还没追完，覆盖时间暂不可用。']
@@ -244,17 +245,17 @@ it('没追平且两个检索项都未命中时只给覆盖说明，不断言零�
   const text = renderDialogueSearch(await finish())
   expect(text).not.toContain('0 条')
   expect(text).not.toContain('一条都没命中')
-  expect(text).not.toContain('没有找到')
-  expect(text).toBe('对话记录库还没追完，覆盖时间暂不可用。')
+  expect(text).not.toMatch(/过往对话里没有找到|没有一条消息|消息条数/)
+  expect(text).toBe('对话记录库还没追完，覆盖时间暂不可用。\n已经查到的部分里没有找到。')
 })
 
-it('没追平但放宽已有命中时仍列范围条数和零命中检索项', async () => {
+it('没追平但放宽已有命中时只说明部分命中，不列条数和零命中词', async () => {
   const { finish, retrieval } = await setup([row(0, 1, 'alpha')], 'alpha absent')
   retrieval.isComplete = false
   retrieval.notes = ['对话记录库还没追完，覆盖时间暂不可用。']
   const text = renderDialogueSearch(await finish())
   expect(text).toContain('对话记录库还没追完，覆盖时间暂不可用。')
-  expect(text).toContain('alpha 1 条、absent 0 条')
-  expect(text).toContain('范围内一条都没命中的：absent。')
+  expect(text).toContain('这次给出的是含部分关键词的消息。')
+  expect(text).not.toMatch(/没有找到|没有一条消息|消息条数|一条都没命中|alpha 1 条|absent 0 条/)
   expect(text).toContain('〔引用 s#1〕')
 })

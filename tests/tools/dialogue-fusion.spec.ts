@@ -31,7 +31,7 @@ import { record } from '../helpers/record.ts'
 import { findMemoryCandidates } from '../../src/search/memory-candidates.ts'
 import { sqliteProbe } from '../helpers/sqlite-probe.ts'
 import { readsOf } from '../helpers/session-reads.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { keywordCandidates } from '../helpers/dialogue-batch.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 const LOG = { info() {}, warn() {}, error() {} }
@@ -76,6 +76,7 @@ interface SetupOptions {
   context?: Partial<SearchContext>
 }
 
+const catchups: DialogueCatchup[] = []
 let dir: string
 let db: DialogueRecordStore
 let probe: ReturnType<typeof sqliteProbe>
@@ -84,7 +85,7 @@ beforeEach(async () => {
   probe = sqliteProbe()
   db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG, loadSqlite: () => probe.module })
 })
-afterEach(async () => { vi.restoreAllMocks(); db.close(); await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => { vi.restoreAllMocks(); for (const item of catchups.splice(0)) item.stop(); db.close(); await rm(dir, { recursive: true, force: true }) })
 
 async function setup(opts: SetupOptions = {}) {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
@@ -103,9 +104,10 @@ async function setup(opts: SetupOptions = {}) {
   await noReview.mark('hidden', 1000)
   const workspacesOf = ownDirectory
   const catchup = new DialogueCatchup({
-    store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj', '/other'],
+    keywordDir: dir, store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj', '/other'],
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000,
   })
+  catchups.push(catchup)
   await catchup.advance(60_000)
   const table = new InMemoryTable()
   const store = new MemoryStore(table, undefined, new InMemoryBatchKvTable())
@@ -115,7 +117,7 @@ async function setup(opts: SetupOptions = {}) {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => opts.source ?? 'both', memoryQuotes: () => opts.quotes ?? false,
     dialogue: {
-      candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+      candidates: keywordCandidates(catchup, tokenizer), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
     },
   }
   host.readSessionLog.mockClear(); host.listSessions.mockClear()
@@ -296,7 +298,7 @@ describe('语义桥', () => {
 
 function removeBeforeRead(...ids: string[]) {
   probe.beforeExecute = ({ sql }) => {
-    if (!sql.includes('ORDER BY segment LIMIT ?4')) return
+    if (!sql.includes('seq >= ? AND seq <= ? ORDER BY seq, segment')) return
     probe.beforeExecute = undefined
     for (const id of ids) db.removeSession(id)
   }
@@ -461,7 +463,13 @@ describe('原话向量', () => {
   it('向量超时退回原话关键词，既不重试也不丢整路', async () => {
     const { deps } = await indexed({ sessions: ['b', 'c'], source: 'dialogue' })
     const baseline = await run({ ...deps, vectors: undefined }, '部署')
+    // 向量请求和关键词查找并行。等关键词候选返回后再拨快时钟，单独触发向量超时。
+    let ready!: () => void
+    const ranked = new Promise<void>(resolve => { ready = resolve })
+    const load = deps.dialogue!.tokenizer
+    deps.dialogue!.tokenizer = async () => { ready(); return load() }
     fetcher.mockImplementationOnce(async (_, init) => {
+      await ranked
       vi.advanceTimersByTime(QUERY_TIMEOUT_MS)
       init!.signal!.throwIfAborted()
       throw new Error('应当已经超时')
@@ -516,8 +524,7 @@ describe('原话向量', () => {
         const { gen, dictionary } = state.read
         const session = db.startSession(gen, 'b', { cwd: '/proj', isSubagent: false })!
         db.commitBatch({ gen, sessionId: 'b', revision: session.revision, dictionary, fromWatermark: session.watermark, watermark: 11,
-          turns: [{ turnSeq: 10, at: 1000 }], segments: [{ seq: 11, turnSeq: 10, segment: 0, speaker: 'user', text: '重收的新正文' }],
-          index: [{ seq: 11, w: '', b: '', c: '' }] })
+          turns: [{ turnSeq: 10, at: 1000 }], segments: [{ seq: 11, turnSeq: 10, segment: 0, speaker: 'user', text: '重收的新正文' }] })
       }
       return prepare.call(this, sql)
     })
@@ -533,13 +540,13 @@ describe('原话向量', () => {
     const { deps } = await indexed({ sessions: ['b', 'd'], source: 'dialogue' })
     let reads = 0
     probe.beforeExecute = ({ sql }) => {
-      // 关键词候选只读进索引的段，头一次按整条读的就是补读向量命中
-      if (!sql.includes('seq >= ? AND seq <= ? ORDER BY seq, segment') || ++reads !== 1) return
+      // 限流只命中 d，先核对这条关键词候选，下一次读正文才是向量补读
+      if (!sql.includes('seq >= ? AND seq <= ? ORDER BY seq, segment') || ++reads !== 2) return
       if (fault === '抛错') throw new Error('读不到原话')
       vi.advanceTimersByTime(QUERY_TIMEOUT_MS)
     }
     const { text } = await run(deps, '限流')
-    expect(reads).toBeGreaterThan(0)
+    expect(reads).toBeGreaterThanOrEqual(2)
     expect(text).toContain(LIMIT_TEXT)
     expect(text).not.toContain('部署脚本')
   })

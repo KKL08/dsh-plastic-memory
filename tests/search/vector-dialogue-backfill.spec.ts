@@ -10,7 +10,6 @@ import { VectorBackfill } from '../../src/vector/backfill.ts'
 import { textHash } from '../../src/vector/embedding.ts'
 import { VectorLayer } from '../../src/vector/lifecycle.ts'
 import { VectorStore } from '../../src/vector/store.ts'
-import { messageBatch } from '../helpers/dialogue-batch.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { record } from '../helpers/record.ts'
@@ -71,7 +70,7 @@ function append(sessionId: string, texts: string[][], speaker = 'user') {
   const segments = texts.flatMap((parts, i) => parts.map((text, segment) =>
     ({ turnSeq: 0, seq: watermark + i + 1, segment, speaker, text, at: 1000 })))
   expect(store.commitBatch({ gen, sessionId, revision, fromWatermark: watermark, watermark: watermark + texts.length,
-    dictionary: '', turns: [], ...messageBatch(segments, { columns: text => ({ w: text, b: text, c: '' }) }) })).toBe(true)
+    dictionary: '', turns: [], segments })).toBe(true)
   return { sessionId, revision }
 }
 

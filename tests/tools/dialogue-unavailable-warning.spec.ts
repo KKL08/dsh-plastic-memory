@@ -88,7 +88,7 @@ function begin(store: DialogueRecordStore) {
   let watermark = started.watermark
   const next = (): DialogueBatch => {
     const segments = Array.from({ length: 10 }, (_, i) => big(watermark + 1 + i))
-    return { gen, sessionId: 's1', revision: started.revision, dictionary: 'dict-1', fromWatermark: watermark, watermark: watermark + 10, segments, index: segments.map(s => ({ seq: s.seq, w: s.text, b: s.text, c: '' })), turns: segments.map(s => ({ turnSeq: s.turnSeq })) }
+    return { gen, sessionId: 's1', revision: started.revision, dictionary: 'dict-1', fromWatermark: watermark, watermark: watermark + 10, segments, turns: segments.map(s => ({ turnSeq: s.turnSeq })) }
   }
   const commit = () => {
     const batch = next()
@@ -119,7 +119,7 @@ describe('库这一层的告警去重', () => {
       // 前提：每一次都确实撞上盘满，其间的读照常成功
       expect(unavailable(commit)).toMatch(/full/i)
       expect(store.state()).toMatchObject({ status: 'building' })
-      expect(store.search(gen, 'deploy', { limit: 5, weights: [4, 2, 1] })).toHaveLength(5)
+      expect(store.segmentsOf(gen, 's1', 0, 4).map(row => row.text)).toEqual(Array.from({ length: 5 }, (_, i) => big(i).text))
     }
     expect(warnings.filter(isDiskFull)).toHaveLength(1)
 

@@ -182,8 +182,8 @@ describe('设置页手抄的服务端常量', () => {
   it('原话检索几项的缺省值与 Config 一致', () => {
     const config = new Config({} as never)
     const fields = fieldsOf({})
-    expect({ source: config.search.source.get(), memoryQuotes: config.search.memoryQuotes.get() })
-      .toEqual({ source: fields.searchSource, memoryQuotes: fields.memoryQuotes })
+    expect({ source: config.search.source.get(), memoryQuotes: config.search.memoryQuotes.get(), toolOutput: config.search.dialogueToolResults.get() })
+      .toEqual({ source: fields.searchSource, memoryQuotes: fields.memoryQuotes, toolOutput: fields.searchToolOutput })
   })
 
   it('记忆梦境的档位、重点关注：取值和缺省与服务端一致，缺省值与 Config 一致', () => {

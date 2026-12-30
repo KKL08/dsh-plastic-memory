@@ -15,7 +15,7 @@ import type { RawEvent } from '../../src/session-log.ts'
 import { dialogueTokenizer, type DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
 import {
-  createContextFilter, finishDialogue, renderDialogueSearch, messageReader, queryAndRank, DIALOGUE_EVIDENCE_MAX_TOKENS,
+  createContextFilter, finishDialogue, renderDialogueSearch, DIALOGUE_EVIDENCE_MAX_TOKENS,
   type DialogueFusionInput, type DialogueRetrieval, type DialogueSearchDeps,
   DIALOGUE_CANDIDATE_LIMIT,
 } from '../../src/tools/dialogue-search.ts'
@@ -23,24 +23,37 @@ import { fuseMessages, termMatchesOf, type DialogueMessageCandidate } from '../.
 import { DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_NO_HIT, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_REREAD_EMPTY_NOTE, omittedNote } from '../../src/search/dialogue-format.ts'
 import { resetJieba } from '../../src/search/jieba-segmenter.ts'
 import { readsOf } from '../helpers/session-reads.ts'
-import { queryTermsOf } from '../../src/search/dialogue-candidates.ts'
+import { DialogueKeywordStore, listKeywordFiles } from '../../src/storage/dialogue-keywords.ts'
+import { findKeywords, indexBatch } from '../helpers/dialogue-batch.ts'
+import { excluding } from '../helpers/dialogue-store-index.ts'
+import { onlyVisible } from '../../src/search/dialogue-candidates.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 import { evidenceReadOf } from '../helpers/dialogue-evidence.ts'
 
-// 全文索引一条消息一行：存储层用真 node:sqlite、临时目录，三列索引词手写（空格分开的词），分词器另测。
+// 记录库和每一代关键词索引都用临时目录里的真实 SQLite 文件。
 
 let dir: string
-const opened: DialogueRecordStore[] = []
+const opened: Array<{ close(): void }> = []
+const indexes = new Map<number, DialogueKeywordStore>()
+function indexOf(gen: number) {
+  let index = indexes.get(gen)
+  if (!index) {
+    index = new DialogueKeywordStore(dir, gen)
+    indexes.set(gen, index)
+    opened.push(index)
+  }
+  return index
+}
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'pm-message-index-')) })
 afterEach(async () => {
   for (const store of opened.splice(0)) store.close()
+  indexes.clear()
   await rm(dir, { recursive: true, force: true })
 })
 
 const storePath = () => join(dir, 'dialogue-records.sqlite')
 const V1: DialogueVersions = { segmentRule: 1, tokenizer: 1, intake: 1 }
 const HOME = '/sessions/home'
-const WEIGHTS = [4, 2, 1] as const
 
 function open(extra: Partial<DialogueRecordStoreOptions> = {}) {
   const store = new DialogueRecordStore({ path: storePath(), log: { info() {}, warn() {}, error() {} }, ...extra })
@@ -51,11 +64,10 @@ function open(extra: Partial<DialogueRecordStoreOptions> = {}) {
 const seg = (seq: number, text: string, extra: Partial<DialogueSegmentInput> = {}): DialogueSegmentInput =>
   ({ turnSeq: 0, seq, segment: 0, at: 1000 + seq, speaker: 'user', text, ...extra })
 
-/** 段和每条消息一行的索引列：w、b 都是这条消息各段正文用空格连起来的词，c 留空。 */
-function rowsOf(segments: readonly DialogueSegmentInput[], opts: { withoutW?: boolean } = {}): Pick<DialogueBatch, 'segments' | 'index'> {
-  const bySeq = new Map<number, string[]>()
-  for (const s of segments) bySeq.set(s.seq, [...bySeq.get(s.seq) ?? [], s.text])
-  return { segments, index: [...bySeq].map(([seq, texts]) => ({ seq, w: opts.withoutW ? '' : texts.join(' '), b: texts.join(' '), c: '' })) }
+function write(store: DialogueRecordStore, batch: DialogueBatch) {
+  if (!store.commitBatch(batch)) return false
+  indexBatch(indexOf(batch.gen), batch)
+  return true
 }
 
 function begin(store: DialogueRecordStore, sessionId = 's1', cwd = '/w/app', isSubagent = false) {
@@ -65,45 +77,59 @@ function begin(store: DialogueRecordStore, sessionId = 's1', cwd = '/w/app', isS
   const started = store.startSession(gen, sessionId, { cwd, isSubagent })!
   let watermark = started.watermark
   const commit = (segments: DialogueSegmentInput[], to: number, extra: Partial<DialogueBatch> = {}) => {
-    const ok = store.commitBatch({ gen, sessionId, revision: started.revision, dictionary: 'dict-1', fromWatermark: watermark, watermark: to, ...rowsOf(segments), turns: [], ...extra })
+    const ok = write(store, { gen, sessionId, revision: started.revision, dictionary: 'dict-1', fromWatermark: watermark, watermark: to, segments, turns: [], ...extra })
     if (ok) watermark = to
     return ok
   }
   return { gen, commit }
 }
 
-/** 直接读库文件：全文索引的行号，和各段的行号。 */
-function raw() {
+// 新索引的行号独立分配，用会话和消息序号对照两边，两个倒排表的行号都要与消息表相同。
+function raw(gen: number) {
+  indexOf(gen).sessions()
   const db = new DatabaseSync(storePath())
+  const file = listKeywordFiles(dir).find(f => f.gen === gen && f.name.endsWith('.sqlite'))!
+  const index = new DatabaseSync(join(dir, file.name))
   try {
-    return {
-      fts: (db.prepare('SELECT rowid AS id FROM messages_fts ORDER BY rowid').all() as Array<{ id: number }>).map(r => r.id),
-      segments: db.prepare('SELECT id, session_id AS sessionId, seq, segment FROM segments ORDER BY id').all() as Array<{ id: number; sessionId: string; seq: number; segment: number }>,
+    const rows = index.prepare('SELECT doc_id AS id, session_id AS sessionId, seq FROM messages JOIN sessions USING (session_key) ORDER BY doc_id').all()
+    for (const table of ['grams', 'shorts']) {
+      expect(index.prepare(`SELECT rowid AS id FROM ${table} ORDER BY rowid`).all().map(r => r.id)).toEqual(rows.map(r => r.id))
     }
-  } finally { db.close() }
+    const segments = db.prepare('SELECT session_id AS sessionId, seq, segment FROM segments WHERE gen = ? ORDER BY id').all(gen)
+    const keys = rows.map(r => [r.sessionId, r.seq])
+    expect(keys).toEqual(segments.filter(s => s.segment === 0).map(s => [s.sessionId, s.seq]))
+    expect(db.prepare('SELECT rowid FROM messages_fts').all()).toEqual([])
+    return { keys, segments }
+  } finally { db.close(); index.close() }
+}
+
+function hits(gen: number, word: string) {
+  const index = indexOf(gen)
+  const scope = { sessions: index.sessions(), speakers: ['user', 'assistant', 'tool'] as const }
+  return index.messages(index.search([{ table: 'shorts', match: word }], scope).docIds)
 }
 
 const ids = (hits: ReadonlyArray<{ sessionId: string; seq: number }>) => hits.map(h => `${h.sessionId}#${h.seq}`)
 
 describe('写入', () => {
-  it('收一条三段的消息：全文索引恰好一行，行号是第 0 段的行号；同批三条各一行；空批只推水位', () => {
+  it('收一条三段的消息：关键词索引恰好一行，对应第 0 段；同批三条各一行；空批只推水位', () => {
     const store = open()
     const { gen, commit } = begin(store)
-    expect(commit([seg(1, 'alpha'), seg(1, 'beta', { segment: 1 }), seg(1, 'gamma', { segment: 2 })], 1)).toBe(true)
-    let db = raw()
+    expect(commit([seg(1, 'alpha '), seg(1, 'beta ', { segment: 1 }), seg(1, 'gamma', { segment: 2 })], 1)).toBe(true)
+    let db = raw(gen)
     expect(db.segments).toHaveLength(3)
-    expect(db.fts).toEqual([db.segments.find(s => s.seq === 1 && s.segment === 0)!.id])
-    expect(commit([seg(2, 'one'), seg(3, 'two'), seg(3, 'two more', { segment: 1 }), seg(4, 'three')], 4)).toBe(true)
-    db = raw()
-    expect(db.fts).toEqual(db.segments.filter(s => s.segment === 0).map(s => s.id))
-    expect(db.fts).toHaveLength(4)
+    expect(db.keys).toEqual([['s1', 1]])
+    expect(commit([seg(2, 'one'), seg(3, 'two '), seg(3, 'two more', { segment: 1 }), seg(4, 'three')], 4)).toBe(true)
+    db = raw(gen)
+    expect(db.keys).toHaveLength(4)
     // 每条消息的索引内容在它自己的行上
     for (const [word, seq] of [['one', 2], ['more', 3], ['three', 4], ['gamma', 1]] as const) {
-      expect(store.search(gen, `w : "${word}"`, { limit: 10, weights: WEIGHTS }).map(h => [h.seq, h.rowId])).toEqual([[seq, db.segments.find(s => s.seq === seq && s.segment === 0)!.id]])
+      expect(ids(hits(gen, word))).toEqual([`s1#${seq}`])
     }
     expect(commit([], 9, { turns: [{ turnSeq: 8 }] })).toBe(true)
     expect(store.session(gen, 's1')!.watermark).toBe(9)
-    expect(raw().fts).toHaveLength(4)
+    expect(raw(gen).keys).toHaveLength(4)
+    expect(indexOf(gen).sessions()).toMatchObject([{ sessionId: 's1', indexedThrough: 9 }])
   })
 })
 
@@ -111,26 +137,32 @@ describe('计数', () => {
   function seeded() {
     const store = open()
     const one = begin(store, 's1')
-    one.commit([seg(1, 'alpha'), seg(1, 'beta', { segment: 1 }), seg(1, 'alpha', { segment: 2 }), seg(2, 'alpha', { speaker: 'assistant' }), seg(3, 'beta', { speaker: 'tool' })], 3)
+    one.commit([seg(1, 'alpha '), seg(1, 'beta ', { segment: 1 }), seg(1, 'alpha', { segment: 2 }), seg(2, 'alpha', { speaker: 'assistant' }), seg(3, 'beta', { speaker: 'tool' })], 3)
     begin(store, 's2').commit([seg(1, 'alpha')], 1)
     return { store, gen: one.gen }
   }
 
   it('多段消息每项只数一次，总数是范围内的消息数，放行会话和说话人生效', () => {
-    const { store, gen } = seeded()
-    const both = { sessionIds: ['s1', 's2'], speakers: ['user', 'assistant'] }
-    expect(store.countMessages(gen, ['alpha', 'beta', 'absent'], both)).toEqual({ total: 3, terms: [3, 1, 0] })
-    expect(store.countMessages(gen, ['alpha', 'beta'], { ...both, sessionIds: ['s1'] })).toEqual({ total: 2, terms: [2, 1] })
-    expect(store.countMessages(gen, ['alpha', 'beta'], { ...both, speakers: ['user'] })).toEqual({ total: 2, terms: [2, 1] })
-    expect(store.countMessages(gen, ['beta'], { ...both, speakers: ['user', 'assistant', 'tool'] })).toEqual({ total: 4, terms: [2] })
+    const { gen } = seeded()
+    const index = indexOf(gen)
+    const both = { sessions: index.sessions(), speakers: ['user', 'assistant'] as const }
+    const counts = (matches: string[], scope: Parameters<typeof index.stats>[0]) => ({
+      total: index.stats(scope).total, terms: matches.map(match => index.search([{ table: 'shorts', match }], scope).count),
+    })
+    expect(counts(['alpha', 'beta', 'absent'], both)).toEqual({ total: 3, terms: [3, 1, 0] })
+    expect(counts(['alpha', 'beta'], { ...both, sessions: both.sessions.filter(s => s.sessionId === 's1') })).toEqual({ total: 2, terms: [2, 1] })
+    expect(counts(['alpha', 'beta'], { ...both, speakers: ['user'] })).toEqual({ total: 2, terms: [2, 1] })
+    expect(counts(['beta'], { ...both, speakers: ['user', 'assistant', 'tool'] })).toEqual({ total: 4, terms: [2] })
   })
 
-  it('排除计数直接数被上下文排除的消息，多段消息只算一条', () => {
+  it('排除计数直接数被上下文排除的消息，多段消息只算一条', async () => {
     const { store, gen } = seeded()
-    const scope = { speakers: ['user', 'assistant'], excludeMessages: { sessionId: 's1', seqs: [1, 2, 3] } }
-    expect(store.countExcluded(gen, 'alpha', scope)).toBe(2)
-    expect(store.countExcluded(gen, 'beta', scope)).toBe(1)
-    expect(store.countExcluded(gen, 'beta', { ...scope, speakers: ['user', 'assistant', 'tool'] })).toBe(2)
+    const tokenizer = await dialogueTokenizer()
+    const count = async (query: string, tools = false) =>
+      (await findKeywords(indexOf(gen), store, gen, tokenizer, query, ['s1', 's2'], tools, excluding('s1', [1, 2, 3]))).excludedInContext
+    expect(await count('alpha')).toBe(2)
+    expect(await count('beta')).toBe(1)
+    expect(await count('beta', true)).toBe(2)
   })
 })
 
@@ -138,79 +170,78 @@ describe('检索的过滤项', () => {
   function seeded() {
     const store = open()
     const a = begin(store, 'a', '/w/app')
-    a.commit([seg(1, 'needle'), seg(1, 'thread', { segment: 1 }), seg(2, 'needle', { speaker: 'assistant' }), seg(3, 'needle', { speaker: 'tool' }), seg(4, 'needle thread')], 4)
+    a.commit([seg(1, 'needle '), seg(1, 'thread', { segment: 1 }), seg(2, 'needle', { speaker: 'assistant' }), seg(3, 'needle', { speaker: 'tool' }), seg(4, 'needle thread')], 4)
     begin(store, 'b', '/w/other').commit([seg(1, 'needle'), seg(2, 'needle thread', { speaker: 'assistant' })], 2)
     begin(store, 'c', '/w/app', true).commit([seg(1, 'needle thread')], 1)
+    begin(store, 'filler').commit(Array.from({ length: 24 }, (_, i) => seg(i, 'other')), 24)
     return { store, gen: a.gen }
   }
-  const variants = [
-    { name: '不带整词、命中项数', extra: {} },
-    { name: '带整词', extra: { whole: 'w : "needle"' } },
-    { name: '带命中项数', extra: { coverage: ['needle', 'thread'] } },
-  ]
-  for (const { name, extra } of variants) {
-    it(`五项过滤各自生效，也能同时开（${name}）`, () => {
-      const { store, gen } = seeded()
-      const search = (opts: object) => ids(store.search(gen, 'needle', { limit: 20, weights: WEIGHTS, ...extra, ...opts })).sort()
-      expect(search({})).toEqual(['a#1', 'a#2', 'a#3', 'a#4', 'b#1', 'b#2', 'c#1'])
-      expect(search({ sessionIds: ['a', 'c'] })).toEqual(['a#1', 'a#2', 'a#3', 'a#4', 'c#1'])
-      expect(search({ speakers: ['user', 'assistant'] })).toEqual(['a#1', 'a#2', 'a#4', 'b#1', 'b#2', 'c#1'])
-      expect(search({ cwds: ['/w/other'] })).toEqual(['b#1', 'b#2'])
-      expect(search({ excludeSessionIds: ['a'] })).toEqual(['b#1', 'b#2', 'c#1'])
-      expect(search({ excludeMessages: { sessionId: 'a', seqs: [1, 3] } })).toEqual(['a#2', 'a#4', 'b#1', 'b#2', 'c#1'])
-      expect(search({ sessionIds: ['a', 'b', 'c'], speakers: ['user', 'assistant'], cwds: ['/w/app'], excludeSessionIds: ['c'], excludeMessages: { sessionId: 'a', seqs: [2] } }))
-        .toEqual(['a#1', 'a#4'])
-      const hit = store.search(gen, 'needle', { limit: 20, weights: WEIGHTS, ...extra, sessionIds: ['c'] })[0]!
-      expect(hit).toMatchObject({ sessionId: 'c', seq: 1, turnSeq: 0, at: 1001, speaker: 'user', cwd: '/w/app', isSubagent: true })
+
+  it.each(['needle', 'needle thread', 'needle thread absent'])('放行会话、工具和上下文过滤可以组合，命中保留位置和说话人（%s）', async query => {
+    const { store, gen } = seeded()
+    const tokenizer = await dialogueTokenizer()
+    const all = store.sessionIds(gen).filter(id => id !== 'filler')
+    const search = async (allowed: string[], tools = true, seqs: number[] = []) =>
+      ids((await findKeywords(indexOf(gen), store, gen, tokenizer, query, [...new Set([...allowed, 'filler'])], tools, excluding('a', seqs))).messages).sort()
+    const db = new DatabaseSync(storePath())
+    try {
+      const inDir = (cwd: string) => db.prepare('SELECT session_id FROM sessions WHERE gen = ? AND cwd = ?').all(gen, cwd).map(r => String(r.session_id))
+      expect(await search(all)).toEqual(['a#1', 'a#2', 'a#3', 'a#4', 'b#1', 'b#2', 'c#1'])
+      expect(await search(['a', 'c'])).toEqual(['a#1', 'a#2', 'a#3', 'a#4', 'c#1'])
+      expect(await search(all, false)).toEqual(['a#1', 'a#2', 'a#4', 'b#1', 'b#2', 'c#1'])
+      expect(await search(inDir('/w/other'))).toEqual(['b#1', 'b#2'])
+      expect(await search(all.filter(id => id !== 'a'))).toEqual(['b#1', 'b#2', 'c#1'])
+      expect(await search(all, true, [1, 3])).toEqual(['a#2', 'a#4', 'b#1', 'b#2', 'c#1'])
+      expect(await search(inDir('/w/app').filter(id => id !== 'c'), false, [2])).toEqual(['a#1', 'a#4'])
+      const hit = (await findKeywords(indexOf(gen), store, gen, tokenizer, query, ['c', 'filler'])).messages[0]!
+      expect(hit).toMatchObject({ sessionId: 'c', seq: 1, turnSeq: 0, at: 1001, speaker: 'user' })
+      expect(db.prepare('SELECT cwd, is_subagent FROM sessions WHERE gen = ? AND session_id = ?').get(gen, hit.sessionId)).toEqual({ cwd: '/w/app', is_subagent: 1 })
       expect(Object.hasOwn(hit, 'text')).toBe(false)
       expect(Object.hasOwn(hit, 'segment')).toBe(false)
-    })
-  }
-
-  it('带整词时整词命中的排在前面，交回每行是否整词；带命中项数时交回各项是否命中，命中多的在前', () => {
-    const { store, gen } = seeded()
-    const whole = store.search(gen, 'needle', { limit: 20, weights: WEIGHTS, whole: 'w : "thread"' })
-    expect(ids(whole.filter(h => h.isWhole))).toEqual(ids(whole.slice(0, 4)))
-    expect(ids(whole.slice(0, 4)).sort()).toEqual(['a#1', 'a#4', 'b#2', 'c#1'])
-    expect(whole.slice(4).every(h => h.isWhole === false)).toBe(true)
-    const covered = store.search(gen, 'needle OR thread', { limit: 20, weights: WEIGHTS, coverage: ['needle', 'thread'] })
-    expect(covered.slice(0, 4).every(h => h.coverage!.every(Boolean))).toBe(true)
-    expect(covered.slice(4).map(h => h.coverage)).toEqual([[true, false], [true, false], [true, false]])
+    } finally { db.close() }
   })
-})
 
-describe('逐项补命中', () => {
-  it('给定候选行号和检索项，交回每个行号命中了哪几项；只看给定的行号', () => {
+  it('全部词命中的排在前面，交回每条消息的命中项', async () => {
+    const { store, gen } = seeded()
+    const result = await findKeywords(indexOf(gen), store, gen, await dialogueTokenizer(), 'needle thread', store.sessionIds(gen), true)
+    const rows = result.messages
+    expect(ids(rows.filter(h => h.tier === 'all'))).toEqual(ids(rows.slice(0, 4)))
+    expect(ids(rows.slice(0, 4)).sort()).toEqual(['a#1', 'a#4', 'b#2', 'c#1'])
+    expect(rows.slice(4).every(h => h.tier === 'partial')).toBe(true)
+    expect(rows.slice(0, 4).map(h => h.matched)).toEqual(Array(4).fill(['needle', 'thread']))
+    expect(rows.slice(4).map(h => h.matched)).toEqual([['needle'], ['needle'], ['needle']])
+  })
+
+  it('只交回未被排除的候选和各自的命中项', async () => {
     const store = open()
     const { gen, commit } = begin(store)
-    commit([seg(1, 'alpha'), seg(1, 'beta', { segment: 1 }), seg(2, 'beta'), seg(3, 'alpha beta')], 3)
-    const rows = store.search(gen, 'alpha OR beta', { limit: 10, weights: WEIGHTS })
-    const rowOf = (seq: number) => rows.find(r => r.seq === seq)!.rowId
-    const hits = store.termHits(gen, ['alpha', 'beta', 'gamma'], [rowOf(1), rowOf(2)])
-    expect(hits).toEqual(new Map([[rowOf(1), [true, true, false]], [rowOf(2), [false, true, false]]]))
+    commit([seg(1, 'alpha '), seg(1, 'beta', { segment: 1 }), seg(2, 'beta'), seg(3, 'alpha beta'),
+      ...Array.from({ length: 10 }, (_, i) => seg(4 + i, 'other'))], 13)
+    const result = await findKeywords(indexOf(gen), store, gen, await dialogueTokenizer(), 'alpha beta gamma', ['s1'], false, excluding('s1', [3]))
+    expect(result.messages.map(m => [m.seq, m.matched])).toEqual([[1, ['alpha', 'beta']], [2, ['beta']]])
   })
 })
 
 describe('删除', () => {
-  it('移出会话、丢弃一代之后，全文索引的行号集合等于第 0 段的行号集合', () => {
+  it('移出会话、丢弃一代之后，当前代的关键词索引和第 0 段一一对应', () => {
     const store = open()
     const { gen, commit } = begin(store)
-    commit([seg(1, 'alpha'), seg(1, 'beta', { segment: 1 }), seg(2, 'gamma')], 2)
+    commit([seg(1, 'alpha '), seg(1, 'beta ', { segment: 1 }), seg(2, 'gamma')], 2)
     begin(store, 's2').commit([seg(1, 'delta'), seg(1, 'eps', { segment: 1 })], 1)
     store.removeSession('s1')
-    let db = raw()
-    expect(db.fts).toEqual(db.segments.filter(s => s.segment === 0).map(s => s.id))
-    expect(db.fts).toHaveLength(1)
+    indexOf(gen).dropSession('s1')
+    let db = raw(gen)
+    expect(db.keys).toHaveLength(1)
     store.completeBuild(gen)
     store.prepare({ ...V1, intake: 2 }, 'dict-1', HOME)
     store.completeBuild(gen + 1)
-    db = raw()
-    expect(db.fts).toEqual([])
+    db = raw(gen + 1)
+    expect(db.keys).toEqual([])
     expect(db.segments).toEqual([])
   })
 
   for (const seed of [1, 2, 3, 4, 5]) {
-    it(`随机收、移出、重收、换代、降级后补算（种子 ${seed}，200 组）：每一步之后索引行与第 0 段一一对应，独有词搜回的正是那条消息`, () => {
+    it(`随机收、移出、重收、换代、降级收录（种子 ${seed}，200 组）：每一步之后索引行与第 0 段一一对应，独有词搜回的正是那条消息`, () => {
       let state = seed
       const random = (max: number) => {
         state = (Math.imul(state, 1664525) + 1013904223) >>> 0
@@ -248,31 +279,28 @@ describe('删除', () => {
             const unique = `u${word++}x`
             session.messages.set(seq, unique)
             const parts = 1 + random(3)
-            for (let segment = 0; segment < parts; segment++) segments.push(seg(seq, segment === parts - 1 ? unique : `filler${random(5)}`, { segment }))
+            for (let segment = 0; segment < parts; segment++) segments.push(seg(seq, segment === parts - 1 ? unique : `filler${random(5)} `, { segment }))
           }
           const to = session.watermark + count
-          expect(store.commitBatch({ gen, sessionId: id, revision: session.revision, dictionary: isWithoutWords ? '' : 'dict-1', fromWatermark: session.watermark, watermark: to, ...rowsOf(segments, { withoutW: isWithoutWords }), turns: [] })).toBe(true)
+          expect(write(store, { gen, sessionId: id, revision: session.revision, dictionary: isWithoutWords ? '' : 'dict-1', fromWatermark: session.watermark, watermark: to, segments, turns: [] })).toBe(true)
           session.watermark = to
         } else if (op < 7) {
           store.removeSession(id)
+          indexOf(gen).dropSession(id)
           sessions.delete(id)
         } else if (op === 7) {
           versions = { ...versions, intake: versions.intake + 1 }
           prepare()
           sessions = new Map()
         } else {
-          const after = (() => { const s = store.state(); return s.status === 'none' ? undefined : s.write.wRewriteAfter })()
-          if (after !== undefined) {
-            const rows = store.messagesAfter(gen, after, MESSAGE_INDEX_RULE, () => true)
-            store.rewriteW(gen, 'dict-1', rows.map(r => ({ id: r.id, w: r.text })), rows.at(-1)?.id)
-          }
+          expect(store.beginDictionary(gen, 'dict-1')).toBe(true)
         }
-        const db = raw()
-        expect(db.fts).toEqual(db.segments.filter(s => s.segment === 0).map(s => s.id))
+        const db = raw(gen)
         const present = [...sessions].flatMap(([sessionId, s]) => [...s.messages].map(([seq, unique]) => ({ sessionId, seq, unique })))
+        expect(db.keys.toSorted()).toEqual(present.map(r => [r.sessionId, r.seq]).toSorted())
         if (present.length > 0) {
           const pick = present[random(present.length)]!
-          expect(ids(store.search(gen, `"${pick.unique}"`, { limit: 10, weights: WEIGHTS }))).toEqual([`${pick.sessionId}#${pick.seq}`])
+          expect(ids(hits(gen, pick.unique))).toEqual([`${pick.sessionId}#${pick.seq}`])
         }
       }
     })
@@ -302,7 +330,7 @@ describe('中途失败', () => {
     }
   }
 
-  it('移出会话在删完全文索引、删段之前失败：段、索引、游标、会话标记都和之前一样；再移出一次能成', () => {
+  it('移出会话在删段之前失败：段、索引、游标、会话标记都和之前一样；再移出一次能成', () => {
     const probe = sqliteProbe()
     const store = open({ loadSqlite: () => probe.module })
     const { gen, commit } = begin(store)
@@ -311,46 +339,31 @@ describe('中途失败', () => {
     failOn(probe, 'DELETE FROM segments WHERE session_id')
     expect(() => store.removeSession('s1')).toThrow(DialogueStoreUnavailable)
     expect(snapshot()).toEqual(before)
+    expect(raw(gen).keys).toEqual([['s1', 1], ['s1', 2]])
     store.removeSession('s1')
+    indexOf(gen).dropSession('s1')
+    expect(raw(gen).keys).toEqual([])
     const after = snapshot()
     expect([after.segments, after.fts]).toEqual([[], []])
     expect(after.sessions).toMatchObject([{ gen, session_id: 's1', watermark: -1, is_removed: 1 }])
   })
 
-  it('整词列补算在第二行失败：第一行也没改，游标不动；重做一次补算到底', () => {
+  it('提交一批在写第二段时失败：段、索引、水位都和之前一样；重交这一批能成', () => {
     const probe = sqliteProbe()
     const store = open({ loadSqlite: () => probe.module })
     const { gen, commit } = begin(store)
-    const segments = [seg(1, 'alpha'), seg(2, 'beta'), seg(3, 'gamma')]
-    commit(segments, 3, { dictionary: '', ...rowsOf(segments, { withoutW: true }) })
-    const before = snapshot()
-    expect(before.generations).toMatchObject([{ w_rewrite_after: (before.segments[0] as { id: number }).id - 1 }])
-    const rows = (before.segments as Array<{ id: number; text: string }>).map(r => ({ id: r.id, w: r.text }))
-    const upTo = rows.at(-1)!.id
-    failOn(probe, 'UPDATE messages_fts SET w', 2)
-    expect(() => store.rewriteW(gen, 'dict-1', rows, upTo)).toThrow(DialogueStoreUnavailable)
-    expect(snapshot()).toEqual(before)
-    expect(store.rewriteW(gen, 'dict-1', rows, upTo)).toBe(true)
-    const after = snapshot()
-    expect(after.fts.map(r => (r as { w: string }).w)).toEqual(['alpha', 'beta', 'gamma'])
-    expect(after.generations).toMatchObject([{ w_rewrite_after: upTo }])
-    expect(store.rewriteW(gen, 'dict-1', [])).toBe(true)
-    expect(snapshot().generations).toMatchObject([{ w_rewrite_after: null }])
-  })
-
-  it('提交一批在写全文索引时失败：段、索引、水位都和之前一样；重交这一批能成', () => {
-    const probe = sqliteProbe()
-    const store = open({ loadSqlite: () => probe.module })
-    const { commit } = begin(store)
     expect(commit([seg(1, 'alpha')], 1)).toBe(true)
     const before = snapshot()
-    failOn(probe, 'INSERT INTO messages_fts', 2)
+    failOn(probe, 'INSERT INTO segments', 2)
     const batch = [seg(2, 'beta one'), seg(2, 'beta two', { segment: 1 }), seg(3, 'gamma')]
     expect(() => commit(batch, 3)).toThrow(DialogueStoreUnavailable)
     expect(snapshot()).toEqual(before)
+    expect(raw(gen).keys).toEqual([['s1', 1]])
     expect(commit(batch, 3)).toBe(true)
     const after = snapshot()
-    expect(after.fts).toHaveLength(3)
+    expect(after.fts).toHaveLength(0)
+    expect(after.segments).toHaveLength(4)
+    expect(raw(gen).keys).toHaveLength(3)
     expect(after.sessions).toMatchObject([{ session_id: 's1', watermark: 3 }])
   })
 })
@@ -400,7 +413,7 @@ describe('进索引的段', () => {
     expect(indexedSegmentCount(Array.from({ length: 30 }, () => han(150)))).toBe(30)
   })
 
-  it('补读只读开头有界的几段：5000 段的消息取回的正文行不超过 40，总段数是 5000；补算读它同样有界', () => {
+  it('补读只读开头有界的几段：5000 段的消息取回的正文行不超过 40，总段数是 5000', () => {
     const probe = sqliteProbe()
     const store = open({ loadSqlite: () => probe.module })
     const { gen, commit } = begin(store)
@@ -411,10 +424,6 @@ describe('进索引的段', () => {
     const textRows = statements.filter(readsSegmentText).reduce((n, s) => n + s.rows, 0)
     expect(textRows).toBeGreaterThan(0)
     expect(textRows).toBeLessThanOrEqual(40)
-    store.beginDictionary(gen, 'dict-2')
-    const rewrite = probe.record(() => store.messagesAfter(gen, 0, MESSAGE_INDEX_RULE, () => true))
-    expect(rewrite.result).toHaveLength(1)
-    expect(rewrite.statements.filter(readsSegmentText).reduce((n, s) => n + s.rows, 0)).toBeLessThanOrEqual(40)
   })
 
   it('补读一条长短段混合的消息：交回的段数和判定函数一致，读不到的消息交回空', () => {
@@ -430,24 +439,17 @@ describe('进索引的段', () => {
   })
 })
 
-// 走真实收录：会话日志 → 切段 → 算索引列 → 提交
+// 走真实收录：会话日志 → 切段 → 提交正文 → 写关键词索引
 const event = (seq: number, type: string, data: unknown = {}): RawEvent => ({ seq, type, time: 1_000 + seq * 10, data })
 const user = (seq: number, value: string) => event(seq, 'user/message', { id: `u${seq}`, role: 'user', content: [{ type: 'text', text: value }], source: { kind: 'user' } })
 /** 一轮只有一句用户的话，占三个序号。 */
 const asks = (texts: readonly string[], from = 0) => texts.flatMap((text, i) => [event(from + i * 3, 'turn/start'), user(from + i * 3 + 1, text), event(from + i * 3 + 2, 'turn/end')])
 const degradedOf = (t: DialogueTokenizer): DialogueTokenizer => ({ ...t, degraded: true, dictionaryVersion: undefined, columns: text => ({ ...t.columns(text), w: '' }) })
 
-function rig(path: string, logs: Map<string, RawEvent[]>, use: { tokenizer: DialogueTokenizer }, hooks: { rewriteW?: (rows: number) => void } = {}) {
-  class Watched extends DialogueRecordStore {
-    override rewriteW(...args: Parameters<DialogueRecordStore['rewriteW']>): boolean {
-      hooks.rewriteW?.(args[2].length)
-      return super.rewriteW(...args)
-    }
-  }
-  const store = new Watched({ path, log: { info() {}, warn() {}, error() {} } })
-  opened.push(store)
+function rig(path: string, logs: Map<string, RawEvent[]>, use: { tokenizer: DialogueTokenizer }) {
+  const store = open({ path })
   const catchup = new DialogueCatchup({
-    store, log: { info() {}, warn() {}, error() {} },
+    store, keywordDir: dir, log: { info() {}, warn() {}, error() {} },
     host: {
       listSessions: async () => [...logs.keys()].map(id => ({ id, cwd: '/w/app', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: true })),
       readSessionLog: async id => ({ header: { id, isSeeded: false }, inheritedEventCount: 0, events: [...logs.get(id) ?? []] }),
@@ -456,89 +458,38 @@ function rig(path: string, logs: Map<string, RawEvent[]>, use: { tokenizer: Dial
     tokenizer: async () => use.tokenizer, workspacesOf: ownDirectory, knownWorkspaces: async () => ['/w/app'],
     isEnabled: () => true, sessionStore: HOME, pause: async () => {},
   })
+  opened.push({ close: () => catchup.stop() })
   return { store, catchup }
 }
 const current = { sessionId: 'cur', workspacePath: '/w/app', isSubagent: false }
-/** 每条消息的行号和整词列。 */
-const wColumns = (path: string) => {
-  const db = new DatabaseSync(path)
-  try {
-    return (db.prepare('SELECT s.seq, f.w FROM messages_fts f JOIN segments s ON s.id = f.rowid ORDER BY s.session_id, s.seq').all() as Array<{ seq: number; w: string }>)
-      .map(r => `${r.seq}:${r.w}`)
-  } finally { db.close() }
-}
-const pending = (store: DialogueRecordStore) => { const s = store.state(); return s.status === 'none' ? 'none' : s.write.wRewriteAfter }
-
-/** 没有当前会话参与的一次查询：查库、定档、挑段；默认不补位，fill 为 true 时按首轮原查询补位。 */
-function rank(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, sessionIds: string[], query: string, opts: { includeTools?: boolean; fill?: boolean } = {}) {
-  const includeTools = opts.includeTools ?? false
-  const filter = createContextFilter(ELSEWHERE)
-  return queryAndRank(query, t, store, gen, sessionIds, includeTools, filter.excludeMessages, messageReader(evidenceReadOf(store, gen), includeTools, filter.isInContext), opts.fill ?? false)
+function rank(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, sessionIds: string[], query: string, opts: { includeTools?: boolean } = {}) {
+  return findKeywords(indexOf(gen), store, gen, t, query, sessionIds, opts.includeTools)
 }
 const ELSEWHERE = { workspacePath: '/w/app', session: { id: 'elsewhere', lastSeq: 0, ...readsOf({ surface: { nodes: [] } }) } }
 
-describe('整词列补算', () => {
+describe('分词器降级时收录', () => {
   let tokenizer: DialogueTokenizer
   beforeEach(async () => { tokenizer = await dialogueTokenizer({ log: { warn() {} } }) })
 
   // 1300 个汉字没有标点，按 500 字切成三段；「数据库」正好跨在第一个切口上
   const acrossCut = '甲'.repeat(498) + '数据库' + '乙'.repeat(799)
 
-  it('降级时收的三条消息（最后一条两段以上），词典可用后补算到底：整词列等于直接用词典收的结果，跨切口的词搜得到', async () => {
+  it('降级时收的三条消息，查询恢复分词后都按整词命中，跨切口的词也能搜到', async () => {
     const logs = new Map([['cur', asks(['部署脚本放在哪里', '端口定的是多少', acrossCut])]])
     const use = { tokenizer: degradedOf(tokenizer) }
     const { store, catchup } = rig(storePath(), logs, use)
     const first = await catchup.beforeSearch(current, 10_000, 10_000)
     if (first.kind !== 'ready') throw new Error('unreachable')
     expect(store.segmentsOf(first.gen, 'cur', 0, 99).filter(s => s.seq === 7).map(s => s.text.length)).toEqual([500, 500, 300])
-    expect(wColumns(storePath()).every(row => row.endsWith(':'))).toBe(true)
-    expect(store.search(first.gen, 'w : "数据库"', { limit: 10, weights: WEIGHTS })).toEqual([])
-    // 查询用的是已恢复的分词器、整词列还没补算：这三条最多是仅子串
-    const tiers = () => ['部署脚本', '端口', '数据库'].map(query => rank(store, first.gen, tokenizer, ['cur'], query).messages.map(m => `${m.seq}:${m.tier}`))
-    expect(tiers()).toEqual([['1:substring'], ['4:substring'], ['7:substring']])
+    const tiers = () => Promise.all(['部署脚本', '端口', '数据库'].map(async query =>
+      (await rank(store, first.gen, tokenizer, ['cur'], query)).messages.map(m => `${m.seq}:${m.tier}`)))
+    expect(await tiers()).toEqual([['1:all'], ['4:all'], ['7:all']])
     use.tokenizer = tokenizer
     await catchup.advance(10_000)
-    expect(pending(store)).toBeUndefined()
-    expect(tiers()).toEqual([['1:all'], ['4:all'], ['7:all']])
-    const direct = rig(join(dir, 'direct.sqlite'), logs, { tokenizer })
-    await direct.catchup.beforeSearch(current, 10_000, 10_000)
-    expect(wColumns(storePath())).toEqual(wColumns(join(dir, 'direct.sqlite')))
-    expect(ids(store.search(first.gen, 'w : "数据库"', { limit: 10, weights: WEIGHTS }))).toEqual(['cur#7'])
+    expect(await tiers()).toEqual([['1:all'], ['4:all'], ['7:all']])
   })
 
-  it('补算进行中又降级收进一条、空批收尾前又收进一条：都不漏算', async () => {
-    const logs = new Map([['cur', asks(['第一句话', '第二句话'])]])
-    const use = { tokenizer: degradedOf(tokenizer) }
-    const hooks: { rewriteW?: (rows: number) => void } = {}
-    const { store, catchup } = rig(storePath(), logs, use, hooks)
-    const first = await catchup.beforeSearch(current, 10_000, 10_000)
-    if (first.kind !== 'ready') throw new Error('unreachable')
-    // 另一个进程：分词器降级，直接收一条别的会话的消息（同步插在补算的两步之间）
-    const other = open()
-    const degraded = degradedOf(tokenizer)
-    const injected: string[] = []
-    const inject = (sessionId: string, text: string) => {
-      injected.push(sessionId)
-      const started = other.startSession(first.gen, sessionId, { cwd: '/w/app', isSubagent: false })!
-      other.commitBatch({ gen: first.gen, sessionId, revision: started.revision, dictionary: '', fromWatermark: -1, watermark: 1, turns: [],
-        segments: [seg(1, text)], index: [{ seq: 1, ...degraded.columns(text) }] })
-    }
-    hooks.rewriteW = rows => {
-      if (rows > 0 && injected.length === 0) inject('late', '插进来的一句')
-      else if (rows === 0 && injected.length === 1) inject('later', '收尾前的一句')
-    }
-    use.tokenizer = tokenizer
-    await catchup.advance(10_000)
-    expect(injected).toEqual(['late', 'later'])
-    hooks.rewriteW = undefined
-    await catchup.advance(10_000)
-    expect(pending(store)).toBeUndefined()
-    const rows = wColumns(storePath())
-    expect(rows).toHaveLength(4)
-    expect(rows.every(row => !row.endsWith(':'))).toBe(true)
-  })
-
-  it('超长消息从日志收录：上限前的词搜得到、上限后的词搜不到；降级收、补算后的整词列和直接收的一样；存下的段是全文', async () => {
+  it('超长消息从日志收录，开头和结尾都能搜到，存下的段是全文', async () => {
     const long = `qzbefore ${'汉'.repeat(11_000)} qzafter`
     const logs = new Map([['cur', asks([long, '短的一句'])]])
     const use = { tokenizer: degradedOf(tokenizer) }
@@ -551,26 +502,11 @@ describe('整词列补算', () => {
     expect(texts.slice(indexedSegmentCount(texts)).join('')).toContain('qzafter')
     use.tokenizer = tokenizer
     await catchup.advance(10_000)
-    expect(pending(store)).toBeUndefined()
-    expect(ids(rank(store, first.gen, tokenizer, ['cur'], 'qzbefore').messages)).toEqual(['cur#1'])
-    expect(rank(store, first.gen, tokenizer, ['cur'], 'qzafter').messages).toEqual([])
-    for (const column of ['w', 'b']) expect(store.search(first.gen, `${column} : "qzafter"`, { limit: 10, weights: WEIGHTS })).toEqual([])
-    const direct = rig(join(dir, 'direct.sqlite'), logs, { tokenizer })
-    await direct.catchup.beforeSearch(current, 10_000, 10_000)
-    expect(wColumns(storePath())).toEqual(wColumns(join(dir, 'direct.sqlite')))
-  })
-
-  it('积压 1000 条短消息：分成不少于 5 批算完', async () => {
-    const logs = new Map([['cur', asks(Array.from({ length: 1000 }, (_, i) => `短消息${i}`))]])
-    const use = { tokenizer: degradedOf(tokenizer) }
-    const batches: number[] = []
-    const { store, catchup } = rig(storePath(), logs, use, { rewriteW: rows => { if (rows > 0) batches.push(rows) } })
-    await catchup.beforeSearch(current, 60_000, 60_000)
-    use.tokenizer = tokenizer
-    await catchup.advance(60_000)
-    expect(pending(store)).toBeUndefined()
-    expect(batches.length).toBeGreaterThanOrEqual(5)
-    expect(batches.reduce((a, b) => a + b, 0)).toBe(1000)
+    for (const query of ['qzbefore', 'qzafter']) {
+      const found = await rank(store, first.gen, tokenizer, ['cur'], query)
+      expect(ids(found.messages)).toEqual(['cur#1'])
+      expect(found.messages[0]!.segments.map(s => s.text).join('')).toContain(query)
+    }
   })
 })
 
@@ -580,9 +516,10 @@ describe('检索', () => {
   afterEach(() => resetJieba())
 
   type Message = string[] | { speaker: string; segments: string[] }
-  /** 建一代库，按收录的做法写消息：每条消息的进索引的段原样相接后算一行索引列。 */
+  /** 建一代库，按收录的做法写消息：每条消息的段原样相接后写进关键词索引。 */
   function library(t = tokenizer) {
-    const store = open()
+    const probe = sqliteProbe()
+    const store = open({ loadSqlite: () => probe.module })
     const dictionary = t.degraded ? '' : t.dictionaryVersion ?? ''
     const state = store.prepare(V1, dictionary, HOME)
     if (state.status === 'none') throw new Error('准备之后应当有库')
@@ -592,32 +529,37 @@ describe('检索', () => {
       sessions.push(sessionId)
       const started = store.startSession(gen, sessionId, { cwd: '/w/app', isSubagent: false })!
       const rows = messages.map((message, i) => ({ seq: i + 1, ...Array.isArray(message) ? { speaker: 'user', segments: message } : message }))
-      const ok = store.commitBatch({
+      const ok = write(store, {
         gen, sessionId, revision: started.revision, dictionary, fromWatermark: started.watermark, watermark: rows.length, turns: rows.map(row => ({ turnSeq: row.seq })),
         segments: rows.flatMap(row => row.segments.map((text, segment) => seg(row.seq, text, { segment, turnSeq: row.seq, speaker: row.speaker }))),
-        index: rows.map(row => ({ seq: row.seq, ...t.columns(row.segments.slice(0, indexedSegmentCount(row.segments)).join('')) })),
       })
       if (!ok) throw new Error('提交失败')
     }
-    const run = (query: string, opts: { includeTools?: boolean; fill?: boolean } = {}) => rank(store, gen, t, sessions, query, opts)
-    return { store, gen, sessions, put, run, finish: (ranked: ReturnType<typeof run>, input?: DialogueFusionInput) => finish(store, gen, t, sessions, ranked, input) }
+    const run = (query: string, opts: { includeTools?: boolean } = {}) => rank(store, gen, t, sessions, query, opts)
+    // vectorScope 已取完会话修订号，第一次读正文之前由别的连接移出会话。
+    const removeBeforeRead = (id: string) => {
+      probe.beforeExecute = statement => {
+        if (!readsSegmentText(statement)) return
+        probe.beforeExecute = undefined
+        open().removeSession(id)
+      }
+    }
+    return { store, gen, sessions, put, run, removeBeforeRead, finish: (ranked: Awaited<ReturnType<typeof run>>, input?: DialogueFusionInput) => finish(store, gen, t, sessions, ranked, input) }
   }
   const fillers = (n: number, text = '闲聊几句') => Array.from({ length: n }, (_, i) => [`${text} ${i}`])
   const keyOf = (m: { sessionId: string; seq: number }) => `${m.sessionId}#${m.seq}`
 
-  it('两个检索项分在同一条消息的不同段：全中查询找到它、档位是全中、不放宽；另一条单段全中的消息也在', () => {
-    const { store, put, run } = library()
+  it('两个检索项分在同一条消息的不同段：全中查询找到它、档位是全中、不放宽；另一条单段全中的消息也在', async () => {
+    const { put, run } = library()
     put('filler', fillers(5))
     put('split', [['alpha 在前一段。', 'beta 在后一段。']])
     put('single', [['alpha beta 在同一段。']])
-    const search = vi.spyOn(store, 'search')
-    const result = run('alpha beta')
-    expect(search).toHaveBeenCalledTimes(1)
+    const result = await run('alpha beta')
     expect(result.relaxation.isRelaxed).toBe(false)
     expect(result.messages.map(m => [keyOf(m), m.tier, m.matched]).sort()).toEqual([['single#1', 'all', ['alpha', 'beta']], ['split#1', 'all', ['alpha', 'beta']]])
   })
 
-  it('每项都是整词的消息全中、有一项只是词的一部分的仅子串，全中排前；超过候选上限的仅子串消息分数更好也压不掉它', () => {
+  it('每项都是整词的消息全中、有一项只是词的一部分的仅子串，全中排前；超过候选上限的仅子串消息分数更好也压不掉它', async () => {
     // 用分词器实际分出的结果造：「加上写锁」里「写锁」成词，「抄写锁定」里只是跨词边界的子串
     expect(tokenizer.columns('加上写锁').w.split(' ')).toContain('写锁')
     expect(tokenizer.columns('抄写锁定').w.split(' ')).not.toContain('写锁')
@@ -625,11 +567,11 @@ describe('检索', () => {
     put('filler', fillers(1000))
     put('whole', [[`加上写锁 timeout ${'padding '.repeat(1000)}`]])
     put('part', Array.from({ length: 320 }, () => ['抄写锁定 timeout']))
-    const result = run('写锁 timeout')
+    const result = await run('写锁 timeout')
     expect(result.messages).toHaveLength(DIALOGUE_CANDIDATE_LIMIT)
     expect(result.messages[0]).toMatchObject({ sessionId: 'whole', tier: 'all' })
     expect(result.messages.slice(1).every(m => m.sessionId === 'part' && m.tier === 'substring')).toBe(true)
-    expect(result.messages[0]!.score).toBeGreaterThan(result.messages[1]!.score)
+    expect(result.messages[0]!.score).toBeLessThan(result.messages[1]!.score)
   })
 
   it.each([
@@ -639,7 +581,7 @@ describe('检索', () => {
     const { store, gen, put, run, finish } = library()
     put('full', Array.from({ length: 100 }, () => ['alpha beta']))
     put('v', [segments])
-    const result = run('alpha alpha beta', { fill: true })
+    const result = await run('alpha alpha beta')
     expect(result.messages).toHaveLength(100)
     expect(result.messages.every(m => m.sessionId === 'full' && m.tier === 'all')).toBe(true)
     const hits = [{ sessionId: 'v', revision: store.session(gen, 'v')!.revision, seq: 1, segment: segments.length - 1 }]
@@ -653,11 +595,11 @@ describe('检索', () => {
     expect(text).not.toContain('在前一段。')
   })
 
-  it('五十条向量消息各有四段，整批只多做一次查询分词', async () => {
+  it('五十条向量消息各有四段，整批复用查询分词', async () => {
     let calls = 0
     const { store, gen, put, run, finish } = library({ ...tokenizer, match(query) { calls++; return tokenizer.match(query) } })
     put('v', Array.from({ length: 50 }, () => ['第一段。', '第二段。', '第三段。', '第四段。']))
-    const result = run('alpha beta')
+    const result = await run('alpha beta')
     const revision = store.session(gen, 'v')!.revision
     const hits = Array.from({ length: 50 }, (_, i) => ({ sessionId: 'v', revision, seq: i + 1, segment: 0 }))
     calls = 0
@@ -665,24 +607,24 @@ describe('检索', () => {
     const baseline = calls
     calls = 0
     const finished = await finish(result, { semantic: { deadline: Infinity, hits } })
-    expect(calls - baseline).toBe(1)
+    expect(calls - baseline).toBe(0)
     expect(finished.windows.flatMap(w => w.messages).filter(m => m.isHit)).toHaveLength(5)
   })
 
-  it('分词器降级时全中查询交回的都算全中', async () => {
+  it('分词器降级时仍能从子串找回所有包含查询词的消息', async () => {
     resetJieba({ importJieba: async () => { throw new Error('分词组件不可用') }, readMainDictionary: () => new Uint8Array() })
     const degraded = await dialogueTokenizer({ log: { warn() {} } })
     expect(degraded.degraded).toBe(true)
     const { put, run } = library(degraded)
     put('s', [['加上写锁'], ['抄写锁定']])
-    expect(run('写锁').messages.map(m => [keyOf(m), m.tier]).sort()).toEqual([['s#1', 'all'], ['s#2', 'all']])
+    expect((await run('写锁')).messages.map(m => [keyOf(m), m.tier]).sort()).toEqual([['s#1', 'substring'], ['s#2', 'substring']])
   })
 
-  it('一条长消息 50 段都整词命中、另有 400 条只是子串命中：候选是上限条数的不同消息，长消息只占一条', () => {
+  it('一条长消息 50 段都整词命中、另有 400 条只是子串命中：候选是上限条数的不同消息，长消息只占一条', async () => {
     const { put, run } = library()
     put('long', [Array.from({ length: 50 }, (_, i) => `加上写锁 第${i}段。`)])
     put('part', Array.from({ length: 400 }, () => ['抄写锁定']))
-    const result = run('写锁')
+    const result = await run('写锁')
     expect(result.messages).toHaveLength(DIALOGUE_CANDIDATE_LIMIT)
     expect(new Set(result.messages.map(keyOf)).size).toBe(DIALOGUE_CANDIDATE_LIMIT)
     expect(result.messages.filter(m => m.sessionId === 'long')).toHaveLength(1)
@@ -690,59 +632,57 @@ describe('检索', () => {
   })
 
   describe('放宽', () => {
-    it('四项里第四项全库没有，保留三项：三项分在三段的排第一，一段两项的第二，一项但分数最好的第三', () => {
+    it('四项里第四项全库没有，保留三项：三项分在三段的排第一，一段两项的第二，一项但分数最好的第三', async () => {
       const { put, run } = library()
       put('filler', fillers(10))
       put('jia', [['alpha 一。', 'beta 二。', `gamma 三。${'padding '.repeat(400)}`]])
       put('yi', [[`alpha beta ${'padding '.repeat(200)}`]])
       put('bing', [['gamma gamma gamma']])
-      const result = run('alpha beta gamma absentword')
+      const result = await run('alpha beta gamma absentword')
       expect(result.relaxation).toMatchObject({ isRelaxed: true, terms: ['alpha', 'beta', 'gamma'] })
       expect(result.messages.map(m => [m.sessionId, m.matched, m.matchedTermCount])).toEqual([
         ['jia', ['alpha', 'beta', 'gamma'], 3], ['yi', ['alpha', 'beta'], 2], ['bing', ['gamma'], 1],
       ])
-      expect(result.messages[2]!.score).toBeLessThan(result.messages[0]!.score)
+      expect(result.messages[2]!.score).toBeGreaterThan(result.messages[0]!.score)
     })
 
-    it('保留 9 项时先按分数取回、再按命中项数排，顺序规则相同', () => {
-      const { store, put, run } = library()
+    it('保留 9 项时按分数取回，各条消息的命中项数仍准确', async () => {
+      const { put, run } = library()
       const extra = ['qzone', 'qztwo', 'qzthree', 'qzfour', 'qzfive', 'qzsix']
       put('filler', [...fillers(20), ...extra.map(word => [`${word} 单独一条`])])
       put('jia', [['alpha 一。', 'beta 二。', `gamma 三。${'padding '.repeat(40)}`]])
       put('yi', [[`alpha beta ${'padding '.repeat(20)}`]])
       put('bing', [['gamma']])
-      const termHits = vi.spyOn(store, 'termHits')
-      const result = run(['alpha', 'beta', 'gamma', 'absentword', ...extra].join(' '))
+      const result = await run(['alpha', 'beta', 'gamma', 'absentword', ...extra].join(' '))
       expect(result.relaxation.terms).toHaveLength(9)
-      expect(termHits).toHaveBeenCalledTimes(1)
-      expect(result.messages.slice(0, 2).map(m => [m.sessionId, m.matched, m.matchedTermCount])).toEqual([['jia', ['alpha', 'beta', 'gamma'], 3], ['yi', ['alpha', 'beta'], 2]])
+      expect(result.messages.map(m => m.score)).toEqual(result.messages.map(m => m.score).toSorted((a, b) => b - a))
+      expect(result.messages.find(m => m.sessionId === 'jia')).toMatchObject({ matched: ['alpha', 'beta', 'gamma'], matchedTermCount: 3 })
+      expect(result.messages.find(m => m.sessionId === 'yi')).toMatchObject({ matched: ['alpha', 'beta'], matchedTermCount: 2 })
       expect(result.messages.find(m => m.sessionId === 'bing')).toMatchObject({ matched: ['gamma'], matchedTermCount: 1 })
     })
 
-    it('保留 9 项、命中超过候选上限：只在取回的候选里按命中项数排（池外命中更多的不保证进来）', () => {
+    it('保留 9 项、命中超过候选上限：按分数截取并标注命中项数', async () => {
       const { put, run } = library()
       const terms = Array.from({ length: 9 }, (_, i) => `qzterm${String.fromCharCode(97 + i)}`)
       put('filler', fillers(400))
       put('many', Array.from({ length: 320 }, (_, i) => [`${terms[i % 9]} ${i % 3 === 0 ? terms[(i + 1) % 9] : ''}`]))
-      const result = run(terms.join(' '))
+      const result = await run(terms.join(' '))
       expect(result.relaxation).toMatchObject({ isRelaxed: true, isLimited: true })
       expect(result.messages).toHaveLength(DIALOGUE_CANDIDATE_LIMIT)
       const counts = result.messages.map(m => m.matchedTermCount)
-      expect(counts).toEqual(counts.toSorted((a, b) => b - a))
+      expect(result.messages.map(m => m.score)).toEqual(result.messages.map(m => m.score).toSorted((a, b) => b - a))
+      expect(counts).toEqual(result.messages.map(m => m.matched.length))
       expect(counts[0]).toBe(2)
     })
 
-    describe.each([['带命中项数', 0], ['走逐项补命中', 8]] as const)('被剔的常见词仍算命中（%s）', (_, extraTerms) => {
+    describe.each([['短查询', 0], ['长查询', 8]] as const)('被剔的常见词仍算命中（%s）', (_, extraTerms) => {
       it('目标消息缺词档、命中项含被剔的常见词、命中项数只数保留项；给出的段两项都标，首轮归属两项都在', async () => {
-        const { store, put, run, finish } = library()
+        const { put, run, finish } = library()
         const extra = Array.from({ length: extraTerms }, (_, i) => `qzextra${String.fromCharCode(97 + i)}`)
         put('s', [['alpha beta'], ...Array.from({ length: 5 }, () => ['alpha 闲话']), ...fillers(4), ...extra.map(word => [word])])
-        const termHits = vi.spyOn(store, 'termHits')
-        const result = run(['alpha', 'beta', 'absent', ...extra].join(' '))
+        const result = await run(['alpha', 'beta', 'absent', ...extra].join(' '))
         expect(result.relaxation).toMatchObject({ isRelaxed: true, terms: ['beta', ...extra], commonTerms: ['alpha'] })
         expect(result.relaxation.counts!.terms.slice(0, 3)).toEqual([6, 1, 0])
-        // 带命中项数时只给被剔的常见词补命中，走逐项补命中时保留项一起补
-        expect(termHits.mock.calls[0]![1]).toEqual(extraTerms === 0 ? [tokenizer.match('alpha')!.all] : [tokenizer.match('alpha')!.all, tokenizer.match('beta')!.all, ...extra.map(word => tokenizer.match(word)!.all)])
         const target = result.messages.find(m => m.seq === 1)!
         expect(target).toMatchObject({ tier: 'partial', matched: ['alpha', 'beta'], matchedTermCount: 1 })
         expect(target.segments.map(s => s.matched)).toEqual([['alpha', 'beta']])
@@ -757,16 +697,14 @@ describe('检索', () => {
       })
     })
 
-    it('保留 10 项、走逐项补命中：第一名命中全部保留项，最终说明是按含词多少排，不判弱', async () => {
-      const { store, put, run, finish } = library()
+    it('保留 10 项：第一名命中全部保留项，最终说明是按含词多少排，不判弱', async () => {
+      const { put, run, finish } = library()
       const terms = Array.from({ length: 10 }, (_, i) => `qzcover${String.fromCharCode(97 + i)}`)
       put('filler', fillers(40))
       put('top', [[terms.join(' ')]])
       put('single', terms.map(term => [term]))
-      const termHits = vi.spyOn(store, 'termHits')
-      const result = run([...terms, 'qzabsent'].join(' '))
+      const result = await run([...terms, 'qzabsent'].join(' '))
       expect(result.relaxation).toMatchObject({ isRelaxed: true, terms })
-      expect(termHits).toHaveBeenCalledTimes(1)
       expect(result.messages[0]).toMatchObject({ sessionId: 'top', matched: terms, matchedTermCount: 10 })
       const finished = await finish(result)
       expect(finished.windows[0]!.messages.find(m => m.isHit)).toMatchObject({ sessionId: 'top', matched: terms })
@@ -774,55 +712,50 @@ describe('检索', () => {
       expect(finished.notes).not.toContain(DIALOGUE_LOW_COVERAGE_NOTE)
     })
 
-    it('所有检索项都数出 0：不执行空的查询，库不被关掉，下一次查询照常', () => {
-      const { store, put, run } = library()
-      put('s', [['alpha 在这里']])
-      const search = vi.spyOn(store, 'search')
-      expect(run('qzabsentone qzabsenttwo').messages).toEqual([])
-      expect(search).toHaveBeenCalledTimes(1)
-      expect(run('alpha').messages.map(keyOf)).toEqual(['s#1'])
-    })
-
-    it('单个检索项没命中：也有逐项计数，不放宽', () => {
+    it('所有检索项都数出 0：不执行空的查询，库不被关掉，下一次查询照常', async () => {
       const { put, run } = library()
       put('s', [['alpha 在这里']])
-      expect(run('qzabsentone').relaxation).toMatchObject({ isRelaxed: false, counts: { total: 1, terms: [0] } })
+      expect((await run('qzabsentone qzabsenttwo')).messages).toEqual([])
+      expect((await run('alpha')).messages.map(keyOf)).toEqual(['s#1'])
     })
 
-    it('查询含重复项和几个不同的标识符：计数、命中项数、逐项补命中的项都是去重后该项第一次出现的表达式', () => {
+    it('单个检索项没命中：也有逐项计数，不放宽', async () => {
+      const { put, run } = library()
+      put('s', [['alpha 在这里']])
+      expect((await run('qzabsentone')).relaxation).toMatchObject({ isRelaxed: false, counts: { total: 1, terms: [0] } })
+    })
+
+    it('查询含重复项和几个不同的标识符：计数和命中项只保留每个标识符的第一次出现', async () => {
       const idents = ['getUserName', 'user_id', 'fooBar', 'bazQux', 'quux_corge', 'graultGarply', 'waldo_fred', 'plughXyzzy', 'thud_ident']
       const query = [...idents.slice(0, 5), idents[0], idents[1], ...idents.slice(5)].join(' ')
-      const expected = idents.map(word => tokenizer.match(word)!.all)
+      const expected = idents.map(word => tokenizer.match(word)!.all.match(/"([^"]+)"/)![1]!)
       for (const n of [3, 9]) {
-        const { store, put, run } = library()
+        const { put, run } = library()
         put(`s${n}`, [...idents.slice(0, n).map(word => [`${word} 单独一条`]), ...fillers(30)])
-        const counts = vi.spyOn(store, 'countMessages')
-        const search = vi.spyOn(store, 'search')
-        const termHits = vi.spyOn(store, 'termHits')
-        run(n === 3 ? [...idents.slice(0, 2), idents[0], idents[2]].join(' ') : query)
-        expect(counts.mock.calls[0]![1]).toEqual(expected.slice(0, n))
-        if (n === 3) expect(search.mock.calls[1]![2].coverage).toEqual(expected.slice(0, 3))
-        else expect(termHits.mock.calls[0]![1]).toEqual(expected)
+        const found = await run(n === 3 ? [...idents.slice(0, 2), idents[0], idents[2]].join(' ') : query)
+        expect(found.terms).toEqual(expected.slice(0, n))
+        expect(found.relaxation.counts!.terms).toEqual(Array(n).fill(1))
+        expect(found.messages.map(m => [m.seq, m.matched, m.matchedTermCount]).sort()).toEqual(expected.slice(0, n).map((term, i) => [i + 1, [term], 1]))
       }
     })
   })
 
-  it.each([['全中查询', 'needle'], ['放宽查询', 'needle qzabsent']])('默认不含工具结果，打开后才有（%s）', (_, query) => {
+  it.each([['全中查询', 'needle'], ['放宽查询', 'needle qzabsent']])('默认不含工具结果，打开后才有（%s）', async (_, query) => {
     const { put, run } = library()
     put('s', [{ speaker: 'tool', segments: ['needle 工具输出'] }, ['needle 用户的话'], ...fillers(5)])
-    expect(run(query).messages.map(keyOf)).toEqual(['s#2'])
-    expect(run(query, { includeTools: true }).messages.map(keyOf).sort()).toEqual(['s#1', 's#2'])
+    expect((await run(query)).messages.map(keyOf)).toEqual(['s#2'])
+    expect((await run(query, { includeTools: true })).messages.map(keyOf).sort()).toEqual(['s#1', 's#2'])
   })
 
-  it('上限：40 段装满的消息，只在第 30 段的词搜不到它，第 10 段的词搜得到；给出的段都在进索引的范围内，总段数 40，后面的段完整存着', () => {
+  it('40 段装满的消息，第 30 段和第 10 段的词都搜得到，给出的段和总段数准确，后面的段完整存着', async () => {
     const { store, gen, put, run } = library()
     const texts = Array.from({ length: 40 }, (_, i) => `${'汉'.repeat(480)} ${i === 10 ? 'qzinten' : i === 30 ? 'qzinthirty' : ''} `)
     const indexed = indexedSegmentCount(texts)
     expect(indexed).toBeGreaterThan(10)
     expect(indexed).toBeLessThan(30)
     put('s', [texts])
-    expect(run('qzinthirty').messages).toEqual([])
-    const [hit] = run('qzinten').messages
+    expect((await run('qzinthirty')).messages).toMatchObject([{ seq: 1, segmentCount: 40, segments: [{ segment: 30, matched: ['qzinthirty'] }] }])
+    const [hit] = (await run('qzinten')).messages
     expect(hit).toMatchObject({ seq: 1, segmentCount: 40 })
     expect(hit!.segments.map(s => s.segment)).toEqual([10])
     expect(store.segmentsOf(gen, 's', 1, 1).find(s => s.segment === 30)!.text).toContain('qzinthirty')
@@ -834,29 +767,29 @@ describe('检索', () => {
     const { store, catchup } = rig(storePath(), new Map([['cur', asks([text, '无关的一句'])]]), { tokenizer })
     const ready = await catchup.beforeSearch(current, 10_000, 10_000)
     if (ready.kind !== 'ready') throw new Error('unreachable')
-    const result = rank(store, ready.gen, tokenizer, ['cur'], '写锁')
+    const result = await rank(store, ready.gen, tokenizer, ['cur'], '写锁')
     expect(result.messages.map(m => [m.seq, m.tier, m.matched, m.segmentCount])).toEqual([[1, 'all', ['写锁'], 2]])
-    // 词被劈开，哪一段都对不上：给第 0 段，段的命中项为空
-    expect(result.messages[0]!.segments.map(s => [s.segment, s.matched])).toEqual([[0, []]])
+    // 词被劈开，切口两侧都标出命中项
+    expect(result.messages[0]!.segments.map(s => [s.segment, s.matched])).toEqual([[0, ['写锁']], [1, ['写锁']]])
   })
 
-  it('硬切不改档位：第 0 段单看是整词也按整条文字定档；硬切造出的半词不进消息、段、窗口任何一层的命中项', async () => {
+  it('硬切不改档位：第 0 段单看是整词也按整条文字定档；硬切造出的两字母半词不进消息、段、窗口任何一层的命中项', async () => {
     const cutAtWord = 'anchor ' + '甲'.repeat(495) + '中国' + '乙'.repeat(100)
-    const cutInWord = ' '.repeat(997) + 'foobar anchor'
+    const cutInWord = ' '.repeat(998) + 'foobar anchor'
     const { store, catchup } = rig(storePath(), new Map([['cur', asks([cutAtWord, cutInWord, ...Array.from({ length: 10 }, (_, i) => `闲聊 ${i}`)])]]), { tokenizer })
     const ready = await catchup.beforeSearch(current, 10_000, 10_000)
     if (ready.kind !== 'ready') throw new Error('unreachable')
     const stored = (seq: number) => store.segmentsOf(ready.gen, 'cur', seq, seq).map(s => s.text)
-    // 切口在「中｜国」之间、在「foo｜bar」之间
+    // 切口在「中｜国」之间、在「fo｜obar」之间
     expect(stored(1)[0]!.endsWith('中')).toBe(true)
-    expect(stored(4)[0]!.endsWith('foo')).toBe(true)
+    expect(stored(4)[0]!.endsWith('fo')).toBe(true)
     // 预期档位以整条文字过分词器为准：整条里「中」只是「中国」的一部分，单看第 0 段才是整词
     expect(termMatchesOf(cutAtWord, 'anchor 中', tokenizer)).toEqual(['whole', 'part'])
     expect(termMatchesOf(stored(1)[0]!, 'anchor 中', tokenizer)).toEqual(['whole', 'whole'])
-    expect(termMatchesOf(cutInWord, 'foo anchor', tokenizer)).toEqual(['none', 'whole'])
-    expect(rank(store, ready.gen, tokenizer, ['cur'], 'anchor 中').messages.map(m => [m.seq, m.tier])).toEqual([[1, 'substring']])
+    expect(termMatchesOf(cutInWord, 'fo anchor', tokenizer)).toEqual(['none', 'whole'])
+    expect((await rank(store, ready.gen, tokenizer, ['cur'], 'anchor 中')).messages.map(m => [m.seq, m.tier])).toEqual([[1, 'substring'], [4, 'partial']])
 
-    const result = rank(store, ready.gen, tokenizer, ['cur'], 'foo anchor')
+    const result = await rank(store, ready.gen, tokenizer, ['cur'], 'fo anchor')
     expect(result.relaxation).toMatchObject({ isRelaxed: true, terms: ['anchor'] })
     const message = result.messages.find(m => m.seq === 4)!
     expect(message).toMatchObject({ tier: 'partial', matched: ['anchor'], matchedTermCount: 1 })
@@ -867,43 +800,57 @@ describe('检索', () => {
     expect(window.segments.filter(s => s.segment === 0 || s.matched.length === 0)).toEqual([])
   })
 
-  it('向量选中硬切后以 foo 结尾的段，整条消息只有 foobar 时不列命中词', async () => {
-    const { store, gen, put, run, finish } = library()
+  it('三个字母可以按子串命中，硬切恰好留在段尾也不会把它抬成整词', async () => {
+    const { put, run } = library()
     const segments = splitIntoSegments(' '.repeat(997) + 'foobar')
     expect(segments[0].endsWith('foo')).toBe(true)
     put('v', [segments])
-    const result = run('foo')
+    const result = await run('foo')
+    expect(result.messages).toMatchObject([{ seq: 1, tier: 'substring', matched: ['foo'], segments: [{ segment: 0, matched: ['foo'] }] }])
+  })
+
+  it('向量选中硬切后以 fo 结尾的段，整条消息只有 foobar 时不列命中词', async () => {
+    const { store, gen, put, run, finish } = library()
+    const segments = splitIntoSegments(' '.repeat(998) + 'foobar')
+    expect(segments[0].endsWith('fo')).toBe(true)
+    put('v', [segments])
+    const result = await run('fo')
     expect(result.messages).toEqual([])
     const hits = [{ sessionId: 'v', revision: store.session(gen, 'v')!.revision, seq: 1, segment: 0 }]
     const text = renderDialogueSearch(await finish(result, { semantic: { deadline: Infinity, hits } }))
     expect(text).toContain('这几条按意思相近（向量近似）找到，没有命中查询词（v#1）。')
     expect(text).not.toContain('按查询词没有排进候选')
-    expect(text).toContain('foo〔引用 v#1〕')
+    expect(text).toContain('fo〔引用 v#1〕')
     expect(text).not.toContain('命中：')
   })
 
-  it('一段都对不上（foo_q́bar 对 qbar）：消息在结果里、档位和命中项按索引给，给第 0 段、段和窗口的命中项为空，不抛错', async () => {
+  it('检索词横跨三段，任意相邻两段都拼不全时保留消息命中并给第 0 段', async () => {
     const { put, run, finish } = library()
-    put('s', [['foo_q́bar 的取值'], ...fillers(5)])
-    expect(termMatchesOf('foo_q́bar 的取值', 'qbar', tokenizer)).toEqual(['none'])
-    const result = run('qbar')
-    expect(result.messages.map(m => [keyOf(m), m.tier, m.matched, m.matchedTermCount])).toEqual([['s#1', 'all', ['qbar'], 1]])
+    put('s', [['nee', 'dl', 'e'], ...fillers(5)])
+    const result = await run('needle')
+    expect(result.messages.map(m => [keyOf(m), m.tier, m.matched, m.matchedTermCount])).toEqual([['s#1', 'all', ['needle'], 1]])
     expect(result.messages[0]!.segments.map(s => [s.segment, s.matched])).toEqual([[0, []]])
     const window = (await finish(result)).windows[0]!.messages.find(m => m.isHit)!
     expect(window).toMatchObject({ seq: 1, matched: [], tier: 'all' })
   })
 
+  it('拉丁字母的组合重音规整后，消息、段和窗口都能标出命中词', async () => {
+    const { put, run, finish } = library()
+    put('s', [['foo_q́bar 的取值'], ...fillers(5)])
+    expect(termMatchesOf('foo_q́bar 的取值', 'qbar', tokenizer)).toEqual(['none'])
+    const result = await run('qbar')
+    expect(result.messages.map(m => [keyOf(m), m.tier, m.matched, m.matchedTermCount])).toEqual([['s#1', 'all', ['qbar'], 1]])
+    expect(result.messages[0]!.segments.map(s => [s.segment, s.matched])).toEqual([[0, ['qbar']]])
+    const window = (await finish(result)).windows[0]!.messages.find(m => m.isHit)!
+    expect(window).toMatchObject({ seq: 1, matched: ['qbar'], tier: 'all' })
+  })
+
   it('候选补读后全部消失（查询交回之后、补读之前移出会话）：结果为空，说明原话读取时有变动，没有「没有找到」的确定句', async () => {
-    const { store, put, run, finish } = library()
+    const { put, run, finish, removeBeforeRead } = library()
     put('s', [['needle 在这里'], ...fillers(5)])
-    expect((await finish(run('qzabsent'))).notes).toContain(DIALOGUE_NO_HIT)
-    const search = store.search.bind(store)
-    vi.spyOn(store, 'search').mockImplementationOnce((...args) => {
-      const hits = search(...args)
-      store.removeSession('s')
-      return hits
-    })
-    const result = run('needle')
+    expect((await finish(await run('qzabsent'))).notes).toContain(DIALOGUE_NO_HIT)
+    removeBeforeRead('s')
+    const result = await run('needle')
     expect(result).toMatchObject({ messages: [], isRereadEmpty: true })
     const finished = await finish(result)
     expect(finished.windows).toEqual([])
@@ -916,26 +863,26 @@ describe('检索', () => {
     const long = (words: string) => Array.from({ length: 10 }, (_, i) => i === 5 ? `${words} ${'汉'.repeat(475)}` : '汉'.repeat(495))
     const picked = (m: DialogueMessageCandidate) => m.segments.map(s => [s.segment, s.matched])
 
-    it('60 条约 3000 token 的候选：首轮前 34 条正常挑段，后 26 条给第 0 段、命中项为空，60 条都在、档位和命中项不变', () => {
-      const texts = long('needle anchor')
+    it('60 条约 3000 token 的候选：首轮前 34 条正常挑段，后 26 条给第 0 段、命中项为空，60 条都在、档位和命中项不变', async () => {
+      const texts = Array.from({ length: 10 }, () => `needle anchor ${'汉'.repeat(485)}`)
       const tokens = texts.reduce((sum, text) => sum + tokenTenths(text), 0) / 10
       expect(tokens).toBeGreaterThan(DIALOGUE_EVIDENCE_MAX_TOKENS / 34)
       expect(tokens).toBeLessThan(Math.min(DIALOGUE_EVIDENCE_MAX_TOKENS / 33, MESSAGE_INDEX_MAX_TOKENS))
       const { put, run } = library()
       put('s', Array.from({ length: 60 }, () => texts))
-      const result = run('needle anchor')
+      const result = await run('needle anchor')
       expect(result.messages).toHaveLength(60)
       expect(result.messages.every(m => m.tier === 'all' && m.matched.join() === 'needle,anchor' && m.segmentCount === 10)).toBe(true)
       expect(result.messages.map(picked)).toEqual([
-        ...Array.from({ length: 34 }, () => [[5, ['needle', 'anchor']]]),
+        ...Array.from({ length: 34 }, () => texts.map((_, i) => [i, ['needle', 'anchor']])),
         ...Array.from({ length: 26 }, () => [[0, []]]),
       ])
     })
 
-    it('候选上限条数、每条约 300 token 的候选全部正常挑段', () => {
+    it('候选上限条数、每条约 300 token 的候选全部正常挑段', async () => {
       const { put, run } = library()
       put('s', Array.from({ length: DIALOGUE_CANDIDATE_LIMIT }, () => ['汉'.repeat(250), `needle ${'汉'.repeat(230)}`]))
-      const result = run('needle')
+      const result = await run('needle')
       expect(result.messages).toHaveLength(DIALOGUE_CANDIDATE_LIMIT)
       expect(result.messages.every(m => picked(m).join() === [[1, ['needle']]].join())).toBe(true)
     })
@@ -944,7 +891,7 @@ describe('检索', () => {
       const { put, run, finish } = library()
       put('orig', Array.from({ length: 50 }, () => long('needle anchor')))
       put('more', Array.from({ length: 50 }, () => long('needle anchor')))
-      const original = run('needle anchor')
+      const original = await run('needle anchor')
       const fused = fuseMessages({ original: original.messages, promotedFillKeys: new Set() })
       expect(fused).toHaveLength(100)
       const source = new Map(original.messages.map(m => [keyOf(m), m]))
@@ -963,20 +910,20 @@ describe('检索', () => {
 
   describe('首轮补位', () => {
     /** 一条全中、两条各含一项的消息，首轮补位后是全中在前、两条补位在后。 */
-    const filledLibrary = () => {
+    const filledLibrary = async () => {
       const lib = library()
       lib.put('filler', fillers(20))
       lib.put('full', [['alpha beta 都在']])
       lib.put('pa', [['alpha 只说了一项']])
       lib.put('pb', [['beta 只说了一项']])
-      const original = lib.run('alpha beta', { fill: true })
+      const original = await lib.run('alpha beta')
       expect(original.messages.map(m => [m.sessionId, m.tier])).toEqual([['full', 'all'], ...original.messages.slice(1).map(m => [m.sessionId, 'partial'])])
       expect(original.messages.slice(1).map(m => m.sessionId).toSorted()).toEqual(['pa', 'pb'])
       return { ...lib, original }
     }
 
     it('向量第一和关键词第一同分，排在补位消息前面', async () => {
-      const { store, gen, put, original, finish } = filledLibrary()
+      const { store, gen, put, original, finish } = await filledLibrary()
       const [, firstFill, secondFill] = original.messages
       put('px', [['gamma 向量找到的']])
       const neighbors = vi.spyOn(store, 'neighborsOf')
@@ -985,7 +932,7 @@ describe('检索', () => {
     })
 
     it('向量也找到的补位消息只按向量给分，不靠补位多拿关键词分数', async () => {
-      const { store, gen, original, finish } = filledLibrary()
+      const { store, gen, original, finish } = await filledLibrary()
       const [, firstFill, secondFill] = original.messages
       const neighbors = vi.spyOn(store, 'neighborsOf')
       await finish(original, { semantic: { deadline: Infinity, hits: [{ sessionId: secondFill.sessionId, revision: store.session(gen, secondFill.sessionId)!.revision, seq: secondFill.seq, segment: 0 }] } })
@@ -995,64 +942,55 @@ describe('检索', () => {
     it('补位消息的词跨段才凑齐，和向量重合时只按向量排名，保留消息证据且不占纯向量名额', async () => {
       const { store, gen, put, run, finish } = library()
       put('s', [['alpha beta'], ['al', 'pha'], ...fillers(10)])
-      const result = run('alpha beta', { fill: true })
+      const result = await run('alpha beta')
       expect(result.fillCount).toBe(1)
-      expect(result.messages[1]).toMatchObject({ seq: 2, matched: ['alpha'], segments: [{ matched: [] }] })
+      expect(result.messages[1]).toMatchObject({ seq: 2, matched: ['alpha'], segments: [{ matched: ['alpha'] }, { matched: ['alpha'] }] })
       const revision = store.session(gen, 's')!.revision
       const hits = [2, 3, 4, 5, 6, 7].map(seq => ({ sessionId: 's', revision, seq, segment: 0 }))
       const finished = await finish(result, { semantic: { deadline: Infinity, hits } })
       const shown = finished.windows.flatMap(w => w.messages).filter(m => m.isHit)
-      expect(shown.find(m => m.seq === 2)).toMatchObject({ rank: 1, via: ['semantic'], originalMatched: ['alpha'], matched: [] })
+      expect(shown.find(m => m.seq === 2)).toMatchObject({ rank: 1, via: ['semantic'], originalMatched: ['alpha'], matched: ['alpha'] })
       expect(renderDialogueSearch(finished).split('\n').filter(line => line.includes('向量近似'))).toEqual([
         '这几条按意思相近（向量近似）找到，没有命中查询词（s#3、s#4、s#5、s#6、s#7）。',
       ])
     })
 
-    it('全中那批补读后一条不剩、补位消息读到了：照旧说明原话读取时有变动，补位消息照常给出', async () => {
-      const { store, put, run, finish } = library()
+    it('全中候选补读时消失，仍能读到的缺词消息按放宽查询给出', async () => {
+      const { put, run, finish, removeBeforeRead } = library()
       put('filler', fillers(20))
       put('full', [['alpha beta 都在']])
       put('pa', [['alpha 只说了一项']])
-      const search = store.search.bind(store)
-      vi.spyOn(store, 'search').mockImplementationOnce((...args) => {
-        const hits = search(...args)
-        store.removeSession('full')
-        return hits
-      })
-      const result = run('alpha beta', { fill: true })
-      expect([result.messages.map(keyOf), result.fillCount, result.isRereadEmpty]).toEqual([['pa#1'], 1, true])
+      removeBeforeRead('full')
+      const result = await run('alpha beta')
+      expect([result.messages.map(keyOf), result.fillCount, result.isRereadEmpty]).toEqual([['pa#1'], 0, false])
       const finished = await finish(result)
-      expect(finished.notes).toContain(DIALOGUE_REREAD_EMPTY_NOTE)
+      expect(result.relaxation.isRelaxed).toBe(true)
+      expect(finished.notes).not.toContain(DIALOGUE_REREAD_EMPTY_NOTE)
       expect(finished.notes).not.toContain(DIALOGUE_NO_HIT)
       expect(finished.windows.flatMap(w => w.messages).filter(m => m.isHit).map(keyOf)).toEqual(['pa#1'])
     })
 
-    it('关闭补位时只查全中消息', () => {
-      const { store, run } = filledLibrary()
-      const search = vi.spyOn(store, 'search')
-      const counts = vi.spyOn(store, 'countMessages')
-      const result = run('alpha beta')
-      expect(search).toHaveBeenCalledTimes(1)
-      expect(counts).not.toHaveBeenCalled()
-      expect(result.messages.map(m => [m.sessionId, m.tier])).toEqual([['full', 'all']])
+    it('全中和补位按批次分开，补位条数只计缺词消息', async () => {
+      const { original } = await filledLibrary()
+      expect(original.fillCount).toBe(2)
+      expect(original.messages.slice(0, -original.fillCount).map(m => [m.sessionId, m.tier])).toEqual([['full', 'all']])
     })
   })
 })
 
 /** 把首轮查询的结果当作一次检索。 */
-function retrievalOf(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, sessionIds: string[], ranked: ReturnType<typeof rank>): DialogueRetrieval {
+function retrievalOf(store: DialogueRecordStore, gen: number, sessionIds: string[], ranked: Awaited<ReturnType<typeof rank>>): DialogueRetrieval {
   const contextFilter = createContextFilter(ELSEWHERE)
   const evidence = evidenceReadOf(store, gen)
   return {
-    kind: 'ready', route: 'self-built', query: ranked.query, ...queryTermsOf(ranked.query, t), isTokenizerDegraded: t.degraded, excludedInContext: 0, evidence, notes: [], isComplete: true, contextFilter, allowed: new Set(sessionIds),
-    messages: ranked.messages, fillCount: ranked.fillCount, isRereadEmpty: ranked.isRereadEmpty, includesCurrent: false, relaxation: ranked.relaxation,
-    messageOf: messageReader(evidence, false, contextFilter.isInContext),
+    ...ranked, kind: 'ready', route: 'self-built', evidence, notes: [], isComplete: true, contextFilter, allowed: new Set(sessionIds), includesCurrent: false,
+    messageOf: onlyVisible(evidence.allSegments, false, contextFilter.isInContext),
   }
 }
 
 /** 拿首轮查询的结果走融合、装填和最终说明。 */
-function finish(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, sessionIds: string[], ranked: ReturnType<typeof rank>, input?: DialogueFusionInput) {
-  const retrieval = retrievalOf(store, gen, t, sessionIds, ranked)
+function finish(store: DialogueRecordStore, gen: number, t: DialogueTokenizer, sessionIds: string[], ranked: Awaited<ReturnType<typeof rank>>, input?: DialogueFusionInput) {
+  const retrieval = retrievalOf(store, gen, sessionIds, ranked)
   const unused = async () => { throw new Error('融合和装填不该调到这里') }
   const deps: DialogueSearchDeps = {
     candidates: { prepare: unused }, evidence: createDialogueEvidence(store), catchup: { beforeSearch: unused, isOutOfScope: () => false }, host: { listSessions: unused, sessionTitleOf: async () => undefined, archivedSessionIds: async () => null },

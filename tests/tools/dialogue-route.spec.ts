@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
+import { mkdirSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,7 +10,7 @@ import type { MemoryRecord } from '../../src/record-schema.ts'
 import { DIALOGUE_INCOMPLETE_NOTES, DIALOGUE_NO_HIT, DIALOGUE_SECTION_HEADING, dialogueNote } from '../../src/search/dialogue-format.ts'
 import type { RawEvent } from '../../src/session-log.ts'
 import { DIALOGUE_RECORDS_FILE } from '../../src/storage/paths.ts'
-import type { DialogueReadiness } from '../../src/tools/dialogue-catchup.ts'
+import { searchDialogue } from '../../src/tools/dialogue-search.ts'
 import { MEMORY_BRIDGE_DEADLINE_MS } from '../../src/tools/memory-bridge.ts'
 import { executeSearch, renderSearchResult } from '../../src/tools/search.ts'
 import { VectorBackfill } from '../../src/vector/backfill.ts'
@@ -38,6 +39,7 @@ afterEach(async () => {
 interface WorldOptions {
   /** 不给就是宿主没有这组能力。 */
   route?: DialogueRoute
+  index?: 'open' | 'blocked' | 'partial'
   source?: 'dialogue' | 'both'
   quotes?: boolean
   semantic?: boolean
@@ -48,12 +50,16 @@ interface WorldOptions {
 }
 
 /** talks 是各会话从 11 号起的用户消息，宿主的索引里也是这些；当前会话是 cur，里面没有要查的内容。 */
-function world(talks: Record<string, string[]>, { route, source = 'both', quotes = false, semantic = false, archived = [], titles, search = corpus => new CorpusSearch(corpus) }: WorldOptions = {}) {
+function world(talks: Record<string, string[]>, { route, index = route === 'host' ? 'blocked' : 'open', source = 'both', quotes = false, semantic = false, archived = [], titles, search = corpus => new CorpusSearch(corpus) }: WorldOptions = {}) {
   const all = { [CURRENT]: ['别的'], ...talks }
   const events = (texts: string[]): RawEvent[] => [event(10, 'turn/start'), ...texts.map((text, i) => user(i + 11, text))]
   const logs = Object.fromEntries(Object.entries(all).map(([id, texts]) => [id, { header: { id, isSeeded: false }, inheritedEventCount: 0, events: events(texts) }]))
   const inputs = coreInputs(dir)
   const { capabilities, settings } = inputs
+  const path = join(inputs.environment.localStateDir, 'dialogue-keywords-v1-g1.sqlite')
+  // 用同名目录挡住索引文件，保证宿主路线的用例确实查了宿主。
+  if (index === 'blocked') mkdirSync(path, { recursive: true })
+  Object.assign(inputs.callbacks, { hasBackgroundTimer: () => index === 'partial' })
   const context = async () => ({ workspacePath: '/proj', usesGlobal: true, delegationDepth: 0, session: { id: CURRENT, lastSeq: 100, turnStartSeq: undefined, ...readsOf({ surface: { nodes: [] }, header: { cwd: '/proj' } }) } })
   const archivedSessionIds = vi.fn(typeof archived === 'function' ? archived : async () => archived && new Set(archived))
   Object.assign(capabilities.host, sourceHost(logs, titles), {
@@ -66,18 +72,19 @@ function world(talks: Record<string, string[]>, { route, source = 'both', quotes
   Object.assign(settings.search.semantic, { enabled: { get: () => semantic }, baseUrl: { get: () => 'https://embed.test' }, model: { get: () => 'test' } })
   const corpus = search(Object.entries(all).flatMap(([sessionId, texts]) => texts.map((text, i) => ({ sessionId, seq: i + 11, text }))))
   const state = { route }
-  if (route !== undefined) capabilities.hostSearch = { search: corpus, routing: { current: () => state.route! } }
+  if (route !== undefined) capabilities.hostSearch = { search: corpus, routing: { isAvailable: () => state.route === 'host' } }
   const core = assembleCore(inputs)
   cleanups.push(...core.cleanups)
   const run = async (query: string) => {
     const result = await executeSearch({ query }, fakeExec(), core.toolDeps.search)
     return { result, text: renderSearchResult(result) }
   }
+  const collect = () => core.dialogueCatchup.beforeSearch({ sessionId: CURRENT, workspacePath: '/proj', isSubagent: false }, 60_000, 60_000)
   const backfill = async () => {
-    await core.dialogueCatchup.beforeSearch({ sessionId: CURRENT, workspacePath: '/proj', isSubagent: false }, 60_000, 60_000)
+    await collect()
     await new VectorBackfill(core.store, core.vectors, { store: core.dialogueStore, noReview: core.noReview, isEnabled: () => true }).advance()
   }
-  return { core, run, state, backfill, archivedSessionIds, stateDir: inputs.environment.localStateDir }
+  return { core, run, state, path, logs, backfill, collect, context, archivedSessionIds, stateDir: inputs.environment.localStateDir }
 }
 
 /** 记录库里存了几段正文、几行全文索引。 */
@@ -95,23 +102,23 @@ const anchored = (sessionId: string, partial: Partial<MemoryRecord>): MemoryReco
   return record({ scope: 'workspace', workspacePath: '/proj', ...partial, source, sourceTrail: [{ ...source, at: SOURCE_TIME + 10, change: 'create' }] })
 }
 
-// 单条消息超过六千 token，自建索引只收开头
+// 单条消息超过六千 token，命中在末段
 const LONG = `开头。${'无关背景。\n\n'.repeat(4000)}压轴的火山计划。`
 
 describe('走哪条路', () => {
-  it('没有宿主搜索：照旧写全文索引、查自建索引，长消息的后半段搜不到', async () => {
+  it('没有宿主搜索：只查自建索引，长消息的后半段也搜得到', async () => {
     const { run, stateDir } = world({ a: ['部署脚本放在 ops 目录'], long: [LONG] })
     expect((await run('部署')).text).toContain('部署脚本放在 ops 目录')
-    expect((await run('火山计划')).text).toContain(DIALOGUE_NO_HIT)
-    expect(rowsOf(stateDir).fullText).toBe(3)
+    expect((await run('火山计划')).text).toContain('压轴的火山计划')
+    expect(rowsOf(stateDir).fullText).toBe(0)
   })
 
-  it('判定答自建：一次都不问宿主搜索，照旧写全文索引', async () => {
+  it('判定答自建：一次都不问宿主搜索，旧表保持为空', async () => {
     const asked = vi.fn()
     const { run, stateDir } = world({ a: ['部署脚本放在 ops 目录'] }, { route: 'self-built', search: corpus => Object.assign(new CorpusSearch(corpus), { beforeAnswer: asked }) })
     expect((await run('部署')).text).toContain('部署脚本放在 ops 目录')
     expect(asked).not.toHaveBeenCalled()
-    expect(rowsOf(stateDir).fullText).toBe(2)
+    expect(rowsOf(stateDir)).toEqual({ segments: 2, fullText: 0 })
   })
 
   it('宿主可用：原话由宿主搜索找到，长消息的后半段也搜得到；收进库的消息不写全文索引', async () => {
@@ -123,26 +130,96 @@ describe('走哪条路', () => {
     expect(rows.fullText).toBe(0)
   })
 
-  it.each(['both', 'dialogue'] as const)('宿主不可用（来源 %s）：原话报不可用，不查自建索引，记忆照常返回；这时收进库的消息也不写全文索引', async source => {
-    const { core, run, state, stateDir } = world({ a: ['部署脚本放在 ops 目录'] }, { route: 'self-built', source })
+  it('追库时建完了索引，即使宿主可用也只查自己的索引', async () => {
+    const asked = vi.fn()
+    const { run, stateDir } = world({ a: ['部署脚本'] }, { route: 'host', index: 'open', search: () => Object.assign(new CorpusSearch([]), { beforeAnswer: asked }) })
+    expect((await run('部署')).text).toContain('部署脚本')
+    expect(asked).not.toHaveBeenCalled()
+    expect(rowsOf(stateDir).fullText).toBe(0)
+  })
+
+  it('建完后放行的会话落后，仍查自己的索引并说明覆盖范围', async () => {
+    const asked = vi.fn()
+    const { run, collect, logs, path } = world({ a: ['部署脚本'] }, { route: 'host', index: 'open', search: () => Object.assign(new CorpusSearch([]), { beforeAnswer: asked }) })
+    await collect()
+    const db = new DatabaseSync(path)
+    try {
+      db.exec("CREATE TRIGGER full BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, '磁盘已满'); END")
+      logs[CURRENT]!.events.push(user(12, '新增'))
+      const { text } = await run('部署 回滚')
+      expect(text).toContain('部署脚本')
+      expect(text).toContain('原话的关键词索引还在建，已覆盖 1 个会话，这次可能没查全。')
+      expect(text).toContain('这次给出的是含部分关键词的消息。')
+      expect(text).not.toMatch(/没有一条消息|消息条数|一条都没命中/)
+      expect(asked).not.toHaveBeenCalled()
+    } finally { db.close() }
+  })
+
+  it('记录库只收了当前会话且已进索引，先走宿主，撤下服务后能查到这期间收的原话', async () => {
+    const asked = vi.fn()
+    const { run, state, stateDir, core } = world({ cur: ['部署脚本'], a: ['待收'] }, { route: 'host', index: 'partial', search: corpus => Object.assign(new CorpusSearch(corpus), { beforeAnswer: asked }) })
+    expect((await run('部署')).text).toContain('部署脚本')
+    expect(asked).toHaveBeenCalled()
+    expect(rowsOf(stateDir)).toEqual({ segments: 1, fullText: 0 })
+    expect(core.dialogueCatchup.keywordStatus(1, [CURRENT])).toMatchObject({ builtAt: undefined, lagging: false, coveredSessions: 1 })
+    state.route = 'self-built'
+    asked.mockClear()
+    const { text } = await run('部署')
+    expect(text).toContain('部署脚本')
+    expect(text).toContain('原话的关键词索引还在建，已覆盖 1 个会话，这次可能没查全。')
+    expect(asked).not.toHaveBeenCalled()
+    const empty = (await run('回滚')).text
+    expect(empty).toContain('已经查到的部分里没有找到。')
+    expect(empty).not.toMatch(/过往对话里没有找到|消息条数|一条都没命中/)
+  })
+
+  it.each(['both', 'dialogue'] as const)('索引打不开且宿主不可用（来源 %s）：原话报不可用，记忆照常返回，旧表仍为空', async source => {
+    const { core, run, state, stateDir } = world({ a: ['部署脚本放在 ops 目录'] }, { route: 'host', source })
     await core.store.put(record({ id: 'mem_deploy', content: '部署前先跑测试' }))
     expect((await run('部署')).text).toContain('部署脚本放在 ops 目录')
-    state.route = 'host-unavailable'
+    state.route = 'self-built'
     const { result, text } = await run('部署')
     expect(text).toContain(dialogueNote('dialogue-unavailable'))
     expect(text).not.toContain('部署脚本放在 ops 目录')
     expect(result.hits.map(h => h.id)).toEqual(['mem_deploy'])
     core.dialogueStore.destroy()
     await run('部署')
-    // 对账没到点，重建的这一次只收当前会话那一条
     expect(rowsOf(stateDir)).toEqual({ segments: 1, fullText: 0 })
   })
 
-  it('检索前追库期间宿主的服务才就绪：这次就走宿主，刚收进来的消息搜得到', async () => {
-    const { core, run, state } = world({ a: ['部署脚本放在 ops 目录'] }, { route: 'self-built' })
-    const beforeSearch = core.dialogueCatchup.beforeSearch.bind(core.dialogueCatchup)
-    vi.spyOn(core.dialogueCatchup, 'beforeSearch').mockImplementation((...args) => { state.route = 'host'; return beforeSearch(...args) })
+  it('追库期间宿主服务才就绪，索引打不开时这次就走宿主', async () => {
+    const asked = vi.fn()
+    const { logs, run, state } = world({ a: ['部署脚本放在 ops 目录'] }, { route: 'self-built', index: 'blocked', search: corpus => Object.assign(new CorpusSearch(corpus), { beforeAnswer: asked }) })
+    const events = logs[CURRENT]!.events
+    Object.defineProperty(logs[CURRENT], 'events', { get() { state.route = 'host'; return events } })
     expect((await run('部署')).text).toContain('部署脚本放在 ops 目录')
+    expect(asked).toHaveBeenCalled()
+  })
+
+  it('自己的索引在查候选时出错，原话暂时查不了，不改查宿主', async () => {
+    const asked = vi.fn()
+    const { collect, path, run } = world({ a: ['deploy'] }, { route: 'host', index: 'open', search: corpus => Object.assign(new CorpusSearch(corpus), { beforeAnswer: asked }) })
+    await collect()
+    const db = new DatabaseSync(path)
+    try { db.exec('DROP TABLE grams') } finally { db.close() }
+    const { text } = await run('deploy')
+    expect(text).toContain(dialogueNote('dialogue-unavailable'))
+    expect(asked).not.toHaveBeenCalled()
+  })
+
+  it('核对关键词前已到时限，说明超时，不报零命中和条数', async () => {
+    const { core, context } = world({ a: ['部署脚本'] })
+    const result = await searchDialogue({ query: '部署', hostDeadline: 0 }, await context(), core.toolDeps.search.dialogue!)
+    expect(result.notes).toEqual([DIALOGUE_INCOMPLETE_NOTES['timed-out'], '已经查到的部分里没有找到。'])
+    expect(result.windows).toEqual([])
+  })
+
+  it('查全时给出子串说明、放宽后的条数和未核对完的上界', async () => {
+    const { run, collect } = world({ a: ['superuser', 'python3', ...Array(2000).fill('python 2')] })
+    await collect()
+    expect((await run('user')).text).toContain('关键词都出现了，但有的不是完整的词，以下按相关性排序。')
+    expect((await run('python3 zebra')).text).toContain('各关键词在范围内出现的消息条数：python 3 至多 2001 条、zebra 0 条')
+    expect((await run('zebra')).text).toContain('各关键词在范围内出现的消息条数：zebra 0 条')
   })
 
   it('宿主的索引还在后台建：说可能没查全，不说没有找到', async () => {
@@ -151,6 +228,8 @@ describe('走哪条路', () => {
     const { text } = await run('部署')
     expect(text).toContain('DeepSeek Harness 的会话索引还没建完，这次原话可能没查全。')
     expect(text).not.toContain(DIALOGUE_NO_HIT)
+    expect(text).toContain('已经查到的部分里没有找到。')
+    expect(text).not.toMatch(/消息条数|一条都没命中/)
   })
 })
 
@@ -164,6 +243,7 @@ it('跨会话查询没给当前会话、单查它才找到压缩掉的旧消息�
   expect(text).toContain('部署脚本放在 ops 目录')
   expect(text).not.toContain(DIALOGUE_NO_HIT)
   expect(text).not.toContain('一条都没命中')
+  expect(text).not.toContain(DIALOGUE_INCOMPLETE_NOTES['index-incomplete'])
 })
 
 /** 逐个会话取多处命中时一直不返回，直到被取消；在这之前跨会话的命中已经拿到。 */
@@ -320,11 +400,11 @@ describe('走宿主时，说明不和给出的原话矛盾', () => {
     expect(enough).not.toContain('没有一条消息')
   })
 
-  it('自建路线没查全时，放宽说明照旧', async () => {
-    const { core, run } = world({ a: ['部署脚本'], b: ['缓存失效'] }, { route: 'self-built' })
-    const beforeSearch = core.dialogueCatchup.beforeSearch.bind(core.dialogueCatchup)
-    vi.spyOn(core.dialogueCatchup, 'beforeSearch').mockImplementation(async (...args) => ({ ...await beforeSearch(...args), isCaughtUp: false }) as DialogueReadiness)
-    expect((await run('部署 缓存')).text).toContain('没有一条消息含全部关键词，已放宽成找含部分关键词的消息。')
+  it('自建路线没查全时，放宽只说给出的消息含部分关键词', async () => {
+    const { run } = world({ cur: ['部署脚本', '缓存失效'], a: ['待收'] }, { index: 'partial' })
+    const { text } = await run('部署 缓存')
+    expect(text).toContain('这次给出的是含部分关键词的消息。')
+    expect(text).not.toMatch(/没有一条消息|消息条数|一条都没命中/)
   })
 
   /** texts 各在一个会话里、各附在一条记忆下面，宿主都搜不到；宿主只搜得到「部署脚本」。 */
@@ -472,12 +552,14 @@ describe('已归档的会话', () => {
     expect(text).toBe((await world(TALKS, { route: 'host' }).run('部署')).text)
   })
 
-  it.each([undefined, 'self-built'] as const)('走自建（判定 %s）：不读归档状态，输出和没有已归档会话时逐字相同', async route => {
+  it.each([undefined, 'self-built'] as const)('走自建（判定 %s）：按归档状态稳定排序并标出已归档会话', async route => {
     const w = world(TALKS, { route, archived: ARCHIVED })
     const { text } = await w.run('部署')
     expect(refsOf(text)).toHaveLength(4)
-    expect(text).toBe((await world(TALKS, { route }).run('部署')).text)
-    expect(w.archivedSessionIds).not.toHaveBeenCalled()
+    const plain = refsOf((await world(TALKS, { route }).run('部署')).text)
+    expect(refsOf(text)).toEqual([...plain.filter(ref => !ref.startsWith('old')), ...plain.filter(ref => ref.startsWith('old'))])
+    expect(text.match(/已归档/g)).toHaveLength(2)
+    expect(w.archivedSessionIds).toHaveBeenCalledOnce()
   })
 
   it('走宿主、两条记忆的出处分别在已归档和未归档会话、出处那一轮很长：记忆下面附的原话和不排时逐字相同，独立的原话照样排', async () => {

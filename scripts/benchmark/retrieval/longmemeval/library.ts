@@ -54,7 +54,7 @@ export async function withLibrary<T>(item: LongMemEvalItem, cache: VectorCache |
     return await use({ env, currentSessionId: fixture.currentSessionId, vectors: layer, misses: served?.misses })
   } finally {
     layer?.close()
-    env?.db.close()
+    env?.catchup.stop()
     served?.restore()
     await rm(root, { recursive: true, force: true })
   }

@@ -14,6 +14,9 @@ import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog, user, assistant, event, SOURCE_TIME } from '../helpers/source-host.ts'
 import { intakeOf } from '../../src/search/dialogue-intake.ts'
 import { record } from '../helpers/record.ts'
+import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
+import { snapshotIndex } from '../helpers/dialogue-store-index.ts'
+import { findKeywords } from '../helpers/dialogue-batch.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 let dir: string
@@ -21,14 +24,12 @@ let db: DialogueRecordStore
 const ctx = { workspacePath: '/proj' }
 const ref = (seq = 11, sessionId = 's') => formatMessageRef({ sessionId, seq })
 const seg = (seq: number, text: string, extra: Partial<DialogueSegmentInput> = {}): DialogueSegmentInput => ({ seq, turnSeq: Math.floor(seq / 10) * 10, segment: 0, speaker: 'user', text, ...extra })
-/** 每条消息一行索引，都只含 needle。 */
-const needleIndex = (segments: readonly DialogueSegmentInput[]) => [...new Set(segments.map(s => s.seq))].map(seq => ({ seq, w: 'needle', b: '', c: '' }))
 function build(segments = [seg(1, '前轮'), seg(11, '正文'), seg(12, '工具正文', { speaker: 'tool' }), seg(21, '后轮')], complete = true) {
   const state = db.prepare({ segmentRule: 1, tokenizer: 1, intake: 1 }, 'dict', '/sessions')
   if (state.status === 'none') throw new Error('未建库')
   const gen = state.write.gen
   const s = db.startSession(gen, 's', { cwd: '/proj', isSubagent: false })!
-  db.commitBatch({ gen, sessionId: 's', revision: s.revision, dictionary: 'dict', fromWatermark: -1, watermark: 30, segments, index: needleIndex(segments), turns: [...new Set(segments.map(s => s.turnSeq))].map(turnSeq => ({ turnSeq })) })
+  db.commitBatch({ gen, sessionId: 's', revision: s.revision, dictionary: 'dict', fromWatermark: -1, watermark: 30, segments, turns: [...new Set(segments.map(s => s.turnSeq))].map(turnSeq => ({ turnSeq })) })
   if (complete) db.completeBuild(gen)
   return gen
 }
@@ -148,14 +149,18 @@ it.each([false, true])('未建完或排队 %s 时缺失引用仍在整理', asyn
   expect(await executeSource({ messageRef: ref(999) }, ctx, await setup())).toMatchObject({ kind: 'unavailable', reason: expect.stringContaining('还在整理') })
 })
 it.each([false, true])('工具结果开关 %s 控制目标与上下文且与检索一致', async enabled => {
-  const gen = build(); const deps = { ...await setup(), dialogueToolResults: () => enabled }
+  const gen = build([seg(1, 'needle 前轮'), seg(11, 'needle 正文'), seg(12, 'needle 工具正文', { speaker: 'tool' }), seg(21, 'needle 后轮')])
+  const deps = { ...await setup(), dialogueToolResults: () => enabled }
   expect(await executeSource({ messageRef: ref(12) }, ctx, deps)).toMatchObject(enabled ? { kind: 'ok' } : { kind: 'rejected', code: 'invalid-args', reason: TOOL_REF_REJECT })
   const text = renderSourceResult(await executeSource({ messageRef: ref() }, ctx, deps))
   expect(text.includes('工具正文')).toBe(enabled)
-  const hits = db.search(gen, 'needle', { weights: [4, 2, 1], limit: 20, cwds: ['/proj'], speakers: enabled ? ['user', 'assistant', 'tool'] : ['user', 'assistant'] })
+  const index = snapshotIndex(dir, db, gen)
+  try {
+    const hits = await findKeywords(index, db, gen, await dialogueTokenizer(), 'needle', ['s'], enabled)
+    expect(hits.messages.map(m => m.seq).sort((a, b) => a - b)).toEqual(enabled ? [1, 11, 12, 21] : [1, 11, 21])
+  } finally { index.close() }
   for (const seq of enabled ? [1, 11, 12, 21] : [1, 11, 21]) {
     expect(await executeSource({ messageRef: ref(seq) }, ctx, deps)).toMatchObject({ kind: 'ok' })
-    expect(hits.some(hit => hit.seq === seq)).toBe(true)
   }
 })
 it('设置关、只给 messageRef 而库里这条是工具消息：库没建完也确定是被设置滤掉的，说明加 include: all 再读；库里没有的照旧算还在整理', async () => {
@@ -213,7 +218,7 @@ it('等会话表的时候重建切到了新的一代：读新的一代，合法�
   if (next.status !== 'rebuilding') throw new Error('没进重建')
   const gen = next.write.gen
   const s = db.startSession(gen, 's', { cwd: '/proj', isSubagent: false })!
-  db.commitBatch({ gen, sessionId: 's', revision: s.revision, dictionary: 'dict', fromWatermark: -1, watermark: 30, segments: [seg(11, '正文')], index: needleIndex([seg(11, '正文')]), turns: [{ turnSeq: 10 }] })
+  db.commitBatch({ gen, sessionId: 's', revision: s.revision, dictionary: 'dict', fromWatermark: -1, watermark: 30, segments: [seg(11, '正文')], turns: [{ turnSeq: 10 }] })
   const deps = await setup()
   deps.host.listSessions.mockImplementationOnce(async () => { db.completeBuild(gen); return [{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }] })
   expect(await executeSource({ messageRef: ref() }, ctx, deps)).toMatchObject({ kind: 'ok', via: 'reference' })

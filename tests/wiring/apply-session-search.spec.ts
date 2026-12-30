@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { dialogueNote } from '../../src/search/dialogue-format.ts'
 import { registerPluginCleanup } from '../helpers/plugin-host.ts'
-import { setup } from '../helpers/plugin-setup.ts'
+import { dialogueTimer, setup } from '../helpers/plugin-setup.ts'
 import { messageFrom } from '../helpers/session-log.ts'
 import { FakeSessionSearch } from '../helpers/session-search-host.ts'
 
@@ -11,9 +11,12 @@ const TEXT = '周末去海边看日出'
 // 同一会话里再搜到只列引用，不再给正文
 const REF = 'sess-a#1'
 
-it('宿主的会话搜索服务晚于插件就绪：就绪前查自建索引，就绪后查宿主；之后服务停用或撤下，只说原话查不了，不回到自建索引', async () => {
-  const time = Date.now()
+it('索引没建完时宿主就绪后查宿主，服务停用或撤下后查自己的已建部分', async () => {
+  const time = 1_000_000
+  // 暂不触发后台收录，让检索只追活跃会话，记录库还没标记建完。
+  const { timer } = dialogueTimer()
   const services: Record<string, unknown> = {
+    timer,
     sessionQuery: {
       listSessions: async () => ['sess-a', 'sess-hot'].map(id => ({ header: { id, cwd: t.session.header.cwd }, live: true })),
       readSession: async (id: string) => ({
@@ -43,8 +46,9 @@ it('宿主的会话搜索服务晚于插件就绪：就绪前查自建索引，�
   for (const stop of [() => { host.enabled = false }, () => { delete services.sessionSearch }]) {
     stop()
     const text = await search()
-    expect(text).toContain(dialogueNote('dialogue-unavailable'))
-    expect(text).not.toContain(REF)
+    expect(text).not.toContain(dialogueNote('dialogue-unavailable'))
+    expect(text).toContain('原话的关键词索引还在建')
+    expect(text).toContain(REF)
   }
   expect(host.requests).toHaveLength(asked)
 })

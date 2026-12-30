@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ANCHOR_TURN_MISMATCH_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, GUESSED_SOURCE_MARK } from '../../src/search/dialogue-format.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { keywordCandidates } from '../helpers/dialogue-batch.ts'
 import { rankSegments } from '../../src/search/dialogue-rank.ts'
 import { dialogueTokenizer, identifierCandidates, DIALOGUE_TOKENIZER_VERSION, IDENTIFIER_GROUP_SEPARATOR } from '../../src/search/dialogue-tokenizer.ts'
 import type { DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
@@ -110,8 +110,8 @@ const EXAMPLES: ReadonlyArray<readonly [string, string, string]> = [
 ]
 
 describe('标识符候选和追加的列', () => {
-  it('分词器版本是 3，分隔 token 是私用区的 \\uE000', () => {
-    expect(DIALOGUE_TOKENIZER_VERSION).toBe(3)
+  it('分词器版本是 4，分隔 token 是私用区的 \\uE000', () => {
+    expect(DIALOGUE_TOKENIZER_VERSION).toBe(4)
     expect(IDENTIFIER_GROUP_SEPARATOR).toBe('\uE000')
   })
 
@@ -189,7 +189,9 @@ for (const { mode, loader, isDegraded } of modes) {
         const next = after.columns(text)
         for (const column of ['w', 'b'] as const) expect(tokens(next[column]).slice(0, tokens(old[column]).length)).toEqual(tokens(old[column]))
         expect(next.c).toBe(old.c)
-        expect(after.match(text)).toEqual(before.match(text))
+        // 旧版还多交一个整词式，现在没有用它的地方
+        const { whole: _whole, ...match } = before.match(text) ?? {}
+        expect(after.match(text) ?? {}).toEqual(match)
         if (next.b !== old.b) grown += 1
       }
       // 夹具确实覆盖到追加的情形，不是全都原样
@@ -292,6 +294,7 @@ const LOG = { info() {}, warn() {}, error() {} }
 const turn = (seq: number) => event(seq, 'turn/start')
 const logOf = (id: string, events: RawEvent[]): SessionLog => ({ header: { id, isSeeded: false }, inheritedEventCount: 0, events })
 
+const catchups: DialogueCatchup[] = []
 let dir: string
 let store: DialogueRecordStore
 
@@ -313,16 +316,17 @@ async function world({ loader, isDegraded }: IntakeMode, logs: Record<string, Se
   const noReview = new NoReviewList(dir)
   const workspacesOf = ownDirectory
   const catchup = new DialogueCatchup({
-    store, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
+    keywordDir: dir, store, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000,
   })
+  catchups.push(catchup)
   await catchup.advance(60_000)
   const memories = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   for (const r of records) await memories.put(r)
   const deps: SearchToolDeps = {
     store: memories, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }),
     host, now: () => 1000, searchSource: () => source, memoryQuotes: () => source === 'memory',
-    dialogue: { candidates: createIndexedCandidates({ store, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(store), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
+    dialogue: { candidates: keywordCandidates(catchup, tokenizer), evidence: createDialogueEvidence(store), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
   }
   return deps
 }
@@ -361,17 +365,18 @@ async function quoteLines(deps: SearchToolDeps, id: string): Promise<string[]> {
   return (hits.find(hit => hit.id === id)?.quote ?? '').split('\n')
 }
 
-const given = (sessionId: string) => ({ given: [sessionId], isSubstringOnly: false, tiers: [{ sessionId, tier: 'all' }] })
-const NOTHING = { given: [], isSubstringOnly: false, tiers: [] }
-
 const intakeModes = [{ mode: '真实词典', loader: undefined, isDegraded: false }, { mode: '词典加载失败', loader: missingLoader, isDegraded: true }] as const
 
 for (const { mode, ...intakeMode } of intakeModes) {
   describe(`${mode}：真实收录后检索`, () => {
+    // 词典不可用时没有整词列，长名字按子串命中。
+    const given = (sessionId: string) => ({
+      given: [sessionId], isSubstringOnly: intakeMode.isDegraded, tiers: [{ sessionId, tier: intakeMode.isDegraded ? 'substring' : 'all' }],
+    })
     beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'dialogue-identifier-runs-')); store = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG }) })
-    afterEach(async () => { store.close(); await rm(dir, { recursive: true, force: true }) })
+    afterEach(async () => { for (const item of catchups.splice(0)) item.stop(); store.close(); await rm(dir, { recursive: true, force: true }) })
 
-    it('长消息里多个标识符连写的三个例子都给出，档位是全中', async () => {
+    it('长消息里多个标识符连写的三个例子都给出，有词典时按整词命中', async () => {
       const search = await intake(intakeMode, {
         two: `${'z '.repeat(490)}let k=cache.get(id);apply_backoff_limit();`,
         camel: `${'a+=1;'.repeat(200)}retryDelayMs();`,
@@ -382,10 +387,10 @@ for (const { mode, ...intakeMode } of intakeModes) {
       expect(await search('backofflimitms')).toEqual(given('snake'))
     })
 
-    it('进索引上限切在名字中间时，残片按名字进索引，上限之外的部分查不到', async () => {
+    it('长消息尾部的标识符跨过旧索引上限时，残片和完整名字都能查到', async () => {
       const search = await intake(intakeMode, { cut: `${'a='.repeat(9995)}total_timeout_ms;` })
-      expect(await search('totaltime')).toEqual(given('cut'))
-      expect(await search('totaltimeoutms')).toEqual(NOTHING)
+      expect(await search('totaltime')).toEqual({ given: ['cut'], isSubstringOnly: true, tiers: [{ sessionId: 'cut', tier: 'substring' }] })
+      expect(await search('totaltimeoutms')).toEqual(given('cut'))
     })
 
     it('出处判断不看追加的形式：较早一轮的长代码里同样有 get，不当推测出处，锚所在轮标出处待确认', async () => {

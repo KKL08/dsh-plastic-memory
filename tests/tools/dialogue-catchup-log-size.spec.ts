@@ -8,13 +8,14 @@ import type { RawEvent, SessionLog } from '../../src/session-log.ts'
 import { dialogueTokenizer, type DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import { CATCHUP_LOG_READ_TIMEOUT_MS, DialogueCatchup, RECONCILE_INTERVAL_MS, type DialogueCatchupDeps } from '../../src/tools/dialogue-catchup.ts'
+import { searchAfterCatchup } from '../helpers/dialogue-batch.ts'
 import { ownDirectory } from '../helpers/attribution.ts'
 import { removeTree } from '../helpers/remove-tree.ts'
 import { secondConnection } from '../helpers/second-connection.ts'
 
 let dir: string
 let tokenizer: DialogueTokenizer
-const stores: DialogueRecordStore[] = []
+const stores: Array<{ close(): void }> = []
 const log = { info() {}, warn() {}, error() {} }
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'dialogue-size-'))
@@ -34,7 +35,6 @@ function world(events = turn()) {
 }
 function rig(w: ReturnType<typeof world>, isLive = false, extra: Partial<DialogueCatchupDeps> = {}) {
   const store = new DialogueRecordStore({ path: join(dir, 'records.sqlite'), log })
-  stores.push(store)
   const size = () => w.events.reduce((n, e) => n + Buffer.byteLength(JSON.stringify(e)), 0)
   const host = {
     async listSessions() { return [{ id: 's', cwd: '/project', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive }] },
@@ -50,7 +50,7 @@ function rig(w: ReturnType<typeof world>, isLive = false, extra: Partial<Dialogu
     },
   }
   const deps: DialogueCatchupDeps = {
-    store, host, log, tokenizer: async () => tokenizer, workspacesOf: ownDirectory,
+    store, keywordDir: dir, host, log, tokenizer: async () => tokenizer, workspacesOf: ownDirectory,
     knownWorkspaces: async () => ['/project'], sessionStore: '/sessions', isEnabled: () => true,
     noReview: { isMarkedNoReview: async () => w.marked, sessionIds: async () => new Set(w.marked ? ['s'] : []) },
     now: () => w.now, pause: async () => {}, ...extra,
@@ -60,7 +60,9 @@ function rig(w: ReturnType<typeof world>, isLive = false, extra: Partial<Dialogu
   const texts = () => store.segmentsOf(gen(), 's', 0, 10000).map(r => r.text)
   const recorded = () => store.session(gen(), 's')!.logSize
   const next = async (budget = 1000) => { w.now += RECONCILE_INTERVAL_MS; return catchup.advance(budget) }
-  return { store, host, catchup, gen, texts, recorded, size, next }
+  stores.push({ close: () => catchup.stop() })
+  const find = async (query: string) => (await searchAfterCatchup(catchup, gen(), tokenizer, query)).map(m => m.seq)
+  return { store, host, catchup, gen, texts, recorded, size, next, find }
 }
 
 describe('按日志大小同步', () => {
@@ -89,7 +91,7 @@ describe('按日志大小同步', () => {
       message(5, 'answer'), event(6, 'step/end'), event(7, 'turn/end', { reason: { kind: 'completed' } }))
     await r.next()
     expect(r.texts()).toEqual(['result', 'answer'])
-    expect(r.store.search(r.gen(), 'answer', { limit: 10, weights: [4, 2, 1] }).map(h => h.seq)).toEqual([5])
+    expect(await r.find('answer')).toEqual([5])
   })
 
   it('两轮之间读过的会话在下一次对账收到续写的消息', async () => {
@@ -154,7 +156,7 @@ describe('按日志大小同步', () => {
     w.events.push(...turn(3, 'omega'))
     isLive = false
     await r.next()
-    expect(r.store.search(r.gen(), 'omega', { limit: 10, weights: [4, 2, 1] }).map(hit => hit.seq)).toEqual([4])
+    expect(await r.find('omega')).toEqual([4])
     expect(r.texts()).toEqual(['alpha', 'omega'])
     expect(w.reads).toBe(2)
     expect(r.recorded()).toBeNull()

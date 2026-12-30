@@ -1,19 +1,10 @@
 import type { SessionSearch } from '../capabilities/session-search.ts'
-import { tokenTenths } from '../snapshot.ts'
-import { DIALOGUE_CANDIDATE_LIMIT, DIALOGUE_EVIDENCE_MAX_TOKENS, DIALOGUE_QUERY_MAX_CHARS, queryTermsOf, type DialogueCandidateProvider, type DialogueRelaxation } from './dialogue-candidates.ts'
-import type { DialogueMessageCandidate, DialogueMessageSegment, DialogueSegment } from './dialogue-rank.ts'
+import { DIALOGUE_CANDIDATE_LIMIT, DIALOGUE_EVIDENCE_MAX_TOKENS, DIALOGUE_QUERY_MAX_CHARS, MISSED_HIT_MIN_WORDS, queryTermsOf, type DialogueCandidateProvider, type DialogueRelaxation } from './dialogue-candidates.ts'
+import { createDialoguePicker, dialogueTermScore, TERM_FREQUENCY_CAP, type DialogueMessageCandidate, type DialogueSegment } from './dialogue-rank.ts'
 import type { DialogueTokenizer } from './dialogue-tokenizer.ts'
 import type { HostQueryWord } from './host-dialogue-hits.ts'
 import { foldForMatch, readHostMessages, type HostMessage } from './host-dialogue-messages.ts'
 import { identityOf } from './message-identity.ts'
-
-/** 打分时一个词最多按出现这么多次算。 */
-const TERM_FREQUENCY_CAP = 50
-/** 单条消息最多挑出这么多字（token）的段，取和自建检索每条消息读进来的量相同的数。 */
-const HOST_MESSAGE_EVIDENCE_MAX_TOKENS = 6000
-
-/** 向量找到的消息里有这么多个查询词，才算宿主漏给的命中：只有一个词时多半是「用」「做」这类常见词碰巧出现。 */
-const MISSED_HIT_MIN_WORDS = 2
 
 /** pieces 是一条消息各段规整后的正文。含这个词的段的下标；整条里有而每一段单独都没有时（切段切在词中间），是词跨着的那几段。 */
 function segmentsWith(pieces: readonly string[], word: string): number[] {
@@ -58,7 +49,7 @@ function verify(messages: readonly HostMessage[], words: readonly Word[], allowe
   const rarity = words.map(({ sessionCount = 1 }) => Math.log(1 + allowedCount / Math.max(sessionCount, 1)))
   return found.map(({ message, pieces, length, counts }) => ({
     message, pieces, hits: words.filter((_, i) => counts[i]! > 0),
-    score: counts.reduce((sum, n, i) => sum + rarity[i]! * n * 2.2 / (n + 1.2 * (0.25 + 0.75 * length / averageLength)), 0),
+    score: counts.reduce((sum, n, i) => sum + dialogueTermScore(rarity[i]!, n, length, averageLength), 0),
   }))
 }
 
@@ -69,29 +60,10 @@ function keptWords(words: readonly Word[]): Word[] {
   return uncommon.length > 0 ? uncommon : present.sort((a, b) => a.sessionCount! - b.sessionCount!).slice(0, 1)
 }
 
-/** 按这个先后取段，直到再加一段就超过单条消息的上限。 */
-function withinMessageCap(segments: readonly DialogueMessageSegment[]): DialogueMessageSegment[] {
-  let used = 0
-  const overAt = segments.findIndex(segment => (used += tokenTenths(segment.text)) > HOST_MESSAGE_EVIDENCE_MAX_TOKENS * 10)
-  return overAt === -1 ? [...segments] : segments.slice(0, overAt)
-}
-
-/**
- * 挑段：给含词的段，含词多的在前，再按段号；单条消息有上限。kept 给了时只数保留项。
- * 按调用先后累计挑出的文字量，到了一次检索的上限，后面的消息给第 0 段、不丢。
- */
 function createPicker(termsOf: (words: readonly Word[]) => string[]) {
-  let usedTenths = 0
-  return (segments: readonly DialogueSegment[], { pieces, hits }: Pick<Verified, 'pieces' | 'hits'>, kept?: readonly Word[]): DialogueMessageSegment[] => {
-    if (usedTenths >= DIALOGUE_EVIDENCE_MAX_TOKENS * 10) return [{ ...segments[0]!, matched: [] }]
-    const places = hits.map(word => ({ word, at: new Set(segmentsWith(pieces, word.folded)) }))
-    const found = segments.map((segment, i) => ({ segment, words: places.filter(({ at }) => at.has(i)).map(({ word }) => word) })).filter(({ words }) => words.length > 0)
-    const weightOf = (words: readonly Word[]) => kept === undefined ? words.length : words.filter(word => kept.includes(word)).length
-    found.sort((a, b) => weightOf(b.words) - weightOf(a.words) || a.segment.segment - b.segment.segment)
-    const picked = withinMessageCap(found.map(({ segment, words }) => ({ ...segment, matched: termsOf(words) })))
-    for (const { text } of picked) usedTenths += tokenTenths(text)
-    return picked
-  }
+  const pick = createDialoguePicker(DIALOGUE_EVIDENCE_MAX_TOKENS, termsOf)
+  return (segments: readonly DialogueSegment[], { pieces, hits }: Pick<Verified, 'pieces' | 'hits'>, kept?: readonly Word[]) =>
+    pick(segments, hits, word => segmentsWith(pieces, word.folded), kept)
 }
 
 /**

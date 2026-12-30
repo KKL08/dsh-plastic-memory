@@ -68,7 +68,11 @@ const HINTS: Array<[page: number, label: string, hint: string, info: string[]]> 
   ]],
   [1, '检索策略', '默认两路一起查，也可以只开一路。', [
     '记忆文件是从对话中提炼出来的信息，记哪些内容在「记什么」模块里设置；原话是你和 Agent 过往对话的原文，补充更全面的上下文信息。',
-    '过往对话里的工具输出默认不检索。要检索，在配置文件里把本插件的 search.dialogueToolResults 设为 true；DeepSeek Harness 0.4.0 及以上版本，还要把其中 session-search-sqlite 的 indexToolResults 设为 true。打开后能搜到工具报错和较短的输出。',
+  ]],
+  [1, '检索工具输出', '按关键词查过往对话时，也查 Agent 用工具得到的输出。', [
+    '能搜到工具报错和较短的输出，搜不到太长的。',
+    '语义检索不包含工具输出。',
+    'Agent 按引用查看原对话时，也会带上这些输出。',
   ]],
   [1, '每次检索最多返回', '', [
     '超过 7,500 字时，会自动调高 DeepSeek Harness 的工具结果裁剪阈值。',

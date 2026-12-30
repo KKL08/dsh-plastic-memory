@@ -83,7 +83,7 @@ const SAMPLES: ReadonlyArray<readonly [string, IdentifierForms | undefined, stri
 
 describe('标识符的拆分形式和拼合形式', () => {
   it.each(SAMPLES)('固定样例 %s 的拆分结果和 w、b 两列保持一致，缺 jieba 时 b 列照样追加', async (input, expected, column) => {
-    expect(DIALOGUE_TOKENIZER_VERSION).toBe(3)
+    expect(DIALOGUE_TOKENIZER_VERSION).toBe(4)
     expect(identifierForms(input)).toEqual(expected)
     const normal = await tokenizerOf(fakeLoader)
     expect(normal.tokenizerVersion).toBe(DIALOGUE_TOKENIZER_VERSION)
@@ -176,8 +176,7 @@ for (const { mode, loader } of modes) {
       // 固定短语取自改动前分词器的实际输出，不用当前拆分函数生成期望。
       const columns = tokenizer.degraded ? ['b'] : ['w', 'b']
       const expression = `(${columns.flatMap(column => phrases.map(phrase => `${column} : "${phrase}"`)).join(' OR ')})`
-      const whole = `(${phrases.map(phrase => `w : "${phrase}"`).join(' OR ')})`
-      expect(tokenizer.match(raw)).toEqual({ all: expression, any: expression, terms: [expression], ...tokenizer.degraded ? {} : { whole } })
+      expect(tokenizer.match(raw)).toEqual({ all: expression, any: expression, terms: [expression] })
     })
 
     it.each(CROSS)('查询 %s 命中原文 %s', async (query, raw) => {

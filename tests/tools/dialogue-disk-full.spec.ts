@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as sqlite from 'node:sqlite'
 import type { RawEvent, SessionLog } from '../../src/session-log.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { keywordCandidates } from '../helpers/dialogue-batch.ts'
 import { dialogueTokenizer, type DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { dialogueNote, MEMORY_QUOTES_UNAVAILABLE } from '../../src/search/dialogue-format.ts'
 import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
@@ -29,14 +29,14 @@ const PROJECT = '/proj'
 const QUERY = '部署'
 
 let dir: string
-let opened: DialogueRecordStore[] = []
+const opened: DialogueCatchup[] = []
 let tokenizer: DialogueTokenizer
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'pm-dialogue-disk-full-'))
   tokenizer = await dialogueTokenizer({ log: { warn() {} } })
 })
 afterEach(async () => {
-  for (const store of opened.splice(0)) store.close()
+  for (const catchup of opened.splice(0)) catchup.stop()
   await rm(dir, { recursive: true, force: true })
 })
 
@@ -82,7 +82,6 @@ const storePath = (name = 'dialogue.sqlite') => join(dir, name)
 function rig(w: World, opts: { path?: string; loadSqlite?: () => SqliteModule | undefined } = {}) {
   const log = { info() {}, warn: (m: string) => { w.warnings.push(m) }, error: (m: string) => { w.warnings.push(m) } }
   const store = new DialogueRecordStore({ path: opts.path ?? storePath(), log, ...(opts.loadSqlite ? { loadSqlite: opts.loadSqlite } : {}) })
-  opened.push(store)
   const entries = (): HostSessionEntry[] => [...w.logs.keys()].map(id => ({ id, cwd: PROJECT, parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: id === 'cur' }))
   const host = {
     readSessionLog: async (id: string) => w.logs.get(id) ?? null,
@@ -94,9 +93,10 @@ function rig(w: World, opts: { path?: string; loadSqlite?: () => SqliteModule | 
   const noReview = { isMarkedNoReview: async () => false, sessionIds: async () => new Set<string>() }
   const workspacesOf = ownDirectory
   const catchup = new DialogueCatchup({
-    store, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => [PROJECT],
+    keywordDir: (opts.path ?? storePath()) + '-keywords', store, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => [PROJECT],
     isEnabled: () => true, sessionStore: '/sessions', log, now: () => 1_000,
   })
+  opened.push(catchup)
   return { store, catchup, host, noReview, workspacesOf }
 }
 
@@ -119,7 +119,7 @@ async function depsOf(r: ReturnType<typeof rig>, opts: { source: 'memory' | 'bot
   return {
     store: await memories(), registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host: r.host, now: () => 1_000,
     searchSource: () => opts.source, memoryQuotes: () => opts.quotes,
-    dialogue: { candidates: createIndexedCandidates({ store: r.catchup.readStore, tokenizer: async () => tokenizer }), evidence: r.catchup.evidence, catchup: r.catchup, host: r.host, noReview: r.noReview, workspacesOf: r.workspacesOf, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
+    dialogue: { candidates: keywordCandidates(r.catchup, tokenizer), evidence: r.catchup.evidence, catchup: r.catchup, host: r.host, noReview: r.noReview, workspacesOf: r.workspacesOf, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
   }
 }
 
@@ -128,7 +128,7 @@ async function partlyBuilt(w: World): Promise<void> {
   const first = rig(w)
   const ready = await first.catchup.advance(60_000)
   if (ready.kind !== 'ready' || ready.coverage.queued !== 0) throw new Error(`夹具：第一次建库没建完（${ready.kind}）`)
-  first.store.close()
+  first.catchup.stop()
   for (const id of ['new1', 'new2', 'new3']) w.logs.set(id, logOf(id, 4))
   const cur = w.logs.get('cur')!
   w.logs.set('cur', { ...cur, events: [...cur.events, ...logOf('cur', 6).events.slice(cur.events.length)] })
@@ -179,7 +179,7 @@ describe('建库途中磁盘满了', () => {
     const readiness = await full.catchup.beforeSearch({ sessionId: 'cur', workspacePath: PROJECT, isSubagent: false }, 60_000, 60_000)
     expect(readiness.kind).toBe('unavailable')
     expect(w.warnings.some(isDiskFullWarning)).toBe(true)
-    full.store.close()
+    full.catchup.stop()
     expect(existsSync(storePath())).toBe(true)
 
     // 腾出空间：同一个库文件、正常的 node:sqlite

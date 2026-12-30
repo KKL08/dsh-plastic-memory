@@ -25,7 +25,7 @@ import { stalenessNote } from '../record-freshness.ts'
 import { retentionMsReader, type RawHistoryRetention } from '../retention.ts'
 import { SnapshotCache, type SnapshotCacheDeps } from '../runtime.ts'
 import { createSaveHints, type SaveHints } from '../save-signals.ts'
-import { createIndexedCandidates } from '../search/dialogue-candidates.ts'
+import { createKeywordCandidates } from '../search/keyword-candidates.ts'
 import { dialogueTokenizer } from '../search/dialogue-tokenizer.ts'
 import { FullTextLedger } from '../search/full-text-ledger.ts'
 import { createHostCandidates } from '../search/host-dialogue-candidates.ts'
@@ -244,18 +244,18 @@ function buildCore({ environment, settings, usesGlobal, log, capabilities, callb
   const searchSource = () => sessionStore === undefined ? 'memory' : settings.search.source.get()
   const memoryQuotes = () => sessionStore !== undefined && settings.search.memoryQuotes.get()
   const isDialogueEnabled = () => searchSource() !== 'memory' || memoryQuotes()
+  const dialogueDir = environment.dialogueRecordsDir ?? localStateDir
   const dialogueStore = sessionStore === undefined ? undefined
-    : new DialogueRecordStore({ path: join(environment.dialogueRecordsDir ?? localStateDir, DIALOGUE_RECORDS_FILE), log })
+    : new DialogueRecordStore({ path: join(dialogueDir, DIALOGUE_RECORDS_FILE), log })
   const dialogueCatchup = sessionStore === undefined || dialogueStore === undefined ? undefined : new DialogueCatchup({
     store: dialogueStore,
+    keywordDir: dialogueDir,
     host,
     noReview,
     tokenizer: loadTokenizer,
     workspacesOf,
     knownWorkspaces: async () => [...new Set((await fileTable.listWorkspaceDirs()).entries.map(e => e.workspacePath))],
     isEnabled: isDialogueEnabled,
-    // 走宿主那条路时用不上自建的全文索引，不写；和检索问同一个判定
-    writeFullTextIndex: () => (hostSearch?.routing.current() ?? 'self-built') === 'self-built',
     sessionStore,
     log,
   })
@@ -315,7 +315,12 @@ function buildCore({ environment, settings, usesGlobal, log, capabilities, callb
     searchSource, memoryQuotes,
     outputBudget, onRaiseFailed,
     dialogue: dialogueCatchup && {
-      candidates: createIndexedCandidates({ store: dialogueCatchup.readStore, tokenizer: loadTokenizer }), evidence: dialogueCatchup.evidence, catchup: dialogueCatchup, host, noReview,
+      candidates: (gen, sessionIds) => {
+        const status = dialogueCatchup.keywordStatus(gen, sessionIds)
+        if (!status.available) return undefined
+        return { ...status, provider: createKeywordCandidates({ store: () => status.store, tokenizer: loadTokenizer }) }
+      },
+      evidence: dialogueCatchup.evidence, catchup: dialogueCatchup, host, noReview,
       ...hostSearch && { hostSearch: { candidates: createHostCandidates({ search: hostSearch.search, tokenizer: loadTokenizer }), routing: hostSearch.routing } },
       workspacesOf,
       tokenizer: loadTokenizer,

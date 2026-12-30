@@ -97,18 +97,7 @@ export function createDshSessionSearch(ctx: HostContext): SessionSearch {
   }
 }
 
-/**
- * DSH 上原话检索走哪条路，每次现查。搜索服务要等会话存储挂上才可用，可能晚于插件启动，所以不在启动时定死。
- * 查到过一次可用就一直走宿主：走宿主时收进来的消息没有自建的全文索引，换回去搜不到。记在返回的对象里，全插件共用一个。
- */
+/** 搜索服务可能晚于插件启动，也可能在运行中撤下。 */
 export function createDshDialogueRouting(ctx: HostContext): DialogueRouting {
-  let hasBeenAvailable = false
-  return {
-    current() {
-      const isAvailable = lookup(ctx)?.capabilities().enabled === true
-      hasBeenAvailable ||= isAvailable
-      if (isAvailable) return 'host'
-      return hasBeenAvailable ? 'host-unavailable' : 'self-built'
-    },
-  }
+  return { isAvailable: () => lookup(ctx)?.capabilities().enabled === true }
 }

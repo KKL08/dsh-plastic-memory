@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
-import { dialogueTokenizer, type DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
+import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { DialogueCallCap, DIALOGUE_CALL_LIMIT } from '../../src/tools/dialogue-call-cap.ts'
 import { DialogueCatchup, RECONCILE_INTERVAL_MS } from '../../src/tools/dialogue-catchup.ts'
 import { executeSearch, renderSearchResult, type SearchContext, type SearchToolDeps } from '../../src/tools/search.ts'
@@ -30,8 +30,7 @@ import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
 import { fakeExec, sessionOf } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { useVectorClock } from '../helpers/vector.ts'
-import { messageBatch } from '../helpers/dialogue-batch.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { commitIndexedBatch, keywordCandidates } from '../helpers/dialogue-batch.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 // 检索来源是「两者」时记忆和原话在一次检索里融合：原话段按名次合并排序，同一轮只在一处输出，两份原话预算分开记账。
@@ -87,10 +86,11 @@ function logs(): Record<string, SessionLog> {
   }
 }
 
+const catchups: DialogueCatchup[] = []
 let dir: string
 let db: DialogueRecordStore
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'search-fusion-')); db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG }) })
-afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => { vi.restoreAllMocks(); for (const item of catchups.splice(0)) item.stop(); db.close(); await rm(dir, { recursive: true, force: true }) })
 
 interface SetupOptions { sessions?: string[]; quotes?: boolean; source?: 'memory' | 'dialogue' | 'both'; isBuilt?: boolean; isBroken?: boolean; budget?: number; logs?: Record<string, SessionLog> }
 
@@ -110,9 +110,10 @@ async function setup(records: MemoryRecord[], opts: SetupOptions = {}) {
   const workspacesOf = ownDirectory
   const library = opts.isBroken ? new DialogueRecordStore({ path: join(dir, 'broken'), log: LOG, loadSqlite: () => undefined }) : db
   const catchup = new DialogueCatchup({
-    store: library, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
+    keywordDir: dir, store: library, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000,
   })
+  catchups.push(catchup)
   if (opts.isBuilt !== false && !opts.isBroken) await catchup.advance(60_000)
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   for (const r of records) await store.put(r)
@@ -120,7 +121,7 @@ async function setup(records: MemoryRecord[], opts: SetupOptions = {}) {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => opts.source ?? 'both', memoryQuotes: () => opts.quotes ?? true,
     dialogue: {
-      candidates: createIndexedCandidates({ store: library, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(library), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+      candidates: keywordCandidates(catchup, tokenizer), evidence: createDialogueEvidence(library), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
       ...(opts.budget === undefined ? {} : { budget: () => opts.budget! }),
     },
   }
@@ -136,12 +137,13 @@ const run = async (deps: SearchToolDeps, query = '写锁') => {
 const memoryOnly = (deps: SearchToolDeps, query = '写锁') =>
   executeSearch({ query }, fakeExec(), { ...deps, searchSource: () => 'memory', memoryQuotes: undefined, dialogue: undefined })
 const occurrences = (text: string, needle: string) => text.split(needle).length - 1
-/** 一段操作里开了几次写事务。 */
+/** 只统计对话记录库的写事务。独立关键词库检查是否需要整理时也会开事务。 */
 async function writeTransactions(action: () => Promise<unknown>): Promise<number> {
   const exec = vi.spyOn(DatabaseSync.prototype, 'exec')
   try {
     await action()
-    return exec.mock.calls.filter(([sql]) => sql === 'BEGIN IMMEDIATE').length
+    const connections = exec.mock.contexts as DatabaseSync[]
+    return exec.mock.calls.filter(([sql], i) => sql === 'BEGIN IMMEDIATE' && basename(connections[i]!.location()!) === 'db').length
   } finally {
     exec.mockRestore()
   }
@@ -258,10 +260,11 @@ describe('每次检索前的追库', () => {
     const hostWithSizes = { ...host, sessionLogSizes: async () => new Map([['a', 100]]) }
     const tokenizer = await dialogueTokenizer({ log: LOG })
     const catchup = new DialogueCatchup({
-      store: db, host: hostWithSizes, noReview: new NoReviewList(dir), workspacesOf: ownDirectory,
+      keywordDir: dir, store: db, host: hostWithSizes, noReview: new NoReviewList(dir), workspacesOf: ownDirectory,
       tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true,
       sessionStore: '/sessions', log: LOG, now: () => now,
     })
+    catchups.push(catchup)
     host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 'b', lastSeq: 12 } })
     deps.dialogue!.catchup = catchup
     expect(db.session(state.write.gen, 'a')!.logSize).toBeNull()
@@ -309,10 +312,11 @@ describe('每次检索前的追库', () => {
     const hostWithSizes = { ...host, sessionLogSizes: async () => new Map([['a', 100]]) }
     const tokenizer = await dialogueTokenizer({ log: LOG })
     const catchup = new DialogueCatchup({
-      store: db, host: hostWithSizes, noReview: new NoReviewList(dir), workspacesOf: ownDirectory,
+      keywordDir: dir, store: db, host: hostWithSizes, noReview: new NoReviewList(dir), workspacesOf: ownDirectory,
       tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true,
       sessionStore: '/sessions', log: LOG, now: () => 1000,
     })
+    catchups.push(catchup)
     expect(db.session(state.write.gen, 'a')!.logSize).toBeNull()
     const writes = vi.spyOn(db, 'recordLogSize')
     await catchup.advance(1000)
@@ -423,7 +427,7 @@ describe('去重', () => {
   })
 
   it('唯一命中是已附轮里的缺词消息时，只给逐词计数，不加放宽说明、不另起窗口', async () => {
-    const { deps } = await setup([anchored('se', [10, 12], { id: 'mem_e', name: '写锁事务', content: '写锁 事务 要先拿' })], { sessions: ['se'] })
+    const { deps } = await setup([anchored('se', [10, 12], { id: 'mem_e', name: '写锁事务', content: '写锁 事务 要先拿' })], { sessions: ['se'], logs: { cur: logOf('cur', []) } })
     const { result } = await run(deps, '写锁 事务')
     expect(result.hits[0]!.quote).toContain('用户：写锁要拿')
     expect(result.dialogueText).not.toContain(DIALOGUE_OR_FALLBACK_NOTE)
@@ -605,7 +609,7 @@ describe('和记忆正文相同的原话段', () => {
 
 describe('检索途中重建切代', () => {
   /** 按新的切段规则重建会话 a：第 22 条的第一段从中间切开、后面的段号顺延，原文拼回来不变；建好就切过去，旧的一代删掉。 */
-  function rebuildSplitting(tokenizer: DialogueTokenizer) {
+  function rebuildSplitting() {
     const before = db.state()
     if (before.status === 'none') throw new Error('应当已有库')
     const { dictionary } = before.write
@@ -621,7 +625,7 @@ describe('检索途中重建切代', () => {
       }))
     })
     expect(segments.map(s => s.text).join('')).toBe(old.map(s => s.text).join(''))
-    expect(db.commitBatch({ gen, sessionId: 'a', revision: session.revision, dictionary, fromWatermark: -1, watermark: 22, turns: [{ turnSeq: 20, at: at(20) }], ...messageBatch(segments, tokenizer) })).toBe(true)
+    expect(commitIndexedBatch(dir, db, { gen, sessionId: 'a', revision: session.revision, dictionary, fromWatermark: -1, watermark: 22, turns: [{ turnSeq: 20, at: at(20) }], segments })).toBe(true)
     expect(db.completeBuild(gen)).toBe(true)
     return { from: before.read.gen, to: gen }
   }
@@ -635,7 +639,7 @@ describe('检索途中重建切代', () => {
     // 查候选用的分词器由提供方自己取。这里第一次是候选查完后记忆一侧取，第二次是附原话：在两者之间重建、切代
     dialogue.tokenizer = async () => {
       const tokenizer = await load()
-      if (++calls === 2) switched = rebuildSplitting(tokenizer)
+      if (++calls === 2) switched = rebuildSplitting()
       return tokenizer
     }
     const { result, text } = await run(deps)
@@ -659,12 +663,25 @@ describe('原话这一路用不了', () => {
   it('原话这一路取段时出故障：同样退回只查记忆，说明一次', async () => {
     const { deps } = await setup([anchored('a', [10, 12], { id: 'mem_a', name: '写锁时机', content: '写锁在提交前拿' })])
     const baseline = renderSearchResult(await memoryOnly(deps))
-    const indexedSegmentsOf = db.indexedSegmentsOf.bind(db)
-    vi.spyOn(db, 'indexedSegmentsOf').mockImplementation((gen, id, seq, rule) => {
-      if (id === 'a' && seq === 11) throw new Error('disk')
-      return indexedSegmentsOf(gen, id, seq, rule)
+    const prepare = DatabaseSync.prototype.prepare
+    let failed = false
+    vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
+      const statement = prepare.call(this, sql)
+      if (sql.includes('seq >= ? AND seq <= ? ORDER BY seq, segment')) {
+        const target = statement as unknown as { all(...args: unknown[]): unknown }
+        const all = target.all.bind(statement)
+        target.all = (...args) => {
+          if (args[1] === 'a' && args[2] === 11 && args[3] === 11) {
+            failed = true
+            throw new Error('disk')
+          }
+          return all(...args)
+        }
+      }
+      return statement
     })
     const { text } = await run(deps)
+    expect(failed).toBe(true)
     expect(text).toBe(`${MEMORY_SECTION_HEADING}\n${baseline}\n\n${DIALOGUE_SECTION_HEADING}\n${dialogueNote('dialogue-unavailable')}`)
   })
 })
@@ -742,9 +759,15 @@ it('合查时上下文读掉大半时限，向量超时仍保留记忆和原话�
     })
     timeout.mockClear()
     let elapsed = 0
+    // 向量请求和关键词查找并行。等关键词候选返回后再拨快时钟，单独触发向量超时。
+    let ready!: () => void
+    const ranked = new Promise<void>(resolve => { ready = resolve })
+    const load = deps.dialogue!.tokenizer
+    deps.dialogue!.tokenizer = async () => { ready(); return load() }
     fetcher.mockImplementationOnce(async (_, init) => {
       // 请求和上下文读取并行，取到凭据时只剩四分之一时限。
       elapsed = Date.now() - SOURCE_TIME
+      await ranked
       vi.advanceTimersByTime(QUERY_TIMEOUT_MS - CONTEXT_READ_MS)
       init!.signal!.throwIfAborted()
       throw new Error('请求未按时取消')

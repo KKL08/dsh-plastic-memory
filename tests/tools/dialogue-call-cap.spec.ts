@@ -3,6 +3,7 @@ import fc from 'fast-check'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { DialogueKeywordStore } from '../../src/storage/dialogue-keywords.ts'
 import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
@@ -21,8 +22,7 @@ import { sourceHost, sessionLog, user } from '../helpers/source-host.ts'
 import { fakeExec, sessionOf } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { interleaveParams } from '../helpers/interleave.ts'
-import { messageBatch } from '../helpers/dialogue-batch.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { commitIndexedBatch, keywordCandidates } from '../helpers/dialogue-batch.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 /** 用完名额时工具给的说明（原话检索说明码 dialogue-search-limit 的文案）。 */
@@ -192,22 +192,23 @@ describe('计数与清零', () => {
 
 // —— 经 memory_search 的执行器：真对话记录库、真记忆库，宿主会话和时钟是替身 ——
 
+const catchups: DialogueCatchup[] = []
 let dir: string
 let db: DialogueRecordStore
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'dialogue-call-cap-')); db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG }) })
-afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => { vi.restoreAllMocks(); for (const item of catchups.splice(0)) item.stop(); db.close(); await rm(dir, { recursive: true, force: true }) })
 
 async function world(opts: { source?: SearchSource; quotes?: boolean; isBroken?: boolean } = {}) {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
-  const state = db.prepare({ segmentRule: 1, tokenizer: 1, intake: 1 }, tokenizer.dictionaryVersion ?? '', '/sessions')
+  const state = db.prepare({ segmentRule: 1, tokenizer: tokenizer.tokenizerVersion, intake: 1 }, tokenizer.dictionaryVersion ?? '', '/sessions')
   if (state.status === 'none') throw new Error('未建库')
   const gen = state.write.gen
   const s = db.startSession(gen, 's', { cwd: '/proj', isSubagent: false })!
-  db.commitBatch({ gen, sessionId: 's', revision: s.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100,
-    ...messageBatch([
+  commitIndexedBatch(dir, db, { gen, sessionId: 's', revision: s.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100,
+    segments: [
       { seq: 2, turnSeq: 1, segment: 0, speaker: 'user', text: '部署前先跑一遍测试' },
       { seq: 3, turnSeq: 1, segment: 0, speaker: 'assistant', text: '好的，部署脚本已经改好' },
-    ], tokenizer), turns: [{ turnSeq: 1 }] })
+    ], turns: [{ turnSeq: 1 }] })
   db.completeBuild(gen)
   // 库打不开：拿不到 node:sqlite
   const library = opts.isBroken ? new DialogueRecordStore({ path: join(dir, 'broken'), log: LOG, loadSqlite: () => undefined }) : db
@@ -217,7 +218,8 @@ async function world(opts: { source?: SearchSource; quotes?: boolean; isBroken?:
     listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }]) }
   const noReview = new NoReviewList(dir)
   const workspacesOf = ownDirectory
-  const catchup = new DialogueCatchup({ store: library, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
+  const catchup = new DialogueCatchup({ keywordDir: dir, store: library, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
+  catchups.push(catchup)
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   await store.put(record({ id: 'mem_a', name: '部署规矩', content: '部署前先跑测试', summary: '部署', scope: 'workspace', workspacePath: '/proj',
     // 出处是会话 s 的第一轮（turn/start 在 1，一问一答在 2、3），记忆带原话时能附上
@@ -227,7 +229,7 @@ async function world(opts: { source?: SearchSource; quotes?: boolean; isBroken?:
   const deps: SearchToolDeps = {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => configured, memoryQuotes: () => opts.quotes ?? false, callCap: cap,
-    dialogue: { candidates: createIndexedCandidates({ store: library, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(library), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
+    dialogue: { candidates: keywordCandidates(catchup, tokenizer), evidence: createDialogueEvidence(library), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
   }
   const setConfigured = (source: SearchSource) => { configured = source }
   return { deps, host, cap, library, setConfigured }
@@ -249,7 +251,7 @@ describe('memory_search 的连续调用上限', () => {
       const got = await text(start(deps, session))
       expect(got).toContain('部署前先跑一遍测试'); expect(got).not.toContain(LIMIT)
     }
-    const query = vi.spyOn(db, 'search')
+    const query = vi.spyOn(DialogueKeywordStore.prototype, 'search')
     host.contextOf.mockClear()
     const over = await start(deps, session)
     expect(renderSearchResult(over)).toBe(LIMIT)
@@ -351,7 +353,7 @@ describe('memory_search 的连续调用上限', () => {
     expect(memoryOnly.hits.map(h => h.id)).toEqual(['mem_a'])
     expect(memoryOnly.hits[0]!.quote).toContain('部署前先跑一遍测试')
     for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) await start(deps, session, { source: 'both' })
-    const query = vi.spyOn(db, 'search')
+    const query = vi.spyOn(DialogueKeywordStore.prototype, 'search')
     const over = await start(deps, session, { source: 'both' })
     expect(query).not.toHaveBeenCalled()
     expect(over.hits).toEqual(memoryOnly.hits)
@@ -363,8 +365,8 @@ describe('memory_search 的连续调用上限', () => {
   it('一次调用里查几轮原话都只占一个名额', async () => {
     const { deps, cap } = await world()
     const session = openSession(cap)
-    const query = vi.spyOn(db, 'search')
-    // 没有一轮同时含两个词：每次调用先查全中、再查部分命中，至少两轮
+    const query = vi.spyOn(DialogueKeywordStore.prototype, 'search')
+    // 按词各查一次索引，两个词至少查两次
     for (let i = 0; i < DIALOGUE_CALL_LIMIT; i++) expect(await text(start(deps, session, { query: '部署 不存在词' }))).toContain('好的，部署脚本已经改好')
     expect(query.mock.calls.length).toBeGreaterThan(DIALOGUE_CALL_LIMIT)
     expect(await text(start(deps, session, { query: '部署 不存在词' }))).toBe(LIMIT)

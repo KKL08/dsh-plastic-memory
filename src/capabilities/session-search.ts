@@ -88,10 +88,10 @@ export interface SessionSearch {
   searchWithin(query: WithinSessionQuery): Promise<WithinSessionOutcome>
 }
 
-/** 原话检索此刻走哪条路：插件自建的、宿主的、宿主的但当前不可用。 */
-export type DialogueRoute = 'self-built' | 'host' | 'host-unavailable'
+/** 本次检索实际采用的候选来源。 */
+export type DialogueRoute = 'self-built' | 'host'
 
-/** 原话走哪条路的判定，每次用之前都现问。答过一次 host 之后不再答 self-built。 */
+/** 每次现查宿主搜索服务是否可用。 */
 export interface DialogueRouting {
-  current(): DialogueRoute
+  isAvailable(): boolean
 }
