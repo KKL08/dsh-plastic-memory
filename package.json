@@ -99,6 +99,24 @@
     "vitest": "^3.0.0"
   },
   "dsh": {
+    "dataDirsVersion": 2,
+    "dataDirs": [
+      {
+        "id": "plastic-memory-root",
+        "root": "dshHome",
+        "path": "memories",
+        "role": "config",
+        "label": {
+          "zh": "可塑性记忆库",
+          "en": "Plastic Memory store"
+        },
+        "exclude": [
+          "*.lock",
+          "*.tmp",
+          "checkup-cache*"
+        ]
+      }
+    ],
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
