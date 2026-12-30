@@ -131,7 +131,7 @@ const SHOWN_TOPICS = 3
 /** 行里直接写的改前改后，值超过这么长截断。 */
 const INLINE_MAX = 60
 
-export function RunReport({ scope, session, nav, load, isOff, focus, now, headingRef, onChanged, onShowDrafts }: {
+interface RunListProps {
   scope: PageScope
   session: BorrowedSession
   /** 打开梦境会话的出口从这里取。 */
@@ -142,13 +142,27 @@ export function RunReport({ scope, session, nav, load, isOff, focus, now, headin
   /** 立即运行刚做完的那次：展开并滚到它（nonce 每次运行换新，同一批次再跑一次也展开）。 */
   focus?: { entryId: string; nonce: number } | undefined
   now: number
-  /** 运行记录的标题（从别处跳过来时焦点落在它上面）。 */
-  headingRef?: Ref<HTMLHeadingElement>
   /** 自己的命令做成后（或报告已落后）重取报告。 */
   onChanged: () => void
-  /** 点了「有 N 份稿等你看」：调用方在本页展开梦境稿所在的那一档。 */
+  /** 点了「有 N 份稿等你看」：调用方带用户到梦境稿所在的那一档。 */
   onShowDrafts: () => void
-}) {
+  /** 在梦境会话里显示时是那场会话的 id：不出打开它自己的入口。 */
+  currentSessionId?: string | undefined
+}
+
+/** 记忆页的运行记录：小标题带次数，下面是列表。headingRef 是小标题（从别处跳过来时焦点落在它上面）。 */
+export function RunReport({ headingRef, ...props }: RunListProps & { headingRef?: Ref<HTMLHeadingElement> }) {
+  const t = useT()
+  const count = props.load.kind === 'ready' ? runItems(props.load.report.runs).length : 0
+  return (
+    <Module title={t('dreams.runs.title')} count={count > 0 ? formatNumber(count) : undefined} headingRef={headingRef}>
+      <RunList {...props} />
+    </Module>
+  )
+}
+
+/** 运行记录的列表，不带小标题。 */
+export function RunList({ scope, session, nav, load, isOff, focus, now, onChanged, onShowDrafts, currentSessionId }: RunListProps) {
   const t = useT()
   const runner = useCommandRunner(session)
   const [isMore, setMore] = useState(false)
@@ -219,6 +233,7 @@ export function RunReport({ scope, session, nav, load, isOff, focus, now, headin
                   now={now}
                   onChanged={onChanged}
                   onShowDrafts={onShowDrafts}
+                  currentSessionId={currentSessionId}
                 />
               ))}
             </ul>
@@ -229,11 +244,7 @@ export function RunReport({ scope, session, nav, load, isOff, focus, now, headin
       </>
     )
   }
-  return (
-    <Module title={t('dreams.runs.title')} count={list.length > 0 ? formatNumber(list.length) : undefined} headingRef={headingRef}>
-      <div ref={root} className="pm-dreams-runs-block">{body}</div>
-    </Module>
-  )
+  return <div ref={root} className="pm-dreams-runs-block">{body}</div>
 }
 
 /** 正在做的还原、回到还原前、撤回（报告里范围被认领着的那几样）各写哪一句。 */
@@ -501,7 +512,7 @@ type Row = {
 /** 还原的条数（预览和真的还原回的是同一份，和实际写回取自同一份清单）。 */
 type RestoreOutcome = NonNullable<Ok['dreamsRestore']>
 
-function Run({ run, isRestorable, undo, entryOf, scope, nav, isFirst, runner, retentionDays, focusNonce, now, onChanged, onShowDrafts }: {
+function Run({ run, isRestorable, undo, entryOf, scope, nav, isFirst, runner, retentionDays, focusNonce, now, onChanged, onShowDrafts, currentSessionId }: {
   /** 这一项的报告（一串合成的，见 runItems）。 */
   run: DreamsRunReport
   /** 出不出「还原到这次运行之前」：这一串此刻能还原，且这个范围没有做到一半的还原。 */
@@ -519,6 +530,7 @@ function Run({ run, isRestorable, undo, entryOf, scope, nav, isFirst, runner, re
   now: number
   onChanged: () => void
   onShowDrafts: () => void
+  currentSessionId: string | undefined
 }) {
   const t = useT()
   const [isOpen, setOpen] = useState(isFirst)
@@ -694,7 +706,7 @@ function Run({ run, isRestorable, undo, entryOf, scope, nav, isFirst, runner, re
       {isOpen
         ? (
           <div id={bodyId} className="pm-dreams-run-body">
-            {run.investigation !== undefined ? <Conclusion investigation={run.investigation} nav={nav} /> : null}
+            {run.investigation !== undefined ? <Conclusion investigation={run.investigation} nav={nav} currentSessionId={currentSessionId} /> : null}
             {run.restoreNote !== undefined ? <p className="pm-dreams-note">{t('dreams.runs.restoreNote', { note: run.restoreNote })}</p> : null}
             {run.skipped !== undefined ? <SkippedNote skipped={run.skipped} /> : null}
             {isUndone && review?.items.some(i => i.action === 'handed') ? <p className="pm-dreams-row-sub">{t('dreams.runs.undoAll.undoneReview')}</p> : null}

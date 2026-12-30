@@ -46,9 +46,9 @@ interface EventLike {
   data?: unknown
 }
 
-interface ToolCallData { turn: number; callId: string; name: string; arguments: string }
-interface ToolResultData { turn: number; message: { isError?: boolean; content: readonly { type: string; text?: string }[]; source: { callId: string } } }
-interface TurnStartData { turn: number }
+export interface ToolCallData { turn: number; callId: string; name: string; arguments: string }
+export interface ToolResultData { turn: number; message: { isError?: boolean; content: readonly { type: string; text?: string }[]; source: { callId: string } } }
+export interface TurnStartData { turn: number }
 
 interface State {
   readonly turn: number
@@ -59,14 +59,16 @@ interface State {
 type Match = { event: EventLike }
 
 /** 宿主 ConversationNodeDefinition 的结构子集。 */
-export interface SavedTurnDefinition {
+export interface TurnDefinition<State, Value> {
   kind: string
   match(event: EventLike): { id: string; role: 'start' | 'update' } | null
   start(context: unknown, match: Match): State
   update(context: { state: State }, match: Match): State
   buildLocationData(context: { state: State | undefined }, scope: string, previous: unknown):
-    { kind: 'turn'; turn: number; key: string; value: SavedTurnData } | null
+    { kind: 'turn'; turn: number; key: string; value: Value } | null
 }
+
+export type SavedTurnDefinition = TurnDefinition<State, SavedTurnData>
 
 const isEdit = (value: unknown): value is SaveEdit => {
   const e = value as Partial<SaveEdit> | null
@@ -87,14 +89,17 @@ function editArgsOf(args: Record<string, unknown> | undefined): EditArgs | undef
 
 const turnOf = (event: EventLike) => String((event.data as { turn: number }).turn)
 
+/** 一轮的开头和里面的工具调用、结果归到这一轮。 */
+export function matchToolTurn(event: EventLike): { id: string; role: 'start' | 'update' } | null {
+  if (event.type === 'turn/start' || event.type === 'tool/call') return { id: turnOf(event), role: event.type === 'turn/start' ? 'start' : 'update' }
+  // 只认追加进来的结果：被替换（压缩）的副本只给模型看
+  if (event.type === 'tool/result' && event.surfaceOp === 'append') return { id: turnOf(event), role: 'update' }
+  return null
+}
+
 export const savedTurnDefinition: SavedTurnDefinition = {
   kind: SAVED_TURN_KEY,
-  match(event) {
-    if (event.type === 'turn/start' || event.type === 'tool/call') return { id: turnOf(event), role: event.type === 'turn/start' ? 'start' : 'update' }
-    // 只认追加进来的结果：被替换（压缩）的副本只给模型看
-    if (event.type === 'tool/result' && event.surfaceOp === 'append') return { id: turnOf(event), role: 'update' }
-    return null
-  },
+  match: matchToolTurn,
   start(_context, { event }) {
     return { turn: (event.data as TurnStartData).turn, calls: new Map(), saved: [] }
   },

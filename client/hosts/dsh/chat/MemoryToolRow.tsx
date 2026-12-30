@@ -11,7 +11,7 @@ import { useT } from '../../../i18n.tsx'
 import { typeLabel } from '../../../type-label.ts'
 import { Icon } from '../../../ui/Icon.tsx'
 import { maskCard, maskedBody } from './command-summary.ts'
-import { parseArgs, toolSummary, type MemoryToolName } from './tool-summary.ts'
+import { parseArgs, toolSummary } from './tool-summary.ts'
 
 
 /** 宿主 ToolResultNode 里用到的字段。 */
@@ -40,7 +40,7 @@ export type HostTranslate = (key: string) => string
 export type RowState = 'preparing' | 'running' | 'ok' | 'error' | 'stopped'
 
 /** 宿主 resultText：文本块原样，其他块转 JSON；失败且没有内容时写错误名与码。 */
-function resultText(block: ToolResultBlock): string {
+export function resultText(block: ToolResultBlock): string {
   const parts = block.content.map(b => (b.type === 'text' ? b.text ?? '' : JSON.stringify(b, null, 2)))
   if (parts.length === 0 && block.error !== undefined) parts.push(`${block.error.name}: ${block.error.code}`)
   return parts.join('\n')
@@ -64,7 +64,7 @@ export function MemoryToolRow(props: MemoryToolViewProps & { hostT: HostTranslat
 
   const summaryText = useMemo(() => {
     if (state === 'error' && output !== null) return firstLine(output)
-    const summary = toolSummary(toolName as MemoryToolName, parseArgs(argsRaw), done ? output ?? '' : null)
+    const summary = toolSummary(toolName as Parameters<typeof toolSummary>[0], parseArgs(argsRaw), done ? output ?? '' : null)
     if (summary === null) return ''
     const params = { ...summary.params }
     if (summary.scope !== undefined) params.scope = t(summary.scope.key, summary.scope.params)

@@ -3,7 +3,7 @@
  * 体检视图没有 dreams（上一个发布版的进程写的）、开关表读不全、视图里没有这个范围时一律按读不到，不当成关、0、跟随。
  */
 import { useEffect, useRef, useState } from 'react'
-import { checkupKey, sameScope, type CheckupView, type DreamsOverview, type DreamsReport, type DreamsRunReport, type ScopeDreams } from '../../src/gui/contract.ts'
+import { checkupKey, sameScope, type CheckupView, type DreamsOverview, type DreamsReport, type DreamsRunReport, type Scope, type ScopeDreams } from '../../src/gui/contract.ts'
 import { NOT_RUN_KEYS } from '../command/protocol.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { useT } from '../i18n.tsx'
@@ -129,6 +129,28 @@ export function runItems(runs: readonly DreamsRunReport[]): RunItem[] {
     for (const run of sorted) for (const op of receiptOps(run)) owner.set(op, run.entryId)
     return { run: mergeChain(key, sorted), entryIds: sorted.map(r => r.entryId), entryOf: op => owner.get(op)! }
   }).sort((a, b) => b.run.at - a.run.at)
+}
+
+/**
+ * 从「全部」的报告里挑出开过某场会话的那次运行，连同它的范围和那场会话的状态。report 只留这一项（同一串的几次都在），
+ * 还原没做完的提示只留这个范围的。
+ */
+export function reportOfSession(report: ReadyReport, sessionId: string): { report: ReadyReport; scope: Scope; state: string } | undefined {
+  for (const { run, entryIds } of runItems(report.runs)) {
+    const session = run.investigation?.sessions.find(s => s.sessionId === sessionId)
+    if (session === undefined) continue
+    const { scope } = run
+    const inScope = <T extends { scope: Scope }>(list: readonly T[] | undefined) => list?.filter(x => sameScope(x.scope, scope))
+    return {
+      scope, state: session.state,
+      report: {
+        ...report, runs: report.runs.filter(r => entryIds.includes(r.entryId)),
+        runningRestores: inScope(report.runningRestores), interruptedRestores: inScope(report.interruptedRestores), interruptedUndos: inScope(report.interruptedUndos),
+        restoreUndos: inScope(report.restoreUndos)?.filter(u => u.chain === run.chain),
+      },
+    }
+  }
+  return undefined
 }
 
 type Suggestion = NonNullable<DreamsRunReport['suggestions']>[number]

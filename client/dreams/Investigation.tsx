@@ -37,7 +37,8 @@ function stateKey(s: Session): LocaleKey | undefined {
   }
 }
 
-export function Conclusion({ investigation: { sessions, fallback }, nav }: { investigation: Investigation; nav: NavStore }) {
+/** currentSessionId 是用户正看着的那场会话，那一场不出打开它的入口。 */
+export function Conclusion({ investigation: { sessions, fallback }, nav, currentSessionId }: { investigation: Investigation; nav: NavStore; currentSessionId?: string | undefined }) {
   const t = useT()
   const id = useId()
   return (
@@ -52,7 +53,7 @@ export function Conclusion({ investigation: { sessions, fallback }, nav }: { inv
             {batchId !== undefined ? <p id={batchId} className="pm-dreams-diff-field">{t('dreams.investigation.batch', { n: formatNumber(i + 1) })}</p> : null}
             {text !== undefined ? <span className="pm-dreams-row-text pm-dreams-plain">{text}</span> : null}
             {status !== undefined && status !== text ? <p className="pm-dreams-note">{status}</p> : null}
-            <SessionEntry session={s} nav={nav} describedBy={batchId} />
+            {s.sessionId === currentSessionId ? null : <SessionEntry session={s} nav={nav} describedBy={batchId} />}
           </div>
         )
       })}
@@ -125,6 +126,14 @@ const REJECTED_REASONS: Readonly<Record<string, LocaleKey>> = {
   'both-user-unclear': 'dreams.rejected.reason.unsure', 'order-unclear': 'dreams.rejected.reason.unsure',
 }
 
+/** 一条没有采用的改动：是哪一种改动、为什么。name 是动到的记忆，不知道是哪条时不给。 */
+export function rejectedLine(t: Translate, action: string, code: string, name?: string): { head: string; reason: string } {
+  return {
+    head: t(REJECTED_ACTIONS[action] ?? 'dreams.rejected.action.other', { name: name ?? t(action === 'suggest-merge' ? 'dreams.rejected.someMemories' : 'dreams.rejected.someMemory') }),
+    reason: t(REJECTED_REASONS[code] ?? 'dreams.rejected.reason.other'),
+  }
+}
+
 /** 建议里的动作：合并、提升为全局，不认识的写整理。 */
 const suggestionKey = (kind: string): LocaleKey =>
   (kind === 'merge' ? 'dreams.suggestions.merge' : kind === 'promote' ? 'dreams.suggestions.promote' : 'dreams.suggestions.other')
@@ -160,10 +169,10 @@ export function Findings({ run }: { run: DreamsRunReport }) {
       />
       <Section
         title={t('dreams.rejected.title')}
-        items={rejected.map(r => ({
-          head: t(REJECTED_ACTIONS[r.action] ?? 'dreams.rejected.action.other', { name: r.memoryId === undefined ? t(r.action === 'suggest-merge' ? 'dreams.rejected.someMemories' : 'dreams.rejected.someMemory') : quoted(r.memoryId) }),
-          lines: [t(REJECTED_REASONS[r.reason] ?? 'dreams.rejected.reason.other')],
-        }))}
+        items={rejected.map((r) => {
+          const { head, reason } = rejectedLine(t, r.action, r.reason, r.memoryId === undefined ? undefined : quoted(r.memoryId))
+          return { head, lines: [reason] }
+        })}
       />
     </>
   )

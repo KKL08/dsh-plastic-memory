@@ -96,6 +96,8 @@ export {
   type ReviewSessions, REVIEW_DRAFT_OUTCOMES, type ReviewDraftOutcome, DREAMS_RUN_KINDS,
 } from './contract-dreams.ts'
 
+export { DREAM_SUBMIT_TOOL, type DreamSubmission, parseDreamSubmission } from '../base/dream-submission.ts'
+
 export {
   checkupDutySchema, type CheckupDuty, isDreamsScope, dreamsCoverageSchema, type DreamsCoverage, type CheckupAdded, GUI_CHECKUP_VIEW_FILE,
   checkupViewSchema, type CheckupView, OLLAMA_BASE_URL, semanticStateSchema, type SemanticState, searchOutputStateSchema,
