@@ -423,10 +423,11 @@ export async function apply(ctx: Context, config: Config) {
     })
     activityBoard = board
     void board.start().catch((err: unknown) => { log.warn('[plastic-memory] 活动表启动失败，记忆梦境不会自动运行', err) })
+    const tiers = { tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get() }
     // 回看补记（记忆梦境的一步）和它的未回看计数共用：不经会话适配器，列会话不往会话归属对照里记
     const reviewDeps: SessionReviewDeps = {
       store, dreams, host, noReview, workspacesOf, types: () => registry.all(),
-      tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get(),
+      ...tiers,
       config: () => dreamsConfig().config, now: () => Date.now(),
     }
     // 记忆梦境：独立定时检查门槛
@@ -447,13 +448,13 @@ export async function apply(ctx: Context, config: Config) {
         isGovernanceEnabled: () => config.governance.enabled.get(),
         plan: dreamsPlan({
           tidy: { store, checkups, maxTopics: () => config.index.maxTopics.get(), now: () => Date.now(), typeRecall: type => registry.get(type).recall, log },
-          merge: { store, dreams },
+          merge: { store, dreams, decisions, ...tiers },
           // 体检一步沿用梦境模型，不写体检完成记录（这一步不传 checkups）
           checkup: { scan: { store, registry, decisions, dreams, cache: scanCache, ignores, holds, instructions, ...incremental, log } },
-          drill: { store, decisions, host, noReview, maxDrillDowns: () => config.brewingDreams.maxDrillDowns.get(), now: () => Date.now() },
+          drill: { store, decisions, host, noReview, ...tiers, maxDrillDowns: () => config.brewingDreams.maxDrillDowns.get(), now: () => Date.now() },
           resolve: {
             store, decisions, dreams, host, noReview, memoryRoot, homeDir,
-            tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get(), now: () => Date.now(), log,
+            ...tiers, now: () => Date.now(), log,
           },
           thin: { store, snapshots, historyRetention, now: () => Date.now(), log },
           review: reviewDeps,

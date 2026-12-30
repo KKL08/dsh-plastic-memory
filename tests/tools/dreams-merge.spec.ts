@@ -31,6 +31,7 @@ import type { Scope } from '../../src/scope.ts'
 import { UNSORTED_TITLE } from '../../src/topic-index.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { interleaveRuns, interleaveSeed } from '../helpers/interleave.ts'
+import { investigationAttempt, oldStepHosts, oldStepReport } from '../helpers/dreams-old-steps.ts'
 import { record } from '../helpers/record.ts'
 import { FAKE_SECRET } from '../helpers/secrets.ts'
 import { markAdopted } from '../helpers/adopted-ops.ts'
@@ -69,6 +70,7 @@ let dreams: DreamsStore
 let ratio: number
 let changeFloor: number | undefined
 let minActive: number | undefined
+let tier: string
 let runSeq = 0
 
 type Reply = unknown[] | string | (() => unknown[] | string | Promise<unknown[] | string>)
@@ -113,6 +115,7 @@ async function setup() {
   ratio = 1
   changeFloor = 1
   minActive = 1
+  tier = 'trust'
   runSeq = 0
 }
 async function teardown() {
@@ -135,7 +138,7 @@ function deps(extra: DreamsStep[] = [], after: DreamsStep[] = []): DreamsRunDeps
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: ratio }),
     changeFloor,
     isGovernanceEnabled: () => true,
-    plan: [maintainStep({ store, maxTopics: () => 30 }), ...extra, mergeFragmentsStep({ store, dreams, minActive }), ...after],
+    plan: [maintainStep({ store, maxTopics: () => 30 }), ...extra, mergeFragmentsStep({ store, dreams, decisions, minActive, tier: () => tier, focusTypes: () => ['decision'] }), ...after],
     interval: () => () => {},
     now: () => NOW,
     newRunId: () => `run_${++runSeq}`,
@@ -190,6 +193,98 @@ const stable = ({ lastWriteOp: _op, recallCount: _c, lastRecalledAt: _a, ...rest
 
 const FUSED = { name: '发版步骤', summary: '发版先跑全套再打 tag', tags: ['发版', 'tag'], content: '发版先跑全套测试，再打 tag。' }
 const MERGE_AB = { keep: 'mem_a', merge: ['mem_b'], ...FUSED }
+
+describe.each(oldStepHosts)('%s时的合并和逐条整理', mode => {
+  const run = async (...after: DreamsStep[]) => {
+    const result = await runDreams(GLOBAL, { by: 'manual' }, deps([], [investigationAttempt(mode, root, store, decisions), ...after]))
+    expect(result.kind).toBe('completed')
+    expect(prompts).toHaveLength(1)
+    return oldStepReport(mode, { store, decisions, snapshots, dreams })
+  }
+
+  it.each(['gatekeep', 'trust'])('%s 档合并丢了生产环境的禁止条件时两条都不动，报告指出漏了哪个词', async setting => {
+    tier = setting
+    const [a, b] = await seed([['mem_a', '可以自动部署到测试环境'], ['mem_b', '生产环境禁止自动部署']])
+    replies = [[{ ...MERGE_AB, content: '可以自动部署' }]]
+    const report = await run()
+    expect(report.suggestions).toEqual([{ kind: 'merge', memoryIds: ['mem_a', 'mem_b'], cause: 'lost-content', missing: ['禁止自动部署'] }])
+    expect(report.changes).toEqual([])
+    expect(await get('mem_a')).toEqual(a)
+    expect(await get('mem_b')).toEqual(b)
+  })
+
+  it('中英文的数字、路径、标识和四组限制词按整项核对，换同组词和改写普通英文照常合并', async () => {
+    const lost = [
+      ['保留 3 天', '保留 30 天', '3'], ['Start at 22:00', 'Start at 22:01', '22:00'],
+      ['读 /data/app', '读 /data/apps', '/data/app'], ['Read src/app.ts', 'Read src/app.tsx', 'src/app.ts'],
+      ['用 parseText', '用 parseTexts', 'parseText'], ['Call API', 'Call APIs', 'API'],
+      ['请别自动部署', '分别可以自动部署', '别自动部署'], ['Never deploy', 'Deploy', 'never deploy'],
+      ['必须确认', '可以确认', '必须'], ['Must confirm', 'Confirm', 'must'],
+      ['只能周五发', '周五发', '只能'], ['Only on Friday', 'On Friday', 'only'],
+      ['除非周五', '每天', '除非'], ['Unless requested', 'When requested', 'unless'],
+    ]
+    const kept = [
+      ['禁止自动部署', '不允许自动部署'], ['Do not deploy', 'Never deploy'],
+      ['仅周五发', '不仅周五发'], ['除了周五', '每天'],
+      ['特别喜欢', '很喜欢'], ['Use Chinese.', 'Write in Chinese'], ['well-known', 'popular'], ['Docker：', '容器'],
+    ]
+    const cases = [...lost, ...kept]
+    await seed(cases.flatMap(([name], i) => [[`a_${i}`, '操作'], [`b_${i}`, name]] as Array<[string, string]>))
+    replies = [cases.map(([, content], i) => ({ ...FUSED, keep: `a_${i}`, merge: [`b_${i}`], content }))]
+    const report = await run()
+    expect(report.suggestions?.map(s => [s.memoryIds, s.cause, s.missing?.map(x => x.toLowerCase())])).toEqual(
+      lost.map(([, , word], i) => [[`a_${i}`, `b_${i}`], 'lost-content', [word.toLowerCase()]]))
+    expect(report.changes.map(c => c.memoryId)).toEqual(kept.map((_, i) => `a_${lost.length + i}`))
+  })
+
+  it('先问你时被并入的一条重要就整组只给建议，同批普通组仍有名额', async () => {
+    tier = 'gatekeep'
+    ratio = 0.5
+    const [a] = await seed([['mem_a', '发版步骤']])
+    const [b] = await seed([['mem_b', '禁止自动上线']], { type: 'decision' })
+    await seed([['mem_c', '打包'], ['mem_d', '构建']])
+    replies = [[MERGE_AB, { ...MERGE_AB, keep: 'mem_c', merge: ['mem_d'] }]]
+    const report = await run()
+    expect(report.suggestions).toEqual([{ kind: 'merge', memoryIds: ['mem_a', 'mem_b'], cause: 'important' }])
+    expect(report.changes.map(c => [c.memoryId, c.isImportant])).toEqual([['mem_c', undefined]])
+    expect(await get('mem_a')).toEqual(a)
+    expect(await get('mem_b')).toEqual(b)
+    expect(await get('mem_c')).toMatchObject(FUSED)
+    expect((await get('mem_d')).status).toBe('deleted')
+  })
+
+  it('先问你时保留方重要且合并稿完整也只给建议，同类型但非用户明说的照常合并', async () => {
+    tier = 'gatekeep'
+    const [a] = await seed([['mem_a', '发版步骤']], { type: 'decision' })
+    const [b] = await seed([['mem_b', '打标记'], ['mem_c', '打包'], ['mem_d', '构建']], {
+      type: 'decision', source: { sessionId: 's', eventRange: [0, 1], sourceMode: 'agent-inferred' },
+    })
+    replies = [[MERGE_AB, { ...MERGE_AB, keep: 'mem_c', merge: ['mem_d'] }]]
+    const report = await run()
+    expect(report.suggestions).toEqual([{ kind: 'merge', memoryIds: ['mem_a', 'mem_b'], cause: 'important' }])
+    expect(await get('mem_a')).toEqual(a)
+    expect(await get('mem_b')).toEqual(b)
+    expect((await get('mem_d')).status).toBe('deleted')
+  })
+
+  it('自主优化直接合并重要记忆并在报告标重要', async () => {
+    await seed(THREE, { type: 'decision' })
+    replies = [[MERGE_AB]]
+    const report = await run()
+    expect(report.suggestions).toBeUndefined()
+    expect(report.changes).toMatchObject([{ memoryId: 'mem_a', isImportant: true }])
+    expect(await get('mem_a')).toMatchObject(FUSED)
+    expect((await get('mem_b')).status).toBe('deleted')
+  })
+
+  it.each(['gatekeep', 'trust'])('%s 档逐条整理都能刷新重要记忆的摘要', async setting => {
+    tier = setting
+    await seed(THREE, { type: 'decision' })
+    tidyReplies = [[{ op: 'refresh', id: 'mem_a', summary: '整理写的摘要' }]]
+    await run(tidyStep())
+    expect(await get('mem_a')).toMatchObject({ summary: '整理写的摘要', content: '发版步骤的正文' })
+  })
+})
 
 describe('合并', () => {
   it('保留天数对不上时提示分开核实，回复不合并后两条都在，逐条整理照常处理', async () => {
@@ -659,7 +754,11 @@ describe('落盘前的核对', () => {
 
   describe('默认的条数和比例', () => {
     const many = (count: number) => Array.from({ length: count }, (_, i) => [`mem_${i}`, `记忆${i}`] as [string, string])
-    const MERGE_01 = { ...MERGE_AB, keep: 'mem_0', merge: ['mem_1', 'mem_2'] }
+    const group = (from: number) => ({
+      ...MERGE_AB, keep: `mem_${from}`, merge: [`mem_${from + 1}`, `mem_${from + 2}`],
+      content: `合并记忆 ${from}、${from + 1}、${from + 2}`,
+    })
+    const MERGE_01 = group(0)
     beforeEach(() => {
       ratio = DREAMS_DEFAULTS.maxChangeRatio
       changeFloor = undefined
@@ -694,7 +793,6 @@ describe('落盘前的核对', () => {
     })
 
     it('攒够之后的第一次里旧的重复因名额用完跳过：下一次接着合并', async () => {
-      const group = (from: number) => ({ ...MERGE_AB, keep: `mem_${from}`, merge: [`mem_${from + 1}`, `mem_${from + 2}`] })
       await seed(many(9))
       await store.applyIndexOp(GLOBAL, { kind: 'assign', from: UNSORTED_TITLE, to: '重复的几条', memoryIds: ['mem_0', 'mem_1', 'mem_2'] }, { maxTopics: 30 })
       expect((await dream()).kind).toBe('completed')
@@ -726,7 +824,7 @@ describe('落盘前的核对', () => {
   it('改动量上限：一组的几条放不下就整组跳过，没处理到的下次仍算变了', async () => {
     await seed(Array.from({ length: 4 }, (_, i) => [`mem_${i}`, `记忆${i}`] as [string, string]))
     ratio = 0.25
-    replies = [[{ ...MERGE_AB, keep: 'mem_0', merge: ['mem_1'] }]]
+    replies = [[{ ...MERGE_AB, keep: 'mem_0', merge: ['mem_1'], content: '合并记忆 0、1' }]]
     expect((await dream()).kind).toBe('completed')
     expect((await get('mem_1')).status).toBe('active')
     expect((await lastResult())?.skipped?.items).toEqual([

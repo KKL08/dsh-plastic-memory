@@ -1,4 +1,5 @@
 import type { MemoryStore } from '../store.ts'
+import { dispositionOf, isImportant, resolveTier } from '../governance/dreams-tiers.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import {
   DECISION_ALTERNATIVES_MARKS, DECISION_BASIS_MARKS, DRILL_CANDIDATES_MAX, DRILL_FIND_HITS, DRILL_READ_MAX_CHARS, DRILL_REASON_MAX, DRILL_WINDOW_MESSAGES,
@@ -17,7 +18,7 @@ import { droppedText, oneLine } from '../governance/dreams-tidy.ts'
 import { GLOBAL_SCOPE_KEY, ledgerLabel, scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
 import { clipText } from '../save-signals.ts'
 import { hasSecret, maskSecrets } from '../secrets.ts'
-import { incompleteScopeError, recoverBlock, recoveredVersionAt, writeRecoveredVersion, type DreamsStep, type DreamsStepContext, type RecoverVersionInput } from './dreams-run.ts'
+import { DreamsEntryGone, incompleteScopeError, recoverBlock, recoveredVersionAt, writeRecoveredVersion, type DreamsStep, type DreamsStepContext, type RecoverVersionInput } from './dreams-run.ts'
 import { batchUndoneAt, isDreamsRunning, type ReviewDraftDeps } from './dreams-review.ts'
 import { applyChangeset } from './changeset.ts'
 import { CHANGE_RECEIPT_STEP, drillProposalAdoptedStep, ledgerSteps } from '../governance/op-steps.ts'
@@ -274,9 +275,11 @@ function readableText(e: RawEvent): string | undefined {
 const userSeqsOf = (log: SessionLog, events: readonly RawEvent[]) => new Set(events.filter(e => isRealUserMessage(log, e)).map(e => e.seq!))
 
 export interface DrillDownStepDeps {
-  store: Pick<MemoryStore, 'readRaw' | 'history'>
-  /** 未决账本：只读，找有未决「依据已变」条目的决定（当缺口线索）。 */
-  decisions: Pick<PendingDecisionsStore, 'list'>
+  store: Pick<MemoryStore, 'readRaw' | 'history' | 'locateChecked' | 'writeSection'>
+  /** 从未决的「依据已变」找缺口，在批次条目上标出重要改动和待采纳稿。 */
+  decisions: Pick<PendingDecisionsStore, 'list' | 'appendDreamsImportantIds'>
+  tier: () => unknown
+  focusTypes: () => readonly string[]
   host: Pick<SessionLogs, 'readSessionLog' | 'listSessions' | 'archivedSessionIds'>
   noReview: Pick<NoReviewList, 'isMarkedNoReview'>
   /** 配置里的下钻上限原值（brewingDreams.maxDrillDowns），用时经 resolveMaxDrillDowns。 */
@@ -291,7 +294,7 @@ export interface DrillDownStepDeps {
  *    记跳过、留到下次。按代码标出的缺口多少、再按 id 排，最多 DRILL_CANDIDATES_MAX 条，排不进去又有缺口的留到下次。没有候选就不调模型。
  * 2. 请求：一次模型调用（没有代码标出的缺口时也问，让模型自己提）。回复读不出时有缺口的候选留到下次，这一步照常结束。
  * 3. 逐个请求核对（这一步只做补缺口）、读锚指向的会话；读不到的进报告，这次读不出的留到下次，名额满了的记跳过并留到下次。
- * 4. 补写：一次模型调用。依据全是用户本人原话的直接写（细化走变更集，补回的过去状态写成历史版本），其余的稿遮盖后进报告交给用户。
+ * 4. 补写：一次模型调用。依据全是用户本人原话且档位允许的直接写（细化走变更集，补回的过去状态写成历史版本），其余的稿遮盖后进报告交给用户。
  * 每次模型调用之后、每个请求之前看要不要让路。
  */
 export const drillDownStep = (deps: DrillDownStepDeps): DreamsStep => ({
@@ -383,10 +386,22 @@ export const drillDownStep = (deps: DrillDownStepDeps): DreamsStep => ({
         ctx.skip({ kind: 'drill-down', target: request.memoryId, reason: judged.reason })
         continue
       }
+      const current = await deps.store.locateChecked(request.memoryId, ctx.scope)
+      // 分档时读不全也走候选读取的错误路径，不能让一次读取失败变成直接写的许可。
+      if (current.unread.length > 0) throw incompleteScopeError({ listedUnread: current.unread.map(p => p.path) })
+      const important = current.value !== undefined && isImportant(current.value.record, deps.focusTypes())
+      const disposition = dispositionOf({ isLocked: false, isConfident: judged.kind === 'direct', isImportant: important, tier: resolveTier(deps.tier()) })
+      const opId = `${ctx.runId}:drill:${++seq}`
+      // 现读的记录只用来分档。出稿和直接写都要按提问时的依据复核。
       await applyDrillConclusion({
-        record: cand.record, gap: request.gap, anchor: request.anchor, opId: `${ctx.runId}:drill:${++seq}`,
-        kind: judged.kind, draft: judged.draft, refs: judged.refs.map(n => numbered.refs.get(n)!),
+        record: cand.record, gap: request.gap, anchor: request.anchor, opId,
+        kind: disposition === 'apply' ? 'direct' : 'hand-over', draft: judged.draft, refs: judged.refs.map(n => numbered.refs.get(n)!),
       }, ctx, deps.now)
+      if (important && (ctx.drillLog.proposals.at(-1)?.id === opId || ctx.drillLog.filled.at(-1)?.opId === opId)) {
+        // 只出稿时还没写过记忆，用空变更集建立这次运行的条目。
+        if (ctx.entryId() === undefined) await ctx.apply([])
+        if (!await deps.store.writeSection(() => deps.decisions.appendDreamsImportantIds(ctx.runId, [opId]))) throw new DreamsEntryGone()
+      }
     }
   },
 })

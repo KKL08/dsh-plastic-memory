@@ -1798,10 +1798,10 @@ describe('运行计划和配置', () => {
   it('计划按顺序：维护、整理主题索引、合并零碎记忆、增量体检、下钻补全、处理矛盾、回看补记、逐条整理，最后疏化历史版本', () => {
     const tidy = { store, checkups: new CheckupRecordStore(new InMemoryKvTable<CheckupRecord>()), maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' as const }
     const { host: { readSessionLog }, noReview } = tierDeps()
-    const drill = { store, decisions, host: { readSessionLog, listSessions: async () => [], archivedSessionIds: async () => new Set<string>() }, noReview, maxDrillDowns: () => 5, now: () => NOW }
+    const drill = { store, decisions, tier: () => tier, focusTypes: () => focus, host: { readSessionLog, listSessions: async () => [], archivedSessionIds: async () => new Set<string>() }, noReview, maxDrillDowns: () => 5, now: () => NOW }
     const checkup = { scan: {} as never, resolveLlm: async () => ({ llm: null, isSelected: false, fellBack: false }) }
     const thin = { store, snapshots, historyRetention: () => HISTORY_RETENTION_DEFAULTS, now: () => NOW, log: { info() {}, warn() {}, error() {} } }
-    const plan = dreamsPlan({ tidy, merge: { store, dreams }, checkup, drill, resolve: tierDeps(), thin, review: {} as never })
+    const plan = dreamsPlan({ tidy, merge: { store, dreams, decisions, tier: () => tier, focusTypes: () => focus }, checkup, drill, resolve: tierDeps(), thin, review: {} as never })
     expect(plan.map(s => s.name)).toEqual(['maintain', 'organize-index', 'merge-fragments', 'checkup', 'drill-down', 'resolve-findings', 'session-review', 'tidy-memories', 'thin-history'])
   })
 

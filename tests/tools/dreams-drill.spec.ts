@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fc from 'fast-check'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -37,6 +37,8 @@ import type { MemoryRecord, SourceAnchor } from '../../src/record-schema.ts'
 import { ownDirectory } from '../helpers/attribution.ts'
 import { InMemoryBatchKvTable, InMemoryKvTable } from '../helpers/in-memory-kv.ts'
 import { interleaveRuns, interleaveSeed } from '../helpers/interleave.ts'
+import { investigationAttempt, oldStepHosts, oldStepReport } from '../helpers/dreams-old-steps.ts'
+import { clearReadFaults, failRead, type FailingRead } from '../helpers/read-faults.ts'
 import { record } from '../helpers/record.ts'
 import { messageFrom } from '../helpers/session-log.ts'
 import { FAKE_SECRET } from '../helpers/secrets.ts'
@@ -44,6 +46,9 @@ import { markAdopted } from '../helpers/adopted-ops.ts'
 import { RESTORE_NOTE, expectRestoreNoteAtEnd, isStepSystem, snapshotsWithNote } from '../helpers/restore-note.ts'
 
 // 记忆梦境整理中的下钻补全。真文件、真操作日志、真写锁、真「不回看」清单；宿主会话和模型是边界上的替身。
+
+vi.mock('node:fs/promises', async importOriginal => (await import('../helpers/read-faults.ts')).withReadFaults(await importOriginal()))
+afterEach(clearReadFaults)
 
 const quiet = { info() {}, warn() {}, error() {} }
 /** 运行里被收成出错的异常：桩上抛的「未实现」原样抛出来，失败原因一眼看得出。 */
@@ -141,6 +146,7 @@ let snapshots: SnapshotStore
 let dreams: DreamsStore
 let noReview: NoReviewList
 let maxDrills: unknown
+let tier: string
 let runSeq = 0
 /** 运行计划里排在下钻之前的步骤（缺省没有）。 */
 let beforeDrill: DreamsStep[]
@@ -184,6 +190,7 @@ async function setup() {
   requestSystems = []
   fillSystems = []
   maxDrills = 5
+  tier = 'trust'
   runSeq = 0
 }
 async function teardown() {
@@ -193,7 +200,7 @@ async function teardown() {
 beforeEach(setup)
 afterEach(teardown)
 
-const step = () => drillDownStep({ store, decisions, host, noReview, maxDrillDowns: () => maxDrills, now: () => NOW })
+const step = () => drillDownStep({ store, decisions, host, noReview, tier: () => tier, focusTypes: () => ['decision', 'project'], maxDrillDowns: () => maxDrills, now: () => NOW })
 function deps(): DreamsRunDeps {
   const claims = new InMemoryKvTable<{ id: string }>()
   return {
@@ -868,6 +875,99 @@ describe('推断补充的采纳', () => {
     return { refine: refine!, recovered: recovered! }
   }
   beforeEach(() => { isClaimed = false })
+
+  it('先问你时分档现读失败，后续读取恢复也不能直接改重要记忆', async () => {
+    tier = 'gatekeep'
+    const [original] = await seed([DECISION])
+    const file = (await located('mem_d')).filePath
+    let fault: FailingRead
+    requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]
+    fillReplies = [() => { fault = failRead(file); return REFINE_FROM_USER }]
+    const result = await dream()
+    expect(fault!.failed).toBe(1)
+    expect(await get('mem_d')).toEqual(original)
+    expect(result.kind).toBe('failed')
+  })
+
+  describe.each(oldStepHosts)('%s时补写重要记忆', mode => {
+    async function fill(setting: string) {
+      tier = setting
+      const initial = await seed([DECISION, { ...PAGE, sourceTrail: [anchor('s1', [0, 6], sec(0))] }])
+      beforeDrill = [investigationAttempt(mode, root, store, decisions)]
+      requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis'), requestOf('mem_p', 'fact-gap')] }]
+      fillReplies = [REFINE_FROM_USER, RECOVER_FROM_USER]
+      expect((await dream()).kind).toBe('completed')
+      const report = await oldStepReport(mode, adoptDeps())
+      if (setting === 'gatekeep') {
+        expect([await get('mem_d'), await get('mem_p')]).toEqual(initial)
+        expect(await versionsOf('mem_d')).toEqual([])
+        expect(await versionsOf('mem_p')).toEqual([])
+        expect(report.drill!.filled).toEqual([])
+        expect(report.drill!.proposals).toMatchObject([
+          { memoryId: 'mem_d', kind: 'refine', state: 'open', isAdoptable: true, content: REFINED },
+          { memoryId: 'mem_p', kind: 'recovered', state: 'open', isAdoptable: true, content: '用 npm', factTime: '2024-03' },
+        ])
+      }
+      return report.drill!
+    }
+
+    it.each(['gatekeep', 'trust'])('%s 档依据不足时也标出重要稿，普通稿不标', async setting => {
+      tier = setting
+      await seed([{ ...DECISION, type: 'knowledge' }, { ...PAGE, sourceTrail: [anchor('s1', [0, 6], sec(0))] }])
+      beforeDrill = [investigationAttempt(mode, root, store, decisions)]
+      requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis'), requestOf('mem_p', 'fact-gap')] }]
+      fillReplies = [{ result: 'refine', add: ADD }, { ...RECOVER_FROM_USER, evidence: [3, 4] }]
+      expect((await dream()).kind).toBe('completed')
+      const entry = (await entryOf('run_1'))!
+      expect(entry.dreamsImportantIds).toEqual([entry.drillDown!.proposals[1]!.id])
+      const report = await oldStepReport(mode, adoptDeps())
+      expect(report.drill!.proposals.map(p => [p.memoryId, p.isImportant])).toEqual([['mem_p', true], ['mem_d', undefined]])
+    })
+
+    it('先问你时细化和补回的稿号都记进账本，报告里两份稿都标重要', async () => {
+      const { proposals } = await fill('gatekeep')
+      expect((await entryOf('run_1'))!.dreamsImportantIds).toEqual(proposals.map(p => p.id))
+      expect(proposals.map(p => p.isImportant)).toEqual([true, true])
+    })
+
+    it.each(['gatekeep', 'trust'])('%s 档细化和补回的采纳结果与直接写入相同，自主优化标重要', async setting => {
+      const drill = await fill(setting)
+      if (setting === 'gatekeep') {
+        for (const p of drill.proposals) expect(await adoptDrillProposal('run_1', p.id!, adoptDeps())).toMatchObject({ kind: 'adopted', memoryId: p.memoryId })
+      } else {
+        expect(drill.proposals).toEqual([])
+        expect(drill.filled).toMatchObject([{ kind: 'refine', isImportant: true }, { kind: 'recovered', isImportant: true }])
+      }
+      expect((await get('mem_d')).content).toBe(REFINED)
+      expect(await get('mem_p')).toMatchObject(PAGE)
+      expect(await versionsOf('mem_p')).toMatchObject([{ kind: 'recovered', record: {
+        content: '用 npm', summary: '那时用 npm', factTime: '2024-03', sourceTrail: [{ sessionId: 's1', eventRange: [5, 5] }],
+      } }])
+    })
+
+    it('先问你时用户明说但类型不在重点里的仍直接写', async () => {
+      tier = 'gatekeep'
+      await seed([{ ...DECISION, type: 'knowledge' }])
+      beforeDrill = [investigationAttempt(mode, root, store, decisions)]
+      requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]
+      fillReplies = [REFINE_FROM_USER]
+      expect((await dream()).kind).toBe('completed')
+      expect((await get('mem_d')).content).toBe(REFINED)
+      const report = await oldStepReport(mode, adoptDeps())
+      expect(report.drill!.proposals).toEqual([])
+      expect(report.drill!.filled[0]).not.toHaveProperty('isImportant')
+    })
+
+    it('两份稿出完后用户改过记忆，采纳都不覆盖也不补历史', async () => {
+      const drill = await fill('gatekeep')
+      for (const p of drill.proposals) {
+        await store.updateIfLive({ id: p.memoryId }, cur => ({ ...cur, content: '前台改过' }))
+        expect(await adoptDrillProposal('run_1', p.id!, adoptDeps())).toEqual({ kind: 'stale' })
+        expect((await get(p.memoryId)).content).toBe('前台改过')
+      }
+      expect(await versionsOf('mem_p')).toEqual([])
+    })
+  })
 
   it('交给用户的稿带稳定的 id、待定状态和采纳要用的依据', async () => {
     const { refine, recovered } = await handOver()

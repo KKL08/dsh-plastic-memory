@@ -120,7 +120,7 @@ async function dream(scope: Scope = GLOBAL) {
     resolveLlm: async () => ({ llm, isSelected: true, fellBack: false }),
     config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: 1 }),
     isGovernanceEnabled: () => true,
-    plan: [maintainStep({ store, maxTopics: () => 30 }), drillDownStep({ store, decisions, host, noReview, maxDrillDowns: () => 5, now: () => NOW })],
+    plan: [maintainStep({ store, maxTopics: () => 30 }), drillDownStep({ store, decisions, tier: () => 'trust', focusTypes: () => [], host, noReview, maxDrillDowns: () => 5, now: () => NOW })],
     interval: () => () => {},
     now: () => NOW,
     newRunId: () => `run_${++runSeq}`,
