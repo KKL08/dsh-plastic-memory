@@ -52,7 +52,7 @@ async function setup() {
   return { deps, host, readScope }
 }
 
-it('原话等待宿主时记忆查询已启动，六秒后返回记忆和一句说明', async () => {
+it('原话等待宿主时记忆查询已启动，七秒后返回记忆和一句说明', async () => {
   const { deps, host, readScope } = await setup()
   let reached!: () => void
   const entered = new Promise<void>(resolve => { reached = resolve })
@@ -64,7 +64,7 @@ it('原话等待宿主时记忆查询已启动，六秒后返回记忆和一句�
   expect(readScope).toHaveBeenCalledTimes(1)
   let isSettled = false
   void pending.finally(() => { isSettled = true })
-  await vi.advanceTimersByTimeAsync(5999)
+  await vi.advanceTimersByTimeAsync(6999)
   expect(isSettled).toBe(false)
   await vi.advanceTimersByTimeAsync(1)
   expect(isSettled).toBe(true)

@@ -470,7 +470,7 @@ describe('时限', () => {
     return { result, elapsed: t - started, tableCalls: host.listSessions.mock.calls.length }
   }
 
-  it('原话检索用掉大半时限：附原话用剩下的时间，总耗时不超过六秒，会话表只查一次', async () => {
+  it('原话检索用掉大半时限：附原话用剩下的时间，总耗时不超过七秒，会话表只查一次', async () => {
     const { result, elapsed, tableCalls } = await timedSearch(DIALOGUE_PATH_BUDGET_MS * 3 / 4)
     expect(elapsed).toBeLessThanOrEqual(DIALOGUE_PATH_BUDGET_MS)
     expect(tableCalls).toBe(1)
@@ -478,7 +478,7 @@ describe('时限', () => {
     expect(quoteOf(result, 'mem_a')).toContain('助手：好的，写锁放在提交前，已经改好')
   })
 
-  it('原话检索超时退回只查记忆：不再另拿六秒取原话，只在原话段说明一次，会话表只查一次', async () => {
+  it('原话检索超时退回只查记忆：不再另拿七秒取原话，只在原话段说明一次，会话表只查一次', async () => {
     const { result, tableCalls } = await timedSearch(DIALOGUE_PATH_BUDGET_MS + 100)
     expect(tableCalls).toBe(1)
     expect(result.quoteNote).toBeUndefined()
