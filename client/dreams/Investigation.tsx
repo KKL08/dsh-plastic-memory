@@ -57,7 +57,7 @@ export function Conclusion({ investigation: { sessions, fallback }, nav, current
           </div>
         )
       })}
-      {fallback !== undefined ? <p className="pm-dreams-note">{t('dreams.investigation.fallback')}</p> : null}
+      {fallback !== undefined ? <p className="pm-dreams-note">{t(fallback === 'weekly-limit' ? 'dreams.investigation.fallback.weekly' : 'dreams.investigation.fallback')}</p> : null}
     </>
   )
 }

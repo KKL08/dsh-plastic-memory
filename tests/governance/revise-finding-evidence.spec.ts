@@ -226,7 +226,7 @@ async function runEntry(route: '解锁恢复' | '交给用户' | '锁定通知' 
       } } }),
       config: () => ({ ...DREAMS_DEFAULTS, minChanges: 0, maxChangeRatio: 1 }),
       isGovernanceEnabled: () => true, interval: () => () => {}, now: () => 100, newRunId: () => 'run',
-      plan: [resolveFindingsStep({ store, decisions, dreams, memoryRoot: root, now: () => 100,
+      plan: [resolveFindingsStep({ store, decisions, dreams, isRunRestored: async () => false, memoryRoot: root, now: () => 100,
         log: { ...quiet, warn: (message: string) => { logged.push(message) } },
         tier: () => 'gatekeep', focusTypes: () => ['decision'], noReview: { isMarkedNoReview: async () => false },
         host: {

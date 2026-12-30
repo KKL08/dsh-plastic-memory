@@ -1149,7 +1149,7 @@ function fullPlan(r: ReviewWorld) {
     merge: { store: r.store, dreams: r.dreams, decisions: r.decisions, tier: () => 'trust', focusTypes: () => [] },
     checkup: { scan: { store: r.store, decisions: r.decisions, dreams: r.dreams, cache: new InMemoryKvTable<ScanCacheEntry>(), instructions: noInstructions, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), log: quiet, now: () => NOW } },
     drill: { store: r.store, decisions: r.decisions, tier: () => 'trust', focusTypes: () => [], host, noReview: r.noReviewView, maxDrillDowns: () => 5, now: () => NOW },
-    resolve: { store: r.store, decisions: r.decisions, dreams: r.dreams, host, noReview: r.noReviewView, memoryRoot: r.root, tier: () => 'trust', focusTypes: () => [], now: () => NOW, log: quiet },
+    resolve: { store: r.store, decisions: r.decisions, dreams: r.dreams, isRunRestored: async () => false, host, noReview: r.noReviewView, memoryRoot: r.root, tier: () => 'trust', focusTypes: () => [], now: () => NOW, log: quiet },
     thin: { store: r.store, snapshots: r.snapshots, historyRetention: () => HISTORY_RETENTION_DEFAULTS, now: () => NOW, log: quiet },
     review: reviewDeps(r),
   })
@@ -1224,6 +1224,7 @@ describe('合并之后的步骤不碰留给下次的保留方', () => {
       const after = [
         'merge-fragments', // 合并写下保留方之后才留给下次；本测试从它做完起记原文
         'checkup', // 只写账本和缓存，不写记忆文件：靠本测试
+        'investigate', // 这次留给下次的保留方不在线索里，也不能作为修改目标
         'drill-down', // dreams-drill.spec.ts「留给下次运行的记忆这次不交给模型」
         'resolve-findings', // dreams-tiers.spec.ts「这次运行前面的步骤把一条留给下次」、dreams-checkup.spec.ts「体检查出的矛盾牵涉这次留给下次的那条」
         'session-review', // session-review-write.spec.ts「同一次运行里刚合并的保留方」两条，和本测试

@@ -193,6 +193,16 @@ describe('梦境批次的调查和建议', () => {
     expect((await report(e))[0].investigation).toEqual(fallback)
   })
 
+  it('报告命令按会话编号取当前状态，宿主查不到时保留原记录', async () => {
+    const e = env({ withDreams: true, investigationSessionStatus: async id => id === 's1' ? { isArchived: true } : id === 's2' ? { isGone: true } : {} })
+    await start(e, 'run_1')
+    const sessions = ['s1', 's2', 's3'].map(sessionId => ({ ...session, sessionId }))
+    await e.decisions.recordInvestigation('run_1', { ...investigation, sessions })
+    expect((await report(e))[0].investigation?.sessions).toEqual([
+      { ...sessions[0], isArchived: true }, { ...sessions[1], isGone: true }, sessions[2],
+    ])
+  })
+
   it('运行停下后，没收尾的会话按中途停下给出；还在跑的照旧', async () => {
     const e = setup()
     await start(e, 'run_1')

@@ -10,8 +10,6 @@ import type { ResolveCursor } from './dreams-records.ts'
 import type { EvidenceKind } from './dreams-tiers.ts'
 import { oneLine, TIDY_SUMMARY_MAX, TIDY_TAGS_MAX } from './dreams-tidy.ts'
 import { TIER_CHANGE_KINDS } from './schema.ts'
-import { reportedTokens } from './semantic-scan.ts'
-import type { ReportedUsage } from './semantic-scan.ts'
 import type { DialogueRef } from './session-excerpt.ts'
 import { conclusionKey, currentMark, findSameConclusion } from './session-review.ts'
 import type { ReviewSessionEntry } from './session-review.ts'
@@ -439,46 +437,22 @@ export function investigationTokenLimit(chainUsed: number | undefined, weekLeft:
   return limit >= investigationLimits.minimumTokens ? limit : undefined
 }
 
-/** 一场从全零开始。提交成功即封存，退回次数无需跨场保留。 */
-export interface InvestigationCounts {
-  steps: number
-  usageTokens: number
-  lastTokens: number
-  rejections: number
-}
-
-/** 请求结束才记步和实际用量。执行阶段问关系只记用量，不占调查步数。 */
-export function countInvestigation(
-  counts: InvestigationCounts, event: { kind: 'request'; usage: ReportedUsage } | { kind: 'rejected' } | { kind: 'relation'; tokens: number },
-): InvestigationCounts {
-  if (event.kind === 'rejected') return { ...counts, rejections: counts.rejections + 1 }
-  if (event.kind === 'relation') return { ...counts, usageTokens: counts.usageTokens + event.tokens }
-  const lastTokens = reportedTokens(event.usage) ?? 0
-  return { ...counts, steps: counts.steps + 1, lastTokens, usageTokens: counts.usageTokens + lastTokens }
-}
-
-/** elapsedMs 从发出首条消息起算。步数和用量到顶仍要接住本步的提交，时长和退回到顶立即取消。 */
-export function investigationBudget(counts: InvestigationCounts, elapsedMs: number, tokenLimit: number) {
-  const { steps, durationMs, rejections } = investigationLimits
-  const cancel = elapsedMs >= durationMs || counts.rejections >= rejections ? 'immediate' as const
-    : counts.steps >= steps || counts.usageTokens >= tokenLimit ? 'pre-step' as const : undefined
+/** 从发出首条消息起算。到顶仍接住本步的提交，下一步开始前由宿主停下。 */
+export function investigationBudget(counts: { steps: number; usageTokens: number; lastTokens: number }, elapsedMs: number, tokenLimit: number) {
+  const { steps, durationMs } = investigationLimits
+  const cancel = elapsedMs >= durationMs || counts.steps >= steps || counts.usageTokens >= tokenLimit
   // 给提交、退回、再提交各留一次请求。
-  const readingStopped = cancel !== undefined || counts.steps >= steps * 0.8 || elapsedMs >= durationMs * 0.8
+  const readingStopped = cancel || counts.steps >= steps * 0.8 || elapsedMs >= durationMs * 0.8
     || counts.usageTokens * 5 >= tokenLimit * 4 || tokenLimit - counts.usageTokens < 3 * counts.lastTokens
   return { readingStopped, cancel }
 }
 
-/** 传入真实条目和记忆编号，第二场再重新发号。tokenLimit 用开场前重算的结果，余量不足时为 undefined。 */
+/** 只挑第二场要给的线索，开场条件由运行步骤检查。传入真实条目和记忆编号，下一场重新发号。 */
 export function nextInvestigationBatch(input: {
-  sessions: number; submitted: boolean; yielding: boolean; tokenLimit: number | undefined
-  /** 取发出提交那次请求之前的状态，提交本身越线不算因额度停读。 */
-  readingStopped: boolean
-  remainingChars: number
+  stopped: boolean
   unreached: { findings: readonly string[]; gaps: readonly string[] }; unseen: readonly string[]
 }) {
-  const { unreached, unseen } = input
-  if (!input.submitted || input.yielding || input.sessions >= investigationLimits.sessions || input.tokenLimit === undefined) return
-  const stopped = input.readingStopped || input.remainingChars === 0
+  const { stopped, unreached, unseen } = input
   const carry = stopped && (unreached.findings.length > 0 || unreached.gaps.length > 0)
   if (!unseen.length && !carry) return
   return { findings: [...unreached.findings, ...unseen].slice(0, investigationLimits.pairs), gaps: unreached.gaps }

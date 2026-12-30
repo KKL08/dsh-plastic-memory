@@ -28,6 +28,7 @@ import { locateCopy, readCopyEvidenceForDeletion } from './workspace-gate.ts'
 import { anchorTimeMatches, excludesPluginEvidence, isOwnEvent, isRealUserMessage, relocateByTime, type SessionLog } from '../session-log.ts'
 import type { NoReviewList } from '../storage/no-review.ts'
 import type { DreamsStep, DreamsStepContext } from './dreams-run.ts'
+import { openUpdateTargets } from './dreams-review.ts'
 import { drillOpen, noteUnreadable, type DrillUnreadableReason } from './dreams-drill.ts'
 import type { SessionLogs } from '../capabilities/session-logs.ts'
 import { memoryRootAliases } from '../storage/paths.ts'
@@ -153,7 +154,9 @@ function collectPaths(value: unknown, paths: unknown[]): void {
 
 export interface ResolveFindingsDeps {
   store: MemoryStore
-  decisions: Pick<PendingDecisionsStore, 'list' | 'get' | 'hold' | 'reviseFinding'>
+  decisions: Pick<PendingDecisionsStore, 'list' | 'get' | 'hold' | 'reviseFinding' | 'listSettledChecked'>
+  /** 整串还原过的运行留下的更新稿不算待定。 */
+  isRunRestored(runId: string): Promise<boolean>
   /**
    * 用户撤销过的梦境合并和矛盾处理的结论（合并和矛盾共用一份；用户在「先处理」里不采纳、按原来那种发现裁决的不记），读不全返回 undefined；
    * 这一步的续读位置。
@@ -173,6 +176,9 @@ export interface ResolveFindingsDeps {
   log: MemoryLogger
 }
 
+/** 调查按自己的核实依据跳过已查的对，旧步骤的提示词版本单独计。 */
+export const INVESTIGATION_VERSION = 'investigate-1'
+
 /**
  * 运行计划里处理矛盾的一步（排在下钻补全之后、逐条整理之前）。每次都做（不看有没有新变化）：账本里的发现可能是这次运行之前的体检挂的。
  * 一次最多调 TIER_MAX_PER_RUN 次模型、最多开始读 TIER_ATTEMPTS_MAX 对的出处；模型到第一次要调时才取（ctx.llm）。读条目、读出处、调模型都不占着条目；
@@ -186,7 +192,7 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
   name: 'resolve-findings',
   needsChanges: false,
   async run(ctx) {
-    if (ctx.shouldStop()) return
+    if (ctx.isInvestigated || ctx.shouldStop()) return
     const undone = await deps.dreams.undoneMerges(ctx.scope)
     if (undone === undefined) throw new Error('撤销过的梦境结论读不全，这一步没有处理')
     const sorted = (await deps.decisions.list()).sort(compareCursor)
@@ -194,6 +200,7 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
     const start = resumeAt === undefined ? 0 : Math.max(0, sorted.findIndex(e => compareCursor(e, resumeAt) > 0))
     const entries = [...sorted.slice(start), ...sorted.slice(0, start)]
     const all = await activeMembers(deps.store, ctx)
+    const pending = await openUpdateTargets(ctx.scope, deps)
     const read = (id: string) => locateCopy(deps.store, id, ctx.scope)
     const scopeLabel = ledgerLabel(ctx.scope)
     let calls = 0
@@ -210,7 +217,7 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
         if (isUserRaised(entry)) continue
         if ((!TIER_FINDING_KINDS.some(k => k === kind) && !unlock) || entry.baselineRef !== undefined
           || entry.memoryIds.length !== 2 || entry.memoryIds[0] === entry.memoryIds[1]) continue
-        if (entry.memoryIds.some(id => !all.has(id) || ctx.isHeldForNextRun(id))) continue
+        if (entry.memoryIds.some(id => !all.has(id) || ctx.isHeldForNextRun(id) || pending.has(id))) continue
         const members = await Promise.all(entry.memoryIds.map(read))
         if (ctx.shouldStop()) return
         const initial = checkFinding(entry, members, entry, scopeLabel, undefined)
@@ -220,17 +227,11 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
         if (unlock && locked(pair)) continue
         const skip = (reason: string) => ctx.skip({ kind: 'resolve', target: entry.id, reason })
         if (unlock) {
-          let reopened: PendingDecision | undefined
-          const result = await revisePair({ entry, basis }, ctx, deps, (current, live) => {
-            if (locked(live) || current.dreamsHold?.cause !== 'locked') return undefined
-            const { dreamsHold, change: _change, evidence: _evidence, ...rest } = current
-            reopened = { ...rest, kind: dreamsHold.fromKind }
-            return reopened
-          })
-          if (result !== 'written') continue
-          entry = reopened!
+          const reopened = await reopenUnlocked({ entry, basis }, ctx, deps)
+          if (!reopened) continue
+          entry = reopened
         }
-        if (entry.dreamsReview?.basis === basis) continue
+        if (entry.dreamsReview && (entry.dreamsReview.basis === basis || entry.dreamsReview.basis === pairBasis(pair, INVESTIGATION_VERSION))) continue
         const fromKind = kindOf(entry) as TierFindingKind
         const conclusion = tierConclusion(pair)
         const finding = { entry, basis, conclusion }
@@ -332,6 +333,18 @@ async function revisePair(
   }, read, memberEvidence, warn)
   if (result !== 'written') ctx.skip({ kind: 'resolve', target: entry.id, reason: result === 'stale' ? 'basis-changed' : result === 'gone' ? 'entry-changed' : 'busy' })
   return result
+}
+
+/** 只因锁定挂起的卡，两条都解锁后恢复成原来那种发现；没改成回 undefined。 */
+export async function reopenUnlocked(finding: FindingBasis, ctx: DreamsStepContext, deps: FindingDeps): Promise<PendingDecision | undefined> {
+  let reopened: PendingDecision | undefined
+  const result = await revisePair(finding, ctx, deps, (current, live) => {
+    if (live.some(r => isLocked(r, deps.now())) || current.dreamsHold?.cause !== 'locked') return undefined
+    const { dreamsHold, change: _change, evidence: _evidence, ...rest } = current
+    reopened = { ...rest, kind: dreamsHold.fromKind }
+    return reopened
+  })
+  return result === 'written' ? reopened : undefined
 }
 
 /**

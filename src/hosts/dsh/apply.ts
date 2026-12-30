@@ -34,7 +34,7 @@ import { createSessionAttribution } from './session-attribution.ts'
 import { createWorkspaceBindings } from './workspace-bindings.ts'
 import { createDshDialogueRouting, createDshSessionSearch } from './session-search.ts'
 import { createSessionToolsDetector, recordSessionToolDialogue } from './session-tools.ts'
-import { installDreamSessionIsolation, isDreamSession } from './dream-session.ts'
+import { createDreamAgentHost, installDreamSessionIsolation, isDreamSession } from './dream-session.ts'
 import { createDshWorkspaces } from './workspaces.ts'
 import type { Config } from './config.ts'
 import type { ProjectAttribution, ProjectAttributor, SessionFacts } from '../../capabilities/project-attribution.ts'
@@ -205,6 +205,7 @@ export async function apply(ctx: Context, config: Config) {
     workspacesOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental, isProjectGone, toolDeps, settingChanges,
   } = core
   // 工作区对照：每个工作区用哪份项目记忆，项目现在在哪个文件夹
+  const dreamAgent = createDreamAgentHost(ctx, localStateDir, log)
   const workspaces = createDshWorkspaces(ctx, localStateDir)
   // 登记清单：例行同步和建对照共用这一个，同时只写一份
   const registryManifest = new RegistryManifest({ memoryRoot, localStateDir, workspaces })
@@ -350,7 +351,7 @@ export async function apply(ctx: Context, config: Config) {
       isGovernanceEnabled: () => config.governance.enabled.get(),
       getReadEvent,
       maxTopics: () => config.index.maxTopics.get(),
-      dreamsSwitches: dreams, dreamSnapshots,
+      dreamsSwitches: dreams, dreamSnapshots, investigationSessionStatus: dreamAgent.investigationSessionStatus,
       // 关掉梦境后由自动体检接手，也叫它查一次，不等它自己的定时检查
       onDreamsChanged: () => {
         void dreamsScheduler?.recheck()
@@ -451,10 +452,16 @@ export async function apply(ctx: Context, config: Config) {
           merge: { store, dreams, decisions, ...tiers },
           // 体检一步沿用梦境模型，不写体检完成记录（这一步不传 checkups）
           checkup: { scan: { store, registry, decisions, dreams, cache: scanCache, ignores, holds, instructions, ...incremental, log } },
+          investigate: {
+            ...reviewDeps, agent: dreamAgent, store, dreams, decisions, memoryRoot, homeDir, log,
+            isRunRestored: id => dreamSnapshots.isRunRestored(id), maxDrillDowns: () => config.brewingDreams.maxDrillDowns.get(),
+            recordsEnabled: isDialogueEnabled, searchEnabled: () => toolDeps.search.searchSource!() !== 'memory', dialogue: toolDeps.search.dialogue,
+            requestPending: async () => { await views?.request(['pending']) },
+          },
           drill: { store, decisions, host, noReview, ...tiers, maxDrillDowns: () => config.brewingDreams.maxDrillDowns.get(), now: () => Date.now() },
           resolve: {
             store, decisions, dreams, host, noReview, memoryRoot, homeDir,
-            ...tiers, now: () => Date.now(), log,
+            isRunRestored: id => dreamSnapshots.isRunRestored(id), ...tiers, now: () => Date.now(), log,
           },
           thin: { store, snapshots, historyRetention, now: () => Date.now(), log },
           review: reviewDeps,

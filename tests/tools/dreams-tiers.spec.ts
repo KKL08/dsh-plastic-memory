@@ -292,7 +292,7 @@ function deps(plan: DreamsStep[]): DreamsRunDeps {
   }
 }
 const tierDeps = (): ResolveFindingsDeps => ({
-  store, decisions, dreams,
+  store, decisions, dreams, isRunRestored: async () => false,
   host: {
     readSessionLog: async (id) => {
       logReads.push(id)
@@ -1802,7 +1802,7 @@ describe('运行计划和配置', () => {
     const checkup = { scan: {} as never, resolveLlm: async () => ({ llm: null, isSelected: false, fellBack: false }) }
     const thin = { store, snapshots, historyRetention: () => HISTORY_RETENTION_DEFAULTS, now: () => NOW, log: { info() {}, warn() {}, error() {} } }
     const plan = dreamsPlan({ tidy, merge: { store, dreams, decisions, tier: () => tier, focusTypes: () => focus }, checkup, drill, resolve: tierDeps(), thin, review: {} as never })
-    expect(plan.map(s => s.name)).toEqual(['maintain', 'organize-index', 'merge-fragments', 'checkup', 'drill-down', 'resolve-findings', 'session-review', 'tidy-memories', 'thin-history'])
+    expect(plan.map(s => s.name)).toEqual(['maintain', 'organize-index', 'merge-fragments', 'checkup', 'investigate', 'drill-down', 'resolve-findings', 'session-review', 'tidy-memories', 'thin-history'])
   })
 
   it('档位和重点类型的缺省值；写了的值原样读出', () => {

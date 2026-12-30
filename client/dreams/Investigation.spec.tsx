@@ -121,6 +121,11 @@ describe('改在后台直接整理', () => {
       expect(button('查看过程 ›')).toBeNull()
     })
   }
+
+  it('七天用量快到上限时说明原因', async () => {
+    await show({ investigation: investigation({ sessions: [], fallback: 'weekly-limit' }) })
+    expect(within(item()).getByText('最近 7 天的用量快到上限，没有另开会话，改在后台直接整理。')).toBeInTheDocument()
+  })
 })
 
 describe('看过不用改、建议、没有采用的改动', () => {

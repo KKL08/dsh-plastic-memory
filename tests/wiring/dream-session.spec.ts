@@ -19,7 +19,7 @@ const input = (): DreamAgentInput => ({
   model: { provider: 'local', model: 'small', reasoningEffort: 'low' }, timeoutMs: 900_000,
   tools: [{ name: 'read', description: '读取资料', parameters: { type: 'object' }, execute: async () => '资料' }],
   signal: new AbortController().signal, onStart: vi.fn(), onRequest: vi.fn(), guard: () => undefined,
-  submitted: () => false, reminder: () => undefined,
+  shouldStop: () => false, submitted: () => false, reminder: () => undefined,
 })
 
 function fixture() {
@@ -51,7 +51,8 @@ function fixture() {
     },
     workspaceRegistry: {
       create: vi.fn(async () => workspace), findByMainDirectory: async () => [workspace], insertBefore: vi.fn(),
-      environments: { mainDirectory: vi.fn() }, archiveSession: vi.fn(), archivedSessionIds: [],
+      environments: { mainDirectory: vi.fn() }, archiveSession: vi.fn(), archivedSessionIds: [] as string[],
+      resolveBySession: (id: string) => workspace.sessionIds.includes(id) ? workspace : undefined,
     },
     sessionTitle: { rename: vi.fn() }, tools,
     sessionQuery: { filterSessions: vi.fn(async () => [] as { header: { id: string; createdAt: number } }[]), readSession: async () => ({ events: [] }) },
@@ -345,4 +346,78 @@ it('报告写完时会话已删除，标已读失败只记日志', async () => {
   await expect(result.acknowledge(false)).resolves.toBeUndefined()
   expect(mark).toHaveBeenCalledWith(agent.id, { type: 'acknowledge', throughTurn: 1 })
   expect(log.warn).toHaveBeenCalledWith(expect.any(String), error)
+})
+
+it.each(['下一步', '自然结束'])('第三次退回后遇到%s，保留工具返回，不再发请求或追问', async stage => {
+  const { host, agent, listeners } = fixture()
+  const reminder = vi.fn(() => '请提交计划')
+  let rejected = false
+  agent.whenIdle.mockImplementation(async () => {
+    await listeners.get('agent/request-finish')!({ reason: { kind: 'stop' } }, vi.fn())
+    rejected = true
+    expect(agent.cancel).not.toHaveBeenCalled()
+    if (stage === '下一步') {
+      const next = vi.fn()
+      expect(await listeners.get('agent/pre-step')!({}, next)).toEqual({ kind: 'reject' })
+      expect(next).not.toHaveBeenCalled()
+      expect(agent.cancel).toHaveBeenCalledOnce()
+    }
+  })
+  expect(await host.run({ ...input(), shouldStop: () => rejected, reminder })).toMatchObject({ kind: 'ended', outcome: 'limit' })
+  expect(reminder).not.toHaveBeenCalled()
+  expect(agent.followup).toHaveBeenCalledOnce()
+})
+
+it('报告按工作区登记查归档，只有活动会话和持久化记录都不存在才写已删除', async () => {
+  const { host, services, workspace, agent } = fixture()
+  const status = host.investigationSessionStatus
+  const stat = vi.fn().mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('读取失败')).mockResolvedValue(undefined)
+  workspace.sessionIds.push(agent.id)
+  expect(await status(agent.id)).toEqual({})
+  services.workspaceRegistry.archivedSessionIds.push(agent.id)
+  expect(await status(agent.id)).toEqual({ isArchived: true })
+  services.workspaceRegistry.archivedSessionIds.pop()
+  workspace.sessionIds.pop()
+  expect(await status(agent.id)).toEqual({})
+  Object.assign(services, { sessions: { get: vi.fn().mockReturnValueOnce(agent.session) }, sessionPersistence: { stat } })
+  expect(await status(agent.id)).toEqual({})
+  expect(stat).not.toHaveBeenCalled()
+  expect(await status(agent.id)).toEqual({})
+  expect(await status(agent.id)).toEqual({})
+  expect(await status(agent.id)).toEqual({ isGone: true })
+  expect(stat).toHaveBeenCalledWith(agent.id)
+  expect(services.sessionQuery.filterSessions).not.toHaveBeenCalled()
+})
+
+it('调查期间恢复同编号会话，只有发起调查的实例能用本场工具', async () => {
+  const { ctx, host, agent, services, listeners, tools } = fixture()
+  services.agents.list = () => []
+  installDreamSessionIsolation(ctx)
+  agent.whenIdle.mockImplementation(async () => {
+    const created = listeners.get('agent/created')!
+    created({ agent })
+    expect(tools.setRoot).toHaveBeenCalledOnce()
+    const restored = fixture()
+    created({ agent: restored.agent })
+    expect(restored.tools.setRoot.mock.calls[0]![0].get('read')).toBeUndefined()
+    expect(restored.tools.guard.mock.calls[0]![0]({ name: 'read' })).toBeTruthy()
+    expect(tools.guard.mock.calls[0]![0]({ name: 'read' })).toBeUndefined()
+  })
+  await host.run(input())
+})
+
+it('封存后用户追问，工具仍被拒绝，到时取消追问并保留提交', async () => {
+  vi.useFakeTimers()
+  const { host, tools, agent, end } = fixture()
+  let sealed = false
+  const options = { ...input(), submitted: () => sealed, guard: () => sealed ? '已提交' : undefined }
+  agent.whenIdle.mockImplementation(async () => {
+    sealed = true
+    end(1, { kind: 'completed' })
+    expect(tools.guard.mock.calls[0]![0]({ name: 'read' })).toBe('已提交')
+    vi.advanceTimersByTime(options.timeoutMs)
+    expect(agent.cancel).toHaveBeenCalledWith({ kind: 'hook', reason: '调查时间已到' })
+    end(2, { kind: 'aborted', reason: { kind: 'hook' } })
+  })
+  expect(await host.run(options)).toMatchObject({ kind: 'ended', outcome: 'submitted' })
 })

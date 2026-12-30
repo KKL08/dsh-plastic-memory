@@ -1,3 +1,4 @@
+import { investigateStep, type InvestigateStepDeps } from './dreams-investigate.ts'
 import { maintainStep, type DreamsStep } from './dreams-run.ts'
 import { mergeFragmentsStep, type MergeStepDeps } from './dreams-merge.ts'
 import { organizeIndexStep, tidyMemoriesStep, type OrganizeIndexStepDeps } from './dreams-tidy.ts'
@@ -13,6 +14,8 @@ export interface DreamsPlanDeps {
   tidy: OrganizeIndexStepDeps
   merge: MergeStepDeps
   checkup: CheckupStepDeps
+  /** 没有独立会话能力的宿主可以省略。 */
+  investigate?: InvestigateStepDeps
   drill: DrillDownStepDeps
   resolve: ResolveFindingsDeps
   thin: ThinHistoryStepDeps
@@ -21,15 +24,15 @@ export interface DreamsPlanDeps {
 
 /**
  * 记忆梦境的运行计划，按顺序：维护（maintainStep）→ 整理主题索引（organizeIndexStep）→ 合并零碎记忆（mergeFragmentsStep）
- * → 增量体检（checkupStep）→ 下钻补全（drillDownStep）→ 处理矛盾（resolveFindingsStep）→ 回看补记（sessionReviewStep，读的是前面各步落盘后的记忆）
+ * → 增量体检（checkupStep）→ 调查（investigateStep），未启用、建场失败或七天剩余用量不够时走下钻补全（drillDownStep）→ 处理矛盾（resolveFindingsStep）→ 回看补记（sessionReviewStep，读的是前面各步落盘后的记忆）
  * → 逐条整理记忆（tidyMemoriesStep，跳过补记这次新建的）
  * → 疏化历史版本（thinHistoryStep，排在最后：前面各步写下的版本和前提都算进去）。
- * 体检挂进账本的新发现在同一次运行里由处理矛盾接着处理。维护用 tidy 里的 store 和主题数上限。接线层（hosts/dsh/apply.ts）只调这一个函数组计划；
+ * 体检挂进账本的新发现可以在同一次运行里核实。维护用 tidy 里的 store 和主题数上限。接线层（hosts/dsh/apply.ts）只调这一个函数组计划；
  * 定时、空闲、手动立即运行三个入口用的都是这一份计划。
  */
-export function dreamsPlan({ tidy, merge, checkup, drill, resolve, thin, review }: DreamsPlanDeps): DreamsStep[] {
+export function dreamsPlan({ tidy, merge, checkup, investigate, drill, resolve, thin, review }: DreamsPlanDeps): DreamsStep[] {
   return [
-    maintainStep(tidy), organizeIndexStep(tidy), mergeFragmentsStep(merge), checkupStep(checkup), drillDownStep(drill),
+    maintainStep(tidy), organizeIndexStep(tidy), mergeFragmentsStep(merge), checkupStep(checkup), investigateStep(investigate), drillDownStep(drill),
     resolveFindingsStep(resolve), sessionReviewStep(review), tidyMemoriesStep(tidy), thinHistoryStep(thin),
   ]
 }

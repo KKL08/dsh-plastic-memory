@@ -6,7 +6,7 @@ import { DREAMS_APPLY_MAX_OPS } from '../../src/tools/dreams-run.ts'
 import { SECRET_MASK } from '../../src/secrets.ts'
 import { conclusionKey, conclusionOf } from '../../src/governance/session-review.ts'
 import {
-  advanceInvestigationCursor, countInvestigation, dreamSubmitSchema, investigationBudget, investigationChainUsage,
+  advanceInvestigationCursor, dreamSubmitSchema, investigationBudget, investigationChainUsage,
   investigationLimits, investigationTokenLimit, investigationPairs, issueRef, newInvestigationRefs, nextInvestigationBatch,
   readAllowance, setSourceState, submissionContent, unreachedClues, validateSubmission,
 } from '../../src/governance/investigation.ts'
@@ -487,20 +487,15 @@ describe('续读和分批', () => {
   })
 
   const batch = {
-    sessions: 1, submitted: true, yielding: false, tokenLimit: 200_000, readingStopped: false, remainingChars: 10,
+    stopped: false,
     unreached: { findings: ['a'], gaps: ['b'] }, unseen: [] as string[],
   }
   it.each([
-    ['正文用完', { remainingChars: 0 }, batch.unreached],
-    ['停读', { readingStopped: true }, batch.unreached],
+    ['停读', { stopped: true }, batch.unreached],
     ['有额度却没处理', {}, undefined],
-    ['只剩变过的记忆', { remainingChars: 0, unreached: { findings: [], gaps: [] } }, undefined],
+    ['只剩变过的记忆', { stopped: true, unreached: { findings: [], gaps: [] } }, undefined],
     ['还有没给过的矛盾', { unseen: ['c', 'd', 'e'] }, { findings: ['a', 'c', 'd'], gaps: ['b'] }],
     ['第二场最多再给三对', { unreached: { findings: [], gaps: [] }, unseen: ['c', 'd', 'e', 'f'] }, { findings: ['c', 'd', 'e'], gaps: [] }],
-    ['已经开过两场', { sessions: 2, unseen: ['c'] }, undefined],
-    ['不足开场额度', { tokenLimit: investigationTokenLimit(600_001, 500_000), unseen: ['c'] }, undefined],
-    ['需要让路', { yielding: true, unseen: ['c'] }, undefined],
-    ['没有交成', { submitted: false, unseen: ['c'] }, undefined],
   ] as const)('%s时按剩余线索决定是否再开和给哪些', (_, patch, expected) => {
     expect(nextInvestigationBatch({ ...batch, ...patch })).toEqual(expected)
   })
@@ -512,30 +507,20 @@ describe('读取和用量', () => {
     expect(investigationLimits).toMatchObject({ memoryHits: 10, dialogueHits: 8 })
   })
 
-  const before = { steps: 15, usageTokens: 199_999, lastTokens: 10_000, rejections: 2 }
+  const before = { steps: 15, usageTokens: 199_999, lastTokens: 10_000 }
   it.each([
-    ['三项刚好都不到八成', {}, 719_999, false, undefined],
-    ['时间八成', {}, 720_000, true, undefined],
-    ['步数八成', { steps: 16 }, 0, true, undefined],
-    ['用量八成', { usageTokens: 200_000 }, 0, true, undefined],
-    ['恰够三次请求', { usageTokens: 190_000, lastTokens: 20_000 }, 0, false, undefined],
-    ['差一个才够三次请求', { usageTokens: 190_001, lastTokens: 20_000 }, 0, true, undefined],
-    ['步数到顶', { steps: 20 }, 0, true, 'pre-step'],
-    ['用量到顶', { usageTokens: 250_000 }, 0, true, 'pre-step'],
-    ['用量越线', { usageTokens: 560_000 }, 0, true, 'pre-step'],
-    ['时长到顶', {}, 900_000, true, 'immediate'],
-    ['第三次退回', { rejections: 3 }, 0, true, 'immediate'],
+    ['三项刚好都不到八成', {}, 719_999, false, false],
+    ['时间八成', {}, 720_000, true, false],
+    ['步数八成', { steps: 16 }, 0, true, false],
+    ['用量八成', { usageTokens: 200_000 }, 0, true, false],
+    ['恰够三次请求', { usageTokens: 190_000, lastTokens: 20_000 }, 0, false, false],
+    ['差一个才够三次请求', { usageTokens: 190_001, lastTokens: 20_000 }, 0, true, false],
+    ['步数到顶', { steps: 20 }, 0, true, true],
+    ['用量到顶', { usageTokens: 250_000 }, 0, true, true],
+    ['用量越线', { usageTokens: 560_000 }, 0, true, true],
+    ['时长到顶', {}, 900_000, true, true],
   ] as const)('%s时按本场实际额度判断停读和取消时机', (_, patch, elapsed, readingStopped, cancel) => {
     expect(investigationBudget({ ...before, ...patch }, elapsed, 250_000)).toEqual({ readingStopped, cancel })
-  })
-
-  it('每次请求只加一步，含缓存和越线用量，退回按次计，执行时问关系只加用量', () => {
-    const once = countInvestigation(before, { kind: 'request', usage: { inputTokens: 2, outputTokens: 3, cacheReadTokens: 7, cacheWriteTokens: 9 } })
-    expect(once).toEqual({ ...before, steps: 16, usageTokens: 200_020, lastTokens: 21 })
-    const twice = countInvestigation(once, { kind: 'request', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 60_000 } })
-    expect(twice).toEqual({ ...before, steps: 17, usageTokens: 260_020, lastTokens: 60_000 })
-    expect(countInvestigation(twice, { kind: 'rejected' })).toEqual({ ...twice, rejections: 3 })
-    expect(countInvestigation(twice, { kind: 'relation', tokens: 999 })).toEqual({ ...twice, usageTokens: 261_019 })
   })
 
   it('整串累计包括取消和中断的场，别的串不计，没串号的续跑算不了', () => {

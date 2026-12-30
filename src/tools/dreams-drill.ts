@@ -301,6 +301,7 @@ export const drillDownStep = (deps: DrillDownStepDeps): DreamsStep => ({
   name: 'drill-down',
   needsChanges: true,
   async run(ctx) {
+    if (ctx.isInvestigated) return
     const limit = resolveMaxDrillDowns(deps.maxDrillDowns())
     if (limit === 0) return
     const read = await deps.store.readRaw(ctx.scope)

@@ -33,6 +33,8 @@ export interface DreamAgentInput {
   onStart(sessionId: string): Promise<void>
   /** 每次请求结束一次，未报告用量记零。达到步数或用量上限时返回 pre-step。 */
   onRequest(tokens: number): 'pre-step' | undefined
+  /** 工具执行后才知道提交是否已连续退回三次。没有退回机制的调用方省略。 */
+  shouldStop?(): boolean
   submitted(): boolean
   /** 自然结束仍未提交时可追发一次。 */
   reminder(): string | undefined
@@ -52,5 +54,6 @@ export type DreamAgentResult =
 /** 宿主提供的独立梦境会话。能力按调用时探测。 */
 export interface DreamAgentHost {
   isAvailable(): boolean
+  investigationSessionStatus(sessionId: string): Promise<{ isArchived?: boolean; isGone?: boolean }>
   run(input: DreamAgentInput): Promise<DreamAgentResult>
 }

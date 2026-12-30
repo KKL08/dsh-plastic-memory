@@ -1,6 +1,7 @@
+import { basename } from 'node:path'
 import { z } from 'zod'
 import { DREAM_SUBMIT_TOOL, type DreamSubmission } from '../base/dream-submission.ts'
-import type { DreamTool } from '../capabilities/dream-agent.ts'
+import type { DreamAgentHost, DreamAgentInput, DreamTool } from '../capabilities/dream-agent.ts'
 import { MEMORY_TOOL_NAMES } from '../contract-codes.ts'
 import { basisOf, fieldDigest, scanFingerprint } from '../governance/changeset.ts'
 import { isUserRaised, type PendingDecisionsStore } from '../governance/decisions.ts'
@@ -12,6 +13,7 @@ import { reviewConclusionStep } from '../governance/op-steps.ts'
 import { oneLine } from '../governance/dreams-tidy.ts'
 import {
   dreamSubmitSchema, submissionContent, validateSubmission, type InvestigationContext, type SubmissionError,
+  advanceInvestigationCursor, investigationBudget, investigationChainUsage, investigationTokenLimit, nextInvestigationBatch,
   investigationLimits, investigationPairs, issueRef, newInvestigationRefs, readAllowance, setSourceState, unreachedClues,
   type DreamSubmit, type InvestigationRecords, type InvestigationRefs,
 } from '../governance/investigation.ts'
@@ -34,23 +36,19 @@ import { isCompleteRead, type LocatedRecord } from '../storage/table.ts'
 import { readIndex, topicDisplayName, UNSORTED_TITLE } from '../topic-index.ts'
 import { DIALOGUE_PATH_BUDGET_MS, createContextFilter, finishDialogue, listSessionTable, retrieveDialogue, runPath, type DialogueSearchDeps } from './dialogue-search.ts'
 import { applyDrillConclusion, drillAnchorsOf, drillRead, markGaps, noteUnreadable, type DrillOmission } from './dreams-drill.ts'
-import { applyReviewConclusion, askReviewRelations, batchUndoneAt, permitOf, reviewCandidates, updateOp, type SessionReviewDeps } from './dreams-review.ts'
-import { DREAMS_APPLY_MAX_OPS, DreamsEntryGone, withRestoreNote, incompleteScopeError, type DreamsStepContext } from './dreams-run.ts'
-import { applyFindingConclusion, commitFinding, evidenceKindOf, type ResolveFindingsDeps } from './dreams-tiers.ts'
+import { applyReviewConclusion, askReviewRelations, batchUndoneAt, openUpdateTargets, permitOf, reviewCandidates, updateOp, type SessionReviewDeps } from './dreams-review.ts'
+import { DREAMS_APPLY_MAX_OPS, DreamsEntryGone, withRestoreNote, incompleteScopeError, type DreamsStep, type DreamsStepContext } from './dreams-run.ts'
+import { INVESTIGATION_VERSION, applyFindingConclusion, commitFinding, evidenceKindOf, reopenUnlocked, type ResolveFindingsDeps } from './dreams-tiers.ts'
 import { sessionReadPolicy } from './session-access.ts'
-import { locateCopy, readCopyEvidenceForDeletion } from './workspace-gate.ts'
-
-/** 调查按自己的核实依据跳过已查的对，旧步骤的提示词版本单独计。 */
-export const INVESTIGATION_VERSION = 'investigate-1'
+import { locateCopy } from './workspace-gate.ts'
 
 /** 会话建好后才有宿主编号。对话记录决定是否提供工具，检索来源另管能否搜索。 */
 export interface InvestigationDeps extends ResolveFindingsDeps {
-  decisions: ResolveFindingsDeps['decisions'] & Pick<PendingDecisionsStore, 'getChecked' | 'listSettledChecked' | 'recordInvestigation' | 'recordDrillReport' | 'appendDreamsSuggestion' | 'appendDreamsImportantIds'>
+  decisions: ResolveFindingsDeps['decisions'] & Pick<PendingDecisionsStore, 'getChecked' | 'listSettledChecked' | 'investigationUsage' | 'recordInvestigation' | 'recordDrillReport' | 'appendDreamsSuggestion' | 'appendDreamsImportantIds'>
   dreams: ResolveFindingsDeps['dreams'] & SessionReviewDeps['dreams']
   host: SessionReviewDeps['host']
   noReview: SessionReviewDeps['noReview']
   types: SessionReviewDeps['types']
-  isRunRestored(runId: string): Promise<boolean>
   maxDrillDowns(): unknown
   recordsEnabled(): boolean
   searchEnabled(): boolean
@@ -86,22 +84,6 @@ function tool<T extends z.ZodObject>(name: string, description: string, schema: 
   }
 }
 
-async function reopen(entry: PendingDecision, basis: string, ctx: DreamsStepContext, deps: InvestigationDeps) {
-  let reopened: PendingDecision | undefined
-  const result = await deps.decisions.reviseFinding(entry.id, (current, live) => {
-    if (current.dreamsHold?.cause !== 'locked' || current.dreamsHold.fromKind !== entry.dreamsHold?.fromKind
-      || isUserRaised(current) || !isPairInScope(current, ledgerLabel(ctx.scope)) || current.baselineRef !== undefined
-      || live.length !== 2 || live.some(r => r?.status !== 'active' || isLocked(r, deps.now()))
-      || pairBasis(live as Pair, INVESTIGATION_VERSION) !== basis) return
-    const { dreamsHold, change: _change, evidence: _evidence, ...rest } = current
-    reopened = { ...rest, kind: dreamsHold.fromKind }
-    return reopened
-  }, id => locateCopy(deps.store, id, ctx.scope),
-  (id, label) => readCopyEvidenceForDeletion(deps.store, scopeOfLedger(label!), id), message => deps.log.warn(message))
-  if (result === 'written') return reopened
-  ctx.skip({ kind: 'resolve', target: entry.id, reason: result === 'stale' ? 'basis-changed' : result === 'gone' ? 'entry-changed' : 'busy' })
-}
-
 async function eligiblePairs(ctx: DreamsStepContext, deps: InvestigationDeps, entries: PendingDecision[], all: Map<string, LocatedRecord>, pending: Set<string>) {
   const undone = await deps.dreams.undoneMerges(ctx.scope)
   if (!undone) throw new Error('撤销过的梦境结论读不全，这一步没有处理')
@@ -121,7 +103,7 @@ async function eligiblePairs(ctx: DreamsStepContext, deps: InvestigationDeps, en
     for (const r of locked) lockedIds.add(r.id)
     if (unlock) {
       if (locked.length) continue
-      const current = await reopen(entry, basis, ctx, deps)
+      const current = await reopenUnlocked({ entry, basis, version: INVESTIGATION_VERSION }, ctx, deps)
       if (!current) continue
       entry = current
     }
@@ -187,7 +169,7 @@ export function createInvestigation(ctx: DreamsStepContext, deps: InvestigationD
     const entries = await deps.decisions.list()
     const ordered = batch ? batch.findings.flatMap(id => entries.filter(e => e.id === id))
       : investigationPairs(entries, await deps.dreams.resolveCursor(ctx.scope))
-    const { pending } = await pastDecisions(ctx, deps)
+    const pending = await openUpdateTargets(ctx.scope, deps)
     const { pairs, lockedIds } = await eligiblePairs(ctx, deps, ordered, all, pending)
     const changed = [...all.values()].filter(({ record: r }) => !lockedIds.has(r.id) && !ctx.isHeldForNextRun(r.id) && ctx.isChanged(r.id))
     const candidates = limit ? await gapCandidates(ctx, deps, batch ? changed.filter(({ record }) => batch.gaps.includes(record.id)) : changed, entries) : []
@@ -223,6 +205,7 @@ export function createInvestigation(ctx: DreamsStepContext, deps: InvestigationD
       given.add(record.id)
       return { ...brief(record), gaps, content: [...mask(record.content)].slice(0, DRILL_CONTENT_CLIP).join('') }
     })
+    const gapRefs = gaps.map(g => g.memory)
     // 变化只作索引，首场最多带四十行，第二场只续查前两类。
     const recent = batch ? [] : changed.map(f => f.record).filter(r => !given.has(r.id))
       .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 40).map(r => brief(r))
@@ -386,6 +369,7 @@ export function createInvestigation(ctx: DreamsStepContext, deps: InvestigationD
       // 按词未命中也已试读这对发现，但不能据此认定出处读不到。
       for (const f of paired) attempted.add(f.id)
       if (outcome.kind === 'missed') return outcome.reason + ' 按词没找到，请换词或省去 query 读出处。'
+      if (outcome.kind === 'retry' && gapRefs.includes(memory)) ctx.markUnprocessed([memoryId])
       refs = setSourceState(refs, source, outcome.kind === 'unreadable' ? 'unavailable' : outcome.kind)
       if (outcome.kind !== 'read') return outcome.reason + (outcome.kind === 'retry'
         ? ' 这次暂时读不出，请先查其他线索，稍后再试。' : ' 已确认这处读不到，请查其他出处或按已有依据提交。')
@@ -456,13 +440,11 @@ export function createInvestigation(ctx: DreamsStepContext, deps: InvestigationD
     const submission = await prepareSubmission(ctx, deps, number, () => refs, pairs,
       new Map(gaps.map(g => [g.memory, g.gaps[0] ?? 'investigate'])), tools.some(t => t.name === 'dream_search_dialogue'))
     tools.push(submission.submit)
-    const gapRefs = gaps.map(g => g.memory)
     return {
       system: submission.system, guard: submission.guard, submitted: submission.submitted, execute: submission.execute,
       onStart: submission.onStart, shouldStop: submission.shouldStop,
-      get rejections() { return submission.rejections },
       prompt, tools, gaps: gapRefs, unseen: pairs.slice(investigationLimits.pairs).map(p => p.entry.id), attempted,
-      /** 仅在最后一场因额度停读、让路、出错或被取消时调用。没交成计划传空数组。 */
+      /** 仅在最后一场因额度停读或被取消时调用。没交成计划传空数组。 */
       markUnreached(items: DreamSubmit['items']) {
         ctx.markUnprocessed(unreachedClues(refs, items, gapRefs, limit - used.size).gaps)
       },
@@ -534,7 +516,6 @@ async function pastDecisions(ctx: DreamsStepContext, deps: InvestigationDeps) {
   const ledger = await deps.decisions.listSettledChecked()
   if (!ledger.isComplete) throw new Error('梦境记录读不全')
   const history: InvestigationContext['history'][number][] = []
-  const pending = new Set<string>()
   for (const row of ledger.entries) {
     if (row.kind !== 'brewing-dreams-run' || row.workspaces?.[0] !== ledgerLabel(ctx.scope) || (!row.drillDown && !row.sessionReview && !row.dreamsResults)) continue
     const restored = batchUndoneAt(row) !== undefined || await deps.isRunRestored(row.id)
@@ -542,7 +523,6 @@ async function pastDecisions(ctx: DreamsStepContext, deps: InvestigationDeps) {
     for (const item of row.sessionReview?.items ?? []) {
       const isPending = !restored && item.draftState === 'open'
       const memoryId = item.draft?.update?.memoryId ?? item.target?.memoryId ?? item.memoryId
-      if (isPending && item.draft?.update) pending.add(item.draft.update.memoryId)
       if (isPending || item.draftState === 'dismissed' || (item.draftState === 'adopted' && undone(item.receiptOp)) || (restored && item.receiptOp)) {
         history.push({ memoryId, sessionId: item.sessionId, seqs: item.excerpts.map(e => e.seq), isPending })
       }
@@ -557,7 +537,7 @@ async function pastDecisions(ctx: DreamsStepContext, deps: InvestigationDeps) {
       if (result.isLaterSaid) for (const e of result.excerpts) history.push({ memoryId: result.older, sessionId: e.sessionId, seqs: [e.seq], isPending: false })
     }
   }
-  return { history, pending }
+  return history
 }
 
 async function reviewContext(ctx: DreamsStepContext, deps: InvestigationDeps) {
@@ -591,7 +571,7 @@ async function prepareSubmission(ctx: DreamsStepContext, deps: InvestigationDeps
     async execute(input, control) {
       if (sealed) return submittedResult
       const refs = currentRefs()
-      const { history } = await pastDecisions(ctx, deps)
+      const history = await pastDecisions(ctx, deps)
       const { reviews, review: now } = await reviewContext(ctx, deps)
       const undoneMerges = await deps.dreams.undoneMerges(ctx.scope)
       if (!undoneMerges) throw new Error('撤销过的梦境结论读不全，这一步没有处理')
@@ -632,7 +612,6 @@ async function prepareSubmission(ctx: DreamsStepContext, deps: InvestigationDeps
       const { save } = await sessionReport(ctx, deps, sessionId)
       await save()
     },
-    get rejections() { return rejections },
     async execute() {
       const taken = plan
       plan = undefined
@@ -751,7 +730,7 @@ function phase(item: Item) {
   return 5
 }
 
-async function sessionReport(ctx: DreamsStepContext, deps: InvestigationDeps, sessionId: string) {
+async function investigationReport(ctx: DreamsStepContext, deps: InvestigationDeps) {
   const { decisions, store } = deps
   const id = ctx.runId
   // 调查即使只留下建议也要有批次条目。走运行上下文建条目，后续每项都在原写入段里记报告。
@@ -759,15 +738,21 @@ async function sessionReport(ctx: DreamsStepContext, deps: InvestigationDeps, se
   const checked = await decisions.getChecked(id)
   if (checked.kind !== 'found') throw new DreamsEntryGone()
   const report: DreamsInvestigation = checked.entry.investigation ?? { sessions: [], kept: [], rejected: [] }
+  async function record(write: () => Promise<boolean>) {
+    if (!await store.writeSection(write)) throw new DreamsEntryGone()
+  }
+  const save = () => record(() => decisions.recordInvestigation(id, report))
+  report.chainId = ctx.chainId
+  return { report, save, record }
+}
+
+async function sessionReport(ctx: DreamsStepContext, deps: InvestigationDeps, sessionId: string) {
+  const { report, save, record } = await investigationReport(ctx, deps)
   let session = report.sessions.find(s => s.sessionId === sessionId)
   if (!session) {
     session = { sessionId, at: deps.now(), state: 'running' }
     report.sessions.push(session)
   }
-  async function record(write: () => Promise<boolean>) {
-    if (!await store.writeSection(write)) throw new DreamsEntryGone()
-  }
-  const save = () => record(() => decisions.recordInvestigation(id, report))
   return { report, session, save, record }
 }
 
@@ -953,7 +938,7 @@ async function executePlan(ctx: DreamsStepContext, deps: InvestigationDeps, numb
       // 改法来自关系判断，查重仍用提交时的原稿，避免换过摘句就认不出同一结论。
       const base = { draft, isAuto: judged.action !== 'hand', refs: messages, seqs, key, blocker: seqs[0] }
       const result = await applyReviewConclusion({
-        ...(item.action === 'correct' ? { opId: op } : {}),
+        ...(item.action !== 'create' ? { opId: op } : {}),
         conclusion: { ...base, signature, target, relation, parts: [{ ...base, draft: { ...draft, content } }] },
         workspacePath, sessionId: sid, ...(gen !== undefined ? { gen } : {}), batchFrom: seqs[0], end: seqs.at(-1)!,
         prior: entry?.conclusions.filter(c => c.gen === gen && c.state !== REVIEW_STAGED) ?? [], written, judged, recheck,
@@ -962,7 +947,7 @@ async function executePlan(ctx: DreamsStepContext, deps: InvestigationDeps, numb
       if (!result.item) return reject(item, result.deferredReason ?? 'candidates-changed')
       if (result.item.action === 'skipped' && result.item.reason !== 'older-than-update') await reject(item, result.item.reason!)
       // 两个目标可能引用同一句话、交同一份正文。结论身份相同，报告里的稿仍要能分别采纳。
-      if (item.action === 'correct') result.item.id = op
+      if (item.action !== 'create') result.item.id = op
       await ctx.recordReview({ sessions: [], items: [result.item] })
       if (result.handed?.length) await deps.dreams.addReviewConclusions(workspacePath, sid, result.handed)
       if (target && item.action === 'correct' && isImportant(target, deps.focusTypes()) && (result.item.draft || result.item.receiptOp)) {
@@ -1036,3 +1021,165 @@ async function executePlan(ctx: DreamsStepContext, deps: InvestigationDeps, numb
   if (!ctx.shouldStop()) session.state = 'executed'
   await save()
 }
+
+/** 一次运行共用一个宿主入口。会话编号由宿主挂载后交回，刷新待处理视图让提交卡片及时显示结果。 */
+export interface InvestigateStepDeps extends Omit<InvestigationDeps, 'sessionId'> {
+  agent: Pick<DreamAgentHost, 'isAvailable' | 'run'>
+  requestPending(): Promise<void>
+}
+
+/** 调查接替下钻补全和处理矛盾。首场没发请求就建不成，或七天剩余用量不够开首场，才交还给这两步。 */
+export const investigateStep = (deps: InvestigateStepDeps | undefined): DreamsStep => ({
+  name: 'investigate',
+  needsChanges: false,
+  async run(ctx) {
+    if (!deps?.agent.isAvailable() || ctx.chainId === undefined) return
+    ctx.isInvestigated = true
+    let sessionId: string
+    const source = { ...deps, sessionId: () => sessionId }
+    const offered: InvestigationRecords['f'][] = []
+    const attempts: Set<string>[] = []
+    const tokenLimit = async (weekLeft = ctx.weeklyTokensLeft()) => investigationTokenLimit(
+      await deps.decisions.investigationUsage(ctx.chainId, investigationChainUsage), weekLeft)
+    async function fallBack(reason: string) {
+      ctx.isInvestigated = false
+      const { report, save } = await investigationReport(ctx, source)
+      report.fallback = reason
+      await save()
+    }
+    let usage = Promise.resolve()
+    let tokens = 0
+    // 宿主事件和关系判断的用量回调都不等异步写入。先同步扣额度，同一场按收到的顺序写账。
+    function addUsage(n: number) {
+      tokens += n
+      usage = usage.then(() => ctx.addUsage(n))
+      return usage
+    }
+    const stepCtx = Object.assign(Object.create(ctx) as DreamsStepContext, { addUsage, signal: ctx.investigationSignal })
+    const prepare = createInvestigation(stepCtx, source)
+
+    async function runSession(number: number, batch: Awaited<ReturnType<typeof prepare>>, ceiling: number) {
+      const { provider, model, reasoningEffort } = await ctx.llm()
+      if (ctx.shouldStop()) return
+      tokens = 0
+      let steps = 0
+      let lastTokens = 0
+      let startedAt: number | undefined
+      let readingStopped = false
+      let beforeSubmit = false
+      const budget = () => investigationBudget({ steps, usageTokens: tokens, lastTokens },
+        source.now() - startedAt!, ceiling)
+      const input: DreamAgentInput = {
+        runId: ctx.runId, batch: number, model: { provider, model, reasoningEffort },
+        projectName: ctx.scope.kind === 'workspace' ? basename(ctx.scope.workspacePath) : undefined,
+        system: batch.system, prompt: '本场最多 ' + investigationLimits.steps + ' 步，限时 ' + investigationLimits.durationMs / 60000 +
+          ' 分钟，用量上限 ' + ceiling + ' token。\n' + batch.prompt,
+        signal: ctx.investigationSignal, timeoutMs: investigationLimits.durationMs, tools: batch.tools,
+        submitted: batch.submitted, shouldStop: batch.shouldStop,
+        async onStart(id) {
+          sessionId = id
+          await batch.onStart(id)
+          startedAt = source.now()
+        },
+        guard(name) {
+          readingStopped ||= budget().readingStopped
+          return batch.guard(name) ?? (readingStopped && name !== DREAM_SUBMIT_TOOL ? '读取已停，请整理后提交' : undefined)
+        },
+        onRequest(n) {
+          // 提交本身越线不算被迫停读。封存后的追问也不能改变当时的判定。
+          if (!batch.submitted()) beforeSubmit = readingStopped
+          steps++
+          lastTokens = n
+          void addUsage(n)
+          const current = budget()
+          readingStopped ||= current.readingStopped
+          return current.cancel ? 'pre-step' : undefined
+        },
+        reminder() {
+          return '请用 ' + DREAM_SUBMIT_TOOL + ' 提交核实结果。没有改动也请提交，说明核实了什么。'
+        },
+      }
+      let plan: DreamSubmit | undefined
+      let reason: string | undefined
+      let incomplete = false
+      let result
+      try {
+        result = await source.agent.run(input)
+        if (result.kind === 'not-started') return result
+        plan = await batch.execute()
+        const { outcome } = result
+        if (!plan) reason = batch.shouldStop() ? 'rejected' : typeof outcome === 'string' ? outcome : outcome.kind
+      } finally {
+        // 账本留空的用量会按整场上限扣。宿主或执行中途抛错，也要留下已经收到的实际用量。
+        await usage
+        if (startedAt !== undefined) {
+          const { session, save } = await sessionReport(ctx, source, sessionId)
+          session.steps = steps
+          session.usageTokens = tokens
+          if (session.state === 'running') {
+            session.state = 'stopped'
+            session.reason = reason
+          }
+          incomplete = session.state === 'submitted'
+          await save()
+          await source.requestPending()
+        }
+      }
+      return { ...result, plan, reason, readingStopped, beforeSubmit, incomplete }
+    }
+
+    let next: Batch | undefined
+    let limit = await tokenLimit()
+    try {
+      for (let number = 1; number <= investigationLimits.sessions; number++) {
+        if (ctx.shouldStop()) return
+        const batch = await prepare(next)
+        if (ctx.shouldStop() || !batch.prompt) return
+        if (limit === undefined) {
+          // 这一串自己的额度还够，只是七天剩余不够。下钻补全和处理矛盾照跑，矛盾和缺口不用等到下次。
+          if (await tokenLimit(Infinity) !== undefined) return fallBack('weekly-limit')
+          batch.markUnreached([])
+          return ctx.notDone('limit')
+        }
+        offered.push(...batch.refs.f.values())
+        attempts.push(batch.attempted)
+        const ended = await runSession(number, batch, limit)
+        if (!ended) return
+        if (ended.kind === 'not-started') {
+          if (ended.reason === 'cancelled') return ctx.yieldInvestigation()
+          if (number > 1) {
+            batch.markUnreached([])
+            return ctx.notDone(ended.reason)
+          }
+          if (ended.reason !== 'unavailable') return fallBack(ended.reason)
+          ctx.isInvestigated = false
+          return
+        }
+        const { plan, reason, outcome, readingStopped, beforeSubmit } = ended
+        // 宿主只知道封存成功，执行中途让路的那一场仍要保持未读。
+        ctx.acknowledgements.push(pending => ended.acknowledge(pending || ended.incomplete))
+        if (ctx.shouldStop()) return
+        if (!plan) {
+          if (typeof outcome !== 'string') return ctx.fail(outcome.kind, outcome)
+          if (readingStopped || !batch.remainingChars || outcome === 'user' || outcome === 'cancelled' || reason === 'limit') batch.markUnreached([])
+          return ctx.notDone(reason!)
+        }
+        const unreached = unreachedClues(batch.refs, plan.items, batch.gaps, batch.slotsLeft)
+        const stopped = beforeSubmit || batch.remainingChars === 0
+        next = number < investigationLimits.sessions ? nextInvestigationBatch({ stopped, unreached, unseen: batch.unseen }) : undefined
+        if (!next) {
+          if (stopped) ctx.markUnprocessed(unreached.gaps)
+          return
+        }
+        limit = await tokenLimit()
+        if (limit === undefined) {
+          ctx.markUnprocessed(unreached.gaps)
+          return ctx.notDone('limit')
+        }
+      }
+    } finally {
+      const cursor = advanceInvestigationCursor(offered, new Set(attempts.flatMap(ids => [...ids])))
+      if (cursor) await deps.dreams.saveResolveCursor(ctx.scope, ctx.runId, cursor)
+    }
+  },
+})

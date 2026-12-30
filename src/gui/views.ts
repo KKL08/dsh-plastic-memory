@@ -29,7 +29,7 @@ import {
   type DreamDraftKind, type DreamsProposalView, type DreamsRunState, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type ProjectName, type ProjectsView, type ProjectSwitchItem, type SessionView,
 } from './contract.ts'
 import { GLOBAL_SCOPE_KEY, isInScope, ledgerLabel, sameScope, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
-import { INVESTIGATION_VERSION } from '../tools/dreams-investigate.ts'
+import { INVESTIGATION_VERSION } from '../tools/dreams-tiers.ts'
 import type { ProjectSwitchOffer } from '../tools/project-switch.ts'
 import { isCopyOf, workspaceLabel } from '../tools/workspace-gate.ts'
 import { checkupDuty, dreamsScopeStatus, resolveDreamsEnabled, usageWithin, DREAMS_ALL_KEY, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'

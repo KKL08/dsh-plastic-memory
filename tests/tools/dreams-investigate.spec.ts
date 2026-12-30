@@ -26,6 +26,7 @@ import { layerOf, REPLACED_VERSION, STATE_CHANGE_VERSION } from '../../src/stora
 import { SidecarStore } from '../../src/storage/sidecar.ts'
 import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
 import { createInvestigation, type InvestigationDeps } from '../../src/tools/dreams-investigate.ts'
+import { resolveFindingsStep } from '../../src/tools/dreams-tiers.ts'
 import { runDreams, type DreamsStepContext } from '../../src/tools/dreams-run.ts'
 import { ownDirectory } from '../helpers/attribution.ts'
 import { commitIndexedBatch, keywordCandidates } from '../helpers/dialogue-batch.ts'
@@ -125,7 +126,7 @@ it('旧版核实仍给，同版跳过，第二场先补漏再取新对，重读�
     expect(first.gaps).toEqual([])
     await w.store.update({ id: 'mem_20', workspacePath: '/proj/a' }, r => ({ ...r, content: '新正文' }))
     const unreached = unreachedClues(first.refs, ['f1', 'f3'].map(finding => ({ action: 'keep', finding, reason: '保留' })), [], 0)
-    const second = await prepare(nextInvestigationBatch({ sessions: 1, submitted: true, yielding: false, tokenLimit: 300000, readingStopped: false, remainingChars: 1, unreached, unseen: first.unseen }))
+    const second = await prepare(nextInvestigationBatch({ stopped: false, unreached, unseen: first.unseen }))
     expect([...second.refs.f.values()].map(f => f.id)).toEqual([ids[1], ...ids.slice(3)])
     expect(second.refs.m.get('m1')).toMatchObject({ memoryId: 'mem_20', content: '新正文' })
     expect(second.prompt).toContain('新正文')
@@ -1118,6 +1119,43 @@ it('写完第一对后在下一项退出，已完成的报告和结案都在，�
   expect(await w.store.get(rows[0].id, W)).toEqual(before)
 })
 
+it.each(['出稿', '直接补'])('同一句话给两条正文相同的记忆补证，%s时两条都有结果', async mode => {
+  if (mode === '出稿') w.switchAt = sec(3)
+  await enableReview(w)
+  await seed(w, ['甲', '乙'].map((name, i) => ({ id: 'mem_' + i, name, content: '周五发布', sourceTrail: [anchor('s2')] })))
+  await dialogue(1, '甲乙都在周五发布')
+  const id = await run(async ctx => {
+    const { b, evidence } = await investigateDialogue(ctx, '周五发布')
+    for (const memory of ['m1', 'm2']) await call(b, 'read_memory', { memory })
+    expect(await submit(b, { ...support, evidence }, { ...support, evidence, memory: 'm2' })).toContain('已提交')
+    await b.execute()
+  })
+  const row = await ledgerEntry(w, id)
+  expect(row?.investigation?.rejected).toEqual([])
+  const items = row!.sessionReview!.items
+  expect(items.map(i => i.target?.memoryId).sort()).toEqual(['mem_0', 'mem_1'])
+  expect(items.map(i => i.action)).toEqual(mode === '出稿' ? ['handed', 'handed'] : ['corroborated', 'corroborated'])
+  expect(new Set(items.map(i => i.id)).size).toBe(2)
+})
+
+it('矛盾里有一条正等用户看更新稿时，改走原来的处理矛盾也先不碰这一对', async () => {
+  const { entry } = await databases('生产库改为可写', undefined, 20)
+  replies(conflict(production, '生产库可写。'))
+  const id = await run(async ctx => {
+    const { b, evidence } = await investigateDialogue(ctx, '生产库')
+    expect(await submit(b, { ...single, evidence })).toContain('已提交')
+    await b.execute()
+  })
+  const draft = (await ledgerEntry(w, id))!.sessionReview!.items[0]!
+  expect(draft.draftState).toBe('open')
+  const resolve = () => run(async ctx => { await resolveFindingsStep(deps).run(ctx) })
+  await resolve()
+  expect(await w.dreams.resolveCursor(W)).toBeUndefined()
+  expect(await dismissReviewDraft(id, draft.id, draftDeps(w))).toBe('dismissed')
+  await resolve()
+  expect((await w.dreams.resolveCursor(W))?.id).toBe(entry.id)
+})
+
 it('调查新建后让路，删除后重新调查也认得同一结论', async () => {
   await enableReview(w)
   await seed(w, [{ id: 'mem_a', sourceTrail: [anchor('s1')] }])
@@ -1212,7 +1250,6 @@ it('第三次退回让原因先落日志，后续工具全拒并通知下一步�
       const rejection = await submitTool.execute({ outcome: 'changes', note: '', items: [{ ...refine, evidence: ['e8'] }] },
         { signal, concludeTurn() { throw new Error('退回却封存了') } })
       expect(rejection).toContain('unknown-ref')
-      expect(b.rejections).toBe(i)
       expect(signal.aborted).toBe(false)
       expect(parseDreamSubmission(rejection)).toMatchObject({ status: 'rejected', errors: [{ code: 'unknown-ref', index: 0 }] })
       expect(b.shouldStop()).toBe(i === 3)
@@ -1748,6 +1785,16 @@ it.each(['漏掉撤回', '按词补读', '只漏助手', '撤回在出处外'])(
     expect(raw.includes('后面还有用户原话没读到')).toBe(missingUser)
     expect(!!b.refs.e.get('e2')?.truncated).toBe(missingUser)
   })
+})
+
+it('缺口的出处这次暂时读不出，下次运行仍算没处理', async () => {
+  const [target] = await seed(w, [{ type: 'decision', sourceTrail: [anchor('s1')] }])
+  await run(async ctx => {
+    const b = await createInvestigation(ctx, deps)()
+    w.sessions.set('s1', null)
+    expect(await call(b, 'read_source', { memory: 'm1' })).toContain('log-unreadable')
+  })
+  await run(async ctx => { expect(ctx.isChanged(target.id)).toBe(true) })
 })
 
 it('后一条用户消息只读到开头，撤回写在没读到的末尾，引用前一条也只出稿', async () => {

@@ -5,7 +5,7 @@ import { anchorsOf, isDshAnchor, newMemoryId, type MemoryRecord } from '../recor
 import { initialProvenance, type ChangeAnchor } from '../change.ts'
 import { historyWithMerged } from '../merged-history.ts'
 import type { MemoryTypeDefinition } from '../types.ts'
-import { scopeKey, scopeOfLedger, visibleScope, type Scope } from '../scope.ts'
+import { ledgerLabel, scopeKey, scopeOfLedger, visibleScope, type Scope } from '../scope.ts'
 import { maskSecrets } from '../secrets.ts'
 import { isOwnEvent, isRealUserMessage, reviewLogProblem, type SessionLog } from '../session-log.ts'
 import { findMemoryCandidates } from '../search/memory-candidates.ts'
@@ -901,6 +901,17 @@ export async function adoptReviewDraft(entryId: string, itemId: string, deps: Re
  */
 export function batchUndoneAt(entry: Pick<PendingDecision, 'batchUndoneAt' | 'sessionReview'>): number | undefined {
   return entry.batchUndoneAt ?? entry.sessionReview?.undoneAt
+}
+
+/** 正等用户看更新稿的记忆。涉及它们的矛盾先不核实，等稿处理完再查，免得改动让稿失效。 */
+export async function openUpdateTargets(scope: Scope, deps: { decisions: Pick<PendingDecisionsStore, 'listSettledChecked'>; isRunRestored: ReviewDraftDeps['isRunRestored'] }): Promise<Set<string>> {
+  const targets = new Set<string>()
+  for (const row of (await deps.decisions.listSettledChecked()).entries) {
+    if (row.kind !== 'brewing-dreams-run' || row.workspaces?.[0] !== ledgerLabel(scope) || batchUndoneAt(row) !== undefined) continue
+    const open = row.sessionReview?.items.flatMap(i => i.draftState === 'open' && i.draft?.update ? [i.draft.update.memoryId] : []) ?? []
+    if (open.length && !await deps.isRunRestored(row.id)) for (const id of open) targets.add(id)
+  }
+  return targets
 }
 
 /**

@@ -99,6 +99,7 @@ interface EnvOpts {
   sessionTitles?: Record<string, string>
   /** 接上真的记忆梦境侧表（开关、运行记录）：命令写开关、体检视图写梦境、采纳稿的步骤处理器都接它。 */
   withDreams?: true
+  investigationSessionStatus?: MemoryCommandDeps['investigationSessionStatus']
   /** 立即运行要用的调度器和活动表（桩）；给函数可以模拟还没起好（返回 undefined）。 */
   dreamsRunner?: () => DreamsRunner | undefined
   /** 「不回看」清单；给了同时接上 list-review-sessions（会话列表、存档名单取 reviewHost）。 */
@@ -168,6 +169,7 @@ function env(opts: EnvOpts = {}) {
     retentionMs: () => RETENTION_MS, isEnabled: opts.dreamSnapshots.isEnabled ?? (() => true), now: () => clock.now, log: opts.log ?? { warn() {} },
   })
   const command = createMemoryCommand({
+    investigationSessionStatus: opts.investigationSessionStatus,
     ...workspaceProjects,
     ...(opts.onProjectReplaced === undefined ? {} : { onProjectReplaced: opts.onProjectReplaced }),
     ...(dreamSnapshots === undefined ? {} : { dreamSnapshots }),

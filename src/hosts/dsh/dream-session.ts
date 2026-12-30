@@ -32,6 +32,7 @@ interface Workspace {
   detachSession(id: string): Promise<void>
 }
 interface Registry {
+  resolveBySession?(id: string): Workspace | undefined
   create(path: string, title: string): Promise<Workspace>
   findByMainDirectory(path: string): Promise<readonly Workspace[]>
   insertBefore(id: string): Promise<unknown>
@@ -171,6 +172,7 @@ function investigation(input: DreamAgentInput) {
   let throughTurn = 0
   let outcome: Outcome | undefined
   let stopBeforeRequest = false
+  const atLimit = () => stopBeforeRequest || input.shouldStop?.()
   function setup(c: Context, agent: Agent) {
     investigating.add(agent)
     const cancel = () => {
@@ -203,7 +205,7 @@ function investigation(input: DreamAgentInput) {
       return undefined
     }, { prepend: true })
     c.on('agent/pre-step', async (_, next) => {
-      if (!stopBeforeRequest) return next()
+      if (!atLimit()) return next()
       cancel()
       return { kind: 'reject' }
     })
@@ -227,7 +229,7 @@ function investigation(input: DreamAgentInput) {
       if (input.signal.aborted) return 'cancelled'
       agent.followup(notice(input.prompt))
       await agent.whenIdle()
-      if (!outcome && !stopBeforeRequest && !input.submitted() && !input.signal.aborted) {
+      if (!outcome && !atLimit() && !input.submitted() && !input.signal.aborted) {
         const reminder = input.reminder()
         if (reminder) {
           agent.followup(notice(reminder))
@@ -237,7 +239,7 @@ function investigation(input: DreamAgentInput) {
       if (input.signal.aborted) return 'cancelled'
       // 用户停止或模型出错的可能是排队的追问，上一轮已经封存的提交仍然有效。
       if (input.submitted()) return 'submitted'
-      return outcome ?? (stopBeforeRequest ? 'limit' : 'unsubmitted')
+      return outcome ?? (atLimit() ? 'limit' : 'unsubmitted')
     } finally {
       clearTimeout(timer)
       input.signal.removeEventListener('abort', abort)
@@ -250,6 +252,21 @@ function investigation(input: DreamAgentInput) {
 export function createDreamAgentHost(ctx: Context, localStateDir: string, log: MemoryLogger): DreamAgentHost {
   return {
     isAvailable: () => services(ctx) !== undefined,
+    async investigationSessionStatus(sessionId) {
+      try {
+        const registry = ctx.get('workspaceRegistry') as Registry | undefined
+        if (registry?.archivedSessionIds.includes(sessionId)) return { isArchived: true }
+        // 解除挂载也会移出登记。和宿主删除时一样，再核对活动会话和持久化记录。
+        if (!registry?.resolveBySession || registry.resolveBySession(sessionId)) return {}
+        const sessions = ctx.get('sessions') as { get(id: string): unknown } | undefined
+        if (!sessions || sessions.get(sessionId) !== undefined) return {}
+        const persistence = ctx.get('sessionPersistence') as { stat(id: string): Promise<unknown> } | undefined
+        if (persistence?.stat && await persistence.stat(sessionId) === undefined) return { isGone: true }
+      } catch {
+        // 宿主还没就绪或读不到记录时，报告省略状态。
+      }
+      return {}
+    },
     async run(input) {
       const host = services(ctx)
       if (!host) return { kind: 'not-started', reason: 'unavailable' }
