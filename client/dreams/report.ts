@@ -123,13 +123,29 @@ export function runItems(runs: readonly DreamsRunReport[]): RunItem[] {
     groups.set(key, [...(groups.get(key) ?? []), run])
   }
   return [...groups].map(([key, group]): RunItem => {
-    const sorted = [...group].sort((a, b) => b.at - a.at)
+    const sorted = group.map(uniqueSuggestions).sort((a, b) => b.at - a.at)
     if (sorted.length === 1) return { run: sorted[0]!, entryIds: [sorted[0]!.entryId], entryOf: () => sorted[0]!.entryId }
     const owner = new Map<string, string>()
     for (const run of sorted) for (const op of receiptOps(run)) owner.set(op, run.entryId)
     return { run: mergeChain(key, sorted), entryIds: sorted.map(r => r.entryId), entryOf: op => owner.get(op)! }
   }).sort((a, b) => b.run.at - a.run.at)
 }
+
+type Suggestion = NonNullable<DreamsRunReport['suggestions']>[number]
+
+/** 动作相同、说的是同样几条记忆（不管先后）的建议只列一次：留有重要记忆或会漏内容的那条，别的留后一条。 */
+function dedupe(suggestions: readonly Suggestion[]): Suggestion[] {
+  const isGuarded = (s: Suggestion) => s.cause === 'important' || s.cause === 'lost-content'
+  const byKey = new Map<string, Suggestion>()
+  for (const s of suggestions) {
+    const key = [s.kind, ...[...s.memoryIds].sort()].join('|')
+    const seen = byKey.get(key)
+    if (seen === undefined || isGuarded(s) || !isGuarded(seen)) byKey.set(key, s)
+  }
+  return [...byKey.values()]
+}
+
+const uniqueSuggestions = (run: DreamsRunReport): DreamsRunReport => (run.suggestions === undefined ? run : { ...run, suggestions: dedupe(run.suggestions) })
 
 /** 一次运行里能按 op 撤的回执。 */
 function receiptOps(run: DreamsRunReport): string[] {
@@ -157,6 +173,9 @@ function mergeChain(chain: string, sorted: readonly DreamsRunReport[]): DreamsRu
   const tokens = sorted.flatMap(r => (r.usageTokens === undefined ? [] : [r.usageTokens]))
   const topics = [...new Set(ordered.flatMap(r => r.indexTopics ?? []))]
   const undone = ordered.flatMap(r => r.undoneChanges ?? [])
+  const investigations = ordered.flatMap(r => (r.investigation === undefined ? [] : [r.investigation]))
+  // 让路后接着做的那次可能再提一遍同样的建议
+  const suggestions = dedupe(ordered.flatMap(r => r.suggestions ?? []))
   const skipped = sorted.find(r => r.skipped !== undefined)?.skipped
   return {
     entryId: chain, chain, scope: latest.scope, at: latest.at,
@@ -172,6 +191,15 @@ function mergeChain(chain: string, sorted: readonly DreamsRunReport[]): DreamsRu
     // 跳过的操作只有最近一次运行带（梦境记录只存最近一次）
     ...(skipped !== undefined ? { skipped } : {}),
     names: Object.assign({}, ...ordered.map(r => r.names)) as Record<string, string>,
+    ...(investigations.length > 0
+      ? {
+        investigation: {
+          sessions: investigations.flatMap(i => i.sessions), kept: investigations.flatMap(i => i.kept), rejected: investigations.flatMap(i => i.rejected),
+          ...(investigations.at(-1)!.fallback !== undefined ? { fallback: investigations.at(-1)!.fallback } : {}),
+        },
+      }
+      : {}),
+    ...(suggestions.length > 0 ? { suggestions } : {}),
     changes: ordered.flatMap(r => r.changes),
     results: ordered.flatMap(r => r.results.map(x => ({ ...x, group: `${r.entryId}|${x.group}` }))),
     ...(undone.length > 0 ? { undoneChanges: undone } : {}),

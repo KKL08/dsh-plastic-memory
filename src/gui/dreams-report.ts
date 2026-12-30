@@ -1,7 +1,7 @@
 import type { MemoryStore } from '../store.ts'
 import { maskSecretSurface, maskSecrets } from '../secrets.ts'
 import { scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
-import { kindOf, type DreamsUndoneChange, type PendingDecision, type ReviewDraftRecord } from '../governance/schema.ts'
+import { kindOf, type DreamsInvestigation, type DreamsUndoneChange, type PendingDecision, type ReviewDraftRecord } from '../governance/schema.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import type { SnapshotStore } from '../governance/snapshots.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
@@ -118,6 +118,15 @@ function importantFirst(a: { isImportant?: boolean }, b: { isImportant?: boolean
   return Number(b.isImportant === true) - Number(a.isImportant === true)
 }
 
+/**
+ * 运行已经停下，会话还记着 running、submitted：应用中途退出，或改动没有全部写入，按中途停下给出。
+ * submitted 的另给 reason: 'submitted'，界面据此写结论里的改动可能没有全部写入。
+ */
+function stoppedSession(s: DreamsInvestigation['sessions'][number]): DreamsInvestigation['sessions'][number] {
+  if (s.state === 'submitted') return { ...s, state: 'stopped', reason: 'submitted' }
+  return s.state === 'running' ? { ...s, state: 'stopped' } : s
+}
+
 async function runReport(entry: PendingDecision, state: DreamsState, nameCache: RecordCache, gone: ReadonlySet<string>, deps: DreamsReportDeps, isRestored: boolean): Promise<DreamsRunReport> {
   const scope = scopeOfLedger(entry.workspaces![0]!)
   const record = state.records.get(scopeKey(scope))
@@ -170,7 +179,7 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
   )
   const mentioned = new Set<string>([
     ...changes.map(c => c.memoryId),
-    ...(investigation?.kept ?? []).flatMap(k => k.memoryId ?? []),
+    ...(investigation?.kept ?? []).flatMap(k => [...(k.memoryId === undefined ? [] : [k.memoryId]), ...(k.memoryIds ?? [])]),
     ...(investigation?.rejected ?? []).flatMap(r => r.memoryId ?? []),
     ...(entry.dreamsSuggestions ?? []).flatMap(s => s.memoryIds),
     ...undoneChanges.map(u => u.memoryId),
@@ -196,7 +205,7 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
     ...(investigation === undefined ? {} : {
       investigation: {
         ...investigation,
-        sessions: await Promise.all(investigation.sessions.map(async s => ({ ...s, ...await deps.investigationSessionStatus?.(s.sessionId) }))),
+        sessions: await Promise.all(investigation.sessions.map(async s => ({ ...(runState.state === 'running' ? s : stoppedSession(s)), ...await deps.investigationSessionStatus?.(s.sessionId) }))),
       },
     }),
     ...(entry.dreamsSuggestions === undefined ? {} : { suggestions: entry.dreamsSuggestions }),
@@ -215,7 +224,7 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
         ...(receipts.length > 0 ? { details: await Promise.all(receipts.map(c => changeDetail(c, current, deps))) } : {}),
         ...(targets.length > 0 ? { targets } : {}),
         fromKind: r.fromKind, change: r.change, newer: r.newer, older: r.older,
-        ...(r.isImportant === true ? { isImportant: true as const } : mark(r.group)), reason: r.reason, excerpts: r.excerpts,
+        ...(r.isImportant === true ? { isImportant: true as const } : mark(r.group)), ...(r.isLaterSaid === true ? { isLaterSaid: true as const } : {}), reason: r.reason, excerpts: r.excerpts,
         ...(r.olderBoundNote !== undefined ? { olderBoundNote: r.olderBoundNote } : {}),
         ...(r.olderBoundAt !== undefined ? { olderBoundAt: r.olderBoundAt } : {}),
       }

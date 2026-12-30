@@ -107,6 +107,7 @@ export function DreamsTab({ scope, session, nav, checkupsState, pendingState: pe
       {isNoMemories ? null : <RunReport
         scope={scope}
         session={session}
+        nav={nav}
         load={report.load}
         isOff={setting.kind === 'ready' && !isDreamsOnIn(checkups, scope)}
         focus={focus}

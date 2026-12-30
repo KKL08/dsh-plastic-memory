@@ -8,6 +8,7 @@ import { registerChatCards } from './chat/index.tsx'
 import { GatewayProvider } from '../../gateway.ts'
 import { createHostGateway } from './gateway-dsh.ts'
 import { dshThemeCss } from './theme.ts'
+import { provideSessionExits } from './nav.ts'
 import { useHostTranslate } from './translate.ts'
 import type { BindGateway, HostContext, RootStandardProps } from './host.ts'
 import { en, NS, zh } from '../../locales.ts'
@@ -61,6 +62,7 @@ export function apply(ctx: HostContext): void {
       return () => { nav.provide('settings', undefined) }
     }, 'plastic-memory: settings exit')
   })
+  ctx.inject(['uiWorkspace'], (scope) => { provideSessionExits(scope, nav) })
   const bind = createHostGateway(ctx)
   const MainPanel = createMainPanel(ctx, nav, bind)
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID }, MainPanel))

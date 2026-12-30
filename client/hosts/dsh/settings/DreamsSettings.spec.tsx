@@ -86,7 +86,7 @@ const capLess = () => within(capGroup()).getByRole('button', { name: '少 50 万
 
 const TIER_RESIDENT = '梦境要改重要记忆时，先等你确认，还是直接改。'
 const TIER_INFO = [
-  '先问你：梦境要改重要记忆时，先放进记忆页「待处理」里等你确认；不重要的直接改。',
+  '先问你：梦境要改写或补充重要记忆的正文时，先放进记忆页「待处理」里等你确认；要合并重要记忆时不动手，只在梦境报告里给出建议。不重要的直接改。',
   '梦境自主优化：重要记忆也直接改，梦境报告里排最前、标「重要」，可以撤销。',
   '两档都一样：梦境没把握的改动一律交给你定；上了锁的记忆只提醒，不改。',
 ]
@@ -119,7 +119,7 @@ describe('改重要记忆前', () => {
     expect(control).toHaveAccessibleDescription('Whether Brewing Dreams waits for your confirmation or goes ahead when it wants to change an important memory.')
     fireEvent.click(within(item).getByRole('button', { name: 'About before changing important memories' }))
     expect([...item.querySelector('.pm-info-pop')!.children].map(el => el.textContent)).toEqual([
-      'Ask me first: before Brewing Dreams changes an important memory, it puts the change under To do on the Memory page for you to confirm. Other memories are changed directly.',
+      'Ask me first: when Brewing Dreams wants to rewrite or add to the content of an important memory, it puts the change under To do on the Memory page for you to confirm. When it wants to merge important memories, it only suggests that in the Brewing Dreams report. Other memories are changed directly.',
       'Let Brewing Dreams handle it: important memories are changed too, listed first in the Brewing Dreams report and marked Important, and can be undone.',
       "Either way: changes Brewing Dreams isn't sure about are always left to you, and locked memories only get a reminder and are never changed.",
     ])

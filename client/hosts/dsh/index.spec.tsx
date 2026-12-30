@@ -77,6 +77,23 @@ describe('apply', () => {
     expect(ctx.pluginNavigation!.openBundle).toHaveBeenCalledWith(PACKAGE_NAME)
   })
 
+  it('宿主能打开会话：运行记录里的「查看过程」打开梦境那场会话', async () => {
+    const uiWorkspace = { openSession: vi.fn() }
+    const { registered, ctx } = setup({ uiWorkspace })
+    const session = { sessionId: 'dream-1', state: 'executed', note: '两条都还成立。', at: 1 }
+    const run = { entryId: 'r1', scope: { kind: 'workspace', workspacePath: '/w/app' }, at: 1, state: 'finished', names: {}, changes: [], results: [], indexOps: 0, investigation: { sessions: [session], kept: [], rejected: [] } }
+    const report = { ok: true, cmd: 'dreams-report', dreamsReport: { status: 'ready', isComplete: true, runs: [run], retentionMs: 1 } }
+    vi.mocked(ctx.remote.commands.execute).mockImplementation(async (_sid, line) => ({
+      ok: true as const,
+      value: { commandId: 'c', result: { kind: 'success' as const, text: JSON.stringify(line.startsWith('/memory dreams-report') ? report : { ok: true, cmd: line.split(' ')[1] }) } },
+    }))
+    const Page = registered.find(r => r.options.name === 'main')!.component as ComponentType<RootStandardProps>
+    render(<Page {...props({ ids: ['s1'], byId: { s1: { id: 's1', displayTitle: 's1', running: false, cwd: '/w/app', updatedAt: 1, retainedBy: { mainView: 1 } } }, phase: 'ready' })} />)
+    fireEvent.click(screen.getByRole('tab', { name: '记忆梦境' }))
+    fireEvent.click(await screen.findByRole('button', { name: '查看过程 ›' }))
+    expect(uiWorkspace.openSession).toHaveBeenCalledWith('dream-1')
+  })
+
   it('宿主缺可选服务：记忆页照常注册，不注册右侧栏 tab 与设置页，也不画「插件设置」', () => {
     const { registered } = setup({ sidebarRight: undefined, sidebarRightTabs: undefined, pluginNavigation: undefined, configForms: undefined })
     expect(registered.map(r => r.options.name)).toEqual(expect.arrayContaining(['main', 'sidebar.panellist', 'conversation.composer.dock']))

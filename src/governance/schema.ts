@@ -197,6 +197,8 @@ export const dreamsResultSchema = z.object({
   newer: z.string(),
   older: z.string(),
   isImportant: z.literal(true).optional(),
+  /** 按用户后来在别的对话里说的改了 older 这一条，不是以 newer 为准；依据节选里有那句原话。 */
+  isLaterSaid: z.literal(true).optional(),
   reason: z.string(),
   excerpts: z.array(dreamsExcerptSchema),
   olderBoundNote: z.string().optional(),
@@ -225,7 +227,7 @@ const dreamsEndSchema = z.object({
 }).optional().catch(undefined)
 export type DreamsEnd = NonNullable<z.infer<typeof dreamsEndSchema>>
 
-/** 一次运行的调查记录。会话状态、停止原因和回退原因都按开放取值保存，结论和理由由调用方先遮盖。 */
+/** 一次运行的调查记录。会话状态、停止原因和回退原因都按开放取值保存，结论和理由由调用方先遮盖。kept 里 memoryIds 是 findingId 那一对的两条记忆。 */
 const investigationSchema = z.object({
   chainId: z.string().optional(),
   sessions: z.array(z.object({
@@ -233,7 +235,7 @@ const investigationSchema = z.object({
     steps: z.number().optional(), usageTokens: z.number().optional(), at: z.number(),
   })),
   fallback: z.string().optional(),
-  kept: z.array(z.object({ memoryId: z.string().optional(), findingId: z.string().optional(), reason: z.string() })),
+  kept: z.array(z.object({ memoryId: z.string().optional(), findingId: z.string().optional(), memoryIds: z.array(z.string()).optional(), reason: z.string() })),
   rejected: z.array(z.object({ action: z.string(), memoryId: z.string().optional(), reason: z.string() })),
 })
 /** 每场结束更新用量，改走下钻补全和处理矛盾时会话列表可以为空。 */

@@ -117,8 +117,17 @@ export function toNavTarget(target: NavTarget | LegacyNavTarget): NavTarget {
   return { view: LEGACY_VIEW[tab], ...rest }
 }
 
-/** 依赖宿主可选服务的出口：插件页里本插件的配置（pluginNavigation）、当前会话右侧栏的记忆 tab（sidebarRightTabs + sidebarRight）。 */
-export type HostExit = 'settings' | 'sidebarTab'
+/**
+ * 依赖宿主可选服务的出口：插件页里本插件的配置（pluginNavigation）、当前会话右侧栏的记忆 tab（sidebarRightTabs + sidebarRight）、
+ * 打开一场会话和先取消归档再打开（uiWorkspace，都按会话 id；没恢复成时 reject）。
+ */
+interface HostExits {
+  settings: () => void
+  sidebarTab: () => void
+  session: (sessionId: string) => void
+  archivedSession: (sessionId: string) => Promise<void>
+}
+export type HostExit = keyof HostExits
 
 /** 插件设置页里能直达的项：checkupTokenCap 是「怎么管」体检小节的单次体检 token 上限。 */
 export type SettingsFocus = 'checkupTokenCap'
@@ -148,8 +157,10 @@ export interface NavStore {
   openSidebarTab(): void
   /** 出口现在能不能用（对应的宿主服务在不在）。 */
   canOpen(exit: HostExit): boolean
+  /** 出口的打开函数；用不了时为 undefined。 */
+  exit<E extends HostExit>(exit: E): HostExits[E] | undefined
   /** apply 用：服务就位时给出打开函数，离开时给 undefined；通知订阅者。 */
-  provide(exit: HostExit, open: (() => void) | undefined): void
+  provide<E extends HostExit>(exit: E, open: HostExits[E] | undefined): void
 }
 
 export function createNavStore(
@@ -159,7 +170,7 @@ export function createNavStore(
   let target = initial
   let entered = false
   let settingsFocus: SettingsFocus | undefined
-  const exits: Partial<Record<HostExit, () => void>> = { settings: opts.openSettings, sidebarTab: opts.openSidebarTab }
+  const exits: { [E in HostExit]?: HostExits[E] | undefined } = { settings: opts.openSettings, sidebarTab: opts.openSidebarTab }
   const listeners = new Set<() => void>()
   const notify = () => { for (const fn of listeners) fn() }
   const set = (next: NavTarget) => { target = next; notify() }
@@ -184,7 +195,8 @@ export function createNavStore(
     takeSettingsFocus() { const focus = settingsFocus; settingsFocus = undefined; return focus },
     openSidebarTab: () => { exits.sidebarTab?.() },
     canOpen: exit => exits[exit] !== undefined,
-    provide(exit, open) { exits[exit] = open; notify() },
+    exit: exit => exits[exit],
+    provide(exit, open) { (exits as Partial<Record<HostExit, unknown>>)[exit] = open; notify() },
   }
 }
 
@@ -206,6 +218,11 @@ export function useSectionJump(nav: NavStore, section: NonNullable<NavTarget['se
     else landing.current.scrollIntoView?.({ block: 'start' })
     landing.current.focus({ preventScroll: true })
   })
+}
+
+/** hook：出口的打开函数，用不了时为 undefined；服务来去时重渲染。 */
+export function useExit<E extends HostExit>(nav: NavStore, exit: E): HostExits[E] | undefined {
+  return useSyncExternalStore(nav.subscribe, () => nav.exit(exit))
 }
 
 /** hook：出口能不能用；服务来去时重渲染。 */

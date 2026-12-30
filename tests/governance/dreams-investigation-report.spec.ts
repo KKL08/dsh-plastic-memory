@@ -193,6 +193,39 @@ describe('梦境批次的调查和建议', () => {
     expect((await report(e))[0].investigation).toEqual(fallback)
   })
 
+  it('运行停下后，没收尾的会话按中途停下给出；还在跑的照旧', async () => {
+    const e = setup()
+    await start(e, 'run_1')
+    const sessions = ['executed', 'submitted', 'running', 'stopped'].map(state => ({ ...session, sessionId: state, state, ...(state === 'stopped' ? { reason: 'limit' } : {}) }))
+    await e.decisions.recordInvestigation('run_1', { ...investigation, sessions })
+    const states = async () => (await report(e)).flatMap(r => [r.state, ...r.investigation!.sessions.map(s => [s.state, s.reason])])
+    expect(await states()).toEqual(['finished', ['executed', undefined], ['stopped', 'submitted'], ['stopped', undefined], ['stopped', 'limit']])
+    await e.dreams!.begin(scope, 'run_1', NOW)
+    const held = await e.checkups.claim([scope])
+    expect(await states()).toEqual(['running', ['executed', undefined], ['submitted', undefined], ['running', undefined], ['stopped', 'limit']])
+    if ('claims' in held) for (const c of held.claims) await c.release()
+  })
+
+  it('按后来的话改掉的矛盾带着标记进报告，没标的不带', async () => {
+    const e = setup()
+    await start(e, 'run_1')
+    const result = { fromKind: 'conflict' as const, change: 'correct' as const, newer: 'mem_b', older: 'mem_a', reason: '用户改了主意', excerpts: [], at: NOW }
+    await e.decisions.appendDreamsResult('run_1', { ...result, group: 'later', isLaterSaid: true })
+    await e.decisions.appendDreamsResult('run_1', { ...result, group: 'plain' })
+    expect((await report(e))[0].results.map(r => [r.group, r.isLaterSaid])).toEqual([['later', true], ['plain', undefined]])
+  })
+
+  it('看过不用改的一对矛盾：两条记忆的 id 和名称都进报告', async () => {
+    const e = setup()
+    for (const id of ['mem_a', 'mem_b']) await e.store.create(record({ id, name: id + '名称' }))
+    await start(e, 'run_1')
+    const kept = [{ findingId: 'f1', memoryIds: ['mem_a', 'mem_b'], reason: '说的是不同环境' }]
+    await e.decisions.recordInvestigation('run_1', { ...investigation, kept, rejected: [] })
+    const [run] = await report(e)
+    expect(run.investigation!.kept).toEqual(kept)
+    expect(run.names).toEqual({ mem_a: 'mem_a名称', mem_b: 'mem_b名称' })
+  })
+
   it('改动由回看条目或矛盾结果展示时，把回执上的重要标记传给对应行', async () => {
     const e = setup()
     await start(e, 'run_1')
@@ -236,7 +269,7 @@ describe('梦境批次的调查和建议', () => {
       scopeKey: 'global', isContent: false, trail: 't', confirmedAt: NOW, ...(id.startsWith('merge') ? { group: 'group' } : {}),
     }))
     const filled = ['normal', 'edit', 'recovered'].map(opId => ({ memoryId: 'mem_' + opId, opId, kind: opId === 'recovered' ? 'recovered' : 'refine', gap: 'investigate', excerpts: [] }))
-    const proposals = [proposal, { ...proposal, id: 'draft2', content: '第二稿' }]
+    const proposals = [proposal, { ...proposal, id: 'draft2', content: '第二稿' }, { ...proposal, id: 'adopted', state: 'adopted', receiptOp: 'op-edit' }]
     const items = ['plain', 'review', 'marked'].map(id => ({ id, kind: 'stated', action: 'skipped', sessionId: 's', excerpts: [], ...(id === 'marked' ? { isImportant: true } : {}) }))
     const dreamsResults = ['first', 'second'].map(group => ({ group, fromKind: 'conflict', change: 'correct', newer: 'a', older: 'b', reason: '不同', excerpts: [], at: NOW }))
     await e.sidecar.pending.put('run_1', pendingDecisionSchema.parse({ ...await get(e, 'run_1'), changes, dreamsResults,
@@ -248,7 +281,7 @@ describe('梦境批次的调查和建议', () => {
     expect(run.changes.map(x => [x.op, x.isImportant])).toEqual([['op-merge-a', true], ['op-edit', true], ['op-normal', undefined], ['op-normal-2', undefined]])
     expect(run.changes[0].ops).toEqual(['op-merge-a', 'op-merge-b'])
     expect(run.drill!.filled.map(x => [x.opId, x.isImportant])).toEqual([['edit', true], ['recovered', true], ['normal', undefined]])
-    expect(run.drill!.proposals.map(x => [x.id, x.content, x.isImportant])).toEqual([['draft2', '第二稿', true], ['draft', '稿件正文', undefined]])
+    expect(run.drill!.proposals.map(x => [x.id, x.content, x.isImportant])).toEqual([['draft2', '第二稿', true], ['adopted', '稿件正文', true], ['draft', '稿件正文', undefined]])
     expect(run.review!.items.map(x => [x.id, x.isImportant])).toEqual([['review', true], ['marked', true], ['plain', undefined]])
     expect(run.results.map(x => [x.group, x.isImportant])).toEqual([['second', true], ['first', undefined]])
     expect((await get(e, 'run_1'))!.changes!.map(c => c.id)).toEqual(changes.map(c => c.id))

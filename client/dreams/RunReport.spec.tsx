@@ -1491,6 +1491,12 @@ describe('按记忆列的改动清单', () => {
   })
 
 
+  it('回看没有读过会话、也没有记原因时，不出「看了哪些对话」', async () => {
+    renderDreams({ report: reportResult([run({ names, changes: [change()], review: { sessions: [], items: [] } })]) })
+    await waitFor(() => { expect(runs()).toHaveLength(1) })
+    expect(within(runs()[0]!).queryByRole('button', { name: '看了哪些对话' })).toBeNull()
+  })
+
   it('「看了哪些对话」默认收起，展开后写每个会话读到哪、没进清单的条目', async () => {
     const skipped = draftItem({ id: 's', action: 'skipped', reason: 'too-short', draft: undefined, draftState: undefined, isAdoptable: false })
     renderDreams({ report: reportResult([run({ names, review: reviewOf([skipped]) })]) })
