@@ -397,6 +397,20 @@ export class DialogueRecordStore {
     return this.run(db => (db.prepare('SELECT session_id FROM sessions WHERE gen = ? AND is_removed = 0 ORDER BY session_id').all(gen) as Array<{ session_id: string }>).map(r => r.session_id))
   }
 
+  /** 对账只取已收过事件的会话。空轮也有水位，不能从段表反推。 */
+  keywordSessions(gen: number): Array<{ sessionId: string; revision: number; watermark: number }> {
+    return this.run(db => db.prepare(`SELECT session_id AS sessionId, revision, watermark FROM sessions
+      WHERE gen = ? AND is_removed = 0 AND watermark >= 0`).all(gen) as Array<{ sessionId: string; revision: number; watermark: number }>)
+  }
+
+  /** 只给待补的会话排序。按会话序号倒着找最后一条带时刻的消息，没有时刻的排在末尾。 */
+  recentSessions(gen: number, sessionIds: readonly string[]): string[] {
+    return this.run(db => db.prepare(`SELECT value FROM json_each(?) ids ORDER BY (
+      SELECT at FROM segments WHERE gen = ? AND session_id = ids.value AND at IS NOT NULL
+      ORDER BY seq DESC, segment DESC LIMIT 1
+    ) DESC`).all(JSON.stringify(sessionIds), gen).map(row => row.value as string))
+  }
+
   /**
    * 提交一批。这一代不在了、会话被移出过或换了修订号、库里的水位不是这一批起算的那个，都整批不要，返回 false。
    * 一条消息的全部段要在同一批里：水位推过去之后，这条消息不会再被处理。

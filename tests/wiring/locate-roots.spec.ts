@@ -129,13 +129,13 @@ describe('不按盘上的情况定的', () => {
     expect(await exists(join(w.home, '.dsh'))).toBe(false)
   })
 
-  it('DSH_HOME 指向别处、配置里明写新位置：本机状态目录也是新位置的那一个，那个数据目录下只有它自己的对话记录库', async () => {
+  it('DSH_HOME 指向别处、配置里明写新位置：本机状态目录也是新位置的那一个，那个数据目录下只有它自己的对话记录库和关键词索引', async () => {
     const dshHome = join(w.home, '另一处')
     vi.stubEnv('DSH_HOME', dshHome)
     await rememberAt(w.N, text)
     expect(await exists(join(w.T, 'op-journal.sqlite'))).toBe(true)
     const files = Object.entries(await treeOf(dshHome).catch(() => ({}))).filter(([, kind]) => kind !== '目录').map(([path]) => path)
-    expect(files.filter(path => !/^plastic-memory\/[0-9a-f]{16}\/dialogue-records\.sqlite/.test(path))).toEqual([])
+    expect(files.filter(path => !/^plastic-memory\/[0-9a-f]{16}\/dialogue-(records|keywords-v1-g1)\.sqlite/.test(path))).toEqual([])
   })
 
   it('DSH_HOME 指向别处、配置里明写新位置：对话记录各收各的，缺省实例收过的那一批不被清掉', async () => {

@@ -1,9 +1,12 @@
 import { DIALOGUE_INTAKE_VERSION, intakeOf, type DialogueRow, type DialogueTurn } from '../search/dialogue-intake.ts'
+import { keywordText } from '../search/dialogue-keyword-text.ts'
 import type { DialogueTokenizer } from '../search/dialogue-tokenizer.ts'
 import { createDialogueEvidence, type DialogueEvidence } from '../search/dialogue-evidence.ts'
 import { MESSAGE_INDEX_RULE, SEGMENT_RULE_VERSION, indexedSegmentCount } from '../search/segments.ts'
 import type { SessionLog } from '../session-log.ts'
 import { estimateTokens } from '../snapshot.ts'
+import { DialogueKeywordStore, listKeywordFiles, removeKeywordFiles } from '../storage/dialogue-keywords.ts'
+import type { KeywordBatch } from '../storage/dialogue-keywords.ts'
 import {
   DialogueStoreUnavailable, type DialogueCoverage, type DialogueRecordStore, type DialogueStoreState, type DialogueVersions,
 } from '../storage/dialogue-records.ts'
@@ -31,6 +34,8 @@ import type { HostSessionEntry, SessionLogs } from '../capabilities/session-logs
 
 /** 一批最多几条消息。 */
 export const CATCHUP_BATCH_MESSAGES = 40
+/** 长消息按整条规整，不能只靠条数限制连续占用。和检索核对一样，每条之后检查是否已满二十毫秒。 */
+const KEYWORD_BATCH_MS = 20
 /**
  * 换词典后重算 w 列，一批最多几条消息、累计多少 token（先到为准，至少一条）：一批在一个同步的事务里算完写完。
  * 200 条短消息、或十条进索引装满的消息（各 6000 token）为一批，单批的分词量有界，不长时间占住事件循环。
@@ -88,8 +93,15 @@ export interface SessionCoverage {
   isRebuilding: boolean
 }
 
+/** 只对本次放行的会话判断落后。覆盖数按整代已追平的会话算，建完过的时刻不随新增消息改变。 */
+export type DialogueKeywordStatus =
+  | { available: false }
+  | { available: true; builtAt: number | undefined; lagging: boolean; coveredSessions: number; store: Pick<DialogueKeywordStore, 'search' | 'messages' | 'stats'> }
+
 export interface DialogueCatchupDeps {
   store: DialogueRecordStore
+  /** 接入关键词索引时传对话记录库所在目录，读写两代各开一份。 */
+  keywordDir?: string
   host: Pick<SessionLogs, 'readSessionLog' | 'listSessions'> & Partial<Pick<SessionLogs, 'sessionLogSizes' | 'isUnlistedSessionGone'>>
   noReview: { isMarkedNoReview(sessionId: string): Promise<boolean>; sessionIds(): Promise<Set<string>> }
   tokenizer(): Promise<DialogueTokenizer>
@@ -139,6 +151,7 @@ export class DialogueCatchup {
   private readonly now: () => number
   private readonly pause: () => Promise<void>
   private readonly batchMessages: number
+  private readonly keywords = new Map<number, DialogueKeywordStore>()
   /** 删库、停用一次加一：在途的追赶据此知道自己该停了。 */
   private epoch = 0
   /** 上次对账列到的、范围里该收的会话。 */
@@ -226,6 +239,7 @@ export class DialogueCatchup {
           this.focusedAt.set(entry.id, this.now())
           const outcome = await this.catchUpSession(prepared, entry, isFocusOver, alive, false)
           if (outcome !== 'done' && outcome !== 'removed') isCaughtUp = false
+          if (entry.id === current.sessionId) await this.advanceKeywords(isFocusOver, alive, entry.id)
         }
         if (queueBudgetMs > 0) {
           // 没有后台在推进：换词典的重算和待建队列都由检索自己带一段
@@ -233,6 +247,7 @@ export class DialogueCatchup {
           const isQueueOver = () => this.now() >= queueDeadline
           await this.rewriteDictionary(prepared, isQueueOver, alive)
           await this.advanceQueue(prepared, isQueueOver, alive)
+          await this.advanceKeywords(isQueueOver, alive)
         }
         if (!alive()) return { kind: 'off' }
         const state = this.deps.store.state()
@@ -260,6 +275,7 @@ export class DialogueCatchup {
       await this.reconcile(prepared, alive)
       await this.rewriteDictionary(prepared, isOver, alive)
       await this.advanceQueue(prepared, isOver, alive)
+      await this.advanceKeywords(isOver, alive)
       if (!alive()) return { kind: 'off' }
       const state = this.deps.store.state()
       if (state.status === 'none') return { kind: 'unavailable', isBusy: false }
@@ -298,12 +314,29 @@ export class DialogueCatchup {
     } catch (err) {
       if (!(err instanceof DialogueStoreUnavailable)) throw err
     }
+    const dir = this.deps.keywordDir
+    if (dir === undefined) return
+    for (const gen of new Set(listKeywordFiles(dir).filter(f => f.name.endsWith('.sqlite')).map(f => f.gen))) {
+      try {
+        const index = this.keywordStore(gen)
+        index.dropSession(sessionId)
+        if (!index.sessions().length) index.rebuild()
+      } catch (err) {
+        this.warnKeywordFailure(err)
+      }
+    }
   }
 
   /** 删库：在途的追赶先作废，再关连接、删文件。下次用到时从会话日志重建。 */
   destroy(): void {
     this.stop()
-    this.deps.store.destroy()
+    const dir = this.deps.keywordDir
+    try {
+      this.deps.store.destroy()
+    } finally {
+      if (dir !== undefined) removeKeywordFiles(dir, [])
+    }
+    if (dir !== undefined && listKeywordFiles(dir).length) throw new Error('未能删除全部对话关键词索引文件')
   }
 
   /** 停用（功能关掉、插件卸载）：在途的追赶作废，关连接，库文件留着。 */
@@ -314,7 +347,141 @@ export class DialogueCatchup {
     this.present = new Map()
     this.reconciledAt = undefined
     this.reconciledGen = undefined
+    for (const index of this.keywords.values()) index.close()
+    this.keywords.clear()
     this.deps.store.close()
+  }
+
+  /** 追完之后现查，索引不可用不影响记录库自己的就绪状态。 */
+  keywordStatus(gen: number, sessionIds: readonly string[]): DialogueKeywordStatus {
+    if (this.deps.keywordDir === undefined || !this.deps.isEnabled()) return { available: false }
+    try {
+      const state = this.deps.store.state()
+      if (state.status === 'none' || state.read.gen !== gen) return { available: false }
+      const store = this.keywordStore(gen)
+      const { records, pending } = this.keywordProgress(gen, store.sessions())
+      return {
+        available: true, store, builtAt: store.builtAt(), coveredSessions: records.size - pending.size,
+        lagging: sessionIds.some(id => pending.has(id)),
+      }
+    } catch (err) {
+      this.warnKeywordFailure(err)
+      return { available: false }
+    }
+  }
+
+  private warnKeywordFailure(err: unknown): void {
+    if (!(err instanceof DialogueStoreUnavailable)) throw err
+    if (err.isBusy || this.warned.has(err.message)) return
+    this.warned.add(err.message)
+    this.deps.log.warn(`[plastic-memory] 对话关键词索引读写失败，稍后补建（${err.message}）`)
+  }
+
+  private keywordStore(gen: number): DialogueKeywordStore {
+    let index = this.keywords.get(gen)
+    if (!index) {
+      index = new DialogueKeywordStore(this.deps.keywordDir!, gen)
+      this.keywords.set(gen, index)
+    }
+    return index
+  }
+
+  /** 两边只比会话进度。水位相同但修订号变过的，也得从头补。 */
+  private keywordProgress(gen: number, indexed: ReturnType<DialogueKeywordStore['sessions']>) {
+    const records = new Map(this.deps.store.keywordSessions(gen).map(s => [s.sessionId, s]))
+    const pending = new Map([...records.keys()].map(id => [id, -1]))
+    const stale: string[] = []
+    for (const row of indexed) {
+      const current = records.get(row.sessionId)
+      if (current?.revision !== row.revision) stale.push(row.sessionId)
+      else if (current.watermark === row.indexedThrough) pending.delete(row.sessionId)
+      else pending.set(row.sessionId, row.indexedThrough)
+    }
+    return { records, pending, stale }
+  }
+
+  /** 点名时只补当前会话。其余时间先清过期行，再从最近的会话往前补，最后分步整理。 */
+  private async advanceKeywords(isOver: () => boolean, alive: () => boolean, focus?: string): Promise<void> {
+    const { keywordDir, store } = this.deps
+    if (keywordDir === undefined || !alive() || isOver()) return
+    const state = store.state()
+    if (state.status === 'none') return
+    const gens = new Set([state.write.gen, state.read.gen])
+    for (const gen of gens) {
+      if (!alive() || isOver()) return
+      try {
+        const index = this.keywordStore(gen)
+        const indexed = index.sessions()
+        const { records, pending, stale } = this.keywordProgress(gen, indexed)
+        if (stale.length > 0 && stale.length === indexed.length) {
+          index.rebuild()
+          if (records.size === 0) continue
+        } else {
+          for (const id of stale) {
+            if (!alive() || isOver()) return
+            index.dropSession(id)
+            await this.pause()
+          }
+        }
+        if (!alive() || isOver()) return
+        const ids = focus !== undefined ? [focus] : store.recentSessions(gen, [...pending.keys()])
+        for (const id of ids) {
+          if (!alive() || isOver()) return
+          const from = pending.get(id)
+          if (from === undefined) continue
+          const target = records.get(id)!
+          await this.backfill(gen, index, target, from, isOver, alive)
+        }
+        if (!alive() || isOver()) return
+        const current = store.state()
+        if (current.status === 'none') return
+        const generation = current.write.gen === gen ? current.write : current.read
+        if (generation.gen !== gen) return
+        if (generation.isComplete && index.builtAt() === undefined && !this.keywordProgress(gen, index.sessions()).pending.size) {
+          index.markBuilt(this.now())
+        }
+        if (focus !== undefined) continue
+        if (current.read.gen === gen && current.write.gen === gen && index.builtAt() !== undefined) {
+          for (const [old, connection] of this.keywords) {
+            if (old === gen) continue
+            connection.close()
+            this.keywords.delete(old)
+          }
+          removeKeywordFiles(keywordDir, [gen])
+        }
+        while (alive() && !isOver() && index.tidyStep()) await this.pause()
+      } catch (err) {
+        this.warnKeywordFailure(err)
+      }
+    }
+  }
+
+  /** target 是开读时的水位，批间追加的消息留给下一次。空轮和末尾没有正文的事件也要推进。 */
+  private async backfill(
+    gen: number, index: DialogueKeywordStore, target: { sessionId: string; revision: number; watermark: number },
+    from: number, isOver: () => boolean, alive: () => boolean,
+  ): Promise<void> {
+    const { store } = this.deps
+    const { sessionId, revision, watermark } = target
+    while (from < watermark && alive() && !isOver()) {
+      const start = this.now()
+      const seqs = store.messageSeqsAfter(gen, sessionId, from, this.batchMessages + 1).filter(seq => seq <= watermark)
+      const messages: KeywordBatch['messages'][number][] = []
+      for (const seq of seqs) {
+        if (messages.length === this.batchMessages) break
+        const rows = store.segmentsOf(gen, sessionId, seq, seq)
+        if (!rows.length) return
+        messages.push(keywordMessage(rows))
+        if (this.now() - start >= KEYWORD_BATCH_MS || isOver()) break
+      }
+      const through = messages.length === seqs.length ? watermark : messages.at(-1)!.seq
+      const committed = store.session(gen, sessionId)?.revision === revision
+        && index.commitBatch({ sessionId, revision, fromWatermark: from, watermark: through, messages })
+      // 别的进程抢先交了这批，规整花的时间也要算，不能连着处理后面一串过期的批。
+      await this.pause()
+      if (!committed) return
+      from = through
+    }
   }
 
   private aliveCheck(): () => boolean {
@@ -519,7 +686,13 @@ export class DialogueCatchup {
     if (!alive()) return
     const state = store.state()
     // 队里有没有别的会话由库在切换的同一个事务里看：别的进程刚排进来的不会被漏掉
-    if (state.status !== 'none' && state.write.gen === gen && !state.write.isComplete) store.completeBuild(gen, [...unreadable])
+    if (state.status !== 'none' && state.write.gen === gen && !state.write.isComplete && store.completeBuild(gen, [...unreadable])) {
+      // 切换后旧代的正文已删除，旧代索引也可以删。只有旧版本文件要等新索引建完。
+      if (this.deps.keywordDir !== undefined && state.read.gen !== gen) {
+        this.keywordStore(state.read.gen).rebuild()
+        this.keywords.delete(state.read.gen)
+      }
+    }
   }
 
   /**
@@ -671,12 +844,30 @@ export class DialogueCatchup {
       // 检查和提交之间不让出：本进程里删库、关功能之后不会再写进去
       if (!alive()) return 'stopped'
       if (!store.commitBatch({ gen: pending.gen, sessionId: pending.sessionId, revision: pending.revision, dictionary: dictionaryOf(prepared.tokenizer), fromWatermark: from, watermark, segments, writeFullTextIndex, index, turns })) return 'superseded'
+      // 正文已经提交。索引落后、正忙或写失败都留给补建，不能让这批正文再收一遍。
+      if (this.deps.keywordDir !== undefined) {
+        try {
+          this.keywordStore(pending.gen).commitBatch({
+            sessionId: pending.sessionId, revision: pending.revision, fromWatermark: from, watermark,
+            messages: batch.messages.map(keywordMessage),
+          })
+        } catch (err) {
+          this.warnKeywordFailure(err)
+        }
+      }
       pending.from = watermark
       pending.next += 1
       if (!batch.isLast) await this.pause()
     }
     return 'done'
   }
+}
+
+// 两条写入路径都拼整条，短词或三字符组可能跨段。核对正文才用的中间结果不留在批里。
+function keywordMessage(rows: readonly { seq: number; speaker: string; at?: number | undefined; text: string }[]): KeywordBatch['messages'][number] {
+  const { seq, speaker, at } = rows[0]!
+  const { text, words, length } = keywordText(rows.map(row => row.text).join(''))
+  return { seq, speaker: speaker as DialogueRow['speaker'], at, text, words, length }
 }
 
 const TIMED_OUT = Symbol('timed out')

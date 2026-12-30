@@ -244,10 +244,12 @@ function buildCore({ environment, settings, usesGlobal, log, capabilities, callb
   const searchSource = () => sessionStore === undefined ? 'memory' : settings.search.source.get()
   const memoryQuotes = () => sessionStore !== undefined && settings.search.memoryQuotes.get()
   const isDialogueEnabled = () => searchSource() !== 'memory' || memoryQuotes()
+  const dialogueDir = environment.dialogueRecordsDir ?? localStateDir
   const dialogueStore = sessionStore === undefined ? undefined
-    : new DialogueRecordStore({ path: join(environment.dialogueRecordsDir ?? localStateDir, DIALOGUE_RECORDS_FILE), log })
+    : new DialogueRecordStore({ path: join(dialogueDir, DIALOGUE_RECORDS_FILE), log })
   const dialogueCatchup = sessionStore === undefined || dialogueStore === undefined ? undefined : new DialogueCatchup({
     store: dialogueStore,
+    keywordDir: dialogueDir,
     host,
     noReview,
     tokenizer: loadTokenizer,
