@@ -385,6 +385,17 @@ describe('补缺口：依据是用户原话的直接写', () => {
   })
 })
 
+it('补回没给依据时只跳过这份稿，后面有依据的细化照常写入', async () => {
+  await seed([DECISION, { ...PAGE, sourceTrail: [anchor('s1', [0, 6], sec(0))] }])
+  requestReplies = [{ requests: [requestOf('mem_p', 'fact-gap'), requestOf('mem_d', 'missing-basis')] }]
+  fillReplies = [{ ...RECOVER_FROM_USER, evidence: [] }, REFINE_FROM_USER]
+  expect((await dream()).kind).toBe('completed')
+  expect(await skippedOf()).toEqual([{ step: 'drill-down', kind: 'drill-down', target: 'mem_p', reason: 'draft-unusable' }])
+  expect((await entryOf('run_1'))!.drillDown!.proposals).toEqual([])
+  expect(await versionsOf('mem_p')).toEqual([])
+  expect((await get('mem_d')).content).toBe(REFINED)
+})
+
 describe('推断的交给用户', () => {
   it('只给用户和助手的话编号：工具结果照样给模型看，但不带编号、不能当依据引用', async () => {
     await seed([DECISION])

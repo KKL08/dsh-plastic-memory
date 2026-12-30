@@ -340,7 +340,7 @@ export type DrillDraft =
  *   （SECRET_MASK：模型把遮过的记忆原样写了回来，写下去会把原值换成占位）。
  *   不满足、或 result 不认识 → skip draft-unusable；
  * - evidence 不是数组按空；每项都要是 refs 里有的整数编号，有一项不是 → skip unknown-ref（拒收，不交给用户）；
- * - evidence 为空 → hand-over；全部在 userRefs 里（用户本人的原话）→ direct；其余 → hand-over。refs 去重、按出现先后。
+ * - evidence 为空 → 细化交给用户，补回缺少出处锚、按稿不可用跳过；全部在 userRefs 里（用户本人的原话）→ direct；其余 → hand-over。refs 去重、按出现先后。
  */
 export function judgeDrillReply(reply: DrillReply, input: {
   current: Pick<MemoryRecord, 'content'>
@@ -370,6 +370,7 @@ export function judgeDrillReply(reply: DrillReply, input: {
     if (typeof e !== 'number' || !Number.isInteger(e) || !input.refs.has(e)) return { kind: 'skip', reason: 'unknown-ref' }
     if (!refs.includes(e)) refs.push(e)
   }
+  if (draft.kind === 'recovered' && refs.length === 0) return { kind: 'skip', reason: 'draft-unusable' }
   const isDirect = refs.length > 0 && refs.every(n => input.userRefs.has(n))
   return { kind: isDirect ? 'direct' : 'hand-over', draft, refs }
 }
