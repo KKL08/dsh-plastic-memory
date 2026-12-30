@@ -10,6 +10,7 @@ import {
 } from '../../src/storage/dialogue-records.ts'
 import { sqliteProbe } from '../helpers/sqlite-probe.ts'
 import { secondConnection } from '../helpers/second-connection.ts'
+import { wordHits } from '../helpers/dialogue-store-index.ts'
 
 // 检索前追赶收尾的覆盖情况（coverage）：结果和原来的算法逐项相同；查「库里最晚一段的时刻」不扫这一代的全部段。
 // 「原来的算法」是下面 coverageByScan 里的三条查询原样，在同一个库文件上另开一个连接执行，当对照。
@@ -68,7 +69,7 @@ const seg = (seq: number, at: number | undefined, text = `alpha ${seq}`): Dialog
 function addSession(store: DialogueRecordStore, gen: number, sessionId: string, segments: DialogueSegmentInput[]) {
   const started = store.startSession(gen, sessionId, { cwd: '/w/app', isSubagent: false })
   if (started === undefined) throw new Error('夹具：这一代不在')
-  const ok = store.commitBatch({ gen, sessionId, revision: started.revision, dictionary: 'dict-1', fromWatermark: started.watermark, watermark: segments.length, segments, index: segments.map(s => ({ seq: s.seq, w: s.text, b: s.text, c: '' })), turns: [{ turnSeq: 0 }] })
+  const ok = store.commitBatch({ gen, sessionId, revision: started.revision, dictionary: 'dict-1', fromWatermark: started.watermark, watermark: segments.length, segments, turns: [{ turnSeq: 0 }] })
   if (!ok) throw new Error('夹具：提交没进去')
 }
 
@@ -176,7 +177,7 @@ describe('补索引之前留下的库', () => {
     const store = open()
     expect(store.state()).toMatchObject({ status: 'ready', read: { gen: 1 } })
     expect(store.coverage(1)).toEqual({ sessions: 1, queued: 0, coveredUntil: 2_000 })
-    expect(store.search(1, 'alpha', { limit: 500, weights: [4, 2, 1] })).toHaveLength(200)
+    expect(wordHits(dir, store, 1, 'alpha')).toHaveLength(200)
     const raw = rawOf()
     expect(segmentIndexes(raw).some(isGenAtIndex)).toBe(true)
     expect((raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(2)

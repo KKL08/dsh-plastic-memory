@@ -106,19 +106,19 @@ const anchored = (sessionId: string, partial: Partial<MemoryRecord>): MemoryReco
 const LONG = `开头。${'无关背景。\n\n'.repeat(4000)}压轴的火山计划。`
 
 describe('走哪条路', () => {
-  it('没有宿主搜索：照旧写全文索引、查自建索引，长消息的后半段也搜得到', async () => {
+  it('没有宿主搜索：只查自建索引，长消息的后半段也搜得到', async () => {
     const { run, stateDir } = world({ a: ['部署脚本放在 ops 目录'], long: [LONG] })
     expect((await run('部署')).text).toContain('部署脚本放在 ops 目录')
     expect((await run('火山计划')).text).toContain('压轴的火山计划')
-    expect(rowsOf(stateDir).fullText).toBe(3)
+    expect(rowsOf(stateDir).fullText).toBe(0)
   })
 
-  it('判定答自建：一次都不问宿主搜索，照旧写全文索引', async () => {
+  it('判定答自建：一次都不问宿主搜索，旧表保持为空', async () => {
     const asked = vi.fn()
     const { run, stateDir } = world({ a: ['部署脚本放在 ops 目录'] }, { route: 'self-built', search: corpus => Object.assign(new CorpusSearch(corpus), { beforeAnswer: asked }) })
     expect((await run('部署')).text).toContain('部署脚本放在 ops 目录')
     expect(asked).not.toHaveBeenCalled()
-    expect(rowsOf(stateDir).fullText).toBe(2)
+    expect(rowsOf(stateDir)).toEqual({ segments: 2, fullText: 0 })
   })
 
   it('宿主可用：原话由宿主搜索找到，长消息的后半段也搜得到；收进库的消息不写全文索引', async () => {
@@ -173,7 +173,7 @@ describe('走哪条路', () => {
     expect(empty).not.toMatch(/过往对话里没有找到|消息条数|一条都没命中/)
   })
 
-  it.each(['both', 'dialogue'] as const)('索引打不开且宿主不可用（来源 %s）：原话报不可用，记忆照常返回，仍写旧全文索引', async source => {
+  it.each(['both', 'dialogue'] as const)('索引打不开且宿主不可用（来源 %s）：原话报不可用，记忆照常返回，旧表仍为空', async source => {
     const { core, run, state, stateDir } = world({ a: ['部署脚本放在 ops 目录'] }, { route: 'host', source })
     await core.store.put(record({ id: 'mem_deploy', content: '部署前先跑测试' }))
     expect((await run('部署')).text).toContain('部署脚本放在 ops 目录')
@@ -184,7 +184,7 @@ describe('走哪条路', () => {
     expect(result.hits.map(h => h.id)).toEqual(['mem_deploy'])
     core.dialogueStore.destroy()
     await run('部署')
-    expect(rowsOf(stateDir)).toEqual({ segments: 1, fullText: 1 })
+    expect(rowsOf(stateDir)).toEqual({ segments: 1, fullText: 0 })
   })
 
   it('追库期间宿主服务才就绪，索引打不开时这次就走宿主', async () => {

@@ -38,7 +38,6 @@ function write(db: DialogueRecordStore, gen: number, sessionId: string, segments
   expect(db.commitBatch({
     gen, sessionId, revision: session.revision, dictionary, fromWatermark: session.watermark,
     watermark: Math.max(...segments.map(row => row.seq)), segments, turns: [],
-    index: [...new Set(segments.map(row => row.seq))].map(seq => ({ seq, w: '片段', b: '', c: '' })),
   })).toBe(true)
 }
 

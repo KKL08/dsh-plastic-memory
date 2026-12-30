@@ -22,7 +22,7 @@ import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { keywordCandidates } from '../helpers/dialogue-batch.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 // 记忆和原话一起检索时的输出预算：先省其他原话段，再动记忆命中；附原话的「从略」「出处同」按最终给出的内容判。
@@ -54,10 +54,11 @@ function logs(): Record<string, SessionLog> {
   }
 }
 
+const catchups: DialogueCatchup[] = []
 let dir: string
 let db: DialogueRecordStore
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'search-budget-dialogue-')); db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG }) })
-afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => { for (const item of catchups.splice(0)) item.stop(); db.close(); await rm(dir, { recursive: true, force: true }) })
 
 async function setup(records: MemoryRecord[], sessions: string[], opts: { threshold?: number; quotes?: boolean; ledger?: boolean; dialogueTokens?: number; logs?: Record<string, SessionLog> } = {}) {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
@@ -75,9 +76,10 @@ async function setup(records: MemoryRecord[], sessions: string[], opts: { thresh
   const noReview = new NoReviewList(dir)
   const workspacesOf = ownDirectory
   const catchup = new DialogueCatchup({
-    store: db, host: base, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
+    keywordDir: dir, store: db, host: base, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000,
   })
+  catchups.push(catchup)
   await catchup.advance(60_000)
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   for (const r of records) await store.put(r)
@@ -87,7 +89,7 @@ async function setup(records: MemoryRecord[], sessions: string[], opts: { thresh
     store, registry, host, now: () => 1000, sessionRecall: cache,
     ...(opts.ledger ? { fullTextLedger: new FullTextLedger() } : {}),
     searchSource: () => 'both', memoryQuotes: () => opts.quotes ?? true,
-    dialogue: { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host: base, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+    dialogue: { candidates: keywordCandidates(catchup, tokenizer), evidence: createDialogueEvidence(db), catchup, host: base, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
       ...(opts.dialogueTokens === undefined ? {} : { budget: () => opts.dialogueTokens }) },
   }
   const search = async (args: SearchArgs) => {

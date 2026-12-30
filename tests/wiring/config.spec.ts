@@ -19,9 +19,8 @@ import { ownDirectory } from '../helpers/attribution.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog, user, assistant } from '../helpers/source-host.ts'
-import { messageBatch } from '../helpers/dialogue-batch.ts'
 import { readsOf } from '../helpers/session-reads.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { commitIndexedBatch, keywordCandidates } from '../helpers/dialogue-batch.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 describe('Config schema', () => {
@@ -257,13 +256,14 @@ describe('Config schema', () => {
 })
 
 describe('原话工具共用解析后的工具结果配置', () => {
+  const catchups: DialogueCatchup[] = []
   let dir: string
   let db: DialogueRecordStore
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'config-dialogue-'))
     db = new DialogueRecordStore({ path: join(dir, 'records.sqlite'), log: { info() {}, warn() {}, error() {} } })
   })
-  afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
+  afterEach(async () => { for (const item of catchups.splice(0)) item.stop(); db.close(); await rm(dir, { recursive: true, force: true }) })
 
   async function setup(raw: object) {
     const config = new Config(raw as never)
@@ -273,17 +273,18 @@ describe('原话工具共用解析后的工具结果配置', () => {
     const gen = state.write.gen
     const session = db.startSession(gen, 's', { cwd: '/proj', isSubagent: false })!
     const texts = ['备用路线用户问题', '备用路线助手回答', '备用路线工具输出']
-    db.commitBatch({ gen, sessionId: 's', revision: session.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100,
-      ...messageBatch(texts.map((text, i) => ({ seq: i + 1, turnSeq: 0, segment: 0, speaker: ['user', 'assistant', 'tool'][i]!, text })), tokenizer), turns: [{ turnSeq: 0 }] })
+    commitIndexedBatch(dir, db, { gen, sessionId: 's', revision: session.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100,
+      segments: texts.map((text, i) => ({ seq: i + 1, turnSeq: 0, segment: 0, speaker: ['user', 'assistant', 'tool'][i]!, text })), turns: [{ turnSeq: 0 }] })
     db.completeBuild(gen)
     const host = { ...sourceHost({ s: sessionLog([user(1, texts[0]!), assistant(2, texts[1]!)]) }),
       listSessions: async () => [{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }] }
     const noReview = new NoReviewList(dir)
     const workspacesOf = ownDirectory
-    const catchup = new DialogueCatchup({ store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => 1000 })
+    const catchup = new DialogueCatchup({ keywordDir: dir, store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => 1000 })
+    catchups.push(catchup)
     const context = { workspacePath: '/proj', session: { id: 's', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) } }
     return { config, context,
-      dialogue: { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
+      dialogue: { candidates: keywordCandidates(catchup, tokenizer), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer,
         budget: () => config.search.dialogueTokenBudget.get(), includeTools: () => config.search.dialogueToolResults.get() },
       source: { store: new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()), host, noReview, workspacesOf, dialogueEvidence: createDialogueEvidence(db),
         isDialogueEnabled: () => true, dialogueToolResults: () => config.search.dialogueToolResults.get() },

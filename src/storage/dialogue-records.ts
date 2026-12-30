@@ -13,8 +13,7 @@ import type { MemoryLogger } from './table.ts'
  *   建好之前查询继续读旧的一代，建好再切过去、删掉旧的。读的一代和写的一代是同一个时，就是普通的边建边用。
  * - 会话修订号：每个会话在每一代里有一个修订号。会话被移出库（会话没了、用户不让回看）时行删掉、换修订号、留下记号；
  *   手里拿着旧修订号的批次提交不进来，删掉的不会被写回。
- * - 正文按段存，写全文索引时一条消息一行，行号就是这条消息第 0 段的行号：会话、序号、说话人、时刻、代都从那一段取，不另建消息表。
- * - 批次：一批里的段、全文索引行、轮次边界和水位在同一个事务里；提交时核对这一代还在、修订号没变、水位就是这一批起算的那个，
+ * - 批次：一批里的段、轮次边界和水位在同一个事务里；提交时核对这一代还在、修订号没变、水位就是这一批起算的那个，
  *   对不上整批不要。水位因此只往前走，两个进程同时追同一个会话也不会写出重复的段。
  * - 库里是对话原文：删掉的行当场抹掉（secure_delete），不用 WAL，免得删掉的对话留在日志文件里。
  * - 库打不开、被占着、坏了、盘满了，都抛 DialogueStoreUnavailable，调用方这一次只查记忆。坏了的库删掉，下次重建；
@@ -22,26 +21,26 @@ import type { MemoryLogger } from './table.ts'
  */
 
 const SCHEMA_VERSION = 2
+/** 降级时旧版本会检查这张表的列，空表也要保留原结构。 */
+const CREATE_FULL_TEXT = "CREATE VIRTUAL TABLE messages_fts USING fts5(w, b, c, tokenize = 'unicode61')"
 
 /** 库忙时最多等这么久：调用是同步的，等的时候整个进程都停着。调用方拿到「忙」自己隔一会儿再试。 */
 const BUSY_TIMEOUT_MS = 200
 
-/** 决定库里的行长什么样的三样规则版本：任何一样变了，已有的行都要重算。 */
+/** 决定库里的行长什么样的三样规则版本：打开库时按这组版本判断能否沿用正文。 */
 export interface DialogueVersions {
   segmentRule: number
   tokenizer: number
   intake: number
 }
 
-/** 库的一代。dictionary 是建 w 列时用的词典内容标识，没有词典时为空串。 */
+/** 库的一代。dictionary 是提交批次时核对的词典内容标识，没有词典时为空串。 */
 export interface DialogueGeneration {
   gen: number
   versions: DialogueVersions
   dictionary: string
   /** 待建的会话都建完过一次。之后新出现的会话照常补，不会变回 false。 */
   isComplete: boolean
-  /** 有消息的整词列要按 dictionary 重算：第 0 段行号在它之后的还没算；没有要重算的为 undefined。 */
-  wRewriteAfter: number | undefined
 }
 
 /**
@@ -67,30 +66,18 @@ export interface DialogueSegmentInput {
   text: string
 }
 
-/** 一条消息的三列索引词：按这条消息进索引的段原样拼起来的文字算一次。 */
-export interface DialogueMessageIndexInput {
-  seq: number
-  w: string
-  b: string
-  c: string
-}
-
-/** 一个会话的一批：从 fromWatermark 起算、算到 watermark 为止的全部段、每条消息的索引词和轮次边界。 */
+/** 一个会话的一批：从 fromWatermark 起算、算到 watermark 为止的全部段和轮次边界。 */
 export interface DialogueBatch {
   gen: number
   sessionId: string
   /** 开始追这个会话时拿到的修订号。 */
   revision: number
-  /** 算这一批的整词列用的词典；分词器降级、整词列是空的时给空串。和这一代记的不一样（别人换了词典）整批不要。 */
+  /** 开始收这一批时的词典，分词器降级时给空串。和这一代记的不一样（别人换了词典）整批不要。 */
   dictionary: string
   /** 这一批起算时的水位：库里的水位不是它，说明别人已经提交过，这一批不要。 */
   fromWatermark: number
   watermark: number
   segments: readonly DialogueSegmentInput[]
-  /** 默认写全文行。关闭时仍核对词典、提交段和轮次并推进水位。 */
-  writeFullTextIndex?: boolean
-  /** 写全文行时每条消息一份，和 segments 里的消息一一对应；跳过时可传空数组。 */
-  index: readonly DialogueMessageIndexInput[]
   turns: ReadonlyArray<{ turnSeq: number; at?: number }>
 }
 
@@ -126,41 +113,9 @@ export interface DialogueSegmentRecord {
   text: string
 }
 
-/** 全文检索命中的一条消息：只有身份和会话属性，正文另行按消息补读。 */
-export interface DialogueMessageHit extends DialogueSessionInfo {
-  /** 这条消息在全文索引里的行号（第 0 段的行号），只给同一次检索里的逐项补命中用。 */
-  rowId: number
-  sessionId: string
-  turnSeq: number
-  seq: number
-  at: number | undefined
-  speaker: string
-  /** bm25 分，越小越相关。 */
-  score: number
-  /** 带 whole 时才有：这一行在整词匹配式的命中集合里。 */
-  isWhole?: boolean
-  /** 带 coverage 时才有：各项是否命中，和 coverage 逐项对齐。 */
-  coverage?: boolean[]
-}
-
+/** 取邻居时与候选共用的上下文排除条件。 */
 export interface DialogueSearchOptions {
-  /** 只搜放行的会话；空数组不打开库。 */
-  sessionIds?: readonly string[]
-  /** 整词匹配式：整词命中的消息排在前面，每行交回 isWhole。不和 coverage 同时给。 */
-  whole?: string
-  /** 各检索项的查询串：按命中项数从多到少排，每行交回各项是否命中。不和 whole 同时给。 */
-  coverage?: readonly string[]
-  /** 最多几条消息。 */
-  limit: number
-  /** w、b、c 三列的权重。 */
-  weights: readonly [number, number, number]
-  /** 只要这些说话人的段；不给就都要。 */
-  speakers?: readonly string[]
-  /** 只要工作目录在这里面的会话；不给就都要。 */
-  cwds?: readonly string[]
-  /** 不要这些会话的段。 */
-  excludeSessionIds?: readonly string[]
-  /** 当前会话中已在模型上下文里的消息，在 LIMIT 前排除。 */
+  /** 当前会话中已在模型上下文里的消息，在取邻居前排除。 */
   excludeMessages?: { sessionId: string; seqs: readonly number[] }
 }
 
@@ -168,7 +123,7 @@ export interface DialogueSearchOptions {
 export type DialogueNeighbor = DialogueSegmentRecord & { segmentCount: number }
 
 /**
- * 一条消息哪些段进全文索引：读开头 readSegments 段就判得出，count 给出其中进索引的段数。
+ * 按消息有界读段：读开头 readSegments 段就判得出，count 给出其中要保留的段数。
  * 规则由检索层定（切段上限在那里），存储层只按它读有界的一截。
  */
 export interface MessageIndexRule {
@@ -183,9 +138,6 @@ export interface DialogueNeighbors {
   after?: DialogueNeighbor
   afterBeyond?: number
 }
-
-/** 放行范围内的消息总数和逐检索项消息数；同消息多段只计一次。 */
-export interface DialogueMessageCounts { total: number; terms: number[] }
 
 /** 已收了多少：sessions 是收过且不在待建队列里的会话数，queued 是还在排队的，coveredUntil 是库里最晚一段的时刻。 */
 export interface DialogueCoverage {
@@ -212,15 +164,14 @@ export interface DialogueRecordStoreOptions {
   loadSqlite?: () => SqliteModule | undefined
 }
 
-interface GenRow { gen: number; segment_rule: number; tokenizer: number; intake: number; dictionary: string; is_read: number; is_complete: number; w_rewrite_after: number | null }
+interface GenRow { gen: number; segment_rule: number; tokenizer: number; intake: number; dictionary: string; is_read: number; is_complete: number }
 
 const toGeneration = (r: GenRow): DialogueGeneration => ({
   gen: r.gen, versions: { segmentRule: r.segment_rule, tokenizer: r.tokenizer, intake: r.intake }, dictionary: r.dictionary, isComplete: r.is_complete === 1,
-  wRewriteAfter: r.w_rewrite_after ?? undefined,
 })
 const isSameVersions = (a: DialogueVersions, b: DialogueVersions) => a.segmentRule === b.segmentRule && a.tokenizer === b.tokenizer && a.intake === b.intake
 
-/** 按代存行的几张表：删一代、删一个会话都照这个顺序走，全文索引行要在段还在的时候先删。 */
+/** 按代存行的几张表：删一代、删一个会话都照这个顺序走。 */
 const SESSION_TABLES = ['turns', 'queue'] as const
 
 export class DialogueRecordStore {
@@ -283,6 +234,13 @@ export class DialogueRecordStore {
     return this.run(db => preparedWithoutWrite(db, versions, sessionStore) ?? inTransaction(db, () => {
       const unchanged = preparedWithoutWrite(db, versions, sessionStore)
       if (unchanged !== undefined) return unchanged
+      // 版本三写过旧全文行，见到就登记清理
+      if (generations(db).some(g => g.tokenizer === 3)) db.exec("INSERT OR REPLACE INTO meta VALUES ('retire_fts', 'pending')")
+      // 同一份正文可以直接沿用。必须在收下一批前改完读写两代，装回旧版本才会重建它依赖的全文行。
+      if (versions.tokenizer === 4) {
+        db.prepare('UPDATE generations SET tokenizer = 4 WHERE tokenizer = 3 AND segment_rule = ? AND intake = ?')
+          .run(versions.segmentRule, versions.intake)
+      }
       const recorded = (db.prepare("SELECT value FROM meta WHERE key = 'session_store'").get() as { value: string } | undefined)?.value
       if (recorded !== sessionStore) {
         if (recorded !== undefined) for (const g of generations(db)) dropGeneration(db, g.gen)
@@ -328,14 +286,14 @@ export class DialogueRecordStore {
   }
 
   /**
-   * 换词典：记下新词典，这一代已有的消息从头重算整词列。之后只收按新词典算的批。
+   * 记下新词典，之后只收按新词典算的批。
    * 已经是这个词典返回 true 不动；这一代不在了返回 false。
    */
   beginDictionary(gen: number, dictionary: string): boolean {
     return this.run(db => inTransaction(db, () => {
       const row = db.prepare('SELECT dictionary FROM generations WHERE gen = ?').get(gen) as { dictionary: string } | undefined
       if (row === undefined) return false
-      if (row.dictionary !== dictionary) db.prepare('UPDATE generations SET dictionary = ?, w_rewrite_after = 0 WHERE gen = ?').run(dictionary, gen)
+      if (row.dictionary !== dictionary) db.prepare('UPDATE generations SET dictionary = ? WHERE gen = ?').run(dictionary, gen)
       return true
     }))
   }
@@ -370,7 +328,7 @@ export class DialogueRecordStore {
   }
 
   /**
-   * 把一个会话移出库（会话没了，或用户不让回看）：各代里它的段、全文索引行、轮次边界、排队记录都删掉，
+   * 把一个会话移出库（会话没了，或用户不让回看）：各代里它的段、轮次边界、排队记录都删掉，
    * 换修订号并留下记号。正在追它的批次因此提交不进来。
    */
   removeSession(sessionId: string): void {
@@ -417,28 +375,15 @@ export class DialogueRecordStore {
    */
   commitBatch(batch: DialogueBatch): boolean {
     return this.run(db => inTransaction(db, () => {
-      const generation = db.prepare('SELECT dictionary, w_rewrite_after FROM generations WHERE gen = ?').get(batch.gen) as { dictionary: string; w_rewrite_after: number | null } | undefined
+      const generation = db.prepare('SELECT dictionary FROM generations WHERE gen = ?').get(batch.gen) as { dictionary: string } | undefined
       if (generation === undefined) return false
-      const isWithoutWords = batch.dictionary === '' && generation.dictionary !== ''
-      if (batch.dictionary !== generation.dictionary && !isWithoutWords) return false
+      if (batch.dictionary !== '' && batch.dictionary !== generation.dictionary) return false
       const session = sessionOf(db, batch.gen, batch.sessionId)
       if (session === undefined || session.isRemoved || session.revision !== batch.revision) return false
       if (session.watermark !== batch.fromWatermark || batch.watermark < batch.fromWatermark) return false
       const segment = db.prepare('INSERT INTO segments(gen, session_id, turn_seq, seq, segment, at, speaker, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      // 每条消息第 0 段的行号：它就是这条消息在全文索引里的行号
-      const rowIds = new Map<number, number>()
       for (const s of batch.segments) {
-        const { lastInsertRowid } = segment.run(batch.gen, batch.sessionId, s.turnSeq, s.seq, s.segment, s.at ?? null, s.speaker, s.text)
-        if (s.segment === 0) rowIds.set(s.seq, Number(lastInsertRowid))
-      }
-      if (batch.writeFullTextIndex !== false) {
-        const fts = db.prepare('INSERT INTO messages_fts(rowid, w, b, c) VALUES (?, ?, ?, ?)')
-        for (const m of batch.index) fts.run(rowIds.get(m.seq)!, m.w, m.b, m.c)
-      }
-      const firstId = rowIds.values().next().value
-      // 分词器降级时收的消息没有整词列：记下从哪条消息开始要补算，词典加载得起来的进程会接着补
-      if (isWithoutWords && firstId !== undefined) {
-        db.prepare('UPDATE generations SET w_rewrite_after = ? WHERE gen = ?').run(Math.min(generation.w_rewrite_after ?? firstId - 1, firstId - 1), batch.gen)
+        segment.run(batch.gen, batch.sessionId, s.turnSeq, s.seq, s.segment, s.at ?? null, s.speaker, s.text)
       }
       const turn = db.prepare('INSERT OR IGNORE INTO turns(gen, session_id, turn_seq, at) VALUES (?, ?, ?, ?)')
       for (const t of batch.turns) turn.run(batch.gen, batch.sessionId, t.turnSeq, t.at ?? null)
@@ -495,92 +440,26 @@ export class DialogueRecordStore {
   }
 
   /**
-   * 全文检索，一行一条消息：match 是调用方用同一套分词拼好的查询式。按 bm25、时刻新的在前、会话、序号大的在前排，
-   * 带 whole 时整词命中的先排，带 coverage 时命中项多的先排；过滤都在 LIMIT 之前。
+   * 关键词索引建完后每次清四十行，返回是否还有下一步。关掉旧表自己的逐词抹除后，一批通常只占几毫秒。
+   * 最后一次删表才抹掉残留词，和重建空表、撤掉标记一起提交。旧版本缺这张表会清掉整个库。
    */
-  search(gen: number, match: string, opts: DialogueSearchOptions): DialogueMessageHit[] {
-    if (opts.sessionIds?.length === 0) return []
+  retireFullTextStep(): boolean {
     return this.run(db => {
-      const where: string[] = ['messages_fts MATCH ?', 's.gen = ?']
-      const args: Array<string | number> = [match, gen]
-      const among = (column: string, values: readonly string[], negate = false) => {
-        where.push(`${column} ${negate ? 'NOT ' : ''}IN (${values.map(() => '?').join(', ')})`)
-        args.push(...values)
-      }
-      // JSON 表值只占一个参数，允许会话数不受 SQLite 变量上限约束。
-      if (opts.sessionIds !== undefined) {
-        where.push('s.session_id IN (SELECT value FROM json_each(?))')
-        args.push(JSON.stringify(opts.sessionIds))
-      }
-      if (opts.speakers !== undefined) among('s.speaker', opts.speakers)
-      if (opts.cwds !== undefined) among('se.cwd', opts.cwds)
-      if (opts.excludeSessionIds !== undefined && opts.excludeSessionIds.length > 0) among('s.session_id', opts.excludeSessionIds, true)
-      if (opts.excludeMessages !== undefined) {
-        where.push('NOT (s.session_id = ? AND s.seq IN (SELECT value FROM json_each(?)))')
-        args.push(opts.excludeMessages.sessionId, JSON.stringify(opts.excludeMessages.seqs))
-      }
-      const { whole, coverage } = opts
-      // 成员判断查整张全文表，落在外层同一行号上；过滤仍由外层在 LIMIT 前做
-      const member = (alias: string) => `(messages_fts.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)) AS ${alias}`
-      const flags = [...whole === undefined ? [] : [member('is_whole')], ...(coverage ?? []).map((_, i) => member(`m${i}`))]
-      const order = [
-        ...whole === undefined ? [] : ['is_whole DESC'],
-        ...coverage === undefined ? [] : [`${coverage.map((_, i) => `m${i}`).join(' + ')} DESC`],
-        'score', 's.at DESC NULLS LAST', 's.session_id', 's.seq DESC',
-      ]
-      const rows = db.prepare(`SELECT messages_fts.rowid AS row_id, s.session_id, s.turn_seq, s.seq, s.at, s.speaker, se.cwd, se.is_subagent,
-          bm25(messages_fts, ?, ?, ?) AS score${flags.map(flag => `, ${flag}`).join('')}
-        FROM messages_fts CROSS JOIN segments s ON s.id = messages_fts.rowid
-        JOIN sessions se ON se.gen = s.gen AND se.session_id = s.session_id
-        WHERE ${where.join(' AND ')}
-        ORDER BY ${order.join(', ')} LIMIT ?`).all(...opts.weights, ...whole === undefined ? [] : [whole], ...coverage ?? [], ...args, opts.limit) as unknown as MessageHitRow[]
-      return rows.map(r => ({
-        rowId: r.row_id, sessionId: r.session_id, turnSeq: r.turn_seq, seq: r.seq, at: r.at ?? undefined, speaker: r.speaker,
-        cwd: r.cwd ?? undefined, isSubagent: r.is_subagent === 1, score: r.score,
-        ...whole === undefined ? {} : { isWhole: r.is_whole === 1 },
-        ...coverage === undefined ? {} : { coverage: coverage.map((_, i) => r[`m${i}`] === 1) },
-      }))
-    })
-  }
-
-  /**
-   * 给定同一代里的候选行号（search 交回的 rowId）和一组检索项查询串，交回每个行号各项是否命中，和 terms 逐项对齐。只读全文索引。
-   * 每项先取这一项的命中集合再筛候选：行号前的 `+` 让 SQLite 不按行号逐个去全文索引里定位。
-   */
-  termHits(gen: number, terms: readonly string[], rowIds: readonly number[]): Map<number, boolean[]> {
-    const result = new Map(rowIds.map(id => [id, terms.map(() => false)]))
-    if (rowIds.length === 0) return result
-    return this.run(db => {
-      const hits = db.prepare(`SELECT messages_fts.rowid AS row_id FROM messages_fts CROSS JOIN segments s ON s.id = messages_fts.rowid
-        WHERE messages_fts MATCH ? AND +messages_fts.rowid IN (SELECT value FROM json_each(?)) AND s.gen = ?`)
-      const candidates = JSON.stringify(rowIds)
-      terms.forEach((term, i) => {
-        for (const { row_id } of hits.all(term, candidates, gen) as Array<{ row_id: number }>) result.get(row_id)![i] = true
+      const phase = db.prepare("SELECT value FROM meta WHERE key = 'retire_fts'").get()?.value
+      if (phase === undefined) return false
+      return inTransaction(db, () => {
+        if (phase === 'pending') {
+          db.exec("INSERT INTO messages_fts(messages_fts, rank) VALUES ('secure-delete', 0)")
+          db.exec("UPDATE meta SET value = 'clearing' WHERE key = 'retire_fts'")
+        }
+        const deleted = db.prepare('DELETE FROM messages_fts WHERE rowid IN (SELECT rowid FROM messages_fts LIMIT 40)').run()
+        if (deleted.changes) return true
+        db.exec('DROP TABLE messages_fts')
+        db.exec(CREATE_FULL_TEXT)
+        db.exec("DELETE FROM meta WHERE key = 'retire_fts'")
+        return false
       })
-      return result
     })
-  }
-
-  /** 计数只按放行会话和说话人限定，包含当前上下文消息；与其他检索读取不承诺同一快照。 */
-  countMessages(gen: number, matches: readonly string[], scope: { sessionIds: readonly string[]; speakers: readonly string[] }): DialogueMessageCounts {
-    if (scope.sessionIds.length === 0) return { total: 0, terms: matches.map(() => 0) }
-    return this.run(db => {
-      const where = 's.gen = ? AND s.session_id IN (SELECT value FROM json_each(?)) AND s.speaker IN (SELECT value FROM json_each(?))'
-      const args = [gen, JSON.stringify(scope.sessionIds), JSON.stringify(scope.speakers)]
-      const total = (db.prepare(`SELECT COUNT(*) AS n FROM segments s WHERE s.segment = 0 AND ${where}`).get(...args) as { n: number }).n
-      // 逐项各查一次，避免把检索项展开成结果列触及列数上限。
-      const count = db.prepare(`SELECT COUNT(*) AS n FROM messages_fts CROSS JOIN segments s ON s.id = messages_fts.rowid WHERE messages_fts MATCH ? AND ${where}`)
-      const terms = matches.map(match => (count.get(match, ...args) as { n: number }).n)
-      return { total, terms }
-    })
-  }
-
-  /** 当前会话仍在上下文里的匹配消息数，工具结果按说话人范围过滤。 */
-  countExcluded(gen: number, match: string, scope: { speakers: readonly string[]; excludeMessages: NonNullable<DialogueSearchOptions['excludeMessages']> }): number {
-    return this.run(db => (db.prepare(`SELECT COUNT(*) AS n FROM messages_fts CROSS JOIN segments s ON s.id = messages_fts.rowid
-      WHERE messages_fts MATCH ? AND s.gen = ? AND s.session_id = ?
-        AND s.seq IN (SELECT value FROM json_each(?)) AND s.speaker IN (SELECT value FROM json_each(?))`)
-      .get(match, gen, scope.excludeMessages.sessionId, JSON.stringify(scope.excludeMessages.seqs), JSON.stringify(scope.speakers)) as { n: number }).n)
   }
 
   /** 一个会话里序号在 [fromSeq, toSeq] 的段，按序号、段序号排。拼前后文、按引用展开时用。 */
@@ -602,7 +481,7 @@ export class DialogueRecordStore {
   }
 
   /**
-   * 一条消息进全文索引的段（按段序号）和它的总段数：正文只读开头 rule.readSegments 段，总段数数行得到，同一条语句里读。
+   * 一条消息开头保留的段（按段序号）和它的总段数：正文只读开头 rule.readSegments 段，总段数数行得到，同一条语句里读。
    * 消息不在了交回空段、总段数 0。
    */
   indexedSegmentsOf(gen: number, sessionId: string, seq: number, rule: MessageIndexRule): { segments: DialogueSegmentRecord[]; segmentCount: number } {
@@ -613,25 +492,6 @@ export class DialogueRecordStore {
         .all(gen, sessionId, seq, rule.readSegments) as unknown as Array<SegmentRow & { segment_count: number }>
       const head = rows.map(toSegment)
       return { segments: head.slice(0, rule.count(head.map(s => s.text))), segmentCount: rows[0]?.segment_count ?? 0 }
-    })
-  }
-
-  /**
-   * 补算整词列用：这一代里第 0 段行号在 afterId 之后的消息，按行号排，各带进索引的文字（只读开头 rule.readSegments 段）。
-   * 每读出一条问一次 take，返回 false 就停，这一条不交回。
-   * `+gen` 让 SQLite 不走按代的索引：那样要取出整代再排序，每一批的代价随段数涨；沿行号范围扫，够一批就停。
-   */
-  messagesAfter(gen: number, afterId: number, rule: MessageIndexRule, take: (text: string) => boolean): Array<{ id: number; text: string }> {
-    return this.run(db => {
-      const head = db.prepare('SELECT CAST(text AS BLOB) AS text FROM segments WHERE gen = ? AND session_id = ? AND seq = ? ORDER BY segment LIMIT ?')
-      const out: Array<{ id: number; text: string }> = []
-      for (const row of db.prepare('SELECT id, session_id, seq FROM segments WHERE +gen = ? AND id > ? AND segment = 0 ORDER BY id').iterate(gen, afterId) as Iterable<{ id: number; session_id: string; seq: number }>) {
-        const texts = (head.all(gen, row.session_id, row.seq, rule.readSegments) as Array<{ text: Uint8Array }>).map(r => textOf(r.text))
-        const text = texts.slice(0, rule.count(texts)).join('')
-        if (!take(text)) break
-        out.push({ id: row.id, text })
-      }
-      return out
     })
   }
 
@@ -683,42 +543,6 @@ export class DialogueRecordStore {
   turnsOf(gen: number, sessionId: string): Array<{ turnSeq: number; at: number | undefined }> {
     return this.run(db => (db.prepare('SELECT turn_seq, at FROM turns WHERE gen = ? AND session_id = ? ORDER BY turn_seq').all(gen, sessionId) as Array<{ turn_seq: number; at: number | null }>)
       .map(r => ({ turnSeq: r.turn_seq, at: r.at ?? undefined })))
-  }
-
-  /**
-   * 换掉这些消息的整词列（id 是 messagesAfter 交回的行号），并记下算到了哪（upTo 是这一批最后一个行号）。不给 upTo 表示后面没有了：
-   * 在同一个事务里再看一眼后面还有没有消息（只看第 0 段），确实没有才记成算完（别的进程可能刚好又收了没有整词列的消息）。
-   * 这一代不在了、或提交时它记的词典已经不是 dictionary（别人又换了），什么都不做，返回 false。期间被删掉的、收的时候没写全文行的消息跳过。
-   * 库里的整词列和新算的逐字相同就不写：全文索引改一行要在提交时到旧段里抹掉旧词条，同值改写也一样付这个代价。
-   */
-  rewriteW(gen: number, dictionary: string, rows: ReadonlyArray<{ id: number; w: string }>, upTo?: number): boolean {
-    return this.run(db => inTransaction(db, () => {
-      const row = db.prepare('SELECT dictionary FROM generations WHERE gen = ?').get(gen) as { dictionary: string } | undefined
-      if (row === undefined || row.dictionary !== dictionary) return false
-      // 读和写用同一个行号加代的条件：读不到（期间被删、不属于这一代、收的时候没写全文行）就不写
-      const current = db.prepare('SELECT w FROM messages_fts WHERE rowid = (SELECT id FROM segments WHERE id = ? AND gen = ?)')
-      const update = db.prepare('UPDATE messages_fts SET w = ? WHERE rowid = (SELECT id FROM segments WHERE id = ? AND gen = ?)')
-      for (const r of rows) {
-        const existing = current.get(r.id, gen) as { w: string } | undefined
-        if (existing !== undefined && existing.w !== r.w) update.run(r.w, r.id, gen)
-      }
-      if (upTo !== undefined) db.prepare('UPDATE generations SET w_rewrite_after = ? WHERE gen = ?').run(upTo, gen)
-      else db.prepare('UPDATE generations SET w_rewrite_after = NULL WHERE gen = ? AND NOT EXISTS (SELECT 1 FROM segments WHERE gen = ? AND segment = 0 AND id > w_rewrite_after)').run(gen, gen)
-      return true
-    }))
-  }
-
-  /**
-   * 换掉这条连接的页缓存大小（PRAGMA cache_size 的取值：负数是 KiB，正数是页数），返回原来的值。只管这一条连接，
-   * 别的进程、别的连接不受影响；连接关掉重开就回到默认。连接没开着时什么都不做、返回 undefined：库可能刚被删，不为改个设置把它建回来。
-   */
-  setCacheSize(size: number): number | undefined {
-    if (this.db === undefined) return undefined
-    return this.run(db => {
-      const { cache_size: before } = db.prepare('PRAGMA cache_size').get() as { cache_size: number }
-      db.exec(`PRAGMA cache_size = ${size}`)
-      return before
-    })
   }
 
   /** 关连接、删库文件。之后再用会从空库开始。删不掉会抛：用户要删的东西不能悄悄留着。 */
@@ -798,8 +622,6 @@ interface SegmentRow { session_id: string; turn_seq: number; seq: number; segmen
 
 /** 正文按字节取回再解码：按文本取的话，遇到正文里的 NUL 字符会被截断。 */
 const textOf = (bytes: Uint8Array) => Buffer.from(bytes).toString('utf8')
-interface MessageHitRow { row_id: number; session_id: string; turn_seq: number; seq: number; at: number | null; speaker: string; cwd: string | null; is_subagent: number; score: number; is_whole?: number; [flag: `m${number}`]: number }
-
 const toSegment = (r: SegmentRow) => ({ sessionId: r.session_id, turnSeq: r.turn_seq, seq: r.seq, segment: r.segment, at: r.at ?? undefined, speaker: r.speaker, text: textOf(r.text) })
 
 const FILE_SUFFIXES = ['', '-journal', '-wal', '-shm'] as const
@@ -814,7 +636,7 @@ class SchemaMismatchError extends Error {
 }
 
 function generations(db: DatabaseSync): GenRow[] {
-  return db.prepare('SELECT gen, segment_rule, tokenizer, intake, dictionary, is_read, is_complete, w_rewrite_after FROM generations ORDER BY gen').all() as unknown as GenRow[]
+  return db.prepare('SELECT gen, segment_rule, tokenizer, intake, dictionary, is_read, is_complete FROM generations ORDER BY gen').all() as unknown as GenRow[]
 }
 
 function hasGeneration(db: DatabaseSync, gen: number): boolean {
@@ -843,7 +665,7 @@ function preparedWithoutWrite(db: DatabaseSync, versions: DialogueVersions, sess
   const recorded = (db.prepare("SELECT value FROM meta WHERE key = 'session_store'").get() as { value: string } | undefined)?.value
   if (recorded !== sessionStore) return undefined
   const state = stateOf(db)
-  return state.status !== 'none' && isSameVersions(state.write.versions, versions) ? state : undefined
+  return state.status === 'none' || !isSameVersions(state.write.versions, versions) ? undefined : state
 }
 
 /**
@@ -867,13 +689,13 @@ function sessionOf(db: DatabaseSync, gen: number, sessionId: string): DialogueSe
 
 /** 删一个会话在各代里的行（会话表那一行留给调用方处理）。 */
 function deleteSessionRows(db: DatabaseSync, sessionId: string): void {
+  // 旧全文表存着分好词的原文，还没清到的也要当场删；行号来自段，要赶在删段之前
   db.prepare('DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM segments WHERE session_id = ? AND segment = 0)').run(sessionId)
   db.prepare('DELETE FROM segments WHERE session_id = ?').run(sessionId)
   for (const table of SESSION_TABLES) db.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(sessionId)
 }
 
 function dropGeneration(db: DatabaseSync, gen: number): void {
-  db.prepare('DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM segments WHERE gen = ? AND segment = 0)').run(gen)
   for (const table of ['segments', ...SESSION_TABLES, 'sessions', 'generations']) db.prepare(`DELETE FROM ${table} WHERE gen = ?`).run(gen)
 }
 
@@ -890,8 +712,6 @@ function openStore(sqlite: SqliteModule, path: string): DatabaseSync {
     if (!isCurrentSchema(db)) inTransaction(db, () => { if (!isCurrentSchema(db)) rebuildSchema(db) })
     // 旧库也补索引，让最晚时刻按代定位。
     db.exec('CREATE INDEX IF NOT EXISTS segments_gen_at ON segments(gen, at)')
-    // 全文索引自己的删除也当场抹掉词。设不上（库忙、SQLite 太老）这一次就不用：不能在删掉的词还留在文件里的状态下收对话
-    db.exec("INSERT INTO messages_fts(messages_fts, rank) VALUES ('secure-delete', 1)")
     return db
   } catch (err) {
     closeQuietly(db)
@@ -906,7 +726,6 @@ function isCurrentSchema(db: DatabaseSync): boolean {
     db.prepare('SELECT gen, segment_rule, tokenizer, intake, dictionary, is_read, is_complete, w_rewrite_after FROM generations LIMIT 1').get()
     db.prepare('SELECT gen, session_id, watermark, revision, cwd, is_subagent, log_size, is_removed FROM sessions LIMIT 1').get()
     db.prepare('SELECT id, gen, session_id, turn_seq, seq, segment, at, speaker, text FROM segments LIMIT 1').get()
-    db.prepare('SELECT rowid, w, b, c FROM messages_fts LIMIT 1').get()
     db.prepare('SELECT gen, session_id, turn_seq, at FROM turns LIMIT 1').get()
     db.prepare('SELECT position, gen, session_id FROM queue LIMIT 1').get()
     db.prepare('SELECT key, value FROM meta LIMIT 1').get()
@@ -928,7 +747,7 @@ function rebuildSchema(db: DatabaseSync): void {
   db.exec('CREATE TABLE generations(gen INTEGER PRIMARY KEY, segment_rule INTEGER NOT NULL, tokenizer INTEGER NOT NULL, intake INTEGER NOT NULL, dictionary TEXT NOT NULL, is_read INTEGER NOT NULL, is_complete INTEGER NOT NULL, w_rewrite_after INTEGER)')
   db.exec('CREATE TABLE sessions(gen INTEGER NOT NULL, session_id TEXT NOT NULL, watermark INTEGER NOT NULL, revision INTEGER NOT NULL, cwd TEXT, is_subagent INTEGER NOT NULL, log_size INTEGER, is_removed INTEGER NOT NULL, PRIMARY KEY(gen, session_id))')
   db.exec('CREATE TABLE segments(id INTEGER PRIMARY KEY AUTOINCREMENT, gen INTEGER NOT NULL, session_id TEXT NOT NULL, turn_seq INTEGER NOT NULL, seq INTEGER NOT NULL, segment INTEGER NOT NULL, at REAL, speaker TEXT NOT NULL, text TEXT NOT NULL, UNIQUE(gen, session_id, seq, segment))')
-  db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(w, b, c, tokenize = 'unicode61')")
+  db.exec(CREATE_FULL_TEXT)
   db.exec('CREATE TABLE turns(gen INTEGER NOT NULL, session_id TEXT NOT NULL, turn_seq INTEGER NOT NULL, at REAL, PRIMARY KEY(gen, session_id, turn_seq))')
   db.exec('CREATE TABLE queue(position INTEGER PRIMARY KEY, gen INTEGER NOT NULL, session_id TEXT NOT NULL, UNIQUE(gen, session_id))')
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)

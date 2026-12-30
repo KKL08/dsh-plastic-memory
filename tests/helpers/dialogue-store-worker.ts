@@ -12,6 +12,7 @@ import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { DialogueRecordStore, DialogueStoreUnavailable } from '../../src/storage/dialogue-records.ts'
+import { wordHits } from './dialogue-store-index.ts'
 import { sqliteProbe } from './sqlite-probe.ts'
 
 const [path, signalDir, tag, mode] = process.argv.slice(2)
@@ -41,7 +42,6 @@ function run(cmd: { op: string; sessionId?: string; text?: string; query?: strin
     const ok = store.commitBatch({
       gen, sessionId: cmd.sessionId!, revision: started.revision, dictionary: 'dict-1', fromWatermark: started.watermark, watermark: started.watermark + 1, turns: [],
       segments: [{ turnSeq: 0, seq: started.watermark + 1, segment: 0, at: 1000, speaker: 'user', text: cmd.text! }],
-      index: [{ seq: started.watermark + 1, w: cmd.text!, b: cmd.text!, c: '' }],
     })
     return { ok }
   }
@@ -49,7 +49,7 @@ function run(cmd: { op: string; sessionId?: string; text?: string; query?: strin
   if (cmd.op === 'search') {
     const state = store.state()
     if (state.status === 'none') return { hits: [] }
-    return { hits: store.search(state.read.gen, `"${cmd.query!}"`, { limit: 10, weights: [4, 2, 1] }).map(hit => hit.sessionId) }
+    return { hits: wordHits(signalDir!, store, state.read.gen, cmd.query!).map(hit => hit.sessionId) }
   }
   throw new Error(`未知命令：${cmd.op}`)
 }

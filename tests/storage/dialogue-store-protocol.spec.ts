@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { DialogueRecordStore, DialogueStoreUnavailable } from '../../src/storage/dialogue-records.ts'
 import { readsSegmentText, sqliteProbe } from '../helpers/sqlite-probe.ts'
 import { MESSAGE_INDEX_RULE } from '../../src/search/segments.ts'
+import { snapshotIndex } from '../helpers/dialogue-store-index.ts'
 
 let dir: string
 const opened: DialogueRecordStore[] = []
@@ -72,13 +73,17 @@ it('补读正文出错后关闭连接释放事务，下次补读仍返回完整�
   const session = store.startSession(gen, 's1', { cwd: '/w', isSubagent: false })!
   expect(store.commitBatch({ gen, sessionId: 's1', revision: session.revision, dictionary: 'dict',
     fromWatermark: session.watermark, watermark: 1, turns: [{ turnSeq: 0 }],
-    segments: [{ turnSeq: 0, seq: 1, segment: 0, speaker: 'user', text: 'alpha\0正文' }], index: [{ seq: 1, w: 'alpha', b: '', c: '' }] })).toBe(true)
+    segments: [{ turnSeq: 0, seq: 1, segment: 0, speaker: 'user', text: 'alpha\0正文' }] })).toBe(true)
+  const index = snapshotIndex(dir, store, gen)
   probe.beforeExecute = statement => {
     if (!readsSegmentText(statement)) return
     probe.beforeExecute = undefined
     throw Object.assign(new Error('disk I/O error'), { code: 'ERR_SQLITE_ERROR', errcode: 10 })
   }
-  expect(store.search(gen, 'alpha', { limit: 1, weights: [4, 2, 1] })).toMatchObject([{ sessionId: 's1', seq: 1 }])
+  try {
+    const { docIds } = index.search([{ table: 'shorts', match: 'alpha' }], { speakers: ['user'], sessions: index.sessions() })
+    expect(index.messages(docIds)).toMatchObject([{ sessionId: 's1', seq: 1 }])
+  } finally { index.close() }
   const read = () => store.indexedSegmentsOf(gen, 's1', 1, MESSAGE_INDEX_RULE).segments
   expect(read).toThrow(DialogueStoreUnavailable)
   const raw = new DatabaseSync(path)

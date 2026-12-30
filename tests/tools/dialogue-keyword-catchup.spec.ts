@@ -16,6 +16,9 @@ import { DIALOGUE_RECORDS_FILE } from '../../src/storage/paths.ts'
 import { DialogueCatchup, RECONCILE_INTERVAL_MS } from '../../src/tools/dialogue-catchup.ts'
 import type { DialogueCatchupDeps } from '../../src/tools/dialogue-catchup.ts'
 import { ownDirectory } from '../helpers/attribution.ts'
+import { secondConnection } from '../helpers/second-connection.ts'
+import { sqliteProbe } from '../helpers/sqlite-probe.ts'
+import { findKeywords } from '../helpers/dialogue-batch.ts'
 import { coreInputs } from '../helpers/core-inputs.ts'
 
 let dir: string
@@ -65,7 +68,7 @@ function events(...texts: string[]): RawEvent[] {
 }
 
 function rig(extra: Partial<DialogueCatchupDeps> = {}) {
-  const store = records()
+  const store = extra.store ?? records()
   const sessions = new Map<string, RawEvent[]>()
   const reads: string[] = []
   const marked = new Set<string>()
@@ -93,7 +96,7 @@ function rig(extra: Partial<DialogueCatchupDeps> = {}) {
     if (state.status === 'none') throw new Error('未建库')
     return state.write.gen
   }
-  // 直接准备只有正文和旧全文行的库，宿主清单里保留会话，不提供可补建的日志。
+  // 直接准备只有正文的库，宿主清单里保留会话，不提供可补建的日志。
   function seed(id: string, texts: string[], at = 1, db = store) {
     const gen = prepare()
     sessions.set(id, [])
@@ -104,7 +107,6 @@ function rig(extra: Partial<DialogueCatchupDeps> = {}) {
       watermark: watermark + texts.length + 1, turns: [],
       segments: messages.flatMap(({ text, seq }) => text.split('|').map((part, segment) =>
         ({ seq, turnSeq: 0, segment, at, speaker: 'assistant', text: part }))),
-      index: messages.map(({ text, seq }) => ({ seq, ...tokenizer.columns(text.replaceAll('|', '')) })),
     })).toBe(true)
     return revision
   }
@@ -140,13 +142,15 @@ describe('收录和补建', () => {
     expect(r.catchup.keywordStatus(1, ['s'])).toMatchObject({ available: true, lagging: false, coveredSessions: 1 })
   })
 
-  it.each([true, false])('旧全文写入为 %s 时，当前会话整条直写，空批也推进水位', async write => {
-    const { catchup, store, sessions } = rig({ writeFullTextIndex: () => write })
+  it('当前会话整条直写，空批也推进水位，旧表保持为空', async () => {
+    const { catchup, store, sessions } = rig()
     sessions.set('cur', events('first ' + 'hello world '.repeat(6500) + 'get_user_name'))
     await catchup.beforeSearch(current, 300, 0)
     expect(hits('getusername')).toEqual([['cur', 1]])
+    expect(hits('first')).toEqual([['cur', 1]])
     expect(index().messages([1])).toMatchObject([{ seq: 1, at: 101 }])
-    expect(store.search(1, tokenizer.match('first')!.all, { limit: 5, weights: [4, 2, 1] })).toHaveLength(write ? 1 : 0)
+    expect(store.session(1, 'cur')!.watermark).toBe(2)
+    expect(oldTable().rows).toBe(0)
     expect(index().builtAt()).toBeUndefined()
     sessions.get('cur')!.push({ seq: 3, time: 103, type: 'turn/start', data: {} })
     await catchup.beforeSearch(current, 300, 0)
@@ -509,5 +513,273 @@ describe('清理和换代', () => {
     const r = rig()
     mkdirSync(path())
     expect(() => r.catchup.destroy()).toThrow()
+  })
+})
+
+function inspect<T>(read: (db: DatabaseSync) => T) {
+  const db = secondConnection(recordsPath())
+  try { return read(db) } finally { db.close() }
+}
+
+// 按原始字节比，连段号、水位、修订号、日志大小和轮次一起核对。
+const contents = () => inspect(db => ({
+  generations: db.prepare('SELECT gen, segment_rule, intake, dictionary, is_read, is_complete FROM generations ORDER BY gen').all(),
+  sessions: db.prepare('SELECT * FROM sessions ORDER BY gen, session_id').all(),
+  segments: db.prepare('SELECT *, hex(text) AS bytes FROM segments ORDER BY id').all(),
+  turns: db.prepare('SELECT * FROM turns ORDER BY gen, session_id, turn_seq').all(),
+}))
+
+const oldTable = () => inspect(db => ({
+  rows: db.prepare('SELECT COUNT(*) AS n FROM messages_fts').get()!.n,
+  sql: db.prepare("SELECT sql FROM sqlite_master WHERE name = 'messages_fts'").get()!.sql,
+  schema: db.prepare('PRAGMA schema_version').get()!.schema_version,
+  secure: db.prepare("SELECT v FROM messages_fts_config WHERE k = 'secure-delete'").get()?.v,
+}))
+
+const versions = (version: number) => ({ segmentRule: SEGMENT_RULE_VERSION, tokenizer: version, intake: DIALOGUE_INTAKE_VERSION })
+const tokenizers = () => inspect(db => db.prepare('SELECT tokenizer FROM generations ORDER BY gen').all().map(r => r.tokenizer))
+
+function oldLibrary(r: ReturnType<typeof rig>, count: number, rebuilding = false) {
+  r.seed('s', ['alpha|旧正文', ...Array.from({ length: count - 1 }, (_, i) => '原话' + i)])
+  r.store.completeBuild(1)
+  r.store.close()
+  inspect(db => {
+    db.exec(`UPDATE generations SET tokenizer = 3;
+      UPDATE sessions SET log_size = 128;
+      INSERT INTO turns VALUES (1, 's', 0, 1);
+      INSERT INTO messages_fts(messages_fts, rank) VALUES ('secure-delete', 1);
+      INSERT INTO messages_fts(rowid, w, b, c) SELECT id, text, text, '' FROM segments WHERE segment = 0`)
+    if (rebuilding) db.exec(`INSERT INTO generations SELECT 2, segment_rule, tokenizer, intake, dictionary, 0, 0, NULL FROM generations;
+      INSERT INTO sessions SELECT 2, session_id, watermark, revision, cwd, is_subagent, log_size, is_removed FROM sessions;
+      INSERT INTO segments(gen, session_id, turn_seq, seq, segment, speaker, text) VALUES (2, 's', 0, 0, 0, 'user', '重建中的正文');
+      INSERT INTO queue(gen, session_id) VALUES (2, 's');
+      UPDATE meta SET value = '2' WHERE key = 'last_gen'`)
+  })
+  return contents()
+}
+
+describe('升级沿用正文，建好关键词索引才清旧表', () => {
+  it.each([false, true])('第一次打开库时把所有相容的代一起改成版本四，不读日志、不换代（重建中 %s）', async rebuilding => {
+    const r = rig()
+    const before = oldLibrary(r, 3, rebuilding)
+    const old = oldTable()
+    expect(await r.catchup.advance(0)).toMatchObject({ kind: 'ready', status: rebuilding ? 'rebuilding' : 'ready' })
+    expect(tokenizers()).toEqual(rebuilding ? [4, 4] : [4])
+    expect(contents()).toEqual(before)
+    expect(oldTable()).toEqual(old)
+    expect(r.reads).toEqual([])
+  })
+
+  it('降级后重建到一半又升回来，写的那一代也原地升级', async () => {
+    const r = rig()
+    const before = oldLibrary(r, 2, true)
+    inspect(db => db.exec('UPDATE generations SET tokenizer = 4 WHERE gen = 1'))
+    expect(await r.catchup.advance(0)).toMatchObject({ status: 'rebuilding' })
+    expect(tokenizers()).toEqual([4, 4])
+    expect(contents()).toEqual(before)
+    expect(r.reads).toEqual([])
+  })
+
+  it('还没清旧表时移出会话，旧表里这个会话的词当场从库文件里抹掉', () => {
+    const r = rig()
+    oldLibrary(r, 2)
+    expect(readFileSync(recordsPath()).includes('alpha')).toBe(true)
+    r.catchup.dropSession('s')
+    expect(oldTable().rows).toBe(0)
+    r.store.close()
+    expect(readFileSync(recordsPath()).includes('alpha')).toBe(false)
+  })
+
+  it('切段规则和分词器一起换代时，旧表仍会登记清理', async () => {
+    const r = rig()
+    oldLibrary(r, 2)
+    r.store.prepare({ ...versions(5), segmentRule: SEGMENT_RULE_VERSION + 1 }, '', sessionStore)
+    expect(inspect(db => db.prepare("SELECT value FROM meta WHERE key = 'retire_fts'").get()?.value)).toBe('pending')
+  })
+
+  it('重建中的写代修改失败，读写两代都保留原版本和正文', () => {
+    const r = rig()
+    const before = oldLibrary(r, 2, true)
+    inspect(db => db.exec(`CREATE TRIGGER blocked BEFORE UPDATE OF tokenizer ON generations
+      WHEN old.gen = 2 BEGIN SELECT RAISE(ABORT, '不能改写代'); END`))
+    expect(() => r.store.prepare(versions(4), '', sessionStore)).toThrow(/不能改写代/)
+    expect(tokenizers()).toEqual([3, 3])
+    expect(contents()).toEqual(before)
+  })
+
+  it('第一条不写旧索引的新消息进库之前，另一个连接已经读到版本四', async () => {
+    const probe = sqliteProbe()
+    const store = new DialogueRecordStore({ path: recordsPath(), log, loadSqlite: () => probe.module })
+    const r = rig({ store })
+    const before = oldLibrary(r, 2)
+    const old = oldTable()
+    const seen: unknown[] = []
+    probe.beforeExecute = ({ sql }) => {
+      if (sql.startsWith('INSERT INTO segments')) seen.push(tokenizers())
+    }
+    r.sessions.set('cur', events('fresh'))
+    expect(await r.catchup.beforeSearch(current, 300, 0)).toMatchObject({ kind: 'ready', gen: 1, isCaughtUp: true })
+    expect(seen).toEqual([[4]])
+    expect(oldTable()).toEqual(old)
+    expect(tokenizers()).toEqual([4])
+    const after = contents()
+    expect(after.generations).toEqual(before.generations)
+    expect(after.sessions.filter(s => s.session_id === 's')).toEqual(before.sessions)
+    expect(after.segments.slice(0, -1)).toEqual(before.segments)
+    expect(after.segments.at(-1)).toMatchObject({ session_id: 'cur', text: 'fresh', gen: 1 })
+    expect(hits('fresh')).toEqual([['cur', 1]])
+  })
+
+  it.each(['segmentRule', 'intake'] as const)('%s 不同仍换代，不改旧代的版本和内容', rule => {
+    const r = rig()
+    const before = oldLibrary(r, 2)
+    const next = versions(4)
+    next[rule]++
+    expect(r.store.prepare(next, '', sessionStore)).toMatchObject({ status: 'rebuilding', read: { gen: 1 }, write: { gen: 2 } })
+    expect(tokenizers()).toEqual([3, 4])
+    const after = contents()
+    expect({ ...after, generations: after.generations.slice(0, 1) }).toEqual(before)
+  })
+
+  it('补建让出时又收了一条，剩余时间充足也要等记下建完时刻才清旧表', async () => {
+    const other = records()
+    let appended: ReturnType<typeof contents> | undefined
+    const r = rig({ pause: async () => {
+      if (appended) return
+      r.seed('s', ['later'], 50, other)
+      appended = contents()
+    } })
+    const before = oldLibrary(r, 2)
+    const old = oldTable()
+    await r.catchup.advance(150)
+    expect(appended!.segments.slice(0, -1)).toEqual(before.segments)
+    expect(index().builtAt()).toBeUndefined()
+    expect(oldTable()).toEqual(old)
+    expect(contents()).toEqual(appended)
+    await r.catchup.advance(150)
+    expect(index().builtAt()).toBeDefined()
+    expect(oldTable().rows).toBe(0)
+    expect(contents()).toEqual(appended)
+    expect(r.reads).toEqual([])
+  })
+
+  it('补建中不动旧表，建完每批清四十行，重启续清，末批后只重建一次空表', async () => {
+    const first = rig({ pause: async () => { first.clock.now += 150 } })
+    const before = oldLibrary(first, 83)
+    const old = oldTable()
+    expect(old).toMatchObject({ rows: 83, secure: 1 })
+    await first.catchup.advance(150)
+    expect(index().builtAt()).toBeUndefined()
+    expect(oldTable()).toEqual(old)
+    expect(contents()).toEqual(before)
+    await first.catchup.advance(450)
+    expect(index().builtAt()).toBeDefined()
+    expect(oldTable()).toEqual({ ...old, rows: 43, secure: 0 })
+    expect(contents()).toEqual(before)
+    expect(first.reads).toEqual([])
+    first.catchup.stop()
+
+    const next = rig({ pause: async () => { next.clock.now += 150 } })
+    next.sessions.set('s', [])
+    for (const rows of [3, 0]) {
+      await next.catchup.advance(150)
+      expect(oldTable()).toEqual({ ...old, rows, secure: 0 })
+      expect(contents()).toEqual(before)
+    }
+    next.catchup.stop()
+    await next.catchup.advance(150)
+    const empty = oldTable()
+    expect(empty).toMatchObject({ rows: 0, sql: old.sql })
+    expect(empty.schema).not.toEqual(old.schema)
+    expect(contents()).toEqual(before)
+    await next.catchup.advance(150)
+    expect(oldTable()).toEqual(empty)
+    expect(next.reads).toEqual([])
+    expect(contents()).toEqual(before)
+    expect(hits('alpha')).toEqual([['s', 0]])
+  })
+
+  it('装回只认版本三的旧版，已清空旧表的库会换代重建', async () => {
+    const next = rig()
+    const before = oldLibrary(next, 2)
+    await next.catchup.advance(150)
+    expect(oldTable().rows).toBe(0)
+    expect(contents()).toEqual(before)
+    next.catchup.stop()
+    // 只传旧版认识的三个版本值，让打开库时走真实的版本比较。
+    expect(next.store.prepare(versions(3), '', sessionStore)).toMatchObject({ status: 'rebuilding', read: { gen: 1 }, write: { gen: 2 } })
+    expect(tokenizers()).toEqual([4, 3])
+    const after = contents()
+    expect({ ...after, generations: after.generations.slice(0, 1) }).toEqual(before)
+  })
+
+  it('清空期间照常收新消息、删会话和检索，保留会话的正文和进度不动', async () => {
+    const r = rig({ pause: async () => { r.clock.now += 150 } })
+    const before = oldLibrary(r, 43)
+    await r.catchup.advance(450)
+    expect(oldTable().rows).toBe(3)
+    expect(contents()).toEqual(before)
+    r.sessions.set('cur', events('fresh'))
+    await r.catchup.beforeSearch(current, 300, 150)
+    const find = async () => (await findKeywords(index(), r.store, 1, tokenizer, 'fresh', ['s', 'cur'])).messages.map(m => m.sessionId)
+    expect(await find()).toEqual(['cur'])
+    expect(oldTable().rows).toBe(3)
+    r.catchup.dropSession('cur')
+    expect(await find()).toEqual([])
+    expect(r.store.session(1, 'cur')!.isRemoved).toBe(true)
+    expect(hits('alpha')).toEqual([['s', 0]])
+    const after = contents()
+    expect({ ...after, sessions: after.sessions.filter(s => s.session_id === 's') }).toEqual(before)
+  })
+
+  it('建空表失败时回滚删表，重启能收尾，记录库始终开启安全删除', async () => {
+    const probe = sqliteProbe()
+    const store = new DialogueRecordStore({ path: recordsPath(), log, loadSqlite: () => probe.module })
+    const r = rig({ store })
+    const before = oldLibrary(r, 1)
+    const old = oldTable()
+    const settings: string[] = []
+    let blocked = false
+    probe.beforeExec = sql => {
+      if (/secure_delete/i.test(sql)) settings.push(sql)
+      if (sql.startsWith('CREATE VIRTUAL TABLE messages_fts')) {
+        blocked = true
+        throw new Error('建空表失败')
+      }
+    }
+    await r.catchup.advance(150)
+    expect(blocked).toBe(true)
+    expect(settings.length).toBeGreaterThan(0)
+    expect(settings.every(sql => /secure_delete = ON/i.test(sql))).toBe(true)
+    expect(oldTable()).toEqual({ ...old, rows: 0, secure: 0 })
+    expect(contents()).toEqual(before)
+    r.catchup.stop()
+    probe.beforeExec = undefined
+    await r.catchup.advance(150)
+    expect(oldTable().schema).not.toEqual(old.schema)
+    expect(contents()).toEqual(before)
+  })
+
+  it('最后一批让出时有检索在等，等到下一拍才删表重建', async () => {
+    let pending: Promise<unknown> | undefined
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    const r = rig({
+      tokenizer: async () => { if (oldTable().rows === 0) await wait; return tokenizer },
+      pause: async () => {
+        if (oldTable().rows === 0 && !pending) pending = r.catchup.beforeSearch({ ...current, workspacePath: undefined }, 0, 0)
+      },
+    })
+    const before = oldLibrary(r, 40)
+    const old = oldTable()
+    await r.catchup.advance(150)
+    release()
+    expect(pending).toBeDefined()
+    await pending
+    expect(oldTable()).toEqual({ ...old, rows: 0, secure: 0 })
+    expect(contents()).toEqual(before)
+    await r.catchup.advance(150)
+    expect(oldTable().schema).not.toEqual(old.schema)
+    expect(contents()).toEqual(before)
   })
 })

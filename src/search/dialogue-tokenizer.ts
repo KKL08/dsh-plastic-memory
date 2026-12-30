@@ -2,8 +2,8 @@ import { currentJieba } from './jieba-segmenter.ts'
 import type { QueryTokenizerOptions } from './jieba-segmenter.ts'
 import { bigramSegmenter, CJK } from './tokenizer.ts'
 
-/** 分词器版本：切法加归一化规则。三列的内容会变的改动都要加一。 */
-export const DIALOGUE_TOKENIZER_VERSION = 3
+/** 版本四起不写旧全文行。旧版本见到这个值会换代，补全它依赖的索引。 */
+export const DIALOGUE_TOKENIZER_VERSION = 4
 
 /** 一段最多拆成几段才追加；再多的多半是哈希、编码串，拆开只会撑大索引。 */
 export const IDENTIFIER_MAX_PARTS = 8
@@ -81,10 +81,7 @@ export function identifierCandidates(run: string): string[] {
   return out
 }
 
-/** bm25 的列权重，顺序 w、b、c。先用保守值。 */
-export const DIALOGUE_BM25_WEIGHTS = [4, 2, 1] as const
-
-/** 一行文本的三列，以空格分隔 token，供 unicode61 索引。 */
+/** 一行文本切成的三列，以空格分隔 token。 */
 export interface DialogueColumns {
   /** 搜索模式的词；词典不可用时为空串。 */
   w: string
@@ -100,11 +97,6 @@ export interface DialogueMatch {
   all: string
   /** 各查询词之间 OR；单词时与 all 相同。 */
   any: string
-  /**
-   * 整词匹配式：每项只留 w 列的形式（标识符的拆分、拼合、原样都留），只能查 c 列的汉字单字改查 w 列同一个字；项内 OR、项间 AND。
-   * 命中它的行每个检索项都是整词。分词器降级（w 列为空）时没有。
-   */
-  whole?: string
   /** 每个检索项各自的表达式，和检索项逐项对齐，重复项保留；all 就是它们用 AND 连起来。 */
   terms: string[]
 }
@@ -170,8 +162,8 @@ function quote(token: string): string {
   return `"${token.replaceAll('"', '""')}"`
 }
 
-/** 一个检索项：查询词（只用来去停用词）、三列表达式、整词表达式。 */
-interface MatchTerm { word: string; expression: string; whole: string }
+/** 一个检索项：查询词（只用来去停用词）、三列表达式。 */
+interface MatchTerm { word: string; expression: string }
 
 function withoutStopWords(terms: MatchTerm[]): MatchTerm[] {
   const filtered = terms.filter(({ word }) => !STOP_WORDS.has(word))
@@ -252,21 +244,21 @@ export async function dialogueTokenizer(opts?: QueryTokenizerOptions): Promise<D
             seen.add(key)
             return true
           }).map(quote)
-          terms.push({ word: seg, expression: columnsOf(phrases, jieba === undefined ? ['b'] : ['w', 'b']), whole: columnsOf(phrases, ['w']) })
+          terms.push({ word: seg, expression: columnsOf(phrases, jieba === undefined ? ['b'] : ['w', 'b']) })
           continue
         }
         if (kind !== 'han') {
           // 假名谚文段在 w、b 两列都是同样的二元组，查 w 不改变命中集合，只让正常写入的行多得 w 列权重，和其他段一致
           const phrase = quote(kind === 'other' ? seg : bigramSegmenter.segment(seg).join(' '))
-          terms.push({ word: seg, expression: columnsOf([phrase], jieba === undefined ? ['b'] : ['w', 'b']), whole: columnsOf([phrase], ['w']) })
+          terms.push({ word: seg, expression: columnsOf([phrase], jieba === undefined ? ['b'] : ['w', 'b']) })
           continue
         }
         // 降级时汉字段的每个二元组各成一组（组间 AND）
         for (const word of jieba === undefined ? bigramSegmenter.segment(seg) : jieba.cut(seg, true)) {
-          // 单字在 b 列会和邻字连成二元组，只能查 c 列；它是不是独立成词要看 w 列
-          if ([...word].length === 1) terms.push({ word, expression: `c : ${quote(word)}`, whole: `w : ${quote(word)}` })
-          else if (jieba === undefined) terms.push({ word, expression: `(b : ${quote(word)})`, whole: '' })
-          else terms.push({ word, expression: `(w : ${quote(word)} OR b : ${quote(bigramSegmenter.segment(word).join(' '))})`, whole: `(w : ${quote(word)})` })
+          // 单字在 b 列会和邻字连成二元组，只能查 c 列
+          if ([...word].length === 1) terms.push({ word, expression: `c : ${quote(word)}` })
+          else if (jieba === undefined) terms.push({ word, expression: `(b : ${quote(word)})` })
+          else terms.push({ word, expression: `(w : ${quote(word)} OR b : ${quote(bigramSegmenter.segment(word).join(' '))})` })
         }
       }
       const kept = withoutStopWords(terms)
@@ -274,7 +266,6 @@ export async function dialogueTokenizer(opts?: QueryTokenizerOptions): Promise<D
       const expressions = kept.map(term => term.expression)
       return {
         all: expressions.join(' AND '), any: expressions.join(' OR '), terms: expressions,
-        ...jieba === undefined ? {} : { whole: kept.map(term => term.whole).join(' AND ') },
       }
     },
   }

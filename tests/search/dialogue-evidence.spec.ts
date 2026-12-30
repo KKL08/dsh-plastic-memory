@@ -29,8 +29,7 @@ function prepare(tokenizer = 1): number {
 
 function write(gen: number, sessionId: string, segments: DialogueSegmentInput[], turns: Array<{ turnSeq: number; at?: number }> = []): number {
   const session = db.startSession(gen, sessionId, { cwd: undefined, isSubagent: false })!
-  expect(db.commitBatch({ gen, sessionId, revision: session.revision, dictionary: '', fromWatermark: session.watermark, watermark: Math.max(...segments.map(s => s.seq)), segments, turns,
-    index: [...new Set(segments.map(s => s.seq))].map(seq => ({ seq, w: '', b: '', c: '' })) })).toBe(true)
+  expect(db.commitBatch({ gen, sessionId, revision: session.revision, dictionary: '', fromWatermark: session.watermark, watermark: Math.max(...segments.map(s => s.seq)), segments, turns })).toBe(true)
   return session.revision
 }
 

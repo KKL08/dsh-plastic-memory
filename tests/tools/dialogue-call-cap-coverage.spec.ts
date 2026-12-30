@@ -21,29 +21,29 @@ import { record } from '../helpers/record.ts'
 import type { SearchArgs, SearchContext, SearchToolDeps } from '../../src/tools/search.ts'
 import { apply, Config } from '../../src/index.ts'
 import { hostSession } from '../helpers/host-session.ts'
-import { messageBatch } from '../helpers/dialogue-batch.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { commitIndexedBatch, keywordCandidates } from '../helpers/dialogue-batch.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 const LIMIT = dialogueNote('dialogue-search-limit')
 const LOG = { info() {}, warn() {}, error() {} }
 
+const catchups: DialogueCatchup[] = []
 let dir: string
 let db: DialogueRecordStore
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'dialogue-call-cap-')); db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG }) })
-afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => { for (const item of catchups.splice(0)) item.stop(); db.close(); await rm(dir, { recursive: true, force: true }) })
 
 async function world(opts: { source?: SearchSource } = {}) {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
-  const state = db.prepare({ segmentRule: 1, tokenizer: 1, intake: 1 }, tokenizer.dictionaryVersion ?? '', '/sessions')
+  const state = db.prepare({ segmentRule: 1, tokenizer: tokenizer.tokenizerVersion, intake: 1 }, tokenizer.dictionaryVersion ?? '', '/sessions')
   if (state.status === 'none') throw new Error('未建库')
   const gen = state.write.gen
   const s = db.startSession(gen, 's', { cwd: '/proj', isSubagent: false })!
-  db.commitBatch({ gen, sessionId: 's', revision: s.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100,
-    ...messageBatch([
+  commitIndexedBatch(dir, db, { gen, sessionId: 's', revision: s.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 100,
+    segments: [
       { seq: 2, turnSeq: 1, segment: 0, speaker: 'user', text: '部署前先跑一遍测试' },
       { seq: 3, turnSeq: 1, segment: 0, speaker: 'assistant', text: '好的，部署脚本已经改好' },
-    ], tokenizer), turns: [{ turnSeq: 1 }] })
+    ], turns: [{ turnSeq: 1 }] })
   db.completeBuild(gen)
   const library = db
   const host = { ...sourceHost({ s: sessionLog([user(2, '部署前先跑一遍测试')]) }, { s: '会话标题' }),
@@ -52,7 +52,8 @@ async function world(opts: { source?: SearchSource } = {}) {
     listSessions: vi.fn(async () => [{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }]) }
   const noReview = new NoReviewList(dir)
   const workspacesOf = ownDirectory
-  const catchup = new DialogueCatchup({ store: library, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
+  const catchup = new DialogueCatchup({ keywordDir: dir, store: library, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
+  catchups.push(catchup)
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   await store.put(record({ id: 'mem_a', name: '部署规矩', content: '部署前先跑测试', summary: '部署', scope: 'workspace', workspacePath: '/proj',
     // 出处是会话 s 的第一轮（turn/start 在 1，一问一答在 2、3），记忆带原话时能附上
@@ -62,7 +63,7 @@ async function world(opts: { source?: SearchSource } = {}) {
   const deps: SearchToolDeps = {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => configured, memoryQuotes: () => false, callCap: cap,
-    dialogue: { candidates: createIndexedCandidates({ store: library, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(library), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
+    dialogue: { candidates: keywordCandidates(catchup, tokenizer), evidence: createDialogueEvidence(library), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
   }
   return { deps, cap, store }
 }

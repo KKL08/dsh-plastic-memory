@@ -224,7 +224,7 @@ export function keywordBuildingNote(covered: number): string {
 export const DIALOGUE_REREAD_EMPTY_NOTE = '搜到的原话在读取时有变动，这次没能给出。'
 /** 无时刻的未追完状态也要有说明，不编造覆盖日期。 */
 export const DIALOGUE_COVERAGE_PENDING = '对话记录库还没追完，覆盖时间暂不可用。'
-/** 宿主搜索这一路没查全时按原因各说一句；命中还没收进对话记录库的那种沿用上面两句。 */
+/** 没查全时按原因各说一句；命中还没收进对话记录库的那种沿用上面两句。 */
 export const DIALOGUE_INCOMPLETE_NOTES: Record<Exclude<HostIncompleteReason, 'not-caught-up' | 'indexing'>, string> = {
   'index-incomplete': 'DeepSeek Harness 的会话索引还没建完，这次原话可能没查全。',
   'session-incomplete': '有会话这次没能查到，原话可能没查全。',

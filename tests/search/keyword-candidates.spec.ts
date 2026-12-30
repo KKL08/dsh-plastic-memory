@@ -45,7 +45,7 @@ function collect(texts: string[], sessionId = 's', speaker: 'user' | 'tool' = 'u
   // 时刻故意和入库顺序相反，不能拿行号代替新旧。
   const segments = texts.flatMap((raw, i) => splitIntoSegments(raw).map((text, segment) =>
     ({ seq: i + 1, turnSeq: 0, speaker, segment, text, at: texts.length - i })))
-  expect(records.commitBatch({ ...batch, gen, dictionary: '', segments, turns: [{ turnSeq: 0 }], writeFullTextIndex: false, index: [] })).toBe(true)
+  expect(records.commitBatch({ ...batch, gen, dictionary: '', segments, turns: [{ turnSeq: 0 }] })).toBe(true)
   const messages = texts.map((raw, i) => ({ seq: i + 1, speaker, at: texts.length - i, ...keywordText(raw) }))
   expect(index.commitBatch({ ...batch, messages })).toBe(true)
 }
@@ -253,8 +253,8 @@ it('已移出的会话和查询期间重新收录的同序号消息都不给', a
   await setImmediate()
   records.removeSession('s')
   const { revision } = records.startSession(gen, 's', { isSubagent: false, cwd: undefined })!
-  expect(records.commitBatch({ gen, revision, sessionId: 's', dictionary: '', fromWatermark: -1, watermark: 1, turns: [], writeFullTextIndex: false,
-    segments: [{ seq: 1, turnSeq: 0, speaker: 'user', segment: 0, text: 'cat' }], index: [] })).toBe(true)
+  expect(records.commitBatch({ gen, revision, sessionId: 's', dictionary: '', fromWatermark: -1, watermark: 1, turns: [],
+    segments: [{ seq: 1, turnSeq: 0, speaker: 'user', segment: 0, text: 'cat' }] })).toBe(true)
   const found = await pending
   expect(found.messages).toEqual([])
   expect(found.isRereadEmpty).toBe(true)
@@ -398,8 +398,8 @@ it('重收后同序号的正文恰好含长词，也不算作旧修订的命中�
   await setImmediate()
   records.removeSession('s')
   const { revision } = records.startSession(gen, 's', { isSubagent: false, cwd: undefined })!
-  expect(records.commitBatch({ gen, revision, sessionId: 's', dictionary: '', fromWatermark: -1, watermark: 1, turns: [], writeFullTextIndex: false,
-    segments: [{ seq: 1, turnSeq: 0, speaker: 'user', segment: 0, text: 'abcd' }], index: [] })).toBe(true)
+  expect(records.commitBatch({ gen, revision, sessionId: 's', dictionary: '', fromWatermark: -1, watermark: 1, turns: [],
+    segments: [{ seq: 1, turnSeq: 0, speaker: 'user', segment: 0, text: 'abcd' }] })).toBe(true)
   const found = await pending
   expect(found.relaxation.counts?.terms).toEqual([0])
   expect(found.messages).toEqual([])

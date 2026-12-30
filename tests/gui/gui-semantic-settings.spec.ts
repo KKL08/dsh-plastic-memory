@@ -277,7 +277,7 @@ function addSession(store: DialogueRecordStore, sessionId: string, messages: Arr
   const segments = messages.flatMap((m, seq) => m.texts.map((text, segment) => ({ turnSeq: 0, seq, segment, at: 1, speaker: m.speaker, text })))
   store.commitBatch({
     gen, sessionId, revision: started.revision, dictionary: '', fromWatermark: started.watermark, watermark: messages.length,
-    segments, index: messages.map((m, seq) => ({ seq, w: m.texts[0]!, b: m.texts[0]!, c: '' })), turns: [{ turnSeq: 0, at: 1 }],
+    segments, turns: [{ turnSeq: 0, at: 1 }],
   })
   store.dequeue(gen, sessionId)
   return gen

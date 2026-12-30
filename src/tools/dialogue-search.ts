@@ -20,7 +20,7 @@ import { CATCHUP_FOCUS_BUDGET_MS, CATCHUP_QUEUE_BUDGET_MS } from './dialogue-cat
 import type { DialogueCatchup, DialogueReadiness } from './dialogue-catchup.ts'
 import type { SegmentGiven } from '../search/full-text-ledger.ts'
 
-export { messageReader, queryAndRank, DIALOGUE_CANDIDATE_LIMIT, DIALOGUE_EVIDENCE_MAX_TOKENS, type DialogueContextFilter } from '../search/dialogue-candidates.ts'
+export { DIALOGUE_CANDIDATE_LIMIT, DIALOGUE_EVIDENCE_MAX_TOKENS, type DialogueContextFilter } from '../search/dialogue-candidates.ts'
 
 /** 原话检索和附原话合计最多占六秒，从检索开始算；到点丢弃结果，不拖累记忆一路。 */
 export const DIALOGUE_PATH_BUDGET_MS = 6000
@@ -159,7 +159,7 @@ export interface DialogueRetrieval extends DialogueCandidates {
   allowed: ReadonlySet<string>
   /** 当前会话在统计范围内，含已在上下文中的消息。 */
   includesCurrent: boolean
-  /** 取一条消息的全部可见段，补读向量命中用：向量按整条消息建，不止进全文索引的开头。 */
+  /** 取一条消息的全部可见段，补读向量命中用：向量按整条消息建，不止开头那几段。 */
   messageOf: MessageOf
 }
 

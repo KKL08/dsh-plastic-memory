@@ -20,12 +20,12 @@ import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog, user } from '../helpers/source-host.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_SEGMENT_GAP, SAME_AS_MEMORY_NOTE } from '../../src/search/dialogue-format.ts'
-import { messageBatch } from '../helpers/dialogue-batch.ts'
 import { readsOf } from '../helpers/session-reads.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { commitIndexedBatch, keywordCandidates } from '../helpers/dialogue-batch.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 const LOG = { info() {}, warn() {}, error() {} }
+const catchups: DialogueCatchup[] = []
 let dir: string
 let db: DialogueRecordStore
 let connection: DatabaseSync | undefined
@@ -54,7 +54,7 @@ beforeEach(async () => {
   }
   db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG, loadSqlite: () => ({ DatabaseSync: MemoryDatabase }) })
 })
-afterEach(async () => { vi.restoreAllMocks(); db.close(); if (connection) DatabaseSync.prototype.close.call(connection); connection = undefined; resetJieba(); await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => { vi.restoreAllMocks(); for (const item of catchups.splice(0)) item.stop(); db.close(); if (connection) DatabaseSync.prototype.close.call(connection); connection = undefined; resetJieba(); await rm(dir, { recursive: true, force: true }) })
 
 type Row = Pick<DialogueSegmentInput, 'seq' | 'text'> & Partial<DialogueSegmentInput> & { sessionId?: string }
 async function setup(rows: Row[], degraded = false) {
@@ -68,7 +68,7 @@ async function setup(rows: Row[], degraded = false) {
     const session = db.startSession(gen, id, { cwd: '/proj', isSubagent: false })!
     const data = id === 'filler' ? Array.from({ length: 40 }, (_, seq) => ({ seq, text: '闲聊' })) : rows.filter(row => (row.sessionId ?? 's') === id)
     const segments = data.map(row => ({ speaker: 'assistant', turnSeq: 0, segment: 0, ...row }))
-    db.commitBatch({ gen, sessionId: id, revision: session.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 10000, ...messageBatch(segments, tokenizer), turns: [...new Set(segments.map(row => row.turnSeq))].map(turnSeq => ({ turnSeq })) })
+    commitIndexedBatch(dir, db, { gen, sessionId: id, revision: session.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 10000, segments, turns: [...new Set(segments.map(row => row.turnSeq))].map(turnSeq => ({ turnSeq })) })
   }
   db.completeBuild(gen)
   const host = { ...sourceHost(Object.fromEntries(ids.map(id => [id, sessionLog([user(1, '闲聊')])]))),
@@ -77,8 +77,9 @@ async function setup(rows: Row[], degraded = false) {
   }
   const noReview = new NoReviewList(dir)
   const workspacesOf = ownDirectory
-  const catchup = new DialogueCatchup({ store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
-  const dialogue: DialogueSearchDeps = { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), host, noReview, workspacesOf, catchup, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true, budget: () => 15000 }
+  const catchup = new DialogueCatchup({ keywordDir: dir, store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
+  catchups.push(catchup)
+  const dialogue: DialogueSearchDeps = { candidates: keywordCandidates(catchup, tokenizer), evidence: createDialogueEvidence(db), host, noReview, workspacesOf, catchup, tokenizer: async () => tokenizer, hasBackgroundTimer: () => true, budget: () => 15000 }
   const context: SearchContext = { workspacePath: '/proj', session: { id: 's', lastSeq: 10000, ...readsOf({ surface: { nodes: [] } }) } }
   const store = new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable())
   const deps: SearchToolDeps = { store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host: { ...host, contextOf: async () => context }, dialogue, now: () => 1000, searchSource: () => 'both' }
@@ -323,9 +324,9 @@ it('三千码点查询的说明和逐词条数只读前两千零四十八码点'
 
 it('补读消息抛错走暂时查不了，补读后已删除的消息不出现', async () => {
   const { execute } = await setup([{ seq: 1, text: 'alpha' }])
-  beforeSql = sql => { if (sql.includes('ORDER BY segment LIMIT ?4')) throw new Error('补段不可读') }
+  beforeSql = sql => { if (sql.includes('seq >= ? AND seq <= ? ORDER BY seq, segment')) throw new Error('补段不可读') }
   expect(renderSearchResult(await execute('alpha'))).toContain('暂时查不了')
-  beforeSql = sql => { if (sql.includes('ORDER BY segment LIMIT ?4')) { beforeSql = () => {}; db.removeSession('s') } }
+  beforeSql = sql => { if (sql.includes('seq >= ? AND seq <= ? ORDER BY seq, segment')) { beforeSql = () => {}; db.removeSession('s') } }
   expect(renderSearchResult(await execute('alpha'))).not.toContain('〔引用 s#1〕')
 })
 

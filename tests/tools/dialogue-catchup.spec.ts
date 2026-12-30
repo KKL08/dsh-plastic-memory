@@ -8,25 +8,25 @@ import { dialogueTokenizer, type DialogueTokenizer } from '../../src/search/dial
 import { DialogueRecordStore, type DialogueBatch } from '../../src/storage/dialogue-records.ts'
 import { DialogueCatchup, RECONCILE_INTERVAL_MS, type DialogueCatchupDeps, type DialogueReadiness } from '../../src/tools/dialogue-catchup.ts'
 import type { HostSessionEntry } from '../../src/tools/host-session.ts'
+import { searchAfterCatchup } from '../helpers/dialogue-batch.ts'
 import { ownDirectory } from '../helpers/attribution.ts'
 
 // 追赶编排：真的对话记录库（临时目录里的 node:sqlite）、真的分词器，宿主会话用内存里的假清单。
 // 「另一个进程」是同一个库文件上的第二个连接加第二个编排对象。时钟是手动的，交错靠批与批之间的让出点安排。
 
 let dir: string
-let opened: DialogueRecordStore[] = []
+const opened: DialogueCatchup[] = []
 let tokenizer: DialogueTokenizer
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'pm-dialogue-catchup-'))
   tokenizer = await dialogueTokenizer()
 })
 afterEach(async () => {
-  for (const store of opened.splice(0)) store.close()
+  for (const catchup of opened.splice(0)) catchup.stop()
   await rm(dir, { recursive: true, force: true })
 })
 
 const storePath = () => join(dir, 'dialogue-records.sqlite')
-const WEIGHTS = [4, 2, 1] as const
 const APP = '/w/app'
 const OTHER = '/w/other'
 
@@ -94,9 +94,8 @@ function rig(w: World, extra: Partial<DialogueCatchupDeps> = {}, storeExtra: Con
     }
   }
   const store = new Recording({ path: storePath(), log, ...storeExtra })
-  opened.push(store)
   const catchup = new DialogueCatchup({
-    store, host: w.host, log,
+    store, keywordDir: dir, host: w.host, log,
     noReview: { isMarkedNoReview: async id => w.marked.has(id), sessionIds: async () => new Set(w.marked) },
     tokenizer: () => w.tokenizer(),
     workspacesOf: ownDirectory,
@@ -107,6 +106,7 @@ function rig(w: World, extra: Partial<DialogueCatchupDeps> = {}, storeExtra: Con
     pause: async () => {},
     ...extra,
   })
+  opened.push(catchup)
   return { catchup, store, batches, warnings }
 }
 
@@ -115,44 +115,46 @@ const ready = (r: DialogueReadiness) => {
   if (r.kind !== 'ready') throw new Error(`预期原话可用，实际是 ${r.kind}`)
   return r
 }
-const find = (store: DialogueRecordStore, gen: number, query: string) =>
-  store.search(gen, tokenizer.match(query)!.all, { limit: 50, weights: WEIGHTS })
+async function find(catchup: DialogueCatchup, gen: number, query: string) {
+  const store = catchup.readStore
+  const messages = await searchAfterCatchup(catchup, gen, tokenizer, query)
+  return messages.filter(h => h.tier !== 'partial')
     .map(h => `${h.sessionId}#${h.seq}:${store.segmentsOf(gen, h.sessionId, h.seq, h.seq).map(s => s.text).join('')}`)
+}
 /** 一个会话在库里的全部段，拼成可比的字符串。 */
 const dump = (store: DialogueRecordStore, gen: number, sessionId: string) =>
   store.segmentsOf(gen, sessionId, 0, Number.MAX_SAFE_INTEGER).map(s => `${s.turnSeq}/${s.seq}/${s.segment}/${s.speaker}/${s.text}`)
 
-describe('按批选择是否写全文索引', () => {
-  it('批间开启全文写入，只搜得到后一批，前一批仍能按消息读段、邻居和轮次', async () => {
+describe('分批收录和关键词检索', () => {
+  it('两批消息都能搜到，前一批仍能按消息读段、邻居和轮次', async () => {
     const w = world()
     w.host.add('cur', [...turn(0, 'alpha one', 'alpha two'), ...turn(4, 'alpha three', 'alpha four')], { isLive: true })
-    let write = false
-    const { catchup, store } = rig(w, { batchMessages: 2, writeFullTextIndex: () => write, pause: async () => { write = true } })
+    const { catchup, store } = rig(w, { batchMessages: 2 })
     const { gen } = ready(await catchup.beforeSearch(CURRENT, 1_000, 1_000))
-    expect(find(store, gen, 'alpha').sort()).toEqual(['cur#5:alpha three', 'cur#6:alpha four'])
+    expect((await find(catchup, gen, 'alpha')).sort()).toEqual(['cur#1:alpha one', 'cur#2:alpha two', 'cur#5:alpha three', 'cur#6:alpha four'])
     expect(store.segmentsOf(gen, 'cur', 1, 1).map(s => s.text)).toEqual(['alpha one'])
     expect(store.neighborsOf(gen, [{ sessionId: 'cur', seq: 1 }], {}).get(JSON.stringify(['cur', 1]))?.after).toMatchObject({ seq: 2, text: 'alpha two' })
     expect(store.turnsOf(gen, 'cur')).toEqual([{ turnSeq: 0, at: 1_000 }, { turnSeq: 4, at: 1_040 }])
   })
 
-  it('两个进程先后不写和写全文索引，共用同一代和三个规则版本', async () => {
+  it('两个进程先后收录，共用同一代和三个规则版本', async () => {
     const w = world()
     w.host.add('cur', turn(0, 'alpha one', 'alpha two'), { isLive: true })
-    const first = rig(w, { writeFullTextIndex: () => false })
+    const first = rig(w)
     const { gen } = ready(await first.catchup.beforeSearch(CURRENT, 1_000, 1_000))
     const state = first.store.state()
     if (state.status === 'none') throw new Error('库应当在')
     expect(first.store.session(gen, 'cur')?.watermark).toBe(3)
-    expect(find(first.store, gen, 'alpha')).toEqual([])
+    expect((await find(first.catchup, gen, 'alpha')).sort()).toEqual(['cur#1:alpha one', 'cur#2:alpha two'])
     w.host.sessions.get('cur')!.events.push(...turn(4, 'alpha three', 'alpha four'))
     const second = rig(w)
     expect(ready(await second.catchup.beforeSearch(CURRENT, 1_000, 1_000)).gen).toBe(gen)
     expect(second.store.state()).toMatchObject({ write: { gen, versions: state.write.versions } })
     expect(second.store.session(gen, 'cur')?.watermark).toBe(7)
-    expect(find(second.store, gen, 'alpha').sort()).toEqual(['cur#5:alpha three', 'cur#6:alpha four'])
+    expect((await find(second.catchup, gen, 'alpha')).sort()).toEqual(['cur#1:alpha one', 'cur#2:alpha two', 'cur#5:alpha three', 'cur#6:alpha four'])
   })
 
-  it('停写全文期间换词典仍能提交，恢复后只补算已有全文行', async () => {
+  it('换词典仍能提交，不给新旧消息重算整词列', async () => {
     const w = world()
     w.host.add('cur', turn(0, 'alpha one', 'alpha two'), { isLive: true })
     const { catchup, store } = rig(w)
@@ -163,21 +165,14 @@ describe('按批选择是否写全文索引', () => {
       return { ...tokenizer.columns(t), w: 'zzmarker' }
     } })
     w.host.sessions.get('cur')!.events.push(...turn(4, 'alpha three', 'alpha four'))
-    const other = rig(w, { writeFullTextIndex: () => false })
+    const other = rig(w)
     ready(await other.catchup.beforeSearch(CURRENT, 1_000, 1_000))
     expect(store.session(gen, 'cur')?.watermark).toBe(7)
-    expect(store.state()).toMatchObject({ write: { gen, dictionary: 'dict-next', wRewriteAfter: 0 } })
+    expect(store.state()).toMatchObject({ write: { gen, dictionary: 'dict-next' } })
     expect(calls).toBe(0)
-    expect(find(store, gen, 'alpha').sort()).toEqual(['cur#1:alpha one', 'cur#2:alpha two'])
-    // 补算让出后切回停写，进度要留给下次接着跑。
-    let write = true
-    const partial = rig(w, { writeFullTextIndex: () => write, pause: async () => { write = false } })
-    ready(await partial.catchup.advance(10_000))
-    expect(store.state()).toMatchObject({ write: { gen, wRewriteAfter: expect.any(Number) } })
-    expect(store.state()).toMatchObject({ write: { wRewriteAfter: expect.toSatisfy((n: number) => n > 0) } })
-    ready(await catchup.advance(10_000))
-    expect(store.state()).toMatchObject({ write: { gen, wRewriteAfter: undefined } })
-    expect(store.search(gen, 'w : zzmarker', { limit: 10, weights: WEIGHTS }).map(h => h.seq).sort()).toEqual([1, 2])
+    expect((await find(catchup, gen, 'alpha')).sort()).toEqual(['cur#1:alpha one', 'cur#2:alpha two', 'cur#5:alpha three', 'cur#6:alpha four'])
+    await other.catchup.advance(10_000)
+    expect(calls).toBe(0)
   })
 })
 
@@ -189,7 +184,7 @@ describe('建库和检索前追赶', () => {
     const { catchup, store } = rig(w)
     const r = ready(await catchup.beforeSearch(CURRENT, 1_000, 1_000))
     expect(r).toMatchObject({ status: 'ready', isCaughtUp: true, coverage: { sessions: 2, queued: 0 } })
-    expect(find(store, r.gen, '数据库端口')).toEqual(['old#1:上次定的数据库端口是多少'])
+    expect(await find(catchup, r.gen, '数据库端口')).toEqual(['old#1:上次定的数据库端口是多少'])
     expect(dump(store, r.gen, 'cur')).toEqual(['0/1/0/user/部署脚本放在哪个目录', '0/2/0/assistant/放在 scripts/deploy 下面。'])
     expect(store.turnsOf(r.gen, 'old')).toEqual([{ turnSeq: 0, at: 1_000 }])
   })
@@ -197,9 +192,9 @@ describe('建库和检索前追赶', () => {
   it('原文是全角字母数字，半角查询也搜得到', async () => {
     const w = world()
     w.host.add('cur', turn(0, '版本号写成ＡＢＣ１２３可以吗', '可以。'), { isLive: true })
-    const { catchup, store } = rig(w)
+    const { catchup } = rig(w)
     const r = ready(await catchup.beforeSearch(CURRENT, 1_000, 0))
-    expect(find(store, r.gen, 'ABC123')).toHaveLength(1)
+    expect(await find(catchup, r.gen, 'ABC123')).toHaveLength(1)
   })
 
   it('范围：记忆根没见过的项目的会话不收；当前会话的项目还没有记忆时也收它自己', async () => {
@@ -211,7 +206,7 @@ describe('建库和检索前追赶', () => {
     const { catchup, store } = rig(w)
     const r = ready(await catchup.beforeSearch({ sessionId: 'cur', workspacePath: OTHER, isSubagent: false }, 1_000, 1_000))
     expect(store.sessionIds(r.gen)).toEqual(['cur', 'sibling'])
-    expect(find(store, r.gen, '别的项目')).toEqual([])
+    expect(await find(catchup, r.gen, '别的项目')).toEqual([])
   })
 
   it('分不清哪些消息属于自己的会话整个不收，也不留在队里', async () => {
@@ -371,7 +366,7 @@ describe('有界批次和待建队列', () => {
     peer.entry = { ...peer.entry, isLive: false }
     w.clock.now += RECONCILE_INTERVAL_MS
     const r = ready(await catchup.advance(1_000))
-    expect(find(store, r.gen, '最后一轮')).toEqual(['peer#5:关窗前的最后一轮'])
+    expect(await find(catchup, r.gen, '最后一轮')).toEqual(['peer#5:关窗前的最后一轮'])
     expect(store.sessionLogSizes(r.gen)).toEqual(sizes())
   })
 
@@ -432,11 +427,11 @@ describe('对账', () => {
     w.host.add('gone', turn(0, '这个会话后来被删了', '好'))
     const { catchup, store } = rig(w)
     const r1 = ready(await catchup.beforeSearch(CURRENT, 1_000, 1_000))
-    expect(find(store, r1.gen, '后来被删')).toHaveLength(1)
+    expect(await find(catchup, r1.gen, '后来被删')).toHaveLength(1)
     w.host.sessions.delete('gone')
     w.clock.now += RECONCILE_INTERVAL_MS
     const r2 = ready(await catchup.beforeSearch(CURRENT, 1_000, 1_000))
-    expect(find(store, r2.gen, '后来被删')).toEqual([])
+    expect(await find(catchup, r2.gen, '后来被删')).toEqual([])
     expect(store.session(r2.gen, 'gone')).toMatchObject({ isRemoved: true })
   })
 
@@ -444,27 +439,27 @@ describe('对账', () => {
     const w = world()
     w.host.add('cur', turn(0, '当前', '好'), { isLive: true })
     w.host.add('old', turn(0, '旧会话里的话', '好'))
-    const { catchup, store } = rig(w)
+    const { catchup } = rig(w)
     await catchup.beforeSearch(CURRENT, 1_000, 1_000)
     w.host.setListable(false)
     w.clock.now += RECONCILE_INTERVAL_MS
     const r = ready(await catchup.beforeSearch(CURRENT, 1_000, 1_000))
-    expect(find(store, r.gen, '旧会话')).toHaveLength(1)
+    expect(await find(catchup, r.gen, '旧会话')).toHaveLength(1)
   })
 
   it('标成不回看：行马上清掉，之后对账也不再收它', async () => {
     const w = world()
     w.host.add('cur', turn(0, '当前', '好'), { isLive: true })
     w.host.add('private', turn(0, '不想被回看的内容', '好'))
-    const { catchup, store } = rig(w)
+    const { catchup } = rig(w)
     const r1 = ready(await catchup.beforeSearch(CURRENT, 1_000, 1_000))
-    expect(find(store, r1.gen, '不想被回看')).toHaveLength(1)
+    expect(await find(catchup, r1.gen, '不想被回看')).toHaveLength(1)
     w.marked.add('private')
     catchup.dropSession('private')
-    expect(find(store, r1.gen, '不想被回看')).toEqual([])
+    expect(await find(catchup, r1.gen, '不想被回看')).toEqual([])
     w.clock.now += RECONCILE_INTERVAL_MS
     const r2 = ready(await catchup.advance(1_000))
-    expect(find(store, r2.gen, '不想被回看')).toEqual([])
+    expect(await find(catchup, r2.gen, '不想被回看')).toEqual([])
     expect(r2.coverage).toMatchObject({ sessions: 1, queued: 0 })
   })
 
@@ -502,11 +497,11 @@ describe('重建', () => {
     w.host.add('old', turns(3, '旧'))
     const { catchup, store } = rig(w)
     const r1 = ready(await catchup.beforeSearch(CURRENT, 1_000, 1_000))
-    const before = [find(store, r1.gen, '问题'), dump(store, r1.gen, 'old'), store.turnsOf(r1.gen, 'old')]
+    const before = [await find(catchup, r1.gen, '问题'), dump(store, r1.gen, 'old'), store.turnsOf(r1.gen, 'old')]
     catchup.destroy()
     expect(existsSync(storePath())).toBe(false)
     const r2 = ready(await catchup.beforeSearch(CURRENT, 1_000, 1_000))
-    expect([find(store, r2.gen, '问题'), dump(store, r2.gen, 'old'), store.turnsOf(r2.gen, 'old')]).toEqual(before)
+    expect([await find(catchup, r2.gen, '问题'), dump(store, r2.gen, 'old'), store.turnsOf(r2.gen, 'old')]).toEqual(before)
   })
 
   it('分词器版本变了：整份重建，建完之前查询读旧的一代，建完切到新的一代', async () => {
@@ -518,55 +513,53 @@ describe('重建', () => {
     w.tokenizer = async () => ({ ...tokenizer, tokenizerVersion: tokenizer.tokenizerVersion + 1 })
     const during = ready(await catchup.beforeSearch(CURRENT, 1_000, 0))
     expect(during).toMatchObject({ status: 'rebuilding', gen: r1.gen, isCaughtUp: false })
-    expect(find(store, during.gen, '旧问题0')).toHaveLength(1)
+    expect(await find(catchup, during.gen, '旧问题0')).toHaveLength(1)
     const after = ready(await catchup.advance(10_000))
     expect(after.status).toBe('ready')
     expect(after.gen).not.toBe(r1.gen)
     expect(dump(store, after.gen, 'old')).toHaveLength(4)
   })
 
-  it('只换了词典：不换代，已有段的整词列按新词典重算', async () => {
+  it('只换词典不换代，已有消息仍能搜到', async () => {
     const w = world()
     w.host.add('cur', turn(0, '我们讨论塑性记忆插件', '好'), { isLive: true })
     const { catchup, store } = rig(w)
     const r1 = ready(await catchup.beforeSearch(CURRENT, 1_000, 1_000))
     const state1 = store.state()
-    // 新词典把每段的整词列都换成一个记号
-    w.tokenizer = async () => ({ ...tokenizer, dictionaryVersion: 'dict-next', columns: t => ({ ...tokenizer.columns(t), w: 'zzmarker' }) })
+    w.tokenizer = async () => ({ ...tokenizer, dictionaryVersion: 'dict-next' })
     const r2 = ready(await catchup.advance(10_000))
     expect(r2.gen).toBe(r1.gen)
     const state2 = store.state()
     if (state1.status === 'none' || state2.status === 'none') throw new Error('库应当在')
     expect(state2.write.dictionary).toBe('dict-next')
     expect(state1.write.dictionary).not.toBe('dict-next')
-    expect(store.search(r2.gen, 'w : zzmarker', { limit: 10, weights: WEIGHTS })).toHaveLength(2)
+    expect(await find(catchup, r2.gen, '塑性记忆')).toEqual(['cur#1:我们讨论塑性记忆插件'])
   })
 
-  it('没有后台计时器：换了词典之后，检索自己带着把已有段的整词列重算掉', async () => {
+  it('没有后台计时器时检索前记下新词典，旧消息仍能搜到', async () => {
     const w = world()
     w.host.add('cur', turn(0, '我们讨论塑性记忆插件', '好'), { isLive: true })
     const { catchup, store } = rig(w)
     await catchup.beforeSearch(CURRENT, 1_000, 1_000)
-    w.tokenizer = async () => ({ ...tokenizer, dictionaryVersion: 'dict-next', columns: t => ({ ...tokenizer.columns(t), w: 'zzmarker' }) })
+    w.tokenizer = async () => ({ ...tokenizer, dictionaryVersion: 'dict-next' })
     const r = ready(await catchup.beforeSearch(CURRENT, 1_000, 1_000))
-    expect(store.search(r.gen, 'w : zzmarker', { limit: 10, weights: WEIGHTS })).toHaveLength(2)
+    expect(await find(catchup, r.gen, '塑性记忆')).toEqual(['cur#1:我们讨论塑性记忆插件'])
     const state = store.state()
     if (state.status === 'none') throw new Error('库应当在')
     expect(state.write).toMatchObject({ dictionary: 'dict-next' })
-    expect(state.write.wRewriteAfter).toBeUndefined()
   })
 
-  it('分词器降级时收的段没有整词列：词典加载得起来之后补算', async () => {
+  it('分词器降级时收的消息，词典恢复前后都能查到', async () => {
     const w = world()
     w.host.add('cur', turn(0, '我们讨论塑性记忆插件', '好'), { isLive: true })
     w.tokenizer = async () => ({ ...tokenizer, degraded: true, dictionaryVersion: undefined, columns: t => ({ ...tokenizer.columns(t), w: '' }) })
-    const { catchup, store } = rig(w)
+    const { catchup } = rig(w)
     const r1 = ready(await catchup.beforeSearch(CURRENT, 1_000, 1_000))
-    expect(store.search(r1.gen, tokenizer.match('塑性记忆')!.all, { limit: 10, weights: WEIGHTS })).not.toEqual([])
-    w.tokenizer = async () => ({ ...tokenizer, columns: t => ({ ...tokenizer.columns(t), w: 'zzmarker' }) })
+    expect(await find(catchup, r1.gen, '塑性记忆')).toEqual(['cur#1:我们讨论塑性记忆插件'])
+    w.tokenizer = async () => ({ ...tokenizer })
     const r2 = ready(await catchup.advance(10_000))
     expect(r2.gen).toBe(r1.gen)
-    expect(store.search(r2.gen, 'w : zzmarker', { limit: 10, weights: WEIGHTS })).toHaveLength(2)
+    expect(await find(catchup, r2.gen, '塑性记忆')).toEqual(['cur#1:我们讨论塑性记忆插件'])
   })
 })
 
@@ -677,7 +670,6 @@ describe('并发交错', () => {
     const state = b.store.state()
     if (state.status === 'none') throw new Error('库应当在')
     expect(state.write.dictionary).toBe('dict-next')
-    expect(state.write.wRewriteAfter).toBeUndefined()
   })
 
   it('追到一半标成不回看：在途的批次作废，行清掉', async () => {
@@ -731,19 +723,6 @@ describe('关闭、删除和故障', () => {
     const r = own = rig(w, { batchMessages: 2, pause: async () => { own.catchup.destroy() } })
     expect(await r.catchup.beforeSearch(CURRENT, 10_000, 0)).toEqual({ kind: 'off' })
     expect(r.batches).toHaveLength(1)
-    expect(existsSync(storePath())).toBe(false)
-  })
-
-  it('重算整词列途中删库：在途的重算停下，库不会被建回来', async () => {
-    const w = world()
-    w.host.add('cur', turn(0, '我们讨论塑性记忆插件', '好'), { isLive: true })
-    let isRewriting = false
-    let own: Rig
-    const r = own = rig(w, { pause: async () => { if (isRewriting) own.catchup.destroy() } })
-    await r.catchup.beforeSearch(CURRENT, 1_000, 1_000)
-    w.tokenizer = async () => ({ ...tokenizer, dictionaryVersion: 'dict-next' })
-    isRewriting = true
-    expect(await r.catchup.advance(10_000)).toEqual({ kind: 'off' })
     expect(existsSync(storePath())).toBe(false)
   })
 

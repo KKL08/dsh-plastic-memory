@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { DialogueRecordStore, type DialogueSegmentInput } from '../../src/storage/dialogue-records.ts'
+import { DialogueKeywordStore } from '../../src/storage/dialogue-keywords.ts'
+import { onlyVisible } from '../../src/search/dialogue-candidates.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import type { HostSessionEntry } from '../../src/capabilities/session-logs.ts'
 import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
@@ -17,21 +19,21 @@ import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { sourceHost, sessionLog } from '../helpers/source-host.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
-import { messageBatch } from '../helpers/dialogue-batch.ts'
 import { readsOf } from '../helpers/session-reads.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { commitIndexedBatch, keywordCandidates } from '../helpers/dialogue-batch.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 import { evidenceReadOf } from '../helpers/dialogue-evidence.ts'
 
 const LOG = { info() {}, warn() {}, error() {} }
 const NOTE = '这次没查当前会话更早的内容'
+const catchups: DialogueCatchup[] = []
 let dir: string
 let db: DialogueRecordStore
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'dialogue-context-'))
   db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG })
 })
-afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => { vi.restoreAllMocks(); for (const item of catchups.splice(0)) item.stop(); db.close(); await rm(dir, { recursive: true, force: true }) })
 
 async function setup(handle: object = { surface: { nodes: [11, 21] } }, onRead = () => {}) {
   const tokenizer = await dialogueTokenizer({ log: LOG })
@@ -42,8 +44,8 @@ async function setup(handle: object = { surface: { nodes: [11, 21] } }, onRead =
   const add = (id: string, rows: Array<Pick<DialogueSegmentInput, 'seq' | 'turnSeq' | 'text'> & Partial<DialogueSegmentInput>>, isSubagent = false) => {
     entries.push({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: isSubagent ? 1 : 0, isSubagent, isLive: false })
     const session = db.startSession(gen, id, { cwd: '/proj', isSubagent })!
-    db.commitBatch({ gen, sessionId: id, revision: session.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 1000,
-      ...messageBatch(rows.map(row => ({ segment: 0, speaker: 'user', ...row })), tokenizer),
+    commitIndexedBatch(dir, db, { gen, sessionId: id, revision: session.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 1000,
+      segments: rows.map(row => ({ segment: 0, speaker: 'user', ...row })),
       turns: [...new Set(rows.map(row => row.turnSeq))].map(turnSeq => ({ turnSeq })),
     })
   }
@@ -60,8 +62,9 @@ async function setup(handle: object = { surface: { nodes: [11, 21] } }, onRead =
   const host = { ...sourceHost({ cur: sessionLog([]), other: sessionLog([]) }), listSessions: vi.fn(async () => entries), contextOf: async () => context }
   const noReview = new NoReviewList(dir)
   const workspacesOf = ownDirectory
-  const catchup = new DialogueCatchup({ store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
-  const dialogue = { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer }
+  const catchup = new DialogueCatchup({ keywordDir: dir, store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
+  catchups.push(catchup)
+  const dialogue = { candidates: keywordCandidates(catchup, tokenizer), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer }
   class Table extends InMemoryTable {
     override async readScope(...args: Parameters<InMemoryTable['readScope']>) {
       onRead()
@@ -86,23 +89,21 @@ it('上下文里的同消息各段不当候选或背景，同会话旧消息和�
   expect(result.windows.find(group => group.sessionId === 'cur')!.messages.map(message => message.seq)).toEqual([1, 12])
 })
 
-it('七十段当前上下文命中在全词查询的 LIMIT 前排除，另一会话的全词段直接入选', async () => {
-  const { context, dialogue, add, tokenizer, gen } = await setup({ surface: { nodes: Array.from({ length: 70 }, (_, i) => i + 1) } })
-  db.removeSession('cur'); db.removeSession('other')
-  add('cur', Array.from({ length: 70 }, (_, i) => ({ seq: i + 1, turnSeq: 0, text: 'alpha beta' })))
+it('一千零一条上下文命中在粗排截断前排除，另一会话的全词命中直接入选', async () => {
+  const nodes = Array.from({ length: 1001 }, (_, i) => i + 1)
+  const { context, dialogue, add } = await setup({ surface: { nodes } })
+  dialogue.catchup.dropSession('cur'); dialogue.catchup.dropSession('other')
+  add('cur', nodes.map(seq => ({ seq, turnSeq: 0, text: 'alpha beta' })))
   add('other', [{ seq: 11, turnSeq: 10, text: 'alpha beta 加长回答' }])
-  const query = vi.spyOn(db, 'search')
   const result = await retrieveDialogue({ query: 'alpha beta' }, context, dialogue, createContextFilter(context))
-  expect(query.mock.calls[0]!.slice(0, 2)).toEqual([gen, tokenizer.match('alpha beta')!.all])
-  expect(query.mock.results[0]!.value).toMatchObject([{ sessionId: 'other', seq: 11 }])
   expect(result.kind).toBe('ready')
   if (result.kind !== 'ready') throw new Error('未检索')
-  expect(result.messages).toMatchObject([{ sessionId: 'other', tier: 'all' }])
+  expect(result.contextFilter.excludeMessages).toEqual({ sessionId: 'cur', seqs: nodes })
+  expect(result.excludedInContext).toBe(nodes.length)
+  expect(result.isExcludedAtLeast).toBe(false)
+  expect(result.relaxation.counts?.terms).toEqual([1002, 1002])
+  expect(result.messages).toMatchObject([{ sessionId: 'other', seq: 11, tier: 'all' }])
   expect(result.messages).toHaveLength(1)
-  // 第二次是补位的放宽查询：同样在 LIMIT 前排除上下文，查到的只有已在全中里的那条
-  expect(query).toHaveBeenCalledTimes(2)
-  for (const call of query.mock.calls) expect(call[2].excludeMessages).toEqual({ sessionId: 'cur', seqs: Array.from({ length: 70 }, (_, i) => i + 1) })
-  expect(query.mock.results[1]!.value).toMatchObject([{ sessionId: 'other', seq: 11 }])
   expect(result.fillCount).toBe(0)
 })
 
@@ -188,59 +189,63 @@ it.each(['both', 'memory'] as const)('%s 路径拿不到上下文时不附当前
 
 it.each([false, true])('上下文里的命中按消息去重计数，工具结果开关为 %s', async includeTools => {
   const { context, dialogue, add } = await setup({ surface: { nodes: [11, 12, 21] } })
-  db.removeSession('cur')
+  dialogue.catchup.dropSession('cur')
   add('cur', [
     { seq: 11, turnSeq: 10, text: 'alpha beta' },
     { seq: 11, turnSeq: 10, segment: 1, text: 'alpha beta' },
     { seq: 12, turnSeq: 10, speaker: 'assistant', text: 'alpha beta' },
     { seq: 21, turnSeq: 20, speaker: 'tool', text: 'alpha beta' },
   ])
-  const count = vi.spyOn(db, 'countExcluded')
+  const reads = vi.spyOn(db, 'segmentsOf')
   const result = await searchDialogue({ query: 'alpha beta' }, context, { ...dialogue, includeTools: () => includeTools })
   expect(result.notes).toContain(`当前对话里还有 ${includeTools ? 3 : 2} 条消息也含这些词，它们还在上下文里，没有列出。`)
-  expect(count).toHaveBeenCalledTimes(1)
+  expect(reads.mock.calls.filter(([, id]) => id === 'cur').map(([, , from, to]) => [from, to]))
+    .toEqual(includeTools ? [[11, 11], [12, 12], [21, 21]] : [[11, 11], [12, 12]])
 })
 
 it('上下文没有匹配消息时不加排除说明，读不到上下文时不做排除计数', async () => {
   const { context, dialogue } = await setup({ surface: { nodes: [21] } })
-  const count = vi.spyOn(db, 'countExcluded')
+  const stats = vi.spyOn(DialogueKeywordStore.prototype, 'stats')
   const empty = await searchDialogue({ query: 'alpha beta' }, context, dialogue)
-  expect(count).toHaveBeenCalledTimes(1)
+  expect(stats.mock.calls.map(([scope]) => scope.sessions.map(s => s.sessionId))).toEqual([['cur', 'other']])
   expect(empty.notes.join('')).not.toContain('条消息也含这些词')
-  count.mockClear()
+  stats.mockClear()
   const unknown = await searchDialogue({ query: 'alpha beta' }, { ...context, session: { ...context.session, ...readsOf({}) } }, dialogue)
-  expect(count).not.toHaveBeenCalled()
+  expect(stats.mock.calls.map(([scope]) => scope.sessions.map(s => s.sessionId))).toEqual([['other']])
+  expect(unknown.notes.join('')).not.toContain('条消息也含这些词')
   expect(unknown.notes.join('')).toContain(NOTE)
 })
 
-it('放宽后的排除计数只用保留词的 OR 查询，单独查候选不重复计数', async () => {
-  const { context, dialogue, add, tokenizer, gen } = await setup({ surface: { nodes: [11, 12] } })
-  db.removeSession('cur'); db.removeSession('other')
+it('放宽后按保留词的并集数上下文消息，单独查候选也只核对一次', async () => {
+  const { context, dialogue, add, gen } = await setup({ surface: { nodes: [11, 12] } })
+  dialogue.catchup.dropSession('cur'); dialogue.catchup.dropSession('other')
   add('cur', [{ seq: 11, turnSeq: 10, text: 'alpha' }, { seq: 12, turnSeq: 10, text: 'beta' }])
   add('other', [{ seq: 1, turnSeq: 0, text: 'alpha' }, ...Array.from({ length: 20 }, (_, i) => ({ seq: i + 2, turnSeq: 0, text: 'unrelated' }))])
-  const count = vi.spyOn(db, 'countExcluded')
-  const result = await searchDialogue({ query: 'alpha beta absentword' }, context, dialogue)
-  expect(result.notes).toContain('当前对话里还有 2 条消息也含这些词，它们还在上下文里，没有列出。')
-  expect(count.mock.calls[0]!.slice(0, 2)).toEqual([gen, ['alpha', 'beta'].map(term => tokenizer.match(term)!.all).join(' OR ')])
-  const { queryAndRank, messageReader } = await import('../../src/tools/dialogue-search.ts')
+  const reads = vi.spyOn(db, 'segmentsOf')
   const filter = createContextFilter(context)
-  queryAndRank('beta absentword', tokenizer, db, gen, ['cur', 'other'], false, filter.excludeMessages, messageReader(evidenceReadOf(db, gen), false, filter.isInContext), true)
-  expect(count).toHaveBeenCalledTimes(1)
+  const result = await retrieveDialogue({ query: 'alpha beta absentword' }, context, dialogue, filter)
+  expect(result.notes).toContain('当前对话里还有 2 条消息也含这些词，它们还在上下文里，没有列出。')
+  expect(result).toMatchObject({ kind: 'ready', excludedInContext: 2, relaxation: { isRelaxed: true, terms: ['alpha', 'beta'] } })
+  expect(reads.mock.calls.filter(([, id]) => id === 'cur')).toEqual([[gen, 'cur', 11, 11], [gen, 'cur', 12, 12]])
+  reads.mockClear()
+  const lookup = await dialogue.candidates.prepare()
+  const found = await lookup({ query: 'beta absentword', evidence: evidenceReadOf(db, gen), sessionIds: ['cur', 'other'], includeTools: false, contextFilter: filter })
+  expect(found).toMatchObject({ excludedInContext: 1, messages: [] })
+  expect(reads.mock.calls).toEqual([[gen, 'cur', 12, 12]])
 })
 
 it('当前会话不在放行范围时不计数，也不透露上下文命中条数', async () => {
   const { context, dialogue, host } = await setup()
   host.listSessions.mockResolvedValue([{ id: 'other', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }])
-  const count = vi.spyOn(db, 'countExcluded')
+  const stats = vi.spyOn(DialogueKeywordStore.prototype, 'stats')
   const result = await searchDialogue({ query: 'alpha beta' }, context, dialogue)
-  expect(count).not.toHaveBeenCalled()
+  expect(stats.mock.calls.map(([scope]) => scope.sessions.map(s => s.sessionId))).toEqual([['other']])
   expect(result.notes.join('')).not.toContain('条消息也含这些词')
 })
 
 it('读一条消息的段时去掉还在上下文里的，总段数照实给', async () => {
   const { context, gen } = await setup()
-  const { messageReader } = await import('../../src/tools/dialogue-search.ts')
-  const messageOf = messageReader(evidenceReadOf(db, gen), false, createContextFilter(context).isInContext)
+  const messageOf = onlyVisible(evidenceReadOf(db, gen).allSegments, false, createContextFilter(context).isInContext)
   expect(messageOf({ sessionId: 'cur', seq: 11 })).toEqual({ segments: [], segmentCount: 2 })
   expect(messageOf({ sessionId: 'cur', seq: 12 }).segments.map(segment => segment.text)).toEqual(['alpha beta 旧回答'])
   expect(messageOf({ sessionId: 'other', seq: 11 }).segments.map(segment => segment.text)).toEqual(['alpha beta 别的会话'])

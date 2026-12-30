@@ -29,7 +29,7 @@ import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
 import { record } from '../helpers/record.ts'
 import { event, user } from '../helpers/source-host.ts'
 import { breakTopicIndex, writeTopicIndex } from '../helpers/topic-fixture.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { keywordCandidates } from '../helpers/dialogue-batch.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 // memory_search 讲「接下来怎么搜」的每一句（结果里的提示和报错），在它出现的情形下照做都走得通。
@@ -71,7 +71,6 @@ const place = (i: number, length: number) => `【第${i + 1}处】写锁${i % 3 
 async function library(texts: string[]) {
   const dir = await tempDir()
   const db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG })
-  cleanups.push(() => db.close())
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
   const log = logOf(texts)
   const host = {
@@ -84,11 +83,12 @@ async function library(texts: string[]) {
   const noReview = new NoReviewList(dir)
   const workspacesOf = ownDirectory
   const catchup = new DialogueCatchup({
-    store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
+    keywordDir: dir, store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000,
   })
+  cleanups.push(() => catchup.stop())
   await catchup.advance(60_000)
-  return { host, tokenizer, dialogue: { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true } }
+  return { host, tokenizer, dialogue: { candidates: keywordCandidates(catchup, tokenizer), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true } }
 }
 const libraryOf = shared({
   // 四十四条消息各一段：一次给不完

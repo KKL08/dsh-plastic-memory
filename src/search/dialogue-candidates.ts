@@ -1,10 +1,10 @@
-import type { DialogueMessageCounts, DialogueMessageHit, DialogueRecordStore, DialogueSearchOptions } from '../storage/dialogue-records.ts'
+import type { DialogueSearchOptions } from '../storage/dialogue-records.ts'
 import { groupQueryTerms, type TermGroup } from './coverage.ts'
-import { createMessageRanker, createSegmentRanker, dialogueTerms, type DialogueMessageCandidate, type DialogueQueryCandidate, type DialogueSegment } from './dialogue-rank.ts'
+import { createSegmentRanker, dialogueTerms, type DialogueMessageCandidate, type DialogueSegment } from './dialogue-rank.ts'
 import type { DialogueEvidenceRead } from './dialogue-evidence.ts'
-import { DIALOGUE_BM25_WEIGHTS, type DialogueTokenizer } from './dialogue-tokenizer.ts'
+import type { DialogueTokenizer } from './dialogue-tokenizer.ts'
 import type { HostIncompleteReason } from './host-dialogue-hits.ts'
-import { identityOf, messageKey, type MessageIdentity } from './message-identity.ts'
+import type { MessageIdentity } from './message-identity.ts'
 
 /** 一次检索的上下文快照；SQL 排除和内存过滤使用同一组消息身份。 */
 export interface DialogueContextFilter {
@@ -94,14 +94,6 @@ export function onlyVisible(read: MessageOf, includeTools: boolean, isInContext:
   }
 }
 
-/** 从一次证据读取里取进索引的可见段。 */
-export function messageReader(evidence: Pick<DialogueEvidenceRead, 'indexedSegments'>, includeTools: boolean, isInContext: DialogueContextFilter['isInContext']): MessageOf {
-  return onlyVisible(evidence.indexedSegments, includeTools, isInContext)
-}
-
-/** 查候选用的库方法。 */
-export type DialogueCandidateStore = Pick<DialogueRecordStore, 'search' | 'termHits' | 'countMessages' | 'countExcluded'>
-
 /** 放宽时剔除覆盖三成消息的常见词，避免常见单字占满候选。 */
 export const COMMON_TERM_RATIO = 0.3
 /** 全中查询和放宽查询各取最多这么多条消息。 */
@@ -118,7 +110,7 @@ export const DIALOGUE_QUERY_MAX_CHARS = 2048
  */
 export const DIALOGUE_EVIDENCE_MAX_TOKENS = 100_000
 
-/** 首轮放宽信息供输出说明使用。关键词索引给出各项条数，空查询时省略；旧全文索引全中时也省略。 */
+/** 首轮放宽信息供输出说明使用。关键词索引给出各项条数，空查询时省略。 */
 export interface DialogueRelaxation {
   isRelaxed: boolean
   /** 实际参与放宽的检索项，按原查询顺序。 */
@@ -126,109 +118,17 @@ export interface DialogueRelaxation {
   /** 没有用于放宽的常见词，不含剔光后加回的那一项。 */
   commonTerms: string[]
   /** 条数顺序对应原查询去重后的检索项；用宿主搜索的一路给不出条数，恒为 undefined。 */
-  counts: (DialogueMessageCounts & {
+  counts: {
+    total: number
+    terms: number[]
     /** 和 terms 同序，为真时该词只报索引条数的上界。 */
     upperBounds?: boolean[]
-  }) | undefined
+  } | undefined
   /** 给不出条数的一路：一条全中的都没有时，范围内一条都没命中的检索项。 */
   unmatchedTerms?: string[]
   isLimited: boolean
   /** 首轮候选中的缺词消息数。 */
   partialMessages: number
-}
-
-type CandidateQuery = Pick<DialogueSearchOptions, 'limit' | 'weights' | 'excludeMessages'> & { sessionIds: readonly string[]; speakers: readonly string[] }
-const toCandidate = (hit: DialogueMessageHit, rest: Pick<DialogueQueryCandidate, 'tier' | 'matched' | 'matchedTermCount'>): DialogueQueryCandidate =>
-  ({ ...identityOf(hit), turnSeq: hit.turnSeq, at: hit.at, speaker: hit.speaker, score: hit.score, ...rest })
-
-/** 一次放宽查询的结果：缺词档候选、实际参与放宽的项和剔掉的常见词，以及实际发出的 OR 表达式。 */
-interface RelaxedQuery {
-  candidates: DialogueQueryCandidate[]
-  terms: string[]
-  commonTerms: string[]
-  isLimited: boolean
-  /** 保留项 OR 起来的表达式；一项都没保留时没有，也不发查询。 */
-  match: string | undefined
-}
-
-/**
- * 放宽查询：出现在三成以上消息里的项算常见词剔掉（剔光时加回条数最少的一项），保留项 OR 起来查，最多取候选上限条；
- * 保留项不超过八个时按每条消息覆盖的保留项数排序，否则在取回的候选里按命中数重排。交回的候选都是缺词档。
- */
-function relaxedQuery(store: DialogueCandidateStore, gen: number, terms: string[], expressions: string[], counts: DialogueMessageCounts, opts: CandidateQuery): RelaxedQuery {
-  const threshold = Math.max(Math.ceil(counts.total * COMMON_TERM_RATIO), 2)
-  const common = terms.map((_, i) => i).filter(i => counts.terms[i]! >= threshold)
-  const kept = terms.map((_, i) => i).filter(i => counts.terms[i]! > 0 && counts.terms[i]! < threshold)
-  if (kept.length === 0 && common.length > 0) kept.push(common.reduce((best, i) => counts.terms[i]! < counts.terms[best]! ? i : best))
-  const coverage = kept.map(i => expressions[i]!)
-  const match = kept.length === 0 ? undefined : coverage.join(' OR ')
-  const isCoverageOrder = kept.length <= COVERAGE_ORDER_MAX_TERMS
-  const rows = match === undefined ? [] : store.search(gen, match, { ...opts, ...isCoverageOrder ? { coverage } : {} })
-  // 消息的命中项按原查询全部去重项算：计数不为 0 的项里，带 coverage 时保留项读每行的布尔，其余项在候选行号上补齐
-  const present = terms.map((_, i) => i).filter(i => counts.terms[i]! > 0)
-  const looked = present.filter(i => !isCoverageOrder || !kept.includes(i))
-  const hits = store.termHits(gen, looked.map(i => expressions[i]!), rows.map(row => row.rowId))
-  const candidates = rows.map(row => {
-    const isHit = (i: number) => isCoverageOrder && kept.includes(i) ? row.coverage![kept.indexOf(i)]! : looked.includes(i) && hits.get(row.rowId)![looked.indexOf(i)]!
-    const matched = terms.filter((_, i) => isHit(i))
-    return toCandidate(row, { tier: 'partial', matched, matchedTermCount: kept.filter(isHit).length })
-  })
-  // 保留项太多时 SQL 只按 bm25 取回，在取回的候选里按保留项命中数重排，同数保持 bm25 的顺序
-  if (!isCoverageOrder) candidates.sort((a, b) => b.matchedTermCount - a.matchedTermCount)
-  return {
-    candidates, match, isLimited: rows.length === DIALOGUE_CANDIDATE_LIMIT,
-    terms: kept.map(i => terms[i]!), commonTerms: common.filter(i => !kept.includes(i)).map(i => terms[i]!),
-  }
-}
-
-/**
- * 所有读库同步完成。档位由查询定：全中查询交回的消息，整词式也命中的是全中、其余是仅子串；
- * 放宽查询交回的是缺词。之后挑段不改档位。isRereadEmpty：查询本身（不含补位）找到过候选、补读之后一条都不剩，说明里不能下「没有命中」的结论；
- * 补位消息读到了也照样是 true，全中那批的说明和不补位时一样。
- * fill：首轮原查询传 true。检索项至少两个、全中查询交回了消息且不到候选上限时，照放宽的做法再查一次含部分检索项的消息，
- * 去掉和全中重复的，接在全中那批后面（缺词档，交回的 fillCount 是条数）；全中那批的名次、挑段和 relaxation 都和不补时一样。
- */
-export function queryAndRank(
-  query: string, tokenizer: DialogueTokenizer, store: DialogueCandidateStore, gen: number, sessionIds: string[], includeTools: boolean,
-  excludeMessages: DialogueSearchOptions['excludeMessages'], messageOf: MessageOf, fill: boolean,
-) {
-  query = [...query].slice(0, DIALOGUE_QUERY_MAX_CHARS).join('')
-  const match = tokenizer.match(query)
-  const originalTerms = dialogueTerms(query, tokenizer)
-  const terms = [...new Set(originalTerms)]
-  // 去重后的项取它第一次出现时的表达式
-  const expressions = terms.map(term => match!.terms[originalTerms.indexOf(term)]!)
-  const opts: CandidateQuery = { limit: DIALOGUE_CANDIDATE_LIMIT, weights: DIALOGUE_BM25_WEIGHTS, sessionIds, speakers: includeTools ? ['user', 'assistant', 'tool'] : ['user', 'assistant'], excludeMessages }
-  // 分词器降级时没有整词式，全中查询交回的都算全中
-  const all = match ? store.search(gen, match.all, { ...opts, ...match.whole === undefined ? {} : { whole: match.whole } }) : []
-  let candidates = all.map(hit => toCandidate(hit, { tier: hit.isWhole === false ? 'substring' : 'all', matched: terms, matchedTermCount: terms.length }))
-  // 全中已取满候选上限时补位消息排在这一批之后、进不了输出，不再多花一次放宽查询和计数
-  const shouldFill = fill && terms.length >= 2 && all.length > 0 && all.length < DIALOGUE_CANDIDATE_LIMIT
-  const counts = match && (all.length === 0 || shouldFill) ? store.countMessages(gen, expressions, opts) : undefined
-  const relaxation: DialogueRelaxation = {
-    isRelaxed: terms.length >= 2 && all.length === 0,
-    terms: [], commonTerms: [], counts: all.length === 0 ? counts : undefined, isLimited: false, partialMessages: 0,
-  }
-  let actualMatch = match?.all
-  let fillCandidates: DialogueQueryCandidate[] = []
-  let fillTerms: string[] = []
-  const relaxed = relaxation.isRelaxed || shouldFill ? relaxedQuery(store, gen, terms, expressions, counts!, opts) : undefined
-  if (relaxed && relaxation.isRelaxed) {
-    Object.assign(relaxation, { terms: relaxed.terms, commonTerms: relaxed.commonTerms, isLimited: relaxed.isLimited })
-    actualMatch = relaxed.match
-    candidates = relaxed.candidates
-  } else if (relaxed) {
-    const fullHits = new Set(all.map(messageKey))
-    fillCandidates = relaxed.candidates.filter(candidate => !fullHits.has(messageKey(candidate)))
-    fillTerms = relaxed.terms
-  }
-  // 全中那批先挑段，补位那批按保留项挑、只用剩下的文字量
-  const ranker = createMessageRanker({ messageOf, query, tokenizer, evidenceMaxTokens: DIALOGUE_EVIDENCE_MAX_TOKENS })
-  const ranked = ranker.rank(candidates, relaxation.isRelaxed ? relaxation.terms : undefined)
-  const fillMessages = ranker.rank(fillCandidates, fillTerms)
-  if (relaxation.isRelaxed) relaxation.partialMessages = ranked.length
-  const messages = [...ranked, ...fillMessages]
-  return { messages, fillCount: fillMessages.length, relaxation, actualMatch, query, isRereadEmpty: candidates.length > 0 && ranked.length === 0 }
 }
 
 /** 一次查询的检索项。算命中项的匹配器到第一次用时才建，之后共用。 */
@@ -243,20 +143,5 @@ export function queryTermsOf(query: string, tokenizer: DialogueTokenizer): Dialo
       return [...new Set(ranker.terms)].filter((_, i) => matches[i] !== 'none')
     },
     termGroups: () => groupQueryTerms(query, terms, text => dialogueTerms(text, tokenizer)),
-  }
-}
-
-/** 查对话记录库自己的全文索引得出候选。分词器在 prepare 里取好，查询从头到尾同步读库、中途不让出。 */
-export function createIndexedCandidates(deps: { store: DialogueCandidateStore; tokenizer(): Promise<DialogueTokenizer> }): { prepare(): Promise<(input: DialogueCandidateInput) => Promise<DialogueCandidates>> } {
-  return {
-    prepare: async () => {
-      const tokenizer = await deps.tokenizer()
-      return async ({ query: asked, sessionIds, contextFilter: { excludeMessages, isInContext }, includeTools, evidence }) => {
-        const { actualMatch, query, ...ranked } = queryAndRank(asked, tokenizer, deps.store, evidence.gen, sessionIds, includeTools, excludeMessages, messageReader(evidence, includeTools, isInContext), true)
-        const excludedInContext = actualMatch !== undefined && excludeMessages !== undefined && sessionIds.includes(excludeMessages.sessionId)
-          ? deps.store.countExcluded(evidence.gen, actualMatch, { speakers: includeTools ? ['user', 'assistant', 'tool'] : ['user', 'assistant'], excludeMessages }) : 0
-        return { ...ranked, query, excludedInContext, isTokenizerDegraded: tokenizer.degraded, ...queryTermsOf(query, tokenizer) }
-      }
-    },
   }
 }

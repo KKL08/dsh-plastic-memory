@@ -27,7 +27,7 @@ import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { readsOf } from '../helpers/session-reads.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { keywordCandidates } from '../helpers/dialogue-batch.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 const LOG = { info() {}, warn() {}, error() {} }
@@ -69,10 +69,11 @@ function logs(): Record<string, SessionLog> {
   }
 }
 
+const catchups: DialogueCatchup[] = []
 let dir: string
 let db: DialogueRecordStore
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'memory-quotes-')); db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG }) })
-afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => { for (const item of catchups.splice(0)) item.stop(); db.close(); await rm(dir, { recursive: true, force: true }) })
 
 async function setup(records: MemoryRecord[], opts: { context?: Partial<SearchContext>; quotes?: boolean; source?: 'memory' | 'both'; isBuilt?: boolean; hasTimer?: boolean; isBroken?: boolean } = {}) {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
@@ -93,9 +94,10 @@ async function setup(records: MemoryRecord[], opts: { context?: Partial<SearchCo
   // 库打不开：拿不到 node:sqlite
   const library = opts.isBroken ? new DialogueRecordStore({ path: join(dir, 'broken'), log: LOG, loadSqlite: () => undefined }) : db
   const catchup = new DialogueCatchup({
-    store: library, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj', '/other'],
+    keywordDir: dir, store: library, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj', '/other'],
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => clock.t,
   })
+  catchups.push(catchup)
   // 建库：late 不在会话清单里，第一次建库时没收；outside 在清单里但不在收录范围
   if (opts.isBuilt !== false && !opts.isBroken) {
     host.listSessions.mockResolvedValueOnce(listed.filter(id => id !== 'late').map(entry))
@@ -106,7 +108,7 @@ async function setup(records: MemoryRecord[], opts: { context?: Partial<SearchCo
   const deps: SearchToolDeps = {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => opts.source ?? 'memory', memoryQuotes: () => opts.quotes ?? true,
-    dialogue: { candidates: createIndexedCandidates({ store: library, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(library), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => opts.hasTimer ?? true, tokenizer: async () => tokenizer },
+    dialogue: { candidates: keywordCandidates(catchup, tokenizer), evidence: createDialogueEvidence(library), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => opts.hasTimer ?? true, tokenizer: async () => tokenizer },
   }
   host.readSessionLog.mockClear(); host.listSessions.mockClear()
   return { deps, host, noReview, catchup, store, clock }

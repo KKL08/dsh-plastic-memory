@@ -256,8 +256,6 @@ function buildCore({ environment, settings, usesGlobal, log, capabilities, callb
     workspacesOf,
     knownWorkspaces: async () => [...new Set((await fileTable.listWorkspaceDirs()).entries.map(e => e.workspacePath))],
     isEnabled: isDialogueEnabled,
-    // 旧全文索引只在宿主搜索不可用时写，和这次检索选哪条路无关。
-    writeFullTextIndex: () => !hostSearch?.routing.isAvailable(),
     sessionStore,
     log,
   })

@@ -27,7 +27,7 @@ import { InMemoryBatchKvTable, InMemoryKvTable } from '../helpers/in-memory-kv.t
 import { SOURCE_TIME, assistant, event, user } from '../helpers/source-host.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { keywordCandidates } from '../helpers/dialogue-batch.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 
 // 记忆带原话时查询时补找出处：锚所在轮和记忆正文对不上，就在同一会话往前找最相关的一轮补上，标推测出处。
@@ -76,10 +76,11 @@ const memoryOf = (id: string, anchor: SourceAnchor, partial: Partial<MemoryRecor
   sourceTrail: [anchor],
 })
 
+const catchups: DialogueCatchup[] = []
 let dir: string
 let db: DialogueRecordStore
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'memory-quotes-guess-')); db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG }) })
-afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => { for (const item of catchups.splice(0)) item.stop(); db.close(); await rm(dir, { recursive: true, force: true }) })
 
 interface SetupOptions { quotes?: boolean; source?: 'memory' | 'both'; unbuilt?: readonly string[]; files?: boolean }
 
@@ -97,9 +98,10 @@ async function setup(logs: Record<string, SessionLog>, records: MemoryRecord[], 
   const noReview = new NoReviewList(dir)
   const workspacesOf = ownDirectory
   const catchup = new DialogueCatchup({
-    store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
+    keywordDir: dir, store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'],
     isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000,
   })
+  catchups.push(catchup)
   // unbuilt 里的会话第一次建库时不在清单里：库还没收到
   host.listSessions.mockResolvedValueOnce(ids.filter(id => !opts.unbuilt?.includes(id)).map(entry))
   await catchup.advance(60_000)
@@ -109,7 +111,7 @@ async function setup(logs: Record<string, SessionLog>, records: MemoryRecord[], 
   const deps: SearchToolDeps = {
     store, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host, now: () => 1000,
     searchSource: () => opts.source ?? 'memory', memoryQuotes: () => opts.quotes ?? true,
-    dialogue: { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
+    dialogue: { candidates: keywordCandidates(catchup, tokenizer), evidence: createDialogueEvidence(db), catchup, host, noReview, workspacesOf, hasBackgroundTimer: () => true, tokenizer: async () => tokenizer },
   }
   host.readSessionLog.mockClear(); host.listSessions.mockClear()
   return { deps, store }

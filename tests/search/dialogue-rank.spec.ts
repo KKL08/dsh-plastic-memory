@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { fusionInputOf } from '../../src/tools/dialogue-search.ts'
-import { fuseMessages, messageKey, rankSegments, rankMessages, fuseLanes, termMatchesOf, dialogueTerms, RRF_K, type DialogueQueryCandidate, type DialogueSegment } from '../../src/search/dialogue-rank.ts'
+import { fuseMessages, messageKey, rankSegments, fuseLanes, termMatchesOf, dialogueTerms, RRF_K, type DialogueQueryCandidate, type DialogueSegment } from '../../src/search/dialogue-rank.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { resetJieba } from '../../src/search/jieba-segmenter.ts'
 import type { DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { buildWindows, DIALOGUE_MAX_WINDOWS } from '../../src/search/dialogue-windows.ts'
+import { withSegments } from '../helpers/dialogue-messages.ts'
 import { estimateTokens } from '../../src/snapshot.ts'
 import type { DialogueNeighbors, DialogueSegmentRecord } from '../../src/storage/dialogue-records.ts'
 import * as format from '../../src/search/dialogue-format.ts'
@@ -15,7 +16,6 @@ const hit = (sessionId: string, seq: number, text: string, score = -1, segment =
 })
 const segmentOf = ({ score: _score, ...segment }: Hit): DialogueSegmentRecord => segment
 const sameMessage = (a: { sessionId: string; seq: number }, b: { sessionId: string; seq: number }) => a.sessionId === b.sessionId && a.seq === b.seq
-const EVIDENCE = 200_000
 
 /** 查询那一步交回的消息顺序（夹具）：全中在前，缺词的命中项多的在前，再按分数、时间倒序（缺时间排最后）、会话、序号倒序。 */
 const queryOrder = (a: DialogueQueryCandidate, b: DialogueQueryCandidate) => Number(a.tier !== 'all') - Number(b.tier !== 'all') ||
@@ -32,8 +32,8 @@ function rank(hits: Hit[], tokenizer: DialogueTokenizer, query = 'alpha beta', a
       tier: matched.length === terms.length ? 'all' : 'partial', matched, matchedTermCount: matched.length,
       score: Math.min(...hits.filter(row => sameMessage(row, first)).map(row => row.score)) }
   }).sort(queryOrder)
-  return rankMessages({
-    candidates, tokenizer, query, evidenceMaxTokens: EVIDENCE,
+  return withSegments({
+    candidates, tokenizer, query,
     messageOf: target => {
       const segments = all.filter(row => sameMessage(row, target)).sort((a, b) => a.segment - b.segment).map(segmentOf)
       return { segments, segmentCount: segments.length }
@@ -56,17 +56,6 @@ it('六段按档位和相关度排列，强命中排在弱命中前', async () =
   expect(ranked.map(r => r.segment.text)).toEqual(['alpha beta', 'alpha beta alpha', 'alpha', 'beta', 'other', 'neither'])
   expect(ranked[0]!.matched).toEqual(['alpha', 'beta'])
 })
-it('挑段保持查询给的消息顺序和分数，同消息多段都挑出', async () => {
-  const tokenizer = await dialogueTokenizer()
-  const rows = [hit('a', 20, 'alpha beta'), hit('a', 20, 'alpha beta', -1, 1), hit('a', 10, 'alpha beta'), hit('b', 10, 'alpha beta')]
-  const given = (sessionId: string, seq: number, score: number): DialogueQueryCandidate =>
-    ({ sessionId, seq, turnSeq: seq - 1, at: undefined, speaker: 'user', tier: 'all', matched: ['alpha', 'beta'], matchedTermCount: 2, score })
-  const order = rankMessages({ candidates: [given('a', 10, -1), given('b', 10, -3), given('a', 20, -2)], tokenizer, query: 'alpha beta', evidenceMaxTokens: EVIDENCE,
-    messageOf: target => { const segments = rows.filter(row => sameMessage(row, target)).map(segmentOf); return { segments, segmentCount: segments.length } } })
-  expect(order.map(m => [m.sessionId, m.seq, m.score])).toEqual([['a', 10, -1], ['b', 10, -3], ['a', 20, -2]])
-  expect(order[2]!.segments.map(segment => segment.segment)).toEqual([0, 1])
-})
-
 it('第一名的下一段装不下时保留已装命中，后续消息全计省略', async () => {
   const tokenizer = await dialogueTokenizer()
   const first = hit('a', 10, 'alpha beta', -3)
@@ -95,16 +84,6 @@ it('命中段按命中项数、再按段号争预算，窗口里再按段号排�
   expect(result.units.map(segment => segment.segment)).toEqual([2, 0])
   expect(result.windows[0]!.messages[0]!.segments.map(segment => [segment.segment, segment.gapBefore])).toEqual([[0, false], [2, true]])
   expect(result.omitted).toBe(0)
-})
-
-it('挑段不按段数重排：三段命中的消息排在后面时仍在后面', async () => {
-  const tokenizer = await dialogueTokenizer()
-  const rows = [hit('strong', 1, 'alpha beta', -1), hit('weak', 1, 'alpha', -100), hit('weak', 1, 'alpha', -100, 1), hit('weak', 1, 'alpha', -100, 2)]
-  const given = (sessionId: string, tier: DialogueQueryCandidate['tier'], matched: string[]): DialogueQueryCandidate =>
-    ({ sessionId, seq: 1, turnSeq: 0, at: undefined, speaker: 'user', tier, matched, matchedTermCount: matched.length, score: -1 })
-  const order = rankMessages({ candidates: [given('strong', 'all', ['alpha', 'beta']), given('weak', 'partial', ['alpha'])], tokenizer, query: 'alpha beta', evidenceMaxTokens: EVIDENCE,
-    messageOf: target => { const segments = rows.filter(row => sameMessage(row, target)).map(segmentOf); return { segments, segmentCount: segments.length } } })
-  expect(order.map(message => [message.sessionId, message.segments.length])).toEqual([['strong', 1], ['weak', 3]])
 })
 
 it('窗口消息按序号呈现，时间倒序不改变对话顺序', async () => {

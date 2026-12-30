@@ -43,7 +43,7 @@ function collect(sessionId: string, events: RawEvent[]): void {
   const session = db.startSession(gen, sessionId, { cwd: undefined, isSubagent: false })!
   const intake = intakeOf({ header: { id: sessionId, isSeeded: true }, inheritedEventCount: 0, events: [start, ...events] }, -1)
   if (intake.kind !== 'rows') throw new Error('预期收录')
-  expect(db.commitBatch({ gen, sessionId, revision: session.revision, dictionary: '', fromWatermark: -1, watermark: intake.watermark, segments: intake.rows, turns: intake.turns, writeFullTextIndex: false, index: [] })).toBe(true)
+  expect(db.commitBatch({ gen, sessionId, revision: session.revision, dictionary: '', fromWatermark: -1, watermark: intake.watermark, segments: intake.rows, turns: intake.turns })).toBe(true)
 }
 
 /** 一个会话的消息从 1 号起依次是这几段话，记录库和宿主索引里都有；宿主按这个先后返回。 */

@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import { createSegmentRanker, termMatchesOf, rankSegments, rankMessages, dialogueLaneOf, projectMemoryLane, fuseMessages, fuseLanes } from '../../src/search/dialogue-rank.ts'
-import type { DialogueMessageCandidate, DialogueMessageSegment, DialogueQueryCandidate, FuseMessagesInput, FusionLane } from '../../src/search/dialogue-rank.ts'
+import { createSegmentRanker, termMatchesOf, rankSegments, createDialoguePicker, dialogueLaneOf, projectMemoryLane, fuseMessages, fuseLanes } from '../../src/search/dialogue-rank.ts'
+import type { DialogueMessageCandidate, DialogueMessageSegment, FuseMessagesInput, FusionLane } from '../../src/search/dialogue-rank.ts'
 import { dialogueTokenizer, words } from '../../src/search/dialogue-tokenizer.ts'
 import type { DialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import type { DialogueSegmentRecord } from '../../src/storage/dialogue-records.ts'
@@ -21,10 +21,6 @@ beforeAll(async () => {
 })
 const hit = (seq: number, segment: number, text: string, sessionId = 's'): DialogueSegmentRecord => ({ sessionId, seq, turnSeq: seq, segment, text, at: undefined, speaker: 'user' })
 const part = (segment: number, text = 'alpha', matched = ['alpha']): DialogueMessageSegment => ({ ...hit(1, segment, text), matched })
-/** 查询交回的一条候选：档位、命中项、分数由查询定。 */
-const candidate = (seq: number, overrides: Partial<DialogueQueryCandidate> = {}): DialogueQueryCandidate => ({ sessionId: 's', seq, turnSeq: seq, at: undefined, speaker: 'user', tier: 'all', matched: ['alpha'], matchedTermCount: 1, score: -1, ...overrides })
-const read = (segments: DialogueSegmentRecord[], segmentCount = segments.length) => () => ({ segments, segmentCount })
-const EVIDENCE = 200_000
 const message = (seq: number, overrides: Partial<DialogueMessageCandidate> = {}): DialogueMessageCandidate => ({ sessionId: 's', seq, turnSeq: seq, at: undefined, speaker: 'user', tier: 'all', matched: ['alpha'], matchedTermCount: 1, score: -1, segments: [{ ...part(0), seq, turnSeq: seq }], segmentCount: 1, ...overrides })
 const key = (row: { sessionId: string; seq: number }) => JSON.stringify([row.sessionId, row.seq])
 const memory = (turns: number[]): FusionLane => ({ name: 'memory', items: turns.map((turnSeq, i) => ({ id: `m${i}`, target: JSON.stringify(['s', turnSeq]), rank: i + 1 })) })
@@ -71,107 +67,31 @@ it.each([1, 2, 3])('种子 %i 的 100 组随机段和查询逐项保持段排序
     for (const tokenizer of [dictionary, degraded]) expect(rankSegments(rows, query, tokenizer)).toEqual(referenceRankSegments(rows, query, tokenizer))
   }
 })
-it('五十条四段消息共用一次查询分词，向量也找到的补位消息直接沿用命中词', () => {
-  let calls = 0
-  const tokenizer = { ...dictionary, match(query: string) { calls++; return dictionary.match(query) } }
-  const rows = Array.from({ length: 50 }, (_, seq) => Array.from({ length: 4 }, (_, segment) => hit(seq, segment, segment % 2 ? 'beta' : 'alpha')))
-  const ranked = rankMessages({ candidates: rows.map(row => candidate(row[0]!.seq, { matched: ['alpha', 'beta'], matchedTermCount: 2 })), messageOf: row => ({ segments: rows[row.seq]!, segmentCount: 4 }), query: 'alpha beta', tokenizer, evidenceMaxTokens: EVIDENCE })
-  expect(calls).toBe(1)
-  expect(ranked).toHaveLength(50)
-  expect(ranked.every(row => row.segments.length === 4)).toBe(true)
-  const fused = fuse([], { semantic: ranked, promotedFillKeys: new Set(ranked.map(key)) })
-  expect(fused).toHaveLength(50)
-  expect(fused.map(m => m.originalMatched)).toEqual(ranked.map(m => m.matched))
-})
-
-it('档位、命中项和分数照查询给的，各段只记录自己命中、且消息也命中的词', () => {
-  const rows = [hit(1, 0, 'alpha'), hit(1, 1, 'beta')]
-  for (const given of [candidate(1, { tier: 'all', matched: ['alpha', 'beta'], matchedTermCount: 2, score: -7 }), candidate(1, { tier: 'substring', matched: ['alpha', 'beta'], matchedTermCount: 2, score: -7 })]) {
-    const result = rankMessages({ candidates: [given], messageOf: read(rows), query: 'alpha beta alpha', tokenizer: dictionary, evidenceMaxTokens: EVIDENCE })
-    expect(result).toHaveLength(1)
-    expect(result[0]).toMatchObject({ tier: given.tier, matched: ['alpha', 'beta'], matchedTermCount: 2, score: -7 })
-    expect(result[0]!.segments.map(s => s.matched)).toEqual([['alpha'], ['beta']])
-  }
-  const onlyAlpha = rankMessages({ candidates: [candidate(1, { tier: 'partial', matched: ['alpha'] })], messageOf: read(rows), query: 'alpha beta', tokenizer: dictionary, evidenceMaxTokens: EVIDENCE })[0]!
-  expect(onlyAlpha.segments.map(s => [s.segment, s.matched])).toEqual([[0, ['alpha']]])
-})
-it('给出的段按命中项数从多到少、再按段号排，对不上的段不给', () => {
+describe('挑段', () => {
   const rows = [hit(1, 0, 'beta'), hit(1, 1, 'alpha'), hit(1, 2, 'alpha beta'), hit(1, 3, 'other')]
-  const result = rankMessages({ candidates: [candidate(1, { matched: ['alpha', 'beta'], matchedTermCount: 2, score: -5 })], messageOf: read(rows), query: 'alpha beta', tokenizer: dictionary, evidenceMaxTokens: EVIDENCE })[0]!
-  expect(result.score).toBe(-5)
-  expect(result.segments.map(s => [s.segment, s.matched])).toEqual([[2, ['alpha', 'beta']], [0, ['beta']], [1, ['alpha']]])
-})
-it('三段消息只有一段命中时总段数仍为三；总段数取补读交回的，不是读到的段数', () => {
-  const rows = [hit(1, 0, 'alpha'), hit(1, 1, 'other'), hit(1, 2, 'other')]
-  const result = rankMessages({ candidates: [candidate(1)], messageOf: read(rows), query: 'alpha', tokenizer: dictionary, evidenceMaxTokens: EVIDENCE })[0]!
-  expect(result.segments.map(s => s.segment)).toEqual([0])
-  expect(result.segmentCount).toBe(3)
-  expect(rankMessages({ candidates: [candidate(1)], messageOf: read(rows, 40), query: 'alpha', tokenizer: dictionary, evidenceMaxTokens: EVIDENCE })[0]!.segmentCount).toBe(40)
-})
-it('补读只剩一部分段时在剩下的段里挑，分数和命中项不变', () => {
-  const result = rankMessages({ candidates: [candidate(1, { matched: ['alpha', 'beta'], matchedTermCount: 2, score: -100 })], messageOf: read([hit(1, 1, 'beta')]), query: 'alpha beta', tokenizer: dictionary, evidenceMaxTokens: EVIDENCE })[0]!
-  expect(result.score).toBe(-100)
-  expect(result.matched).toEqual(['alpha', 'beta'])
-  expect(result.segments.map(s => [s.segment, s.matched])).toEqual([[1, ['beta']]])
-})
-it('段逐项全不匹配时给第 0 段、段的命中词为空，档位和命中项不变；融合接受空命中词', () => {
-  const only = hit(1, 0, 'İstanbul')
-  const query = 'istanbul'
-  expect(termMatchesOf(only.text, query, dictionary)).toEqual(['none'])
-  const ranked = rankMessages({ candidates: [candidate(1, { tier: 'partial', matched: [], matchedTermCount: 0, score: -2 })], messageOf: read([only]), query, tokenizer: dictionary, evidenceMaxTokens: EVIDENCE })
-  expect(ranked).toHaveLength(1)
-  expect(ranked[0]).toMatchObject({ tier: 'partial', matched: [], matchedTermCount: 0, score: -2, segmentCount: 1 })
-  expect(ranked[0]!.segments).toEqual([{ ...only, matched: [] }])
-  const indexed = rankMessages({ candidates: [candidate(1, { tier: 'all', matched: ['istanbul'], score: -2 })], messageOf: read([only, hit(1, 1, 'other')]), query, tokenizer: dictionary, evidenceMaxTokens: EVIDENCE })
-  expect(indexed[0]).toMatchObject({ tier: 'all', matched: ['istanbul'], matchedTermCount: 1, score: -2, segmentCount: 2 })
-  expect(indexed[0]!.segments).toEqual([{ ...only, matched: [] }])
-
-  const supplement = hit(1, 1, 'istanbul')
-  const supplemented = rankMessages({ candidates: [candidate(1, { tier: 'all', matched: ['istanbul'], score: -2 })], messageOf: read([only, supplement]), query, tokenizer: dictionary, evidenceMaxTokens: EVIDENCE })
-  expect(supplemented[0]!.segments).toEqual([{ ...supplement, matched: ['istanbul'] }])
-
-  const semantic = ranked
-  const vectorHit = fuse([], { semantic })
-  const original = fuse(ranked)
-  const shared = fuse(ranked, { semantic })
-  for (const result of [vectorHit, original, shared]) {
-    expect(result).toHaveLength(1)
-    expect(result[0]).toMatchObject({ tier: 'partial', matched: [], matchedTermCount: 0, originalMatched: [] })
-    expect(result[0]!.segments).toEqual([{ ...only, matched: [] }])
+  const pickOf = (maxTokens = 200_000) => {
+    const pick = createDialoguePicker<string>(maxTokens, words => [...words])
+    return (hits: string[], kept?: string[]) => pick(rows, hits, word => rows.flatMap((row, i) => row.text.includes(word) ? [i] : []), kept)
+      .map(segment => [segment.segment, segment.matched])
   }
-})
-it('挑段的文字量到上限后，后面的候选给第 0 段、命中词为空，一条不丢；第一条一定挑段', () => {
-  const rows = (seq: number) => [hit(seq, 0, 'other ' + '字'.repeat(90)), hit(seq, 1, 'alpha ' + '字'.repeat(90))]
-  const candidates = [1, 2, 3].map(seq => candidate(seq, { score: -seq }))
-  const ranked = rankMessages({ candidates, messageOf: target => ({ segments: rows(target.seq), segmentCount: 2 }), query: 'alpha', tokenizer: dictionary, evidenceMaxTokens: 1 })
-  expect(ranked.map(m => [m.seq, m.tier, m.matched, m.score])).toEqual([[1, 'all', ['alpha'], -1], [2, 'all', ['alpha'], -2], [3, 'all', ['alpha'], -3]])
-  expect(ranked.map(m => m.segments.map(s => [s.segment, s.matched]))).toEqual([[[1, ['alpha']]], [[0, []]], [[0, []]]])
-})
-it('词典档和降级档都照查询给的档位，段的命中词照逐项匹配', () => {
-  const rows = [hit(1, 0, 'alpha'), hit(1, 1, '抄写锁定')]
-  for (const tokenizer of [dictionary, degraded]) {
-    const result = rankMessages({ candidates: [candidate(1, { tier: 'substring', matched: ['alpha', '写锁'], matchedTermCount: 2 })], messageOf: read(rows), query: 'alpha 写锁', tokenizer, evidenceMaxTokens: EVIDENCE })[0]!
-    expect(result.tier).toBe('substring')
-    expect(result.segments.map(s => s.matched)).toEqual([['alpha'], ['写锁']])
-  }
-})
-it('补读为空时丢掉消息、后面的照常，补读抛错时原样抛出', () => {
-  const input = { candidates: [candidate(1), candidate(2)], query: 'alpha', tokenizer: dictionary, evidenceMaxTokens: EVIDENCE }
-  expect(rankMessages({ ...input, messageOf: target => target.seq === 1 ? { segments: [], segmentCount: 0 } : { segments: [hit(2, 0, 'alpha')], segmentCount: 1 } }).map(m => m.seq)).toEqual([2])
-  const error = new Error('补读失败')
-  expect(() => rankMessages({ ...input, messageOf: () => { throw error } })).toThrow(error)
-  try { rankMessages({ ...input, messageOf: () => { throw error } }) } catch (actual) { expect(actual).toBe(error) }
-})
-
-describe('消息原话顺序', () => {
-  it('放宽时消息按查询给的顺序输出，段的先后只数保留项', () => {
-    const rows = [hit(1, 0, 'alpha beta'), hit(1, 1, 'gamma'), hit(2, 0, 'gamma')]
-    const candidates = [candidate(2, { tier: 'partial', matched: ['gamma'], matchedTermCount: 1 }), candidate(1, { tier: 'partial', matched: ['alpha', 'beta', 'gamma'], matchedTermCount: 1 })]
-    const ranked = rankMessages({ candidates, messageOf: s => ({ segments: rows.filter(r => r.seq === s.seq), segmentCount: 2 }), query: 'alpha beta gamma', relaxedTerms: ['gamma'], tokenizer: dictionary, evidenceMaxTokens: EVIDENCE })
-    expect(ranked.map(r => [r.seq, r.matchedTermCount])).toEqual([[2, 1], [1, 1]])
-    expect(ranked[1]!.matched).toEqual(['alpha', 'beta', 'gamma'])
-    expect(ranked[1]!.segments.map(s => [s.segment, s.matched])).toEqual([[1, ['gamma']], [0, ['alpha', 'beta']]])
+  it('命中项多的段在前，再按段号，对不上的段不给', () => {
+    expect(pickOf()(['alpha', 'beta'])).toEqual([[2, ['alpha', 'beta']], [0, ['beta']], [1, ['alpha']]])
   })
+  it('缺词时先后只数保留的项，标注仍给全部命中', () => {
+    expect(pickOf()(['alpha', 'beta'], ['alpha'])).toEqual([[1, ['alpha']], [2, ['alpha', 'beta']], [0, ['beta']]])
+  })
+  it('文字量用完后，后面的消息只给第 0 段', () => {
+    const pick = pickOf(1)
+    expect(pick(['alpha'])).toEqual([[1, ['alpha']], [2, ['alpha']]])
+    expect(pick(['alpha'])).toEqual([[0, []]])
+  })
+})
+it('融合接受没有命中词的消息', () => {
+  const empty = message(1, { tier: 'partial', matched: [], matchedTermCount: 0, segments: [part(0, 'other', [])] })
+  for (const result of [fuse([], { semantic: [empty] }), fuse([empty]), fuse([empty], { semantic: [empty] })]) {
+    expect(result).toHaveLength(1)
+    expect(result[0]).toMatchObject({ matched: [], originalMatched: [], segments: [{ matched: [] }] })
+  }
 })
 it('原话路从一递增名次并保留指定权重和消息身份', () => {
   const order = [message(2), message(1)]

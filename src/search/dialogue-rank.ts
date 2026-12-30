@@ -29,7 +29,7 @@ const compare = (a: { tier: SearchTier; score: number }, b: { tier: SearchTier; 
 /** 含全部检索项：整词命中、子串命中及跨段凑齐都算。 */
 export const hasAllTerms = (tier: SearchTier): boolean => tier === 'all' || tier === 'substring'
 
-/** 查询词来自实际 FTS 表达式，保留分词器的停用词与降级口径。 */
+/** 查询词从分词器的匹配式里取，停用词与降级口径和它一致。 */
 export function dialogueTerms(query: string, tokenizer: DialogueTokenizer): string[] {
   return (tokenizer.match(query)?.all.split(' AND ') ?? []).map(group => group.match(/"([^"]+)"/)?.[1] ?? '').filter(Boolean)
 }
@@ -139,7 +139,7 @@ export interface DialogueQueryCandidate extends MessageIdentity {
 /** 挑好段的候选消息。 */
 export interface DialogueMessageCandidate extends DialogueQueryCandidate {
   segments: DialogueMessageSegment[]
-  /** 这条消息的总段数，不是进索引的段数。 */
+  /** 这条消息的总段数，不是挑出来的段数。 */
   segmentCount: number
 }
 
@@ -174,18 +174,6 @@ export function createDialoguePicker<T>(maxTokens: number, termsOf: (words: read
   }
 }
 
-/** 补读只接收调用方已放行的消息，异常原样抛出。 */
-export interface RankMessagesInput {
-  /** 已按查询排好序的候选，挑段保持这个顺序。 */
-  candidates: readonly DialogueQueryCandidate[]
-  /** 这条消息进索引的段（已按可见性和上下文过滤）和总段数；读不到时段为空。 */
-  messageOf(message: MessageIdentity): { segments: readonly DialogueSegment[]; segmentCount: number }
-  query: string
-  tokenizer: DialogueTokenizer
-  relaxedTerms?: readonly string[]
-  /** 挑段时重新分词的文字量上限（token）：累计到了就不再给下一条挑段，改给第 0 段。 */
-  evidenceMaxTokens: number
-}
 /** 各路先按自己的查询排序；记忆路的键仍是轮。 */
 export interface FuseMessagesInput {
   original: readonly DialogueMessageCandidate[]
@@ -214,44 +202,6 @@ function tierOf(matches: readonly TermMatch[], degraded: boolean): SearchTier {
 /** 单段逐项匹配；多段应共用同一个分档器。 */
 export function termMatchesOf(text: string, query: string, tokenizer: DialogueTokenizer): TermMatch[] {
   return createSegmentRanker(query, tokenizer).termMatches(text)
-}
-/**
- * 给每条候选消息挑段，档位、命中项和分数原样保留，顺序也不变；补读不到的消息丢掉。
- * 每段先逐项匹配，再和消息的命中项取交集（硬切造出来、消息并不含的假词不算证据），只留交集非空的段：
- * 交集项数多的在前（放宽时只数保留项），再按段号。一段都对不上时给第 0 段，段的命中项为空。
- * 挑段要把文字重新分词：累计文字量到 evidenceMaxTokens 之后不再开始下一条的挑段，后面的直接给第 0 段，一条不丢。
- * 交回的 rank 可分批调用，各批按自己的 relaxedTerms 给段排序，文字量上限各批共用、按调用先后累计。
- */
-export function createMessageRanker(input: Omit<RankMessagesInput, 'candidates' | 'relaxedTerms'>) {
-  const { messageOf, query, tokenizer, evidenceMaxTokens } = input
-  const ranker = createSegmentRanker(query, tokenizer)
-  const terms = [...new Set(ranker.terms)]
-  let usedTenths = 0
-  const rank = (candidates: readonly DialogueQueryCandidate[], relaxedTerms?: readonly string[]): DialogueMessageCandidate[] => {
-    const weightOf = (segment: DialogueMessageSegment) => relaxedTerms === undefined ? segment.matched.length : segment.matched.filter(term => relaxedTerms.includes(term)).length
-    const result: DialogueMessageCandidate[] = []
-    for (const candidate of candidates) {
-      const { segments, segmentCount } = messageOf(candidate)
-      if (segments.length === 0) continue
-      const picked: DialogueMessageSegment[] = []
-      if (usedTenths < evidenceMaxTokens * 10) {
-        for (const segment of segments) {
-          usedTenths += tokenTenths(segment.text)
-          const matches = ranker.termMatches(segment.text)
-          const matched = terms.filter((term, i) => matches[i] !== 'none' && candidate.matched.includes(term))
-          if (matched.length > 0) picked.push({ ...segment, matched })
-        }
-        picked.sort((a, b) => weightOf(b) - weightOf(a) || a.segment - b.segment)
-      }
-      result.push({ ...candidate, segments: picked.length > 0 ? picked : [{ ...segments[0]!, matched: [] }], segmentCount })
-    }
-    return result
-  }
-  return { rank }
-}
-/** 一批候选挑段，规则见 createMessageRanker。 */
-export function rankMessages(input: RankMessagesInput): DialogueMessageCandidate[] {
-  return createMessageRanker(input).rank(input.candidates, input.relaxedTerms)
 }
 /** 原话顺序转换为消息名次，从一开始，不并列。 */
 export function dialogueLaneOf(order: readonly DialogueMessageCandidate[], name: string, weight?: number): FusionLane {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DialogueKeywordStore } from '../../src/storage/dialogue-keywords.ts'
 import { DialogueRecordStore, type DialogueSegmentInput } from '../../src/storage/dialogue-records.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
@@ -16,17 +17,17 @@ import { DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, SAME_AS_M
 import { quoteTurnKey } from '../../src/search/memory-quotes.ts'
 import { estimateTokens } from '../../src/snapshot.ts'
 import { sqliteProbe, type SqliteProbe } from '../helpers/sqlite-probe.ts'
-import { messageBatch } from '../helpers/dialogue-batch.ts'
 import { DIALOGUE_MAX_WINDOWS } from '../../src/search/dialogue-windows.ts'
 import { readsOf } from '../helpers/session-reads.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { commitIndexedBatch, keywordCandidates } from '../helpers/dialogue-batch.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 const LOG = { info() {}, warn() {}, error() {} }
+const catchups: DialogueCatchup[] = []
 let dir: string
 let db: DialogueRecordStore
 let probe: SqliteProbe
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'dialogue-fill-')); probe = sqliteProbe(); db = new DialogueRecordStore({ path: join(dir, 'db'), log: LOG, loadSqlite: () => probe.module }) })
-afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => { vi.restoreAllMocks(); for (const item of catchups.splice(0)) item.stop(); db.close(); await rm(dir, { recursive: true, force: true }) })
 type Row = Pick<DialogueSegmentInput, 'seq' | 'turnSeq' | 'text'> & Partial<DialogueSegmentInput>
 async function setup(rows: Row[], query = 'alpha beta', nodes: number[] = [], includeTools = false) {
   const tokenizer = await dialogueTokenizer({ log: LOG })
@@ -35,8 +36,8 @@ async function setup(rows: Row[], query = 'alpha beta', nodes: number[] = [], in
   const gen = state.write.gen
   const add = (id: string, data: Row[]) => {
     const session = db.startSession(gen, id, { cwd: '/proj', isSubagent: false })!
-    db.commitBatch({ gen, sessionId: id, revision: session.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 10000,
-      ...messageBatch(data.map(row => ({ segment: 0, speaker: 'assistant', ...row })), tokenizer), turns: [...new Set(data.map(row => row.turnSeq))].map(turnSeq => ({ turnSeq })) })
+    commitIndexedBatch(dir, db, { gen, sessionId: id, revision: session.revision, dictionary: tokenizer.dictionaryVersion ?? '', fromWatermark: -1, watermark: 10000,
+      segments: data.map(row => ({ segment: 0, speaker: 'assistant', ...row })), turns: [...new Set(data.map(row => row.turnSeq))].map(turnSeq => ({ turnSeq })) })
   }
   add('s', rows)
   add('filler', Array.from({ length: 100 }, (_, i) => ({ seq: i, turnSeq: i, text: '无关内容' })))
@@ -44,8 +45,9 @@ async function setup(rows: Row[], query = 'alpha beta', nodes: number[] = [], in
   const host = { ...sourceHost({ s: sessionLog([user(1, '无关')]), filler: sessionLog([user(1, '无关')]) }), listSessions: async () => ['s', 'filler'].map(id => ({ id, cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false })), sessionTitleOf: async (id: string) => id }
   const noReview = { sessionIds: async () => new Set<string>(), isMarkedNoReview: async () => false }
   const workspacesOf = ownDirectory
-  const catchup = new DialogueCatchup({ store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
-  const deps: DialogueSearchDeps = { candidates: createIndexedCandidates({ store: db, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(db), host, noReview, workspacesOf, catchup, tokenizer: async () => tokenizer, includeTools: () => includeTools, hasBackgroundTimer: () => true }
+  const catchup = new DialogueCatchup({ keywordDir: dir, store: db, host, noReview, workspacesOf, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: LOG, now: () => 1000 })
+  catchups.push(catchup)
+  const deps: DialogueSearchDeps = { candidates: keywordCandidates(catchup, tokenizer), evidence: createDialogueEvidence(db), host, noReview, workspacesOf, catchup, tokenizer: async () => tokenizer, includeTools: () => includeTools, hasBackgroundTimer: () => true }
   const context: SearchContext = { workspacePath: '/proj', session: { id: 's', lastSeq: 10000, ...readsOf({ surface: { nodes } }) } }
   const retrieve = (q = query) => retrieveDialogue({ query: q }, context, deps, createContextFilter(context))
   const retrieval = await retrieve()
@@ -177,9 +179,14 @@ it('批量读邻居抛错后保留所有命中，只读一次邻居', async () =
 
 it('补读整条消息抛错沿原话失败路径返回', async () => {
   const { retrieve } = await setup([row(0, 1, 'alpha beta')])
-  const read = vi.spyOn(db, 'indexedSegmentsOf').mockImplementation(() => { throw new Error('消息不可读') })
+  let reads = 0
+  probe.beforeExecute = ({ sql }) => {
+    if (!sql.includes('seq >= ? AND seq <= ? ORDER BY seq, segment')) return
+    reads++
+    throw new Error('消息不可读')
+  }
   expect(await runPath('dialogue', retrieve, 2000, () => 0)).toEqual({ ok: false, name: 'dialogue', timedOut: false })
-  expect(read).toHaveBeenCalledOnce()
+  expect(reads).toBe(1)
 })
 
 it('收尾时还留一段的命中算节选，只有完全省掉的命中计入省略', async () => {
@@ -217,8 +224,13 @@ it('别处给过的完整段不再给也不计费，会给其余命中段', asyn
   expect(result.fill!.omitted).toBe(0)
 })
 
-const ANSWER_QUERY = 'alpha beta gamma delta epsilon zeta eta theta iota kappa lambda'
+const ANSWER_QUERY = 'alpha beta gamma delta epsilon zeta sigma theta iota kappa lambda'
 const FIVE_WORDS = 'alpha beta gamma delta epsilon'
+
+it('检索词出现在另一项内部时，两项都标在命中段上', async () => {
+  const { finish } = await setup([row(0, 1, 'beta')], 'beta eta')
+  expect(messages(await finish()).map(m => [m.seq, m.matched])).toEqual([[1, ['beta', 'eta']]])
+})
 
 it('同轮提问和回答都命中时各给一条，保持命中词、名次输入和正文费用', async () => {
   const answer = FIVE_WORDS + ' 回答'.repeat(80)
@@ -254,14 +266,14 @@ it('助手在上下文且工具结果关闭时，这两条命中都不输出', a
 })
 
 it('被剔的常见词可显示，但只按参与放宽的词给消息计命中数', async () => {
-  const { finish, retrieval } = await setup([row(0, 1, 'common alpha beta gamma', { speaker: 'user' }), row(0, 2, 'common alpha beta'), row(0, 3, 'alpha beta gamma'), ...Array.from({ length: 50 }, (_, i) => row(100, 101 + i, 'common'))], 'common alpha beta gamma delta epsilon zeta eta theta iota')
+  const { finish, retrieval } = await setup([row(0, 1, 'common alpha beta gamma', { speaker: 'user' }), row(0, 2, 'common alpha beta'), row(0, 3, 'alpha beta gamma'), ...Array.from({ length: 50 }, (_, i) => row(100, 101 + i, 'common'))], 'common alpha beta gamma delta epsilon zeta sigma theta iota')
   expect(retrieval.relaxation.commonTerms).toEqual(['common'])
   expect(retrieval.messages.map(message => [message.seq, message.matchedTermCount])).toEqual([[3, 3], [1, 3], [2, 2]])
   expect((await finish()).fill!.units.filter(segment => segment.isHit).map(segment => segment.seq)).toEqual([3, 1, 2])
 })
 
 it('助手只含被剔的常见词时只作为邻居，命中词只标在真正命中的消息上', async () => {
-  const { finish, retrieval } = await setup([row(0, 1, 'alpha beta gamma', { speaker: 'user' }), row(0, 2, 'common'), ...Array.from({ length: 50 }, (_, i) => row(100, 101 + i, 'common'))], 'common alpha beta gamma delta epsilon zeta eta theta iota')
+  const { finish, retrieval } = await setup([row(0, 1, 'alpha beta gamma', { speaker: 'user' }), row(0, 2, 'common'), ...Array.from({ length: 50 }, (_, i) => row(100, 101 + i, 'common'))], 'common alpha beta gamma delta epsilon zeta sigma theta iota')
   expect(retrieval.relaxation.commonTerms).toEqual(['common'])
   const result = await finish()
   expect(messages(result).map(message => [message.seq, message.isHit, message.matched])).toEqual([[1, true, ['alpha', 'beta', 'gamma']], [2, false, []]])
@@ -286,10 +298,12 @@ it('放宽后命中段保留真实正文，两端空白和内部换行照原文�
 
 it.each([false, true])('助手命中数并列为 %s 时，装填阶段也不会再次查分', async tied => {
   const { finish } = await setup([row(0, 1, '提问', { speaker: 'user' }), row(0, 2, 'alpha beta'), row(0, 3, tied ? 'alpha beta ' + '长'.repeat(100) : 'alpha')], 'alpha beta gamma delta epsilon')
+  const queries = vi.spyOn(DialogueKeywordStore.prototype, 'search')
   const { result: pending, statements } = probe.record(() => finish())
   const result = await pending
   expect(result.fill!.units.filter(segment => segment.isHit).map(segment => segment.seq)).toEqual([2, 3])
   expect(statements.filter(s => s.sql.includes('bm25('))).toHaveLength(0)
+  expect(queries).not.toHaveBeenCalled()
 })
 
 it('已附命中随附原话去留计省略，独立回收只删独立段', async () => {

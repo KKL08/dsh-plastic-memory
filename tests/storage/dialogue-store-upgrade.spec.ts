@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { DialogueRecordStore, DialogueStoreUnavailable, type DialogueRecordStoreOptions, type DialogueVersions } from '../../src/storage/dialogue-records.ts'
 import { sqliteProbe } from '../helpers/sqlite-probe.ts'
 import { signal, waitForSignal } from '../helpers/signal-files.ts'
+import { wordHits } from '../helpers/dialogue-store-index.ts'
 
 // 结构版本不同的旧库：在原文件里用一个事务清空重建，事务里再核对一遍。真 node:sqlite、临时目录；几个进程同时开库用真实子进程。
 
@@ -24,7 +25,6 @@ afterEach(async () => {
 const storePath = () => join(dir, 'dialogue-records.sqlite')
 const V1: DialogueVersions = { segmentRule: 1, tokenizer: 1, intake: 1 }
 const HOME = '/sessions/home'
-const WEIGHTS = [4, 2, 1] as const
 
 function open(extra: Partial<DialogueRecordStoreOptions> = {}) {
   const store = new DialogueRecordStore({ path: storePath(), log: { info() {}, warn() {}, error() {} }, ...extra })
@@ -76,11 +76,11 @@ describe('旧库在原文件里重建', () => {
     if (state.status === 'none') throw new Error('准备之后应当有库')
     const started = store.startSession(state.write.gen, sessionId, { cwd: '/w/app', isSubagent: false })!
     const seq = started.watermark + 1
-    expect(store.commitBatch({ gen: state.write.gen, sessionId, revision: started.revision, dictionary: 'dict-1', fromWatermark: started.watermark, watermark: seq, turns: [], segments: [{ turnSeq: 0, seq, segment: 0, at: 1000, speaker: 'user', text }], index: [{ seq, w: text, b: text, c: '' }] })).toBe(true)
+    expect(store.commitBatch({ gen: state.write.gen, sessionId, revision: started.revision, dictionary: 'dict-1', fromWatermark: started.watermark, watermark: seq, turns: [], segments: [{ turnSeq: 0, seq, segment: 0, at: 1000, speaker: 'user', text }] })).toBe(true)
   }
   const found = (store: DialogueRecordStore, word: string) => {
     const state = store.state()
-    return state.status === 'none' ? [] : store.search(state.read.gen, `"${word}"`, { limit: 10, weights: WEIGHTS }).map(h => h.sessionId)
+    return state.status === 'none' ? [] : wordHits(dir, store, state.read.gen, word).map(h => h.sessionId)
   }
 
   it('上一版建的库（旧的全文索引表）：打开后是当前结构，这次清掉的表里的正文不留在文件里', async () => {
