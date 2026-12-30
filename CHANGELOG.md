@@ -4,6 +4,46 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.4] - 2026-12-31
+
+Supports DeepSeek Harness v0.2.2-rc.1 through v0.4.1-alpha.1.
+
+### Added
+
+- Brewing Dreams now looks into contradictions and missing details in a session of its own, on DeepSeek Harness 0.4.0-rc.1 and later. It corrects or adds to memories, and creates new ones when session review is on. You can open the session from the Brewing Dreams report to see what it read and what it decided. The latest five sessions stay in the sidebar by default. A new setting, "Finished sessions", changes the number, archives each one as soon as it ends, or keeps them all.
+- A new setting under Search strategy, "Search tool output", includes tool errors and shorter tool output in keyword search over past conversations. It is off by default.
+
+### Changed
+
+- Before merging memories, Brewing Dreams checks that numbers, paths and limits such as "must" and "never" are still there. If something is missing it does not merge, and lists the group as a suggestion in its report.
+- Under "Ask me first", Brewing Dreams no longer merges important memories and only suggests merging them. Details it wants to add to important memories now wait under To do.
+- Past conversations are now searched with the plugin's own keyword index on every supported DeepSeek Harness version, so words anywhere in a long message can be found on versions before 0.4.0 too.
+- On DeepSeek Harness versions before 0.4.0, searching part of an error code or function name now finds the full one. Whole-word matches come first.
+- The maximum time allowed for semantic search is now 5 seconds (up from 3), and 7 seconds (up from 6) for past-conversation search as a whole. These are upper limits only and do not affect normal use.
+- Searching tool output no longer needs `indexToolResults` in DeepSeek Harness.
+- When a search cannot cover everything because indexing is still running and nothing matches, the result says so instead of saying that nothing was found.
+- The index is built in the background after upgrading; until then, on DeepSeek Harness versions before 0.4.0, older conversations may not show up in search. The conversation archive file does not get smaller by itself. To reclaim the space, delete the conversation archive in the settings, and the plugin collects the conversations again.
+- The plugin supports DeepSeek Harness versions before 0.4.2.
+- The introduction on the plugin page now describes each recently added feature and links to the forms for reporting a problem and suggesting a feature.
+- When Brewing Dreams has reviewed two memories that disagree and changed neither, their card under To do links to the run that explains why. An "A change went unrecorded" card no longer shows the checkup's reason in that case.
+- When there is no suggestion on an "A change went unrecorded" card, its main button now reads "Pick the current one" instead of "Apply suggestion".
+- For contributors: on DeepSeek Harness 0.4.0-rc.1 and later, `pnpm host:contract` now runs Brewing Dreams from start to finish and checks what was written and what was left for the user to confirm.
+
+### Fixed
+
+- Brewing Dreams now skips an earlier version proposed without a source and goes on filling in the other missing details.
+- Brewing Dreams no longer adds the same detail or earlier version to a memory twice after being interrupted and resumed.
+- When Brewing Dreams could not read a very long message in full, it could save or change a memory from the part it had read and miss a limit stated at the end. It now asks you to confirm first.
+- Keys written after a full-width colon or equals sign (`api_key：…`) are now recognized as suspected secrets. Memories that already contain one can only be deleted permanently.
+- An error from the model could show a credential while you were editing memories with it, and log lines sent to DeepSeek Harness could contain one too. Both are now masked.
+- A source you had confirmed could be pushed out of a memory's records by repeated weaker ones, which lowered the memory's confidence. The strongest source is now kept.
+- On macOS and Linux, other accounts on the same computer could read the memory folder, including past conversations. A newly created `~/.lightcone/plastic-memory` can now only be opened by its owner. A folder that already exists keeps its permissions; to make it private, run `chmod 700 ~/.lightcone/plastic-memory`.
+- The first time the plugin starts, it no longer moves `~/.dsh/memories` when the folder only holds another plugin's files.
+- The memory list no longer comes up empty when its data grows past 2 MiB.
+- One unreadable Brewing Dreams setting stopped automatic checkups everywhere. Now only the projects whose setting cannot be read are skipped.
+- Restore records and snapshots written by a newer version of the plugin are no longer restored. You are asked to upgrade instead.
+- Pressing Escape now closes the checkup scope menu when focus is on its button, and unsaved changes in it are dropped.
+
 ## [0.2.3] - 2026-12-29
 
 Requires DeepSeek Harness v0.2.2-rc.1 or later, and supports v0.4.0-rc.1.
