@@ -582,3 +582,28 @@ it('取完倒排后会话被移出索引，照常返回没有结果，不反复�
   })
   expect((await find('zebra')).messages).toEqual([])
 })
+
+// 常见问法的底线：该找到的要找到，整词和夹在词里的要分开，不相干的不能混进来。
+// 目前还找不到的说法不写在这里，以后补上了不该让测试变红。
+it.each<[string, string, Record<string, 'all' | 'substring' | 'partial' | 'none'>]>([
+  ['两个中文词分开、换序都算全中', '部署脚本', { 部署脚本放在这里: 'all', '脚本写好了，部署还没做': 'all', 今天只部署了前端: 'partial' }],
+  ['词典里没有的新词', '墨舟', { 项目代号叫墨舟了: 'all', 水墨舟山图: 'substring', 墨水和小舟: 'none' }],
+  ['英文短词先整词', 'age', { 'my age is 30': 'all', 'manage the page': 'substring', image: 'substring' }],
+  ['两个字母只认整词', 'id', { 'the id field': 'all', userId: 'all', user_id: 'all', 'video player': 'none' }],
+  ['原形找得到变形', 'deploy', { 'we deploy daily': 'all', 'deployed yesterday': 'substring', redeploy: 'substring' }],
+  ['标识符的几种写法', 'getUserName', { 'getUserName()': 'all', get_user_name: 'all', 'get user name': 'all' }],
+  ['分开写查连写', 'user name', { 'getUserName()': 'all', user_name: 'all', username: 'substring' }],
+  ['文件路径', 'src/search/index.ts', { '改了 src/search/index.ts': 'all' }],
+  ['版本号', '1.2.2', { 'v1.2.2': 'all', '1.2.20 发布': 'substring', '第 1 条，2 个，2 次': 'none' }],
+  ['报错码的一截', 'NNREF', { 'connect ECONNREFUSED 127.0.0.1': 'substring' }],
+  ['提交号的一截', '4c71d52', { 'commit 4c71d528': 'substring' }],
+  ['大小写和全角', 'ＡＰＩ', { '调用 api': 'all' }],
+  ['变音符', 'cafe', { 'café 开门': 'all' }],
+  ['假名', 'データベース', { データベースを更新: 'all', ベース: 'none' }],
+])('常见问法：%s', async (_, query, expected) => {
+  const texts = Object.keys(expected)
+  // 垫几条无关消息，避免只有几条时每个词都算常见词
+  collect([...texts, ...Array<string>(12).fill('无关的背景文字')])
+  const tiers = new Map((await find(query)).messages.map(m => [m.seq, m.tier]))
+  expect(Object.fromEntries(texts.map((text, i) => [text, tiers.get(i + 1) ?? 'none']))).toEqual(expected)
+})
