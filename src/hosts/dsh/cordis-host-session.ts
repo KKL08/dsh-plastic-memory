@@ -12,6 +12,7 @@ import { UNKNOWN_SESSION_ID } from '../../session-id.ts'
 import type { RawEvent, SessionHeaderLike, SessionLog } from '../../session-log.ts'
 import { createTurnAttribution, type TurnAttributionDeps } from '../../turn-attribution.ts'
 import { logLine } from '../../secrets.ts'
+import { isDreamSession } from './dream-session.ts'
 import { hostSemanticLlm, type HostLlmService } from './host-llm.ts'
 
 export interface CordisHostSessionDeps {
@@ -310,7 +311,7 @@ export function createCordisHostSession(deps: CordisHostSessionDeps): CordisHost
     try {
       const records = await probe<{ listSessions?(): Promise<Array<{ header?: Partial<SessionHeader>; live?: boolean }>> }>('sessionQuery')?.listSessions?.()
       if (!Array.isArray(records)) return null
-      return records.flatMap((r): HostSessionEntry[] => (typeof r.header?.id !== 'string' ? [] : [{
+      return records.flatMap((r): HostSessionEntry[] => (typeof r.header?.id !== 'string' || isDreamSession(r.header.id) ? [] : [{
         id: r.header.id,
         cwd: typeof r.header.cwd === 'string' ? r.header.cwd : undefined,
         parentSessionId: r.header.parentSession,
