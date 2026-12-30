@@ -313,6 +313,28 @@ describe('横向冲突卡上和记忆梦境有关的说明', () => {
     expect('current' in missed ? missed.current : undefined).toBe(note === 'unchanged' ? undefined : 'mem_b')
   })
 
+  it('这次没改的一对带上那次梦境运行的编号；运行记录过期清掉、或这个范围关了梦境之后不带，说明照旧', async () => {
+    const e = world()
+    await e.dreams.setEnabled(GLOBAL, true)
+    const { entry, left, right } = await seedConflict(e, {}, {}, ['global', 'global'])
+    await e.decisions.addDreamsRun('pd_run1', { summary: '记忆梦境', workspace: 'global' }, NOW)
+    const review = (outcome: 'not-same-dimension' | 'change-unclear') => ({ runId: 'pd_run1', at: NOW, outcome, basis: pairBasis([left, right], 'investigate-1') })
+    const both = async (dreamsReview: ReturnType<typeof review>) => {
+      await e.sidecar.pending.put(entry.id, { ...entry, dreamsReview })
+      const conflict = await pairCard(e, 'conflict-horizontal')
+      await e.sidecar.pending.put(entry.id, { ...entry, kind: 'missed-change', plan: PLAN, dreamsReview })
+      const missed = await pairCard(e, 'missed-change')
+      return [conflict, missed].map(c => [c.dreamsNote, c.dreamsRunId])
+    }
+    expect(await both(review('not-same-dimension'))).toEqual([['unchanged', 'pd_run1'], ['unchanged', 'pd_run1']])
+    expect(await both(review('change-unclear'))).toEqual([['reviewed', undefined], ['reviewed', undefined]])
+    await e.dreams.setEnabled(GLOBAL, false)
+    expect(await both(review('not-same-dimension'))).toEqual([['unchanged', undefined], ['unchanged', undefined]])
+    await e.dreams.setEnabled(GLOBAL, true)
+    await e.sidecar.pending.delete('pd_run1')
+    expect(await both(review('not-same-dimension'))).toEqual([['unchanged', undefined], ['unchanged', undefined]])
+  })
+
   it('调查判断两条都不动之后成员改了：不再写这次没改，漏记的变化照旧带建议留作当前的那条', async () => {
     const e = world()
     await e.dreams.setEnabled(GLOBAL, true)

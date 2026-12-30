@@ -60,9 +60,9 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",
-    "@deepseek-ai/dsh-agent-instructions": ">=0.2.2-rc.1 <0.5.0-0",
-    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1 <0.5.0-0",
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1 <0.5.0-0",
+    "@deepseek-ai/dsh-agent-instructions": ">=0.2.2-rc.1 <0.4.2-0",
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1 <0.4.2-0",
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1 <0.4.2-0",
     "@deepseek-ai/schemastery": "*"
   },
   "devDependencies": {

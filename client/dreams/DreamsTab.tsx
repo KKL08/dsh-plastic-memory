@@ -8,11 +8,11 @@
  * - 导航带 section 'runs'（待处理页底部那一行的链接）：滚到运行记录，焦点落在它的标题上。
  * 开关、运行状态、用量取体检视图；报告由记忆页现取（打开时、视图重写时、自己的命令做成后）。
  */
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { checkupKey, type CheckupView, type DreamsRunReport, type PendingView } from '../../src/gui/contract.ts'
 import { isViewLoading, viewData, type BorrowedSession, type ViewState } from '../gateway.ts'
 import { formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
-import { scopeLabel, useSectionJump, type NavStore, type PageScope } from '../nav.ts'
+import { scopeLabel, useNavTarget, useSectionJump, type NavStore, type PageScope } from '../nav.ts'
 import { DecisionBlock, itemsFrom, useDecisionsShown } from '../pending/DecisionBlock.tsx'
 import { isScopeEmpty } from '../checkup/dreams-duty.ts'
 import { joined } from '../checkup/ResultLines.tsx'
@@ -20,7 +20,7 @@ import type { Seen } from '../checkup/seen.ts'
 import { Module } from '../ui/Module.tsx'
 import { SummaryCard } from '../ui/SummaryCard.tsx'
 import { DreamsSettings, EnableDreams, queuedText, RunNow, statusLines, weekText, type RunNowState } from './DreamsControls.tsx'
-import { changedMemoryCount, RunReport } from './RunReport.tsx'
+import { changedMemoryCount, RunReport, type RunFocus } from './RunReport.tsx'
 import { dreamsSetting, isDreamsOnIn, runItems, type DreamsReportHandle, type DreamsSetting, type RunItem } from './report.ts'
 
 export function DreamsTab({ scope, session, nav, checkupsState, pendingState: pending, isGovernanceEnabled, report, runNow, seen, now = Date.now() }: {
@@ -43,11 +43,17 @@ export function DreamsTab({ scope, session, nav, checkupsState, pendingState: pe
   const setting = dreamsSetting(checkups, scope)
   // 体检视图还在读：先写「正在读取…」，不当成读不到设置
   const isLoading = checkups === undefined && isViewLoading(checkupsState)
-  // 立即运行做完的那次：运行记录展开并滚到它
-  const [focus, setFocus] = useState<{ entryId: string; nonce: number }>()
+  // 立即运行做完的那次、或从待处理跳过来要看的那次：运行记录展开并滚到它
+  const [focus, setFocus] = useState<RunFocus>()
   const [expandAdvice, setExpandAdvice] = useState(0)
   const runsHeading = useRef<HTMLHeadingElement>(null)
   useSectionJump(nav, 'runs', runsHeading)
+  const target = useNavTarget(nav)
+  useEffect(() => {
+    const { runId } = target
+    // 落定就清掉：运行记录之后重新挂载（关掉梦境再开、报告重取）时不再滚过去、抢焦点
+    if (runId !== undefined) setFocus(prev => ({ entryId: runId, nonce: (prev?.nonce ?? 0) + 1, onLanded: () => { setFocus(undefined) } }))
+  }, [target])
   const decisions = pending.status === 'ready' ? itemsFrom(pending.data.items, 'dreams', scope).length : undefined
   const isDecisionsShown = useDecisionsShown((decisions ?? 0) > 0, scope)
 

@@ -40,7 +40,7 @@ export interface ConflictRulingProps extends RulingSharedProps {
   /** 一句默认行为（「决定之前，agent 按 A 来做。」），在标题下。 */
   note?: string | undefined
   /** note 下面再一行次文字（「重要、等你定」的条目摘要）；缺省不画。 */
-  detail?: string | undefined
+  detail?: ReactNode
   /** 跟在某一方原文末尾的标注（「较新」）；缺省不标。 */
   badgeOf?: (memory: MemoryCardData) => ReactNode
   /** A、B 下面的整块：建议、说明和动作。 */
@@ -112,7 +112,7 @@ export function VerticalConflictRuling(props: VerticalConflictRulingProps) {
  */
 function RulingShell({ layout, title, headExtra, aside, note, detail, footer, children }: RulingSharedProps & {
   note?: string | undefined
-  detail?: string | undefined
+  detail?: ReactNode
   footer: ReactNode
   children: ReactNode
 }) {
@@ -193,6 +193,7 @@ export const conflictRulingCss = `
 /* 标题是模型写的摘要，可能带长函数名、路径：允许在任意处折行，不把右边的胶囊挤出去 */
 .pm-conflict-title { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: 14px; font-weight: 600; line-height: 1.5; color: var(--pm-text); }
 .pm-conflict-note { margin: -6px 0 12px 16px; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
+.pm-conflict-note .pm-link { font-size: 12px; }
 .pm-conflict-sides { display: flex; flex-direction: column; gap: 12px; }
 .pm-conflict--wide .pm-conflict-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding-left: 22px; }
 .pm-conflict-side { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }

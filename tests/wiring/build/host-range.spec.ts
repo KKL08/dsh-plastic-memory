@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-// 包声明支持的宿主版本范围：三个 dsh peer 写同一个范围，有下界，也有挡住下一个不兼容版本线的上界。
-// 上界写成 `<X.Y.Z-0`：宿主比较时把预发布号算进去，`<0.5.0` 会放行 0.5.0-alpha.1，`<0.5.0-0` 才连预发布一起挡住。
+// 包声明支持的宿主版本范围：三个 dsh peer 写同一个范围，有下界；上界紧贴验证过的宿主版本线，往上的版本验证后再放行。
+// 上界写成 `<X.Y.Z-0`：宿主比较时把预发布号算进去，`<0.4.2` 会放行 0.4.2-alpha.1，`<0.4.2-0` 才连预发布一起挡住。
 const pkg = JSON.parse(readFileSync(fileURLToPath(new URL('../../../package.json', import.meta.url)), 'utf8')) as {
   devDependencies: Record<string, string>
   peerDependencies: Record<string, string>
@@ -26,8 +26,8 @@ describe('宿主版本范围', () => {
     expect(new Set(ranges).size).toBe(1)
   })
 
-  it('放行 0.4.x，从 0.5.0 的预发布版起拦截', () => {
-    expect(bound).toBe('0.5.0')
+  it('放行到 0.4.1 这条线，从 0.4.2 的预发布版起拦截', () => {
+    expect(bound).toBe('0.4.2')
   })
 
   it('dsh 系的 peer 只有这三个', () => {

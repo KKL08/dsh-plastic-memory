@@ -1,9 +1,10 @@
 import { isAbsolute, resolve } from 'node:path'
 import type { RootPair } from '../../storage/relocation-marker.ts'
 import { relocationPlaces, type RelocationPlaces } from '../../storage/relocation-places.ts'
-import { hasUserContent } from '../../storage/root-content.ts'
+import { hasPluginData, hasUserContent } from '../../storage/root-content.ts'
 import { assertFormatSupported } from '../../storage/root-contract.ts'
 import type { MemoryLogger } from '../../storage/table.ts'
+import { ensureUserDir } from '../../storage/user-pointer.ts'
 import { defaultDshDataDir, localStateDir, resolveMemoryRoot } from './data-dir.ts'
 import { interruptedMarker, isInterrupted, isUsable, linksTo, moveLegacyRoot, placeOf, resumeMove } from './root-move.ts'
 
@@ -50,6 +51,11 @@ export async function locateRoots(configured: string, log: MemoryLogger): Promis
   if (oldPlace === 'directory') {
     // 要搬的记忆根，格式不认识时连锁库都不能建
     assertFormatSupported(oldRoot)
+    // 拿写锁会建出 .state，下次就会把这个目录认成本插件写过的。
+    if (!(await hasPluginData(oldRoot))) {
+      log.info(`[plastic-memory] ${oldRoot} 里没有本插件写过的内容，没有动它，记忆放在新位置 ${newRoot}`)
+      return openCurrent(places, log)
+    }
     const outcome = await moveLegacyRoot(places, log)
     if (outcome === 'changed') return locateRoots(configured, log)
     if (outcome === 'moved') return pairAtNewRoot(places)
@@ -84,7 +90,10 @@ async function openCurrent(places: RelocationPlaces, log: MemoryLogger): Promise
 }
 
 async function pairAtNewRoot(places: RelocationPlaces): Promise<RootPair> {
-  return { memoryRoot: places.current.memoryRoot, localStateDir: await stateDirAtNewRoot(places) }
+  const localStateDir = await stateDirAtNewRoot(places)
+  // 之后各个存储对象都往里面建东西
+  await ensureUserDir()
+  return { memoryRoot: places.current.memoryRoot, localStateDir }
 }
 
 /** 配置里没有指定记忆根，而且插件用的数据目录就是默认位置。DSH_HOME 是相对路径（空白、~ 开头的也是）时，插件用的目录跟着当前目录走，不算。 */

@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { isDateMs } from '../record-schema.ts'
 import { absolutePath, readContractFile, writeContractFile, type ContractRead } from './contract-file.ts'
-import { userDir } from './paths.ts'
+import { ensureUserDir, userDir } from './user-pointer.ts'
 
 const GRANTS_DIR = 'grants'
 
@@ -31,6 +31,7 @@ export async function readHostGrant(host: string): Promise<ContractRead<HostGran
 
 /** 整份替换。只在用户刚确认之后写。 */
 export async function writeHostGrant(value: HostGrant): Promise<void> {
+  await ensureUserDir()
   await writeContractFile(hostGrantPath(value.host), value)
 }
 

@@ -1,11 +1,38 @@
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { lstat, readdir, readFile, stat } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import { decodeFile } from './frontmatter.ts'
 import { INDEX_DIR } from './index-store.ts'
 import { NoReviewList } from './no-review.ts'
-import { ARCHIVE_DIR, GLOBAL_DIR, WORKSPACE_MARKER, isCompanionLikeFileName, isMemoryFileName, isWorkspaceDirName } from './paths.ts'
+import { ARCHIVE_DIR, GLOBAL_DIR, STATE_DIR, WORKSPACE_MARKER, isCompanionLikeFileName, isMemoryFileName, isWorkspaceDirName } from './paths.ts'
 import { classifyRootEntries, type RootEntry } from './root-entries.ts'
 import { errnoCode } from './state-files.ts'
+
+/**
+ * 老位置有没有本插件写过的痕迹。只看第一层的目录和链接，项目标记只看有无，备份漏掉标记时还认目录名。
+ * 看不准时仍交给搬家检查，免得把用户的记忆留在老位置、打开一个空库。
+ */
+export async function hasPluginData(memoryRoot: string): Promise<boolean> {
+  let entries
+  try {
+    entries = await readdir(memoryRoot, { withFileTypes: true })
+  } catch (err) {
+    return errnoCode(err) !== 'ENOENT'
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+    const { name } = entry
+    if (name === GLOBAL_DIR || name === STATE_DIR || /-[0-9a-f]{8}$/.test(name)) return true
+    try {
+      await lstat(join(memoryRoot, name, WORKSPACE_MARKER))
+      return true
+    } catch (err) {
+      // 链接指向普通文件时，查它下面的标记会报 ENOTDIR。
+      const code = errnoCode(err)
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return true
+    }
+  }
+  return false
+}
 
 /**
  * 记忆根里有没有用户的东西：有记忆，或者有「不回看」的会话（没有记忆时也可能有，它决定一场对话能不能被读）。

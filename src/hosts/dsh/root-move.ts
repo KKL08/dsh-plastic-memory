@@ -19,7 +19,7 @@ import { createCrossProcessLock } from '../../storage/root-lock.ts'
 import { SidecarStore } from '../../storage/sidecar.ts'
 import { describeError, errnoCode } from '../../storage/state-files.ts'
 import type { MemoryLogger } from '../../storage/table.ts'
-import { createPointer, deletePointerCandidate, readPointer, readPointerCandidate, writePointer } from '../../storage/user-pointer.ts'
+import { createPointer, deletePointerCandidate, ensureUserDir, readPointer, readPointerCandidate, writePointer } from '../../storage/user-pointer.ts'
 
 /**
  * 把记忆根和本机状态目录从老位置搬到新位置：改名，老位置各留一个指过去的链接，没重启的进程和以前的版本照样打得开。
@@ -81,6 +81,8 @@ export async function moveLegacyRoot(places: RelocationPlaces, log: MemoryLogger
   }
   const startedAt = Date.now()
   let renameError: unknown
+  // 搬家锁的锁库就建在用户目录里
+  await ensureUserDir()
   try {
     return await withLock(userDir(), log, async () => {
       // 老位置已经不是真实目录时不能去拿它的锁：拿锁会把它建出来

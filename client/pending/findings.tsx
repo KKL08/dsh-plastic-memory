@@ -12,7 +12,7 @@ import { AdviceNote } from '../ui/Advice.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import { useReturnFocus } from '../ui/focus-return.ts'
-import { blockedReasonOf, Card, dreamsReviewText, MemoryOf, missingHintOf, newerOf, projectNameOf, resolvedTo, TierDismiss, tidiedOf, titleOf, useCardAction, type CardAction, type CardProps } from './cards.tsx'
+import { blockedReasonOf, Card, dreamsReviewNote, MemoryOf, missingHintOf, newerOf, projectNameOf, resolvedTo, TierDismiss, tidiedOf, titleOf, useCardAction, type CardAction, type CardProps } from './cards.tsx'
 import { canHandToModel } from './card-edit.ts'
 import { ChoicePanel } from './choice.tsx'
 import { BatchEdit, toBatchItems } from '../library/batch-edit.tsx'
@@ -88,7 +88,7 @@ function Members({ memories, isUnread = false, session, now, typeLabel, labelOf 
 
 // —— 漏记的变化 ——
 
-export function MissedChangeCard({ item, session, now, typeLabel, onDone, onRefused }: CardProps<'missed-change'>) {
+export function MissedChangeCard({ item, session, now, typeLabel, onDone, onRefused, onOpenRun }: CardProps<'missed-change'> & { onOpenRun: (runId: string) => void }) {
   const t = useT()
   const gateway = useGateway()
   // 只读这个会话已知的模型状态：页面加载时不问
@@ -111,7 +111,7 @@ export function MissedChangeCard({ item, session, now, typeLabel, onDone, onRefu
   const hasPlan = current !== undefined && old !== null && old !== undefined
   const plan = hasPlan ? t('pending.unified.missed.plan', { current: current.name, old: old.name }) : t('pending.unified.missed.noPlan')
   const after = hasPlan ? t('pending.unified.missed.planAfter', { current: current.name, old: old.name }) : t('pending.unified.missed.noPlanAfter')
-  const dreamsNote = dreamsReviewText(item.dreamsNote, t)
+  const dreamsNote = dreamsReviewNote(item, onOpenRun, t)
   const isModelUnavailable = model.status === 'unavailable'
   const options: Option[] = [
     { id: 'not-conflict', text: t('pending.conflict.notConflict'), onPick: () => { setOther(false); resolve('not-conflict') } },
@@ -174,7 +174,7 @@ export function MissedChangeCard({ item, session, now, typeLabel, onDone, onRefu
     // 成员读不到时只留右上角的「不再提醒」
     row = (
       <ActionRow
-        primary={{ onClick: () => { if (current !== undefined) asVersions(current.id); else setPicking(true) } }}
+        primary={current !== undefined ? { onClick: () => { asVersions(current.id) } } : { label: t('pending.unified.missed.pick'), onClick: () => { setPicking(true) } }}
         onOther={() => { setOther(true) }}
         unavailable={action.unavailable}
         note={after}
@@ -192,7 +192,7 @@ export function MissedChangeCard({ item, session, now, typeLabel, onDone, onRefu
         projectName={projectNameOf(session, t)} onOpenFail={() => { action.fail(t('pending.openFailed')) }}
         badgeOf={m => (m.id === current?.id ? <Chip variant="neutral">{t('pending.missed.current')}</Chip> : undefined)}
       />
-      {isUnread ? <AdviceNote label="note">{missingHintOf(item, t)}</AdviceNote> : <PlanBlock suggestion={plan} reason={leadOf(item.summary, t)} />}
+      {isUnread ? <AdviceNote label="note">{missingHintOf(item, t)}</AdviceNote> : <PlanBlock suggestion={plan} reason={item.dreamsNote === 'unchanged' ? undefined : leadOf(item.summary, t)} />}
       {row}
       {action.feedback}
     </Card>

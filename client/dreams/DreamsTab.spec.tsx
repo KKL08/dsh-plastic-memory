@@ -164,7 +164,7 @@ describe('开着：四块', () => {
       currentWorkspace: '/w/app', views: { checkups: checkup, pending: pendingOf([]) },
       respond: c => (c.cmd === 'dreams-report' ? new Promise<MemoryCommandResult>((r) => { release = r }) : { ok: true, cmd: c.cmd }),
     }))
-    return { release: (r: MemoryCommandResult) => act(async () => { release(r) }) }
+    return { nav, release: (r: MemoryCommandResult) => act(async () => { release(r) }) }
   }
 
   it('做完了：写整理了几条、这次和本周的用量，最后一行说能还原；右上「立即运行」', async () => {
@@ -247,6 +247,58 @@ describe('开着：四块', () => {
     expect(tierRow('建议关注')).toHaveAttribute('aria-expanded', 'true')
     expect(tierRow('建议关注')).toHaveFocus()
     expect(scrolled).toContain(tierRow('建议关注'))
+  })
+
+  it('从待处理的「看原因 ›」过来：展开并滚到那一次运行，焦点落在它的标题行；排在前五次以外的先把列表展开', async () => {
+    const scrolled: Element[] = []
+    stubPrototype(Element.prototype, 'scrollIntoView', { value: function (this: Element) { scrolled.push(this) } })
+    const past = Array.from({ length: 7 }, (_, i) => run({ entryId: `pd_r${i}`, at: NOW - (i + 1) * DAY }))
+    const { nav } = open({ report: reportResult(past) })
+    const items = () => [...module('运行记录').querySelectorAll<HTMLElement>('.pm-dreams-run-item')]
+    await waitFor(() => { expect(items()).toHaveLength(5) })
+    const toggle = (i: number) => items()[i]!.querySelector<HTMLElement>('.pm-dreams-run-toggle')!
+    act(() => { nav.update({ view: 'dreams', section: 'runs', runId: 'pd_r2' }) })
+    expect(items()).toHaveLength(5)
+    expect(toggle(2)).toHaveAttribute('aria-expanded', 'true')
+    expect(toggle(1)).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle(2)).toHaveFocus()
+    expect(scrolled.at(-1)).toBe(items()[2])
+    act(() => { nav.update({ view: 'dreams', section: 'runs', runId: 'pd_r6' }) })
+    expect(items()).toHaveLength(7)
+    expect(toggle(6)).toHaveAttribute('aria-expanded', 'true')
+    expect(toggle(6)).toHaveFocus()
+    expect(scrolled.at(-1)).toBe(items()[6])
+  })
+
+  it('从「看原因 ›」过来只滚一次：之后切走再回来、关掉梦境再开启，都不再滚过去、不抢焦点', async () => {
+    const scrolled: Element[] = []
+    stubPrototype(Element.prototype, 'scrollIntoView', { value: function (this: Element) { scrolled.push(this) } })
+    const { nav, gateway } = open({ checkup: ran(), report: reportResult([finished, run({ entryId: 'pd_run0', at: NOW - 3 * DAY })]) })
+    const target = () => module('运行记录').querySelectorAll<HTMLElement>('.pm-dreams-run-item')[1]
+    const landed = () => scrolled.filter(e => e.classList.contains('pm-dreams-run-item')).length
+    await waitFor(() => { expect(target()).toBeDefined() })
+    act(() => { nav.update({ view: 'dreams', section: 'runs', runId: 'pd_run0' }) })
+    expect(landed()).toBe(1)
+    act(() => { gateway.setView('checkups', checkups({ scopes: { '/w/app': scopeDreams(APP, { enabled: false }) } })) })
+    expect(within(panel()).queryByRole('region', { name: '运行记录' })).toBeNull()
+    act(() => { gateway.setView('checkups', ran()) })
+    await waitFor(() => { expect(target()).toBeDefined() })
+    expect(landed()).toBe(1)
+    expect(target()!.querySelector('.pm-dreams-run-toggle')).not.toHaveFocus()
+    fireEvent.click(screen.getByRole('tab', { name: /^待处理/ }))
+    expect(nav.get().runId).toBeUndefined()
+    fireEvent.click(tab())
+    await waitFor(() => { expect(target()).toBeDefined() })
+    expect(landed()).toBe(1)
+  })
+
+  it('报告还没读到时点「看原因 ›」过来：读到以后再展开、滚到那一次运行', async () => {
+    const { nav, release } = openWithLateReport(ran())
+    act(() => { nav.update({ view: 'dreams', section: 'runs', runId: 'pd_run0' }) })
+    await release(reportResult([finished, run({ entryId: 'pd_run0', at: NOW - 3 * DAY })]))
+    const target = module('运行记录').querySelectorAll<HTMLElement>('.pm-dreams-run-item')[1]!.querySelector('.pm-dreams-run-toggle')
+    expect(target).toHaveAttribute('aria-expanded', 'true')
+    expect(target).toHaveFocus()
   })
 
   it('运行记录：标题带次数，「还原到这次运行之前」在展开后的末尾', async () => {

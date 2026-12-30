@@ -131,6 +131,9 @@ const SHOWN_TOPICS = 3
 /** 行里直接写的改前改后，值超过这么长截断。 */
 const INLINE_MAX = 60
 
+/** 要展开并滚到的一次运行：nonce 每次换新，同一批次再来一次也展开。给了 onLanded 的焦点也落到它的标题行上，落定后调一次。 */
+export interface RunFocus { entryId: string; nonce: number; onLanded?: () => void }
+
 interface RunListProps {
   scope: PageScope
   session: BorrowedSession
@@ -139,8 +142,7 @@ interface RunListProps {
   load: ReportLoad
   /** 这个范围的梦境关着（有记录时上方写一句）。 */
   isOff: boolean
-  /** 立即运行刚做完的那次：展开并滚到它（nonce 每次运行换新，同一批次再跑一次也展开）。 */
-  focus?: { entryId: string; nonce: number } | undefined
+  focus?: RunFocus | undefined
   now: number
   /** 自己的命令做成后（或报告已落后）重取报告。 */
   onChanged: () => void
@@ -175,6 +177,9 @@ export function RunList({ scope, session, nav, load, isOff, focus, now, onChange
   })
   // 同一串的几次合成一项（见 runItems）
   const list = runItems(load.kind === 'ready' ? load.report.runs : [])
+  // 要滚到的那次排在收着的部分：先把列表展开
+  const isFocusHidden = !isMore && focus !== undefined && list.slice(SHOWN).some(i => i.entryIds.includes(focus.entryId))
+  if (isFocusHidden) setMore(true)
   const shown = isMore ? list : list.slice(0, SHOWN)
 
   let body: ReactNode
@@ -229,7 +234,7 @@ export function RunList({ scope, session, nav, load, isOff, focus, now, onChange
                   isFirst={i === 0}
                   runner={runner}
                   retentionDays={days}
-                  focusNonce={focus !== undefined && entryIds.includes(focus.entryId) ? focus.nonce : undefined}
+                  focus={focus !== undefined && entryIds.includes(focus.entryId) ? focus : undefined}
                   now={now}
                   onChanged={onChanged}
                   onShowDrafts={onShowDrafts}
@@ -512,7 +517,7 @@ type Row = {
 /** 还原的条数（预览和真的还原回的是同一份，和实际写回取自同一份清单）。 */
 type RestoreOutcome = NonNullable<Ok['dreamsRestore']>
 
-function Run({ run, isRestorable, undo, entryOf, scope, nav, isFirst, runner, retentionDays, focusNonce, now, onChanged, onShowDrafts, currentSessionId }: {
+function Run({ run, isRestorable, undo, entryOf, scope, nav, isFirst, runner, retentionDays, focus, now, onChanged, onShowDrafts, currentSessionId }: {
   /** 这一项的报告（一串合成的，见 runItems）。 */
   run: DreamsRunReport
   /** 出不出「还原到这次运行之前」：这一串此刻能还原，且这个范围没有做到一半的还原。 */
@@ -526,7 +531,7 @@ function Run({ run, isRestorable, undo, entryOf, scope, nav, isFirst, runner, re
   isFirst: boolean
   runner: CommandRunner
   retentionDays: number
-  focusNonce: number | undefined
+  focus: RunFocus | undefined
   now: number
   onChanged: () => void
   onShowDrafts: () => void
@@ -551,12 +556,17 @@ function Run({ run, isRestorable, undo, entryOf, scope, nav, isFirst, runner, re
     isRevealingRow.current = false
     focusRevealed(root.current?.querySelectorAll<HTMLElement>('.pm-dreams-rows > .pm-dreams-row')[SHOWN_ROWS])
   })
-  // 立即运行做完的是这一次：展开、滚进视野（折起过也重新展开）
+  // 要滚到的是这一次：展开、滚进视野（折起过也重新展开）
+  const focusNonce = focus?.nonce
+  const onLanded = focus?.onLanded
   useEffect(() => {
     if (focusNonce === undefined) return
     setOpen(true)
     root.current?.scrollIntoView?.({ block: 'start' })
-  }, [focusNonce])
+    if (onLanded === undefined) return
+    root.current?.querySelector<HTMLElement>('.pm-dreams-run-toggle')?.focus({ preventScroll: true })
+    onLanded()
+  }, [focusNonce, onLanded])
   // 旧版本整批撤销过的运行：一条回执都不剩，各行不再挂撤销
   const isUndone = run.state === 'undone'
   const isRunning = run.state === 'running'

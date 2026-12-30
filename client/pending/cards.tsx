@@ -476,7 +476,7 @@ export const resolvedTo = (onDone: (outcome: Outcome) => void, adopted?: Resolve
   })
 }
 
-export function HorizontalCard({ item, session, now, typeLabel, onDone, onRefused }: CardProps<'conflict-horizontal'>) {
+export function HorizontalCard({ item, session, now, typeLabel, onDone, onRefused, onOpenRun }: CardProps<'conflict-horizontal'> & { onOpenRun: (runId: string) => void }) {
   const t = useT()
   const preferred = item.preferredId === undefined ? undefined
     : item.left?.id === item.preferredId ? { side: 'A', memory: item.left }
@@ -486,7 +486,7 @@ export function HorizontalCard({ item, session, now, typeLabel, onDone, onRefuse
   // 用户手动指出的：原因排在标题下第一句，偏向哪条的说明挪到下一行（这种卡没有梦境那句）
   const reason = item.isUserRaised === true ? missReasonText(item.missReason, t) : undefined
   const note = reason ?? preferredNote
-  const detail = reason !== undefined ? preferredNote : dreamsReviewText(item.dreamsNote, t)
+  const detail = reason !== undefined ? preferredNote : dreamsReviewNote(item, onOpenRun, t)
   const [openFailures, bump] = useOpenFailures()
   /** 卡底动作块报上来的：正在给这张卡生成建议。 */
   const [isGenerating, setGenerating] = useState(false)
@@ -537,10 +537,16 @@ function missReasonText(reason: Extract<PendingItem, { kind: 'conflict-horizonta
   }
 }
 
-/** 梦境核实过这一对的那句说明：拿不准，或这次没有改。没核实过的没有。 */
-export function dreamsReviewText(note: Extract<PendingItem, { kind: 'conflict-horizontal' }>['dreamsNote'], t: Translate): string | undefined {
-  if (note === 'reviewed') return t('pending.dreams.reviewed')
-  return note === 'unchanged' ? t('pending.dreams.unchanged') : undefined
+/** 梦境核实过这一对的那句说明：拿不准，或这次没有改（那次运行的记录还在时后接「看原因 ›」）。没核实过的没有。 */
+export function dreamsReviewNote({ dreamsNote, dreamsRunId }: Pick<Extract<PendingItem, { kind: 'conflict-horizontal' }>, 'dreamsNote' | 'dreamsRunId'>, onOpenRun: (runId: string) => void, t: Translate): ReactNode {
+  if (dreamsNote === 'reviewed') return t('pending.dreams.reviewed')
+  if (dreamsNote !== 'unchanged') return undefined
+  return (
+    <>
+      {t('pending.dreams.unchanged')}
+      {dreamsRunId === undefined ? null : <>{' '}<button type="button" className="pm-link pm-dreams-why" onClick={() => { onOpenRun(dreamsRunId) }}>{t('pending.dreams.why')}</button></>}
+    </>
+  )
 }
 
 /** 成员为空时按钮不可用的原因：视图标出这次没读到的，让先体检；其余是找不到了。 */

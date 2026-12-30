@@ -115,6 +115,7 @@ jobs:
           tests/wiring/moved-root-journal.spec.ts
           tests/wiring/moved-root-links.spec.ts
           tests/wiring/relocate.spec.ts
+          tests/wiring/relocate-own-data.spec.ts
           tests/wiring/relocate-windows.spec.ts
           tests/wiring/compat/moved-root-compat-022.spec.ts
           tests/wiring/build/host-contract-relocation.spec.ts

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { act, fireEvent, screen, within } from '@testing-library/react'
 import { type PendingItem } from '../../src/gui/contract.ts'
+import { createNavStore } from '../nav.ts'
 import { memory, NOW } from '../test-utils.tsx'
 import { expectReasonOnly, horizontal, rowLabels, setup, vertical, cardOfTitle, keepA, MODEL } from './test-pending.tsx'
 
@@ -12,7 +13,7 @@ type Item<K extends PendingItem['kind']> = Extract<PendingItem, { kind: K }>
 const A = memory({ id: 'a', name: 'commit-english', content: '提交信息用英文写。', digest: 'sha1:a', updatedAt: 111 })
 const B = memory({ id: 'b', name: 'commit-chinese', content: '提交信息用中文写。', digest: 'sha1:b', updatedAt: 222 })
 const REVIEWED = '记忆梦境核实过这一对，拿不准，交给你定。'
-const UNCHANGED = '记忆梦境看过这一对，这次没有改，原因在梦境报告里。'
+const UNCHANGED = '记忆梦境看过这一对，这次没有改。'
 const PENDING = '记忆梦境下次运行时会核实并处理这一对。你也可以现在直接处理。'
 const UNREAD = '这条记忆这次没读到，重新体检后再处理。'
 const UNREAD_HINT = '有一条记忆没读到，先点「立即体检」'
@@ -38,12 +39,22 @@ describe('横向冲突卡上和记忆梦境有关的说明', () => {
     expect(within(el).queryByText(PENDING)).toBeNull()
   })
 
-  it('梦境看过、这次没有改：标题下写原因在梦境报告里，不写拿不准；建议和按钮照旧', () => {
+  it('梦境看过、这次没有改：标题下写这次没有改，不写拿不准；建议和按钮照旧；没有那次运行的记录时不出「看原因 ›」', () => {
     setup([card({ suggestion: keepA, dreamsNote: 'unchanged' })], MODEL)
     const el = itemOf(horizontal.summary)
     expect(within(el).getByText(UNCHANGED)).toHaveClass('pm-conflict-note')
     expect(within(el).queryByText(REVIEWED)).toBeNull()
+    expect(within(el).queryByRole('button', { name: '看原因 ›' })).toBeNull()
     expect(rowLabels(el)).toEqual(['其他处理', '按建议处理'])
+  })
+
+  it('梦境看过、这次没有改，那次运行的记录还在：说明后面的「看原因 ›」打开记忆梦境页的那一次运行', () => {
+    const nav = createNavStore()
+    setup([card({ suggestion: keepA, dreamsNote: 'unchanged', dreamsRunId: 'pd_run1' })], MODEL, nav)
+    const link = within(itemOf(horizontal.summary)).getByRole('button', { name: '看原因 ›' })
+    expect(link.parentElement).toHaveClass('pm-conflict-note')
+    fireEvent.click(link)
+    expect(nav.get()).toEqual({ view: 'dreams', section: 'runs', runId: 'pd_run1', memoryId: undefined })
   })
 
   it('梦境下一轮会处理、还没有建议：替掉「这条还没有建议」，下面照旧是「其他处理」「给出建议」', () => {

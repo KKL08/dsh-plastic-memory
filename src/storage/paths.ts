@@ -30,9 +30,14 @@ const USER_DIR_ENV = 'PLASTIC_MEMORY_HOME'
 /** 缺省位置。外层 `.lightcone/` 可能有别的程序的东西：只建它和自己这一层，里面别的一概不读不写不删。 */
 const DEFAULT_USER_DIR = ['.lightcone', 'plastic-memory'] as const
 
+/** 用户目录的缺省位置，不看环境变量。 */
+export function defaultUserDir(): string {
+  return join(homedir(), ...DEFAULT_USER_DIR)
+}
+
 /** 用户目录的绝对路径，每次现取。环境变量是空白时当没设，开头的 ~ 展开成家目录。 */
 export function userDir(): string {
-  return resolveEnvDir(process.env[USER_DIR_ENV], join(homedir(), ...DEFAULT_USER_DIR))
+  return resolveEnvDir(process.env[USER_DIR_ENV], defaultUserDir())
 }
 
 /** 用户目录下的记忆根：记忆不跟着某个宿主走时放在这里。 */
