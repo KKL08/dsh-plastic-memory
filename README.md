@@ -10,7 +10,7 @@
 
 **简体中文** · [English](README.en.md)
 
-![Version](https://img.shields.io/badge/version-0.2.3-blue)
+![Version](https://img.shields.io/badge/version-0.2.4-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-DeepSeek%20Harness%20v0.2.2--rc.1%20%E2%80%93%20v0.4.1--alpha.1-4D6BFF)
 
@@ -99,7 +99,7 @@
 
 **命令行**：把 `web` 换成你要装进的 Profile 名，装完重启。
 
-正式版（当前 0.2.3）：
+正式版（当前 0.2.4）：
 
 ```bash
 dsh plugin --profile web add dsh-plastic-memory
@@ -112,7 +112,7 @@ dsh plugin --profile web add dsh-plastic-memory
 - 运行环境：Node.js `>=24.9.0`。0.2.1 起不再支持 Node.js 22，DeepSeek Harness 本身也要求 24.9 及以上，正常安装不受影响。
 - 从 0.2.0 或 0.2.1-beta.1 升级：共用同一个记忆目录的多个 Profile 请一起升级。升级后，把开着的记忆页刷新一次：web 版刷新浏览器页面，桌面版完全退出后重新打开。不刷新的话，记忆页会整页提示需要刷新。
 - 从 0.2.0 升级到 0.2.1：共用同一个记忆目录的多个 Profile 请一起升级：还停在 0.2.0 的那一处改记忆时不留历史版本，「最近删除」和撤销记录不按你设的保留期清理，它那边的对话记忆梦境也读不到。升级后第一次体检会把全部记忆重新查一遍，比平时多用一些 token。对话原文记录库在后台建，建好之前检索原话只覆盖已收进的会话。第一次载入记忆时会建主题索引，已有记忆先放在「未整理」，之后随保存、整理索引或记忆梦境逐步归到主题；`MEMORY.md` 改成按主题生成的总览。
-- 从 0.1.x 升级：原有记忆会完整保留。如需保留 0.1.x 的待处理事项和历史快照，请先安装 0.2.2 并打开一次 DeepSeek Harness，再升级到 0.2.3（0.2.2 支持 DeepSeek Harness 0.2.2-rc.1 及以上、0.4.0 之前的版本）。多个 Profile 共用同一个记忆目录时，请一同升级，旧版本无法读取升级后带有效期的记忆。经 0.2.2 迁移过来的待处理冲突，重新体检一次后，同一对冲突会再次报出，届时可以正常处理；迁移过来的原条目目前仅支持忽略。
+- 从 0.1.x 升级：原有记忆会完整保留。如需保留 0.1.x 的待处理事项和历史快照，请先安装 0.2.2 并打开一次 DeepSeek Harness，再升级到最新版本（0.2.2 支持 DeepSeek Harness 0.2.2-rc.1 及以上、0.4.0 之前的版本）。多个 Profile 共用同一个记忆目录时，请一同升级，旧版本无法读取升级后带有效期的记忆。经 0.2.2 迁移过来的待处理冲突，重新体检一次后，同一对冲突会再次报出，届时可以正常处理；迁移过来的原条目目前仅支持忽略。
 - DeepSeek Harness 仍在预发布阶段，之后可能有破坏性更新。升级 DeepSeek Harness 前，请注意本文档和更新日志里有关本插件支持的版本信息。
 
 ## 上手
