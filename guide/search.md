@@ -61,26 +61,11 @@
 - 当前对话里模型还看得到的消息，不会出现在结果里。上下文压缩后，压缩掉的部分可以搜到。
 - 在记忆页标为「不回看」的会话不参与检索。
 - 子 agent 检索时，只能搜到它自己会话里的原话。
-- 从 DeepSeek Harness 0.4.0 起，放开了之前对长消息的限制，按关键词能搜到整条消息；更早的版本只能搜到开头约 6,000 token。语义检索的范围是整条消息，各版本都一样。
 - 工具输出默认不参与检索，打开的方法见下面「检索工具输出」。
 
 ### 检索工具输出
 
-要打开的配置项和 DeepSeek Harness 的版本有关，都在配置文件里改，设置页上没有开关：
-
-| DeepSeek Harness 版本 | 要打开的配置项 |
-|---|---|
-| 0.4.0 之前 | 本插件的 `search.dialogueToolResults` |
-| 0.4.0 起 | 本插件的 `search.dialogueToolResults`，加上 DeepSeek Harness 的 `session-search-sqlite` 的 `indexToolResults` |
-
-DeepSeek Harness 那一项写在当前 Profile 的 `cordis.patch.yml` 里，桌面版是 `~/.dsh/profiles/desktop/cordis.patch.yml`。在文件的列表里加上下面这几行；文件里只有 `[]` 时，用这几行替换它。保存后重启 DeepSeek Harness，它会重新给历史会话建索引。
-
-```yaml
-- id: session-search-sqlite
-  config:
-    warmup: true
-    indexToolResults: true
-```
+在「怎么用」页的检索部分打开「检索工具输出」，默认关着。
 
 打开后能搜到工具调用失败时返回的错误，以及约 300 token 以内的输出。命令运行完但退出码不是 0（比如测试没通过）的长输出不在其中。
 
@@ -131,6 +116,7 @@ DeepSeek Harness 那一项写在当前 Profile 的 `cordis.patch.yml` 里，桌�
 | 设置 | 默认值 | 作用 |
 | --- | --- | --- |
 | 检索策略 | 两路都查 | 检索查哪里：两路都查、只查记忆、只查原话 |
+| 检索工具输出 | 关 | 按关键词查对话原文时，要不要也查工具输出 |
 | 记忆附带出处原话 | 开 | 要不要给排在前面的记忆附上产生它的那一轮对话 |
 | 每次检索最多返回 | 7,500 个字符 | 一次检索结果的长度上限，可选 3,000 到 20,000 |
 | 语义检索 | 关 | 要不要按意思查找 |
@@ -138,7 +124,7 @@ DeepSeek Harness 那一项写在当前 Profile 的 `cordis.patch.yml` 里，桌�
 
 把「检索策略」设为「只查记忆」后，模型在某一次检索里也不能改查对话原文。
 
-工具输出要不要参与检索、分词用的自定义词典，要在配置文件里改，见[插件配置](configuration.md)。
+分词用的自定义词典要在配置文件里改，见[插件配置](configuration.md)。
 
 ## 工具参数和结果标注
 
