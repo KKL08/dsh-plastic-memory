@@ -182,6 +182,7 @@ describe('逐项核对，整份退回', () => {
     ['摘要夹带密钥', { ...refine, summary: secret }, 'has-secret'],
     ['理由夹带密钥', { ...correct, reason: secret }, 'has-secret'],
     ['正文空白', { ...correct, content: ' ' }, 'text-unusable'],
+    ['补充复制了整段原文', { ...refine, add: '说明：生产库只读，更新要审批' }, 'text-unusable'],
     ['补充和原文相同', { ...refine, add: ' 生产库只读' }, 'text-unusable'],
     ['纠错稿和旧的一方相同', { ...pair, draft: { content: '生产库只读' } }, 'text-unusable'],
     ['拼上原文后过长', { ...refine, add: '文'.repeat(2000) }, 'text-unusable'],
@@ -191,7 +192,8 @@ describe('逐项核对，整份退回', () => {
     ['标签中夹着密钥', { ...create, tags: ['access_token=' + 'x'.repeat(20)] }, 'has-secret'],
     ['纠错稿中夹着密钥', { ...pair, draft: { content: 'secret=' + 'y'.repeat(20) } }, 'has-secret'],
   ] as const)('%s时退回并给出对应原因', (_, item, code) => {
-    expect(check(plan(item))).toEqual(rejected(code))
+    expect(check(plan(item))).toEqual(code === 'text-unusable'
+      ? { ok: false, errors: [{ index: 0, code, detail: expect.stringMatching(/\S/) }] } : rejected(code))
   })
 
   it('状态变化无需纠错稿，新建的类型和标签数按当前项目及上限判', () => {
@@ -286,6 +288,16 @@ describe('逐项核对，整份退回', () => {
     ['留到下次', correct, { held: true }, 'held'],
   ] as const)('%s的目标不能写入', (_, item, patch, code) => {
     expect(check(plan(item), withMemory(patch))).toEqual(rejected(code))
+  })
+
+  it.each([create, correct])('$action 的摘要只填空白时退回', item => {
+    expect(check(plan({ ...item, summary: '  ' }))).toMatchObject(rejected('text-unusable'))
+  })
+
+  it('合并建议只收这次范围里的记忆，全局记忆不用再建议提升', () => {
+    for (const m of ['m1', 'm2']) expect(check(plan(merge), withMemory({ scopeKey: 'global' }, m))).toEqual(rejected('out-of-scope'))
+    expect(check(plan(promote), withMemory({ scopeKey: 'global' }, 'm3'))).toEqual(rejected('out-of-scope'))
+    expect(check(plan(merge, promote)).ok).toBe(true)
   })
 
   it('整对保留只占发现，单独保留一条可以只看列表', () => {

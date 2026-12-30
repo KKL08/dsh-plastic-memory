@@ -29,6 +29,7 @@ import {
   type DreamDraftKind, type DreamsProposalView, type DreamsRunState, type MemoryCommandResult, type ModelChange, type PendingItem, type PendingView, type ProjectName, type ProjectsView, type ProjectSwitchItem, type SessionView,
 } from './contract.ts'
 import { GLOBAL_SCOPE_KEY, isInScope, ledgerLabel, sameScope, scopeCacheKey, scopeKey, scopeOfLedger, scopeOfMemory, type Scope } from '../scope.ts'
+import { INVESTIGATION_VERSION } from '../tools/dreams-investigate.ts'
 import type { ProjectSwitchOffer } from '../tools/project-switch.ts'
 import { isCopyOf, workspaceLabel } from '../tools/workspace-gate.ts'
 import { checkupDuty, dreamsScopeStatus, resolveDreamsEnabled, usageWithin, DREAMS_ALL_KEY, DREAMS_DEFAULTS, type DreamsConfig } from '../governance/dreams-gate.ts'
@@ -184,10 +185,12 @@ export function buildPendingView(input: ViewInput): PendingView {
       items.push({ kind, level: PENDING_LEVEL_OF_KIND[kind], ...base, ...overflowLevelOf(e), ...(scope?.kind === 'workspace' ? { workspacePath: scope.workspacePath } : {}) })
     }
     else if (kind === 'missed-change') {
-      const current = e.plan?.kind === 'as-versions' && e.memoryIds.includes(e.plan.current) ? { current: e.plan.current } : {}
       const copies = memberCopies(input, e)
+      const dreamsNote = dreamsReviewNote(e, copies)
+      // 梦境看过、这次没有改的，不再推荐体检的方案，由用户自己选哪条是现在的状态
+      const current = dreamsNote !== 'unchanged' && e.plan?.kind === 'as-versions' && e.memoryIds.includes(e.plan.current) ? { current: e.plan.current } : {}
       const [left, right] = copies.map(c => cardOfCopy(c, data))
-      items.push({ kind, level: PENDING_LEVEL_OF_KIND[kind], ...base, summary: e.summary, left: left ?? null, right: right ?? null, ...current, ...unlocatedMark(copies), ...(isDreamsReviewed(e, copies) ? { dreamsNote: 'reviewed' as const } : {}) })
+      items.push({ kind, level: PENDING_LEVEL_OF_KIND[kind], ...base, summary: e.summary, left: left ?? null, right: right ?? null, ...current, ...unlocatedMark(copies), ...(dreamsNote !== undefined ? { dreamsNote } : {}) })
     }
     else if (kind === 'exception' || kind === 'rule-exception') {
       // 至少一条（契约 min 1）：账本里成员数不合的跳过
@@ -425,22 +428,30 @@ function importantPendingItem(input: ViewInput, e: PendingDecision): Extract<Pen
   }
 }
 
-/** 梦境核实过这一对、拿不准：条目带核实记录，依据和两条此刻的扫描指纹一致。 */
-function isDreamsReviewed(e: PendingDecision, [a, b]: ReturnType<typeof memberCopies>): boolean {
-  return a !== undefined && b !== undefined && e.dreamsReview !== undefined && e.dreamsReview.basis === pairBasis([a.record, b.record])
+/**
+ * 梦境核实过这一对的说明：条目带核实记录，依据和两条此刻的扫描指纹一致才有。
+ * 调查判断两条都不动的是 unchanged（梦境报告里写着原因），其余是 reviewed（拿不准）。
+ */
+function dreamsReviewNote(e: PendingDecision, [a, b]: ReturnType<typeof memberCopies>): 'reviewed' | 'unchanged' | undefined {
+  if (!a || !b || !e.dreamsReview) return undefined
+  const pair = [a.record, b.record] as const
+  const { basis, outcome } = e.dreamsReview
+  if (basis === pairBasis(pair, INVESTIGATION_VERSION)) return outcome === 'not-same-dimension' ? 'unchanged' : 'reviewed'
+  return basis === pairBasis(pair) ? 'reviewed' : undefined
 }
 
 /**
  * 横向冲突卡上和记忆梦境有关的说明。两条都按条目记下的副本读到了才判：
- * - reviewed：条目带梦境的核实记录，依据和两条此刻的扫描指纹一致（梦境看过、拿不准，依据不变就不会再看）；
- * - pending：不是 reviewed，两条都在用（同梦境核实时的成员资格：状态是 active），条目记下的两条范围相同（同梦境核实入口，isPairInScope），
+ * - reviewed、unchanged：条目带梦境的核实记录，依据和两条此刻的扫描指纹一致（见 dreamsReviewNote；依据不变就不会再看）；
+ * - pending：没有上面两种说明，两条都在用（同梦境核实时的成员资格：状态是 active），条目记下的两条范围相同（同梦境核实入口，isPairInScope），
  *   且那个范围是梦境范围（梦境下一轮拿得起它）。
  * 跨层的一对、没记范围的旧条目、有一条已删除或被取代、普通范围、梦境设置读不到时都不带。
  */
-function dreamsNoteOf(input: ViewInput, e: PendingDecision, copies: ReturnType<typeof memberCopies>): { dreamsNote?: 'reviewed' | 'pending' } {
+function dreamsNoteOf(input: ViewInput, e: PendingDecision, copies: ReturnType<typeof memberCopies>): { dreamsNote?: 'reviewed' | 'unchanged' | 'pending' } {
   const [a, b] = copies
   if (copies.length !== 2 || a === undefined || b === undefined) return {}
-  if (isDreamsReviewed(e, copies)) return { dreamsNote: 'reviewed' }
+  const reviewNote = dreamsReviewNote(e, copies)
+  if (reviewNote !== undefined) return { dreamsNote: reviewNote }
   // 梦境跳过用户点名的条目，不会拿起它
   if (isUserRaised(e)) return {}
   const identity = entryCopies(e)

@@ -151,7 +151,7 @@ export async function countUnreviewed(scope: Scope, state: DreamsState, deps: Se
 }
 
 /** 一条结论这次的去向：写下了、交给用户了、跳过（算处理过）、延后（挡水位）。 */
-interface Settled { item?: ReviewReportItem; handed?: ReviewConclusion[]; deferredAt?: number }
+interface Settled { item?: ReviewReportItem; handed?: ReviewConclusion[]; deferredAt?: number; deferredReason?: string }
 
 /**
  * 一条待处置的结论。parts：几条改同一条记忆的合成了一条时，原来的那几条（结论身份仍按它们记，重读时才认得出）；
@@ -645,6 +645,8 @@ function signature(c: Candidates): string {
  * 回看未开启时省略 gen，不登记结论身份。written 在同一批内共用。调用方收下返回的报告行和结论身份，遇到 stopped 时保留已处理的结果。
  */
 export async function applyReviewConclusion(input: {
+  /** 调查按场号和计划序号分配更新操作号，回看补记按结论身份分配。 */
+  opId?: string
   conclusion: PendingConclusion; judged: ReturnType<typeof reviewDisposition>
   workspacePath: string; sessionId: string; gen?: number; batchFrom: number; end: number
   prior: readonly ReviewConclusion[]; written: Set<string>; recheck: (sessionId: string) => Promise<string | undefined>
@@ -735,7 +737,7 @@ export async function applyReviewConclusion(input: {
       return { committed: conclusions, item: { ...base, action: 'created', receiptOp: r.receiptOp, memoryId: r.memoryId, scopeKey: workspacePath } }
     }
     if (isStopReason(r.reason)) return { kind: 'stopped', reason: r.reason }
-    if (r.reason === 'candidates-changed' || r.reason === 'candidates-unreadable') return { deferredAt: p.blocker }
+    if (r.reason === 'candidates-changed' || r.reason === 'candidates-unreadable') return { deferredAt: p.blocker, deferredReason: r.reason }
     return { item: { ...base, action: 'skipped', reason: r.reason } }
   }
 
@@ -758,7 +760,7 @@ export async function applyReviewConclusion(input: {
       return { kind: 'applied', op }
     }
     if (!update && current !== undefined && anchorsOf(current).some(a => isDshAnchor(a) && a.sessionId === sessionId && isOverlapping(a.eventRange, anchor.eventRange))) return { kind: 'already-anchored' }
-    const id = `review-${p.key.slice(0, 12)}`
+    const id = input.opId ?? `review-${p.key.slice(0, 12)}`
     const op: ChangeOp = update ? updateOp(id, goal, update, p.draft.factTime)
       : { id, kind: 'corroborate', memoryId: goal.id, scopeKey: scopeOfGoal, basis: [basisOf(goal)] }
     const applied = await ctx.apply([op], {
@@ -781,7 +783,7 @@ export async function applyReviewConclusion(input: {
   // 复核不过（候选变了、读不全）：ctx.apply 没走到，这里计一处，口径同新建路；ctx.apply 跳过的它自己已记
   if (result.kind === 'rechecked') ctx.skip({ kind: disposition.action, target: goal.id, reason: result.reason })
   // 依据变了、目标不在、换了作用域、锁定、落盘时被改、候选变了、改动量名额用完，以及没列出的：都延后，下次再判
-  return { deferredAt: p.blocker }
+  return { deferredAt: p.blocker, deferredReason: result.reason }
 }
 
 // ---- 交给界面的三个函数 ----

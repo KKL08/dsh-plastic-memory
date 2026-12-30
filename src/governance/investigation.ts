@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { isFactTime } from '../record-schema.ts'
 import { GLOBAL_SCOPE_KEY } from '../scope.ts'
-import { isContentLong } from '../save-signals.ts'
+import { CONTENT_LENGTH_HINT, isContentLong } from '../save-signals.ts'
 import { detectSecrets, SECRET_MASK } from '../secrets.ts'
 import type { OpBasis } from './changeset.ts'
 import { DRILL_FIND_HITS } from './drill-down.ts'
@@ -17,32 +17,49 @@ import { conclusionKey, currentMark, findSameConclusion } from './session-review
 import type { ReviewSessionEntry } from './session-review.ts'
 
 // 编号是否发过、种类对不对，留给本场的编号表判断，和形状错误分开报。
-const ref = z.string()
-const reason = z.string()
-const evidence = z.array(ref, { error: issue => issue.input === undefined ? 'evidence-missing' : undefined })
-  .min(1, 'evidence-missing')
-const cited = { evidence, source: z.enum(['stated', 'inferred']), reason }
-const draft = { content: z.string(), summary: z.string(), name: z.string().optional() }
-const correction = { action: z.literal('correct'), change: z.enum(TIER_CHANGE_KINDS), isUncertain: z.boolean().optional() }
+const memory = z.string().describe('本场记忆编号，如 m1。')
+const finding = z.string().describe('本场发现编号，如 f1。')
+const reason = z.string().describe('用一句话向本人说明理由和依据。提到本人写「你」，记忆用名称称呼。')
+const evidence = z.array(z.string(), { error: issue => issue.input === undefined ? 'evidence-missing' : undefined })
+  .min(1, 'evidence-missing').describe('只列用户本人表明这个意思的消息编号，如 e1。助手的问话、复述留作上下文，程序会自己取原话前一句。')
+const cited = { evidence, source: z.enum(['stated', 'inferred']).describe('本人表态填 stated，推断、转述或粘贴的材料填 inferred。'), reason }
+const factTime = z.string().describe('事实发生的时间，按原话的精度写 YYYY、YYYY-MM、YYYY-MM-DD 或带时刻的 ISO 8601。')
+const name = z.string().describe('简短的记忆标题。')
+const summary = z.string().describe(`用一句话概括正文，最多 ${TIDY_SUMMARY_MAX} 字。`)
+const content = z.string().describe(`完整正文，最多 ${CONTENT_LENGTH_HINT} 个字符。用书面陈述句，提到本人写「用户」。`)
+const draft = { content, summary, name: name.optional() }
+const correction = {
+  action: z.literal('correct'),
+  change: z.enum(TIER_CHANGE_KINDS).describe('state-change 表示旧说法当时成立，后来变了，旧内容留作历史版本。成对处理时，旧的那条并入较新一条的历史版本，原条目移入最近删除。correct 表示旧说法当时就不对，改正旧的那条。'),
+  isUncertain: z.boolean().optional().describe('拿不准时填 true，交给本人决定。'),
+}
 const itemSchema = z.union([
-  z.strictObject({ action: z.literal('keep'), memory: ref.optional(), finding: ref.optional(), reason })
+  z.strictObject({ action: z.literal('keep'), memory: memory.optional(), finding: finding.optional(), reason })
     .refine(item => item.memory !== undefined || item.finding !== undefined, '请指定 memory 或 finding'),
   z.strictObject({
-    action: z.literal('refine'), memory: ref, add: z.string().optional(), summary: z.string().optional(),
-    past: z.strictObject({ content: z.string(), summary: z.string(), factTime: z.string() }).optional(), ...cited,
+    action: z.literal('refine'), memory,
+    add: z.string().optional().describe(`和 past 二选一。接在原文后面，只写要补的那几句，合起来最多 ${CONTENT_LENGTH_HINT} 个字符。`),
+    summary: summary.optional(),
+    past: z.strictObject({
+      content: z.string().describe(`写当时的状态，最多 ${CONTENT_LENGTH_HINT} 个字符。`), summary, factTime,
+    }).optional().describe('和 add 二选一。原话说明了过去某时的状态和时间，当前记忆和历史版本里都没有时，补成一个过去的版本。'),
+    ...cited,
   }).refine(item => (item.add === undefined) !== (item.past === undefined), '请在 add 和 past 中选一项'),
   z.strictObject({
-    ...correction, finding: ref, newer: ref, subject: z.string(), dimension: z.string(),
-    draft: z.strictObject({ ...draft, summary: draft.summary.optional() }).optional(), evidence, reason,
+    ...correction, finding, newer: z.string().describe('两条中说法更新的那条记忆的 m 编号。'),
+    subject: z.string().describe('两条记忆讲的同一个主体。'), dimension: z.string().describe('两种说法互相矛盾的同一个方面。'),
+    draft: z.strictObject({ ...draft, summary: summary.optional() }).optional().describe('change 为 correct 时，给出旧的那条改正后的稿。'),
+    evidence, reason,
   }),
-  z.strictObject({ ...correction, memory: ref, finding: ref.optional(), ...draft, factTime: z.string().optional(), ...cited }),
-  z.strictObject({ action: z.literal('suggest-merge'), memories: z.array(ref).min(2).refine(ids => new Set(ids).size >= 2, '请提供至少两条不同的记忆'), reason }),
+  z.strictObject({ ...correction, memory, finding: finding.optional(), ...draft, factTime: factTime.optional(), ...cited }),
+  z.strictObject({ action: z.literal('suggest-merge'), memories: z.array(memory).min(2).refine(ids => new Set(ids).size >= 2, '请提供至少两条不同的记忆')
+    .describe('建议合并的至少两条不同记忆的编号。'), reason }),
   z.strictObject({
-    action: z.literal('create'), ...draft, type: z.string(), name: z.string(), tags: z.array(z.string()),
-    factTime: z.string().optional(), ...cited,
+    action: z.literal('create'), ...draft, type: z.string().describe('从本场可用类型里选一个。'), name,
+    tags: z.array(z.string()).describe(`便于查找的别名或同义词，最多 ${TIDY_TAGS_MAX} 个。`), factTime: factTime.optional(), ...cited,
   }),
-  z.strictObject({ action: z.literal('corroborate'), memory: ref, ...cited }),
-  z.strictObject({ action: z.literal('suggest-promote'), memory: ref, reason }),
+  z.strictObject({ action: z.literal('corroborate'), memory, ...cited }),
+  z.strictObject({ action: z.literal('suggest-promote'), memory, reason }),
 ])
 
 /** 注册和校验共用。由执行器传入一次应用的操作上限，新建另限三项，结论留给报告展示。 */
@@ -50,9 +67,9 @@ export function dreamSubmitSchema(maxOps: number) {
   const noteLimit = '结论最多 500 字'
   const createLimit = '其中 create 最多 3 项'
   return z.strictObject({
-    outcome: z.enum(['changes', 'no-change', 'incomplete']),
-    note: z.string().refine(note => [...note].length <= 500, noteLimit).describe(noteLimit),
-    items: z.array(itemSchema).max(maxOps).refine(items => items.filter(item => item.action === 'create').length <= 3, createLimit).describe(createLimit),
+    outcome: z.enum(['changes', 'no-change', 'incomplete']).describe('有改动填 changes，无需改动填 no-change，尚未查完填 incomplete。'),
+    note: z.string().refine(note => [...note].length <= 500, noteLimit).describe('执行前给本人看。用两三句话说清看了什么、要改什么、为什么。提到本人写「你」，用记忆名称，省去编号和工具名。最多 500 字。'),
+    items: z.array(itemSchema).max(maxOps).refine(items => items.filter(item => item.action === 'create').length <= 3, createLimit).describe('完整计划最多 ' + maxOps + ' 项，' + createLimit + '。'),
   })
 }
 
@@ -75,7 +92,7 @@ export interface InvestigationRecords {
     isContentAnchor: boolean
   }
   /** 从出处读到的消息保留记忆编号和出处编号，补回时据此认锚的种类。对话搜索没有这两个编号。 */
-  e: DialogueRef & { kind: EvidenceKind } & ({ memory: string; source: string } | { memory?: undefined; source?: undefined })
+  e: DialogueRef & { kind: EvidenceKind; truncated?: boolean } & ({ memory: string; source: string } | { memory?: undefined; source?: undefined })
 }
 
 /** 每一类独立编号，同一场的读写双方传递最新的表。 */
@@ -136,7 +153,7 @@ export interface InvestigationContext {
 /** 每项报第一个能改正的问题。整份的形状或项数错误没有下标。 */
 export type SubmissionError = {
   index?: number
-  /** 形状错误时指出字段和改法，不包含提交的值。 */
+  /** 形状或正文错误时指出字段和改法，不包含提交的值。 */
   detail?: string
   code: 'malformed' | 'unknown-ref' | 'evidence-missing' | 'not-read' | 'out-of-scope' | 'duplicate-target'
     | 'evidence-elsewhere' | 'cross-session' | 'review-off' | 'locked' | 'held' | 'text-unusable' | 'has-secret'
@@ -160,36 +177,47 @@ function mentioned(item: Item, finding: Finding | undefined): readonly string[] 
   return 'memory' in item && item.memory !== undefined ? [item.memory] : []
 }
 
-function textProblem(item: Item, target: Memory | undefined, types: ReadonlySet<string>): Code | undefined {
-  const fields = [item.reason]
+function textProblem(item: Item, target: Memory | undefined, types: ReadonlySet<string>): SubmissionError | undefined {
+  const unusable = (detail: string): SubmissionError => ({ code: 'text-unusable', detail })
+  // 保留理由只进报告，和整场结论一样在落盘前遮盖。
+  const fields = item.action === 'keep' ? [] : [item.reason]
   if (item.action === 'create') {
-    if (!types.has(item.type) || item.tags.length > TIDY_TAGS_MAX) return 'text-unusable'
+    if (!types.has(item.type)) return unusable('type 请从本场可用类型里选一个')
+    if (item.tags.length > TIDY_TAGS_MAX) return unusable('tags 最多 ' + TIDY_TAGS_MAX + ' 个')
     fields.push(item.type, ...item.tags)
   }
   if ('newer' in item) {
-    if (item.change === 'correct' && !item.draft) return 'text-unusable'
+    if (item.change === 'correct' && !item.draft) return unusable('draft 请给出旧的那条改正后的稿')
     fields.push(item.subject, item.dimension)
   }
   const draft = 'newer' in item ? item.draft : item.action === 'refine' ? item.past ?? { content: item.add!, summary: item.summary }
     : 'content' in item ? item : undefined
   if (draft !== undefined) {
     const text = draft.content.trim()
-    const content = item.action === 'refine' && item.add !== undefined ? target!.content + '\n' + text : text
+    const append = item.action === 'refine' && item.add !== undefined
+    const content = append ? target!.content + '\n' + text : text
     const summary = oneLine(draft.summary ?? '')
-    if (item.action === 'refine' && item.past && !summary) return 'text-unusable'
-    if (!text || text.replace(/\r\n?/g, '\n') === target?.content.trim().replace(/\r\n?/g, '\n') || isContentLong(content)
-      || [...summary].length > TIDY_SUMMARY_MAX || ('factTime' in draft && draft.factTime !== undefined && !isFactTime(draft.factTime))) {
-      return 'text-unusable'
+    const original = target?.content.trim().replace(/\r\n?/g, '\n')
+    const normalized = text.replace(/\r\n?/g, '\n')
+    if (!text) return unusable(append ? 'add 请填写要补的句子' : 'content 请填写正文')
+    if (append && original && normalized.includes(original)) return unusable('add 里重复了原文，请只写要补的句子')
+    if (normalized === original) return unusable('content 和原文相同，请写出变化')
+    if (isContentLong(content)) return unusable((append ? 'add 接上原文后' : 'content') + '最多 ' + CONTENT_LENGTH_HINT + ' 个字符')
+    if ('content' in item && !summary) return unusable('summary 请用一句话概括正文')
+    if (item.action === 'refine' && item.past && !summary) return unusable('past.summary 请用一句话概括当时的状态')
+    if ([...summary].length > TIDY_SUMMARY_MAX) return unusable('summary 最多 ' + TIDY_SUMMARY_MAX + ' 字')
+    if ('factTime' in draft && draft.factTime !== undefined && !isFactTime(draft.factTime)) {
+      return unusable('factTime 请写 YYYY、YYYY-MM、YYYY-MM-DD 或带时刻的 ISO 8601')
     }
     fields.push(content, summary)
     if ('name' in draft && draft.name !== undefined) {
       const name = oneLine(draft.name)
-      if (!name) return 'text-unusable'
+      if (!name) return unusable('name 请填写简短的标题')
       fields.push(name)
     }
   }
-  if (fields.some(t => t.includes(SECRET_MASK))) return 'text-unusable'
-  if (detectSecrets(fields.join('\n')).length > 0) return 'has-secret'
+  if (fields.some(t => t.includes(SECRET_MASK))) return unusable('文字含遮盖占位，请改用读到的有效内容')
+  if (detectSecrets(fields.join('\n')).length > 0) return { code: 'has-secret' }
 }
 
 type ConclusionItem = Extract<Item, { action: 'create' | 'corroborate' } | { action: 'correct'; memory: string }>
@@ -271,7 +299,7 @@ export function validateSubmission(schema: ReturnType<typeof dreamSubmitSchema>,
   const findings = new Map<string, 'single' | 'pair'>()
   let quota = ctx.quotaLeft
 
-  function problem(item: Item): Code | undefined {
+  function problem(item: Item): Code | SubmissionError | undefined {
     const f = 'finding' in item ? item.finding : undefined
     const finding = f === undefined ? undefined : refs.f.get(f)
     const ids = mentioned(item, finding)
@@ -280,6 +308,7 @@ export function validateSubmission(schema: ReturnType<typeof dreamSubmitSchema>,
       for (const e of item.evidence) {
         const message = refs.e.get(e)
         if (!message) return 'unknown-ref'
+        if (message.memory !== undefined && refs.m.get(message.memory)!.scopeKey !== ctx.scopeKey) return 'out-of-scope'
         messages.push(message)
       }
     }
@@ -291,7 +320,9 @@ export function validateSubmission(schema: ReturnType<typeof dreamSubmitSchema>,
     const targetRef = 'newer' in item ? finding!.memories.find(m => m !== item.newer)
       : 'memory' in item && item.action !== 'keep' && item.action !== 'suggest-promote' ? item.memory : undefined
     const target = targetRef === undefined ? undefined : refs.m.get(targetRef)!
-    if ((target && target.scopeKey !== ctx.scopeKey) || (single && ctx.scopeKey === GLOBAL_SCOPE_KEY)) return 'out-of-scope'
+    // 建议也只说这次范围里的记忆：报告按范围取名字，全局的已经不用再提升。
+    const suggested = item.action === 'suggest-merge' ? item.memories : item.action === 'suggest-promote' ? [item.memory] : []
+    if (suggested.some(m => refs.m.get(m)!.scopeKey !== ctx.scopeKey) || (target && target.scopeKey !== ctx.scopeKey) || (single && ctx.scopeKey === GLOBAL_SCOPE_KEY)) return 'out-of-scope'
     if ((target && !target.fullRead) || (finding && !single && !pairRead(refs, finding))) return 'not-read'
 
     // 提到两边不一定占用两边。保留只占发现，纠错改旧的一边，并成版本还要占新的一边。
@@ -317,11 +348,12 @@ export function validateSubmission(schema: ReturnType<typeof dreamSubmitSchema>,
     if (target && !(item.action === 'refine' && item.past) && !ctx.changedIds.has(target.memoryId) && --quota < 0) return 'quota'
   }
 
+  function check(item: Item, index: number) {
+    const issue = problem(item)
+    if (issue) errors.push(typeof issue === 'string' ? { index, code: issue } : { index, ...issue })
+  }
   if (parsed.success) {
-    parsed.data.items.forEach((item, index) => {
-      const code = problem(item)
-      if (code) errors.push({ index, code })
-    })
+    parsed.data.items.forEach(check)
     return errors.length ? { ok: false, errors } : { ok: true, plan: parsed.data }
   }
   // 形状错误也逐项报，避免其中一项漏填依据，遮住其余项的退回原因。
@@ -330,11 +362,7 @@ export function validateSubmission(schema: ReturnType<typeof dreamSubmitSchema>,
   const items = (input as { items: unknown[] }).items
   items.forEach((raw, index) => {
     const result = itemSchema.safeParse(raw)
-    if (result.success) {
-      const code = problem(result.data)
-      if (code) errors.push({ index, code })
-      return
-    }
+    if (result.success) return check(result.data, index)
     errors.push(shapeError(result.error.issues, index))
   })
   return { ok: false, errors }

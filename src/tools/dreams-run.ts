@@ -107,6 +107,8 @@ export interface DreamsStepContext {
   quotaLeft(): number
   /** 这条记忆这次还能动：这次已经改动过它（不再占名额），或者还有名额。 */
   canChange(memoryId: string): boolean
+  /** 本范围已经占过改动名额的记忆，按记忆编号查重。 */
+  readonly changedIds: ReadonlySet<string>
   /** 这条记忆上一次做完之后内容变了（没做完过、基线不可用时都算变了）。按这次运行开始时读到的比。 */
   isChanged(memoryId: string): boolean
   /** 上一次做完时的基线里有几条记忆；没做完过、基线不可用时是 0。 */
@@ -573,6 +575,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
         return r
       },
       quotaLeft: () => Math.max(0, quotaLimit - carried - used.size),
+      get changedIds() { return new Set(Object.keys(initialMarks).filter(id => used.has(keyOf(id)))) },
       canChange: memoryId => used.has(keyOf(memoryId)) || carried + used.size < quotaLimit,
       isChanged: memoryId => !hasBaseline || previousMarks?.[memoryId] !== initialMarks[memoryId],
       baselineSize: () => Object.keys(previousMarks ?? {}).length,

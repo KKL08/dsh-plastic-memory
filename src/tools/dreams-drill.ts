@@ -132,12 +132,15 @@ export type DrillUnreadableReason = 'other-host' | 'session-gone' | 'no-review' 
  */
 export type DrillMissReason = 'no-hits' | 'boundary-unknown'
 
+/** 只计本次命中或锚范围内因条数、字数没给出的消息。后面有用户原话时，前面的说法可能已被撤回。 */
+export type DrillOmission = 'before' | 'after' | 'after-user'
+
 /**
  * 一处下钻的结果。read：读到了，events 是交给 numberDialogue 的那一段（按日志顺序），userSeqs 是其中用户本人原话
  * （isRealUserMessage）的序号；refused：放行没过（drillReadGate）；unreadable：确认读不到；retry：这次跳过；missed：按关键词找没给出消息。
  */
 export type DrillOutcome =
-  | { kind: 'read'; sessionId: string; isArchived: boolean; events: readonly RawEvent[]; userSeqs: ReadonlySet<number> }
+  | { kind: 'read'; sessionId: string; isArchived: boolean; events: readonly RawEvent[]; userSeqs: ReadonlySet<number>; omission?: DrillOmission }
   | { kind: 'refused'; reason: DrillGateRefusal }
   | { kind: 'unreadable'; reason: DrillUnreadableReason }
   | { kind: 'retry'; reason: DrillRetryReason }
@@ -223,7 +226,7 @@ export async function drillRead(request: DrillRequest & { pairAnchors?: readonly
   if (request.query !== undefined) {
     if (isUnknown) return { kind: 'missed', reason: 'boundary-unknown' }
     const q = request.query.toLowerCase()
-    picked = own.filter(e => isOwnEvent(sl, e) === true && readableText(e)?.toLowerCase().includes(q) === true).slice(-DRILL_FIND_HITS).reverse()
+    picked = own.filter(e => isOwnEvent(sl, e) === true && readableText(e)?.toLowerCase().includes(q) === true).reverse()
     if (picked.length === 0) return { kind: 'missed', reason: 'no-hits' }
   } else {
     let [start, end] = anchor.eventRange
@@ -237,20 +240,28 @@ export async function drillRead(request: DrillRequest & { pairAnchors?: readonly
         start = relocated
       }
     }
-    picked = own.filter(e => e.seq! >= start && e.seq! <= end && readableText(e) !== undefined).slice(0, DRILL_WINDOW_MESSAGES)
+    picked = own.filter(e => e.seq! >= start && e.seq! <= end && readableText(e) !== undefined)
     if (picked.length === 0) return noteUnreadable(log, memoryId, anchor, 'empty')
   }
   let chars = 0
   const events: RawEvent[] = []
+  const limit = request.query !== undefined ? DRILL_FIND_HITS : DRILL_WINDOW_MESSAGES
   for (const e of picked) {
+    if (events.length === limit) break
     const len = readableText(e)!.length
     if (events.length > 0 && chars + len > DRILL_READ_MAX_CHARS) break
     chars += len
     events.push(e)
   }
+  let omission: DrillOmission | undefined
+  if (picked.length > events.length) {
+    // 可读事件已经筛过来源。按展示时的说话方判遗漏，和能否单独用作写入依据分开。
+    omission = request.query !== undefined ? 'before'
+      : picked.some((e, i) => i >= events.length && e.type === 'user/message') ? 'after-user' : 'after'
+  }
   if (request.query !== undefined) events.reverse()
   log.attempted.add(drillAnchorKey(anchor))
-  return { kind: 'read', sessionId: sid, isArchived: opened.isArchived, events, userSeqs: userSeqsOf(sl, events) }
+  return { kind: 'read', sessionId: sid, isArchived: opened.isArchived, events, userSeqs: userSeqsOf(sl, events), omission }
 }
 
 /** 可读的消息正文（见 drillRead 第 5 步）；不可读为 undefined。 */

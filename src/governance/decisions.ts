@@ -1684,11 +1684,16 @@ export class PendingDecisionsStore {
     return true
   }
 
-  /** 记下这次运行的下钻报告（整份换掉 drillDown）。条目已不在、不是 brewing-dreams-run 返回 false；读不出时报错。在写入段里调用。 */
+  /** 逐项记录和收尾共用。用户可能已经处理了先前出过的稿，后写的运行快照要保留账本里的决定。条目已不在、不是 brewing-dreams-run 返回 false；读不出时报错。在写入段里调用。 */
   async recordDrillReport(id: string, report: DrillDownReport): Promise<boolean> {
     const entry = await this.readForWrite(id)
     if (entry === undefined || entry.kind !== 'brewing-dreams-run') return false
-    await this.table.put(id, { ...entry, drillDown: report })
+    const existing = new Map(entry.drillDown?.proposals.map(p => [p.id, p]))
+    const proposals = report.proposals.map(p => {
+      const saved = p.id && existing.get(p.id)
+      return saved ? { ...p, state: saved.state, receiptOp: saved.receiptOp } : p
+    })
+    await this.table.put(id, { ...entry, drillDown: { ...report, proposals } })
     return true
   }
 

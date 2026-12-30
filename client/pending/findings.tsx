@@ -12,7 +12,7 @@ import { AdviceNote } from '../ui/Advice.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Chip } from '../ui/Chip.tsx'
 import { useReturnFocus } from '../ui/focus-return.ts'
-import { blockedReasonOf, Card, MemoryOf, missingHintOf, newerOf, projectNameOf, resolvedTo, TierDismiss, tidiedOf, titleOf, useCardAction, type CardAction, type CardProps } from './cards.tsx'
+import { blockedReasonOf, Card, dreamsReviewText, MemoryOf, missingHintOf, newerOf, projectNameOf, resolvedTo, TierDismiss, tidiedOf, titleOf, useCardAction, type CardAction, type CardProps } from './cards.tsx'
 import { canHandToModel } from './card-edit.ts'
 import { ChoicePanel } from './choice.tsx'
 import { BatchEdit, toBatchItems } from '../library/batch-edit.tsx'
@@ -111,6 +111,7 @@ export function MissedChangeCard({ item, session, now, typeLabel, onDone, onRefu
   const hasPlan = current !== undefined && old !== null && old !== undefined
   const plan = hasPlan ? t('pending.unified.missed.plan', { current: current.name, old: old.name }) : t('pending.unified.missed.noPlan')
   const after = hasPlan ? t('pending.unified.missed.planAfter', { current: current.name, old: old.name }) : t('pending.unified.missed.noPlanAfter')
+  const dreamsNote = dreamsReviewText(item.dreamsNote, t)
   const isModelUnavailable = model.status === 'unavailable'
   const options: Option[] = [
     { id: 'not-conflict', text: t('pending.conflict.notConflict'), onPick: () => { setOther(false); resolve('not-conflict') } },
@@ -185,7 +186,7 @@ export function MissedChangeCard({ item, session, now, typeLabel, onDone, onRefu
       title={titleOf(item, t, session)}
       aside={isChoosing || isAsking ? undefined : <TierDismiss unavailable={action.unavailable} onClick={() => { resolve('dismiss') }} />}
     >
-      {item.dreamsNote === 'reviewed' ? <p className="pm-pending-hint">{t('pending.dreams.reviewed')}</p> : null}
+      {dreamsNote !== undefined ? <p className="pm-pending-hint">{dreamsNote}</p> : null}
       <PairBox
         left={left} right={right} missing={t(item.isMemberUnlocated === true ? 'conflict.unread' : 'conflict.missing')} now={now} typeLabel={typeLabel}
         projectName={projectNameOf(session, t)} onOpenFail={() => { action.fail(t('pending.openFailed')) }}

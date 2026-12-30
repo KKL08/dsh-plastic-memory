@@ -96,6 +96,18 @@ describe('漏记的变化', () => {
     expect(within(cardOfTitle('漏记了一次变化')).queryByText(REVIEWED)).toBeNull()
   })
 
+  it('梦境看过、这次没有改的一对：标题下写原因在梦境报告里，不写拿不准；没有方案，点主按钮先让选', () => {
+    const { commands } = setup([{ ...missed, current: undefined, dreamsNote: 'unchanged' } as PendingItem])
+    const card = cardOfTitle('漏记了一次变化')
+    expect(within(card).getByText('记忆梦境看过这一对，这次没有改，原因在梦境报告里。')).toHaveClass('pm-pending-hint')
+    expect(within(card).queryByText('记忆梦境核实过这一对，拿不准，交给你定。')).toBeNull()
+    expect(within(card).queryByText('建议留作当前')).toBeNull()
+    expect(planOf(card)[0]).toBe('建议：选出哪条是现在的状态。')
+    fireEvent.click(within(card).getByRole('button', { name: '按建议处理' }))
+    expect(within(card).getByRole('group', { name: '哪条是现在的状态？' })).toBeInTheDocument()
+    expect(commands()).toEqual([])
+  })
+
   it('有建议留作当前的那条：「按建议处理」直接发 resolve as-versions 带 current（建议的那条）；结果写明谁替换了谁、旧的在最近删除里能恢复几天，带撤销', async () => {
     const { commands } = setup([missed])
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '按建议处理' })) })

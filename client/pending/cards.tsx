@@ -486,7 +486,7 @@ export function HorizontalCard({ item, session, now, typeLabel, onDone, onRefuse
   // 用户手动指出的：原因排在标题下第一句，偏向哪条的说明挪到下一行（这种卡没有梦境那句）
   const reason = item.isUserRaised === true ? missReasonText(item.missReason, t) : undefined
   const note = reason ?? preferredNote
-  const detail = reason !== undefined ? preferredNote : item.dreamsNote === 'reviewed' ? t('pending.dreams.reviewed') : undefined
+  const detail = reason !== undefined ? preferredNote : dreamsReviewText(item.dreamsNote, t)
   const [openFailures, bump] = useOpenFailures()
   /** 卡底动作块报上来的：正在给这张卡生成建议。 */
   const [isGenerating, setGenerating] = useState(false)
@@ -535,6 +535,12 @@ function missReasonText(reason: Extract<PendingItem, { kind: 'conflict-horizonta
     case 'not-flagged': return t('pending.raised.notFlagged')
     default: return undefined
   }
+}
+
+/** 梦境核实过这一对的那句说明：拿不准，或这次没有改。没核实过的没有。 */
+export function dreamsReviewText(note: Extract<PendingItem, { kind: 'conflict-horizontal' }>['dreamsNote'], t: Translate): string | undefined {
+  if (note === 'reviewed') return t('pending.dreams.reviewed')
+  return note === 'unchanged' ? t('pending.dreams.unchanged') : undefined
 }
 
 /** 成员为空时按钮不可用的原因：视图标出这次没读到的，让先体检；其余是找不到了。 */
