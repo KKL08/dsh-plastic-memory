@@ -17,7 +17,7 @@ import { ledgerLabel, scopeOfLedger } from '../scope.ts'
 import { hasSecret, maskSecrets } from '../secrets.ts'
 import { oneLine } from '../governance/dreams-tidy.ts'
 import { resolveGroupId } from '../governance/dreams-merge.ts'
-import { numberDialogue, type DialogueRef, type DialogueSource } from '../governance/session-excerpt.ts'
+import { lastUnreadUser, numberDialogue, type DialogueRef, type DialogueSource } from '../governance/session-excerpt.ts'
 import { TIER_FINDING_KINDS, kindOf, type DreamsExcerpt, type DreamsHold, type DreamsResult, type PendingDecision, type TierFindingKind, type TierOutcome } from '../governance/schema.ts'
 import { basisOf, type ChangeOp } from '../governance/changeset.ts'
 import type { OpStep } from '../storage/table.ts'
@@ -293,7 +293,7 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
         const evidence = new Map<number, EvidenceKind>()
         for (const [number, ref] of dialogue.refs) {
           if (ctx.shouldStop()) return
-          evidence.set(number, await evidenceKindOf(logs.get(ref.sessionId)!, ref.seq, {
+          evidence.set(number, ref.truncated ? 'other' : await evidenceKindOf(logs.get(ref.sessionId)!, ref.seq, {
             memoryRoot: deps.memoryRoot, homeDir: deps.homeDir, pluginTools: MEMORY_TOOL_NAMES,
           }))
         }
@@ -543,8 +543,11 @@ function sourceWindow(log: SessionLog, anchor: SourceAnchor): DialogueSource | E
   }
   const kept = new Set(selected.map(m => m.seq))
   const positions = selected.map(m => messages.findIndex(all => all.seq === m.seq))
+  // 两处出处可能重叠，先在整段上判定，避免撤回那句在另一处编过号就漏算。
+  const unread = lastUnreadUser(messages, m => kept.has(m.seq) && m.text.length <= TIER_WINDOW_MESSAGE_MAX_CHARS)
   const source: DialogueSource = {
     sessionId: anchor.sessionId, events: turn.filter(e => e.seq !== undefined && kept.has(e.seq)),
+    lastUnreadUserSeq: messages[unread]?.seq,
     clipped: new Map(selected.filter(m => m.text.length > TIER_WINDOW_MESSAGE_MAX_CHARS).map(m => [m.seq, TIER_WINDOW_MESSAGE_MAX_CHARS])),
     omitted: { before: positions[0]! > 0, after: positions.at(-1)! < messages.length - 1,
       gapBefore: selected.filter((_, i) => i > 0 && positions[i]! > positions[i - 1]! + 1).map(m => m.seq) },

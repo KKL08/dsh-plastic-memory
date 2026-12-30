@@ -302,6 +302,39 @@ describe('补缺口：依据是用户原话的直接写', () => {
     expect(proposals.map(p => p.content)).toEqual(direct ? [] : [`${content}\n${add}`])
   })
 
+  it.each(['字数用完', '条数用完', '只漏助手'])('下钻窗口%s，漏掉撤回时出稿，只漏助手时照常补写', async mode => {
+    const count = mode === '条数用完' ? DRILL_WINDOW_MESSAGES - 1 : 1
+    const tail = count + 2
+    const text = mode === '条数用完' ? '收到' : '文'.repeat(DRILL_READ_MAX_CHARS)
+    sessions.set('s1', logOf([turn(0, sec(0)), user(1, USER_REASON, sec(1)),
+      ...Array.from({ length: count }, (_, i) => assistant(i + 2, text, sec(i + 2))),
+      mode === '只漏助手' ? assistant(tail, '明白', sec(tail)) : user(tail, '刚才的理由不对，先别补', sec(tail))]))
+    await seed([{ ...DECISION, sourceTrail: [anchor('s1', [0, tail], sec(0))] }])
+    requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]
+    fillReplies = [REFINE_FROM_USER]
+    expect((await dream()).kind).toBe('completed')
+    expect(fillPrompts[0]).toContain(USER_REASON)
+    expect(fillPrompts[0]).not.toContain('刚才的理由不对')
+    const direct = mode === '只漏助手'
+    expect((await get('mem_d')).content).toBe(direct ? REFINED : DECISION.content)
+    const row = (await entryOf('run_1'))!
+    expect(row.changes).toHaveLength(direct ? 1 : 0)
+    expect(row.drillDown!.proposals).toMatchObject(direct ? [] : [{ state: 'open', memoryId: 'mem_d', content: REFINED }])
+  })
+
+  it.each(['后面撤回', '后面只有助手'])('按词只读到前一句，%s时按后面有没有没读到的用户原话决定出稿还是补写', async mode => {
+    const retracted = mode === '后面撤回'
+    sessions.set('s1', logOf([turn(0, sec(0)), user(1, USER_REASON, sec(1)),
+      retracted ? user(2, '刚才的理由不对，先别补', sec(2)) : assistant(2, '明白', sec(2))]))
+    await seed([{ ...DECISION, sourceTrail: [anchor('s1', [0, 2], sec(0))] }])
+    requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis', { query: 'pnpm' })] }]
+    fillReplies = [REFINE_FROM_USER]
+    expect((await dream()).kind).toBe('completed')
+    expect(fillPrompts[0]).toContain(USER_REASON)
+    expect((await get('mem_d')).content).toBe(retracted ? DECISION.content : REFINED)
+    expect((await entryOf('run_1'))!.drillDown!.proposals).toHaveLength(retracted ? 1 : 0)
+  })
+
   it('决定缺依据：读锚指向的那一段，按用户原话细化正文；回执和报告记在这次运行的批次条目上', async () => {
     await seed([DECISION])
     requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]

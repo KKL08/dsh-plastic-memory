@@ -498,8 +498,9 @@ export const sessionReviewStep = (deps: SessionReviewDeps): DreamsStep => ({
      */
     async function reviewOneBatch(input: { sessionId: string; batch: ReturnType<typeof reviewBatch>; batchFrom: number; end: number; known: ReviewConclusion[]; prior: readonly ReviewConclusion[]; settled: Settled[] }): Promise<BatchOutcome> {
       const { sessionId, batch, batchFrom, end, known, prior, settled } = input
-      const numbered = numberDialogue([{ sessionId, events: batch.events, clipped: batch.clipped }], 1, { numberSpeakers: ['user', 'assistant'] })
-      const userRefs = new Set([...numbered.refs].flatMap(([n, ref]) => (ref.speaker === 'user' ? [n] : [])))
+      const lastUnreadUserSeq = batch.events.findLast(e => e.type === 'user/message' && batch.clipped.has(e.seq!))?.seq
+      const numbered = numberDialogue([{ sessionId, events: batch.events, clipped: batch.clipped, lastUnreadUserSeq }], 1, { numberSpeakers: ['user', 'assistant'] })
+      const userRefs = new Set([...numbered.refs].flatMap(([n, ref]) => (ref.speaker === 'user' && !ref.truncated ? [n] : [])))
       const beforeAsk = await recheck(sessionId)
       if (beforeAsk !== undefined) return { kind: 'stopped', reason: beforeAsk }
       const llm = await ctx.llm()

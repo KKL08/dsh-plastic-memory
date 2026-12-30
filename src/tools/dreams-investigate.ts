@@ -18,7 +18,7 @@ import {
   type DreamSubmit, type InvestigationRecords, type InvestigationRefs,
 } from '../governance/investigation.ts'
 import { kindOf, TIER_FINDING_KINDS, type PendingDecision, type DreamsInvestigation, type ReviewDraftRecord } from '../governance/schema.ts'
-import { numberDialogue, type DialogueRef } from '../governance/session-excerpt.ts'
+import { lastUnreadUser, numberDialogue, type DialogueRef } from '../governance/session-excerpt.ts'
 import {
   conclusionKey, conclusionOf, judgeReviewItem, parseReviewEntry, resolveSessionReview, reviewAnchor, reviewDisposition,
   reviewStart, REVIEW_STAGED, type ReviewDraft, type ReviewRelation, type ReviewSessionEntry,
@@ -282,7 +282,7 @@ export function createInvestigation(ctx: DreamsStepContext, deps: InvestigationD
     ]
 
     async function messages(log: SessionLog, rows: DialogueRef[], focus: number, terms?: readonly string[],
-      origin?: { memory: string; source: string }, omission?: DrillOmission) {
+      origin?: { memory: string; source: string; unsettled: ReadonlySet<number> }, omission?: DrillOmission) {
       // 命中那条先占额度，避免前面一条长消息挤掉命中；交回时仍按日志顺序。
       let left = readAllowance(chars)
       const selected = new Map<number, { text: string; truncated: boolean }>()
@@ -303,22 +303,25 @@ export function createInvestigation(ctx: DreamsStepContext, deps: InvestigationD
       const before = shown[0][0] > 0 || omission === 'before'
       const after = last < rows.length - 1 || omission === 'after' || omission === 'after-user'
       // 没给出或没读完的用户原话，可能推翻排在它前面的说法。
-      const unread = omission === 'after-user' ? rows.length : rows.findLastIndex((r, i) => r.speaker === 'user' && selected.get(i)?.truncated !== false)
+      const unread = omission === 'after-user' ? rows.length : lastUnreadUser(rows, (_, i) => selected.get(i)?.truncated === false)
       const out = []
+      let missed = unread > last
       for (const [i, { text, truncated }] of shown) {
         const row = rows[i]
+        const isUnsettled = !!origin?.unsettled.has(row.seq)
+        missed ||= isUnsettled
         const kind = await evidenceKindOf(log, row.seq, { pluginTools: MEMORY_TOOL_NAMES, memoryRoot: deps.memoryRoot, homeDir: deps.homeDir })
-        const message = { ...row, text, kind, ...(truncated || i < unread ? { truncated: true } : {}) }
-        const evidence = issue('e', origin ? { ...message, ...origin } : message)
+        const message = { ...row, text, kind, ...(truncated || isUnsettled || i < unread ? { truncated: true } : {}) }
+        const evidence = issue('e', origin ? { ...message, memory: origin.memory, source: origin.source } : message)
         chars += text.length
         out.push({ evidence, at: row.at, speaker: row.speaker, kind, text, ...(truncated ? {
           truncated, note: origin ? '这条消息没读完，可带 query 再读这处出处。' : '这条消息没读完，可换个 query 搜索后再读。',
         } : {}) })
       }
-      if (!before && !after) return quote(out)
+      const warning = missed ? '后面还有用户原话没读到，请读全后引用新编号。' : ''
+      if (!before && !after) return warning + (warning && '\n') + quote(out)
       const side = before && after ? '前后' : before ? '前面' : '后面'
       const next = origin ? '请带 query 按关键词再读这处出处。' : '请换个 query 搜索后再读命中处。'
-      const warning = unread > last ? '后面还有用户原话没读到，请读全后引用新编号。' : ''
       return side + '还有消息没给出。' + warning + next + '\n' + quote(out)
     }
 
@@ -374,7 +377,7 @@ export function createInvestigation(ctx: DreamsStepContext, deps: InvestigationD
       if (outcome.kind !== 'read') return outcome.reason + (outcome.kind === 'retry'
         ? ' 这次暂时读不出，请先查其他线索，稍后再试。' : ' 已确认这处读不到，请查其他出处或按已有依据提交。')
       const rows = [...numberDialogue([outcome]).refs.values()]
-      return messages(log!, rows, query ? rows.length - 1 : 0, query ? [query.toLowerCase()] : undefined, { memory, source }, outcome.omission)
+      return messages(log!, rows, query ? rows.length - 1 : 0, query ? [query.toLowerCase()] : undefined, { memory, source, unsettled: outcome.unsettled }, outcome.omission)
     }
 
     if (ctx.scope.kind === 'workspace' && deps.recordsEnabled()) {

@@ -141,7 +141,9 @@ export type DrillOmission = 'before' | 'after' | 'after-user'
  * （isRealUserMessage）的序号；refused：放行没过（drillReadGate）；unreadable：确认读不到；retry：这次跳过；missed：按关键词找没给出消息。
  */
 export type DrillOutcome =
-  | { kind: 'read'; sessionId: string; isArchived: boolean; events: readonly RawEvent[]; userSeqs: ReadonlySet<number>; omission?: DrillOmission }
+  | { kind: 'read'; sessionId: string; isArchived: boolean; events: readonly RawEvent[]; userSeqs: ReadonlySet<number>; omission?: DrillOmission
+    /** 按词命中、后面却有用户原话没给出的消息。后面那句可能撤回它，不能单独作写入依据，userSeqs 里也没有。 */
+    unsettled: ReadonlySet<number> }
   | { kind: 'refused'; reason: DrillGateRefusal }
   | { kind: 'unreadable'; reason: DrillUnreadableReason }
   | { kind: 'retry'; reason: DrillRetryReason }
@@ -260,9 +262,20 @@ export async function drillRead(request: DrillRequest & { pairAnchors?: readonly
     omission = request.query !== undefined ? 'before'
       : picked.some((e, i) => i >= events.length && e.type === 'user/message') ? 'after-user' : 'after'
   }
-  if (request.query !== undefined) events.reverse()
+  const unsettled = new Set<number>()
+  if (request.query !== undefined) {
+    events.reverse()
+    const given = new Set(events.map(e => e.seq))
+    const [start, end] = anchor.eventRange
+    const skipped = own.filter(e => e.type === 'user/message' && !given.has(e.seq) && readableText(e) !== undefined)
+    for (const e of events) {
+      // 命中在出处范围里的看到范围末尾，和读整处一样；范围外的没有边界可依，看到会话末尾。
+      const to = e.seq! >= start && e.seq! <= end ? end : Infinity
+      if (skipped.some(s => s.seq! > e.seq! && s.seq! <= to)) unsettled.add(e.seq!)
+    }
+  }
   log.attempted.add(drillAnchorKey(anchor))
-  return { kind: 'read', sessionId: sid, isArchived: opened.isArchived, events, userSeqs: userSeqsOf(sl, events), omission }
+  return { kind: 'read', sessionId: sid, isArchived: opened.isArchived, events, userSeqs: userSeqsOf(sl, events.filter(e => !unsettled.has(e.seq!))), omission, unsettled }
 }
 
 /** 可读的消息正文（见 drillRead 第 5 步）；不可读为 undefined。 */
@@ -377,7 +390,7 @@ export const drillDownStep = (deps: DrillDownStepDeps): DreamsStep => ({
       if (outcome.kind === 'unreadable') continue
       const cand = byCandidate.get(request.memoryId)!
       const numbered = numberDialogue([{ sessionId: outcome.sessionId, events: outcome.events }], 1, { numberSpeakers: ['user', 'assistant'] })
-      const userRefs = new Set([...numbered.refs].filter(([, r]) => outcome.userSeqs.has(r.seq)).map(([n]) => n))
+      const userRefs = outcome.omission === 'after-user' ? new Set<number>() : new Set([...numbered.refs].filter(([, r]) => outcome.userSeqs.has(r.seq)).map(([n]) => n))
       const reply = await ask(llm, buildDrillFillPrompt({ record: cand.record, versions: cand.versions, gap: request.gap, dialogue: numbered.blocks[0]! }), parseDrillReply, ctx)
       if (ctx.shouldStop()) return
       if (reply === undefined) continue

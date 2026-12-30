@@ -860,7 +860,7 @@ it.each(['新消息', '起点之前', '水位之前', '转述'])('新建和补�
   if (mode === '起点之前') w.switchAt = sec(3)
   await enableReview(w)
   const [old] = await seed(w, [{ name: '每周总结', content: '每周整理开发日志。', sourceTrail: [anchor('s1', 2)] }])
-  w.sessions.set('s1', logOf('s1', [user(0, '每周整理开发日志', sec(0)), user(1, SAY_ENGLISH, sec(1)), ...S1().events.slice(2)]))
+  w.sessions.set('s1', logOf('s1', [user(0, '每周整理开发日志，用中文', sec(0)), user(1, SAY_ENGLISH, sec(1)), ...S1().events.slice(2, 4)]))
   const source = mode === '转述' ? 'inferred' : 'stated'
   const id = await run(async ctx => {
     if (mode === '水位之前') await clockMark(ctx)
@@ -870,10 +870,8 @@ it.each(['新消息', '起点之前', '水位之前', '转述'])('新建和补�
     await call(b, 'read_source', { memory: 'm1' })
     const hit = data(await call(b, 'search_memories', { query: '每周总结' }))[0]
     expect(hit.memory).toBe('m1')
-    const evidence = await call(b, 'read_source', { memory: 'm1', query: '英文' })
-    expect(evidence).toContain(SAY_ENGLISH)
-    expect(await call(b, 'read_source', { memory: 'm1', query: '日志' })).toContain('每周整理')
-    expect(await submit(b, { ...create, source, evidence: ['e2'] }, { ...support, source, evidence: ['e3'] })).toContain('已提交')
+    expect(data(await call(b, 'read_source', { memory: 'm1', query: '文' })).map((m: { text: string }) => m.text)).toEqual(['每周整理开发日志，用中文', SAY_ENGLISH])
+    expect(await submit(b, { ...create, source, evidence: ['e3'] }, { ...support, source, evidence: ['e2'] })).toContain('已提交')
     await b.execute()
   })
   const row = (await ledgerEntry(w, id))!
@@ -1784,6 +1782,26 @@ it.each(['漏掉撤回', '按词补读', '只漏助手', '撤回在出处外'])(
     const missingUser = draft || mode === '按词补读'
     expect(raw.includes('后面还有用户原话没读到')).toBe(missingUser)
     expect(!!b.refs.e.get('e2')?.truncated).toBe(missingUser)
+  })
+})
+
+it.each(['出处里', '出处后面'])('按词只命中前一句，%s还有没读到的用户原话时只出稿', async where => {
+  const [target] = await seed(w, [{ content: production, createdAt: sec(0), updatedAt: sec(0),
+    sourceTrail: [{ ...anchor('s1'), eventRange: where === '出处里' ? [1, 4] : [1, 1] }] }])
+  w.sessions.set('s1', logOf('s1', [
+    assistant(1, '请说', sec(1)), user(2, '生产库现在允许写入', sec(2)), assistant(3, '收到', sec(3)), user(4, '算了，仍按只读', sec(4)),
+  ]))
+  replies(correction)
+  await run(async ctx => {
+    const b = await createInvestigation(ctx, deps)()
+    await call(b, 'read_memory', { memory: 'm1' })
+    const raw = await call(b, 'read_source', { memory: 'm1', query: '生产库' })
+    expect(data(raw)).toHaveLength(1)
+    expect(raw).toContain('后面还有用户原话没读到')
+    expect(await submit(b, { ...singleOnly, evidence: ['e1'] })).toContain('已提交')
+    await b.execute()
+    expect((await w.store.get(target.id, W))?.content).toBe(production)
+    expect((await ledgerEntry(w, ctx.runId))?.sessionReview?.items).toMatchObject([{ draftState: 'open' }])
   })
 })
 
