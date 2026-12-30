@@ -34,11 +34,12 @@ import { createSessionAttribution } from './session-attribution.ts'
 import { createWorkspaceBindings } from './workspace-bindings.ts'
 import { createDshDialogueRouting, createDshSessionSearch } from './session-search.ts'
 import { createSessionToolsDetector, recordSessionToolDialogue } from './session-tools.ts'
+import { installDreamSessionIsolation } from './dream-session.ts'
 import { createDshWorkspaces } from './workspaces.ts'
 import type { Config } from './config.ts'
 import type { ProjectAttribution, ProjectAttributor, SessionFacts } from '../../capabilities/project-attribution.ts'
 import type { ReadEventFn } from '../../tools/source.ts'
-import { changeNoticeMessageBody, lastVisibleSnapshot, shouldSendSnapshot, snapshotMessageBody, type CHANGE_NOTICE_KIND } from '../../snapshot-message.ts'
+import { changeNoticeMessageBody, lastVisibleSnapshot, shouldSendSnapshot, snapshotMessageBody, type CHANGE_NOTICE_KIND, type DREAM_NOTICE_KIND } from '../../snapshot-message.ts'
 import { createBackgroundLlmResolver } from '../../governance/background-llm.ts'
 import { isKnownTier } from '../../governance/dreams-tiers.ts'
 import { isKnownMaxDrillDowns } from '../../governance/drill-down.ts'
@@ -67,11 +68,11 @@ declare module '@deepseek-ai/dsh-llm/types' {
     /**
      * 本插件的消息，两种形态：
      *  - snapshot：长期记忆快照，同一来源的新快照取代旧的；唯一一节的正文就是快照文本。
-     *  - notice：变化通知（插件字段 notice 为 change），summary 是宿主限 120 字的一句概括。快照比对不认它。
+     *  - notice：变化通知或记忆梦境，summary 是宿主限 120 字的一句概括。快照比对不认它。
      */
     'plastic-memory': { kind: 'plastic-memory' } & (
       | Extract<ContextFormed, { form: 'snapshot' }>
-      | (Extract<ContextFormed, { form: 'notice' }> & { notice: typeof CHANGE_NOTICE_KIND })
+      | (Extract<ContextFormed, { form: 'notice' }> & { notice: typeof CHANGE_NOTICE_KIND | typeof DREAM_NOTICE_KIND })
     )
   }
 }
@@ -88,6 +89,7 @@ export function diagnosticLogger(host: MemoryLogger): MemoryLogger {
 }
 
 export async function apply(ctx: Context, config: Config) {
+  installDreamSessionIsolation(ctx)
   const log = diagnosticLogger(ctx.logger)
   // 插件本次加载的时刻：健康视图带给右侧栏，判断冻结快照是否早于这次启动
   const bootedAt = Date.now()

@@ -95,6 +95,7 @@ const ALLOWED: Allowed[] = [
   // 宿主给的清单
   { file: 'hosts/dsh/cordis-host-session.ts', fn: 'sessionLogSizes', read: 'persistence.list', kind: 'external', why: '宿主的会话' },
   { file: 'governance/session-activity.ts', fn: 'reconcile', read: 'this.deps.source.list', kind: 'external', why: '宿主此刻的对话' },
+  { file: 'hosts/dsh/dream-session.ts', fn: 'installDreamSessionIsolation', read: 'child.agents.list', kind: 'external', why: '宿主进程里现有的 agent' },
   { file: 'hosts/dsh/apply.ts', fn: 'list', read: 'agents?.list', kind: 'external', why: '宿主此刻的对话' },
   { file: 'hosts/dsh/registry-manifest.ts', fn: 'readRegistry', read: 'source.list', kind: 'external', why: '宿主登记的工作区' },
   { file: 'hosts/dsh/workspaces.ts', fn: 'list', read: 'registry?.list', kind: 'external', why: '宿主登记的工作区' },

@@ -38,6 +38,7 @@
 #   HOST_CONTRACT_ONLY=host-search ...        run only the cases about searching past messages through the
 #                                             host's own session search and session tools; four boots on
 #                                             hosts from 0.4.0, two on older ones, no model
+#   HOST_CONTRACT_ONLY=dream-session ...     只验梦境会话，两次启动共用隔离目录和合成响应
 #   HOST_CONTRACT_ONLY=session-stat ...       run only the cases about looking up a session that the host's
 #                                             session list leaves out; one boot, no model
 #   HOST_ISOLATION_STRICT=1 ...               changes under the real ~/.dsh fail the run locally too
@@ -50,8 +51,8 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 CREDENTIALS_SCHEMA_VERSION="${CREDENTIALS_SCHEMA_VERSION:-1}"
 HOST_TAG="host-contract"
 case "${HOST_CONTRACT_ONLY:-}" in
-  '' | workspaces | relocation | host-search | session-stat) ;;
-  *) echo "$HOST_TAG: HOST_CONTRACT_ONLY must be unset, 'workspaces', 'relocation', 'host-search' or 'session-stat' (got '$HOST_CONTRACT_ONLY')" >&2; exit 1 ;;
+  '' | workspaces | relocation | host-search | session-stat | dream-session) ;;
+  *) echo "$HOST_TAG: HOST_CONTRACT_ONLY must be unset, 'workspaces', 'relocation', 'host-search', 'session-stat' or 'dream-session' (got '$HOST_CONTRACT_ONLY')" >&2; exit 1 ;;
 esac
 . "$REPO/scripts/host-common.sh"
 
@@ -231,6 +232,41 @@ boot_session_stat() {
   boot_search_phase session-stat "$home"
 }
 
+# 两次启动分别用标准和程序调用预设，第二次恢复第一次的日志。工作区登记从 0.4.0-rc.1 起才有梦境需要的接口。
+boot_dream_session() {
+  local home="$TMP/dream-session" patch="$TMP/dream.yml" fixture="$TMP/dream.json" preload package phase preset code
+  local no_key=(env -u DEEPSEEK_API_KEY -u TEST_LLM_API_KEY -u TEST_LLM_PROVIDER -u TEST_LLM_MODEL -u HOST_CONTRACT_HTTP_KEY)
+  host_run dream-add "${no_key[@]}" "${HOST_ISOLATION_ENV[@]}" DSH_HOME="$home" "$DSH" plugin --profile web add "$TGZ"
+  package="$(find "$home" -type f -path '*/node_modules/dsh-plastic-memory/lib/hosts/dsh/dream-session.js' | head -n 1)"
+  test -n "$package"
+  node "$REPO/scripts/host-contract/http-fixture.ts" "$home" "$CREDENTIALS_SCHEMA_VERSION" "$TMP/dream-model.json" "$patch" "$fixture"
+  preload="$(node -e 'process.stdout.write(require("node:url").pathToFileURL(process.argv[1]).href)' "$REPO/scripts/host-contract/http-fixture.ts")"
+  for preset in standard ptc; do
+    phase="dream-$preset"
+    STEP="$phase"
+    cat > "$TMP/$phase.yml" <<EOF
+- id: agent-preset-registry
+  config:
+    default: $preset
+- insert:
+    - id: plastic-memory-host-contract
+      name: file://$REPO/scripts/host-contract/verify-plugin.ts
+      inject: [tools]
+EOF
+    if [ "$preset" = ptc ]; then
+      printf -- '- id: ui-cua\n  disabled: true\n- id: cua-runtime\n  disabled: true\n' >> "$TMP/$phase.yml"
+    fi
+    code=0
+    "${no_key[@]}" "${HOST_ISOLATION_ENV[@]}" DSH_HOME="$home" HOST_CONTRACT_HOME_OUT="$TMP/$phase.home" HOST_CONTRACT_OUT="$TMP/$phase.json" \
+      HOST_CONTRACT_PHASE="$phase" HOST_CONTRACT_DREAM_MODULE="$package" HOST_CONTRACT_HTTP_FIXTURE="$fixture" NODE_OPTIONS="--import=$preload" \
+      "$DSH" --profile web --patch "$patch" --patch "$TMP/$phase.yml" --no-open --host 127.0.0.1 --port 0 >/dev/null 2>"$LOGS/$phase.log" || code=$?
+    relocation_has_results "$TMP/$phase.json" "$code"
+    host_assert_home_seen "$TMP/$phase.home"
+    HOST_SEARCH_CASES+=("$phase=$TMP/$phase.json")
+    HOST_SEARCH_EXITS+=("$phase:$code")
+  done
+}
+
 # Each results file comes from one boot; a failed case is reported against the
 # boot that ran it, with that boot's log tail, not against the last boot started.
 # H17 在第三趟计入通过或失败，不再算作第一趟无 key 时的跳过；H18 同趟计数。
@@ -289,8 +325,12 @@ if [ "${HOST_CONTRACT_ONLY:-}" = relocation ]; then
   echo "$HOST_TAG: PASS (relocation cases only) in ${SECONDS}s — host @$PINNED, $ISOLATION_NOTE"
   exit 0
 fi
-if [ "${HOST_CONTRACT_ONLY:-}" = host-search ] || [ "${HOST_CONTRACT_ONLY:-}" = session-stat ]; then
-  if [ "$HOST_CONTRACT_ONLY" = host-search ]; then boot_host_search; else boot_session_stat; fi
+if [ "${HOST_CONTRACT_ONLY:-}" = host-search ] || [ "${HOST_CONTRACT_ONLY:-}" = session-stat ] || [ "${HOST_CONTRACT_ONLY:-}" = dream-session ]; then
+  case "$HOST_CONTRACT_ONLY" in
+    host-search) boot_host_search ;;
+    session-stat) boot_session_stat ;;
+    dream-session) boot_dream_session ;;
+  esac
   report_cases "${HOST_SEARCH_CASES[@]}"
   for exited in "${HOST_SEARCH_EXITS[@]}"; do
     [ "${exited#*:}" -ne 0 ] || continue
@@ -479,6 +519,7 @@ boot_workspaces
 boot_relocation
 boot_host_search
 boot_session_stat
+if [ "$HAS_HOST_SEARCH" = 1 ]; then boot_dream_session; fi
 report_cases "boot=$RESULTS" "restart=$RESULTS2" "bad-key=$RESULTS3" "search-floor=$RESULTS4" "search-no-pruner=$RESULTS5" "on-demand=$RESULTS6" "custom=$RESULTS7" "panel=$RESULTS8" "search-raise=$RESULTS9" "workspaces=$RESULTS10" "relocation=$RESULTS11" "relocation-restart=$RESULTS12" "${HOST_SEARCH_CASES[@]}"
 # The verify plugin exits the host with 0 only when every case passed; a host that
 # wrote the results and then died on shutdown must not be reported as PASS.
