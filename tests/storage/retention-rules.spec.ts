@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import {
-  DAY_MS, HISTORY_RETENTION_DEFAULTS, RETENTION_MS, resolveHistoryRetention, resolveRetentionMs, retentionMsReader, versionsToThin,
+  DAY_MS, HISTORY_RETENTION_DEFAULTS, RETENTION_MS, resolveDreamSessionRetention, resolveHistoryRetention, resolveRetentionMs, retentionMsReader, versionsToThin,
   type HistoryRetention, type ThinCandidate,
 } from '../../src/retention.ts'
 import { interleaveRuns, interleaveSeed } from '../helpers/interleave.ts'
@@ -13,6 +13,21 @@ const at = (day: number, hour = 0) => day * DAY_MS + hour * HOUR
 const v = (versionId: string, endedAt: number, isPremise = false, writtenAt?: number): ThinCandidate => ({ versionId, endedAt, writtenAt, isPremise })
 const cleanup = (keepAllDays = 14): HistoryRetention => ({ mode: 'cleanup', keepAllDays })
 const KEEP_ALL: HistoryRetention = { mode: 'keep-all' }
+
+describe('梦境会话的保留（brewingDreams.sessionRetention、keepSessions）', () => {
+  it.each(['archive', 'recent', 'all'])('认得的留法 %s 和正整数的场数原样用', (mode) => {
+    expect(resolveDreamSessionRetention(mode, 3)).toEqual({ mode, kept: 3, badKeys: [] })
+  })
+  it.each(['never', '', undefined, 1])('不认识的留法 %s 按只留最近几场，场数照用', (mode) => {
+    expect(resolveDreamSessionRetention(mode, 3)).toEqual({ mode: 'recent', kept: 3, badKeys: ['sessionRetention'] })
+  })
+  it.each([0, -1, 2.5, Number.NaN, Number.POSITIVE_INFINITY, '3', undefined])('场数 %s 不能用，按 5 场', (kept) => {
+    expect(resolveDreamSessionRetention('recent', kept)).toEqual({ mode: 'recent', kept: 5, badKeys: ['keepSessions'] })
+  })
+  it.each([[100, 100], [101, 100], [5000, 100]])('场数 %s 按 %s 场，超过上限不算坏值', (kept, used) => {
+    expect(resolveDreamSessionRetention('recent', kept)).toEqual({ mode: 'recent', kept: used, badKeys: [] })
+  })
+})
 
 describe('保留天数（retention.days）', () => {
   it('有限的数且不小于 1：按它折算成毫秒，小数天照算，不带说明', () => {

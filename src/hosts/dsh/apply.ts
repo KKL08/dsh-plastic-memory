@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import { errorLogLine, logLine } from '../../secrets.ts'
 import type { MemoryLogger } from '../../store.ts'
+import { resolveDreamSessionRetention } from '../../retention.ts'
 import { assembleCore } from '../../assembly/core.ts'
 import { assertFormatSupported } from '../../storage/root-contract.ts'
 import { agentsMdPath, defaultDshDataDir, localStateDir as localStateDirOf } from './data-dir.ts'
@@ -205,7 +206,8 @@ export async function apply(ctx: Context, config: Config) {
     workspacesOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental, isProjectGone, toolDeps, settingChanges,
   } = core
   // 工作区对照：每个工作区用哪份项目记忆，项目现在在哪个文件夹
-  const dreamAgent = createDreamAgentHost(ctx, localStateDir, log)
+  const dreamSessionRetention = () => resolveDreamSessionRetention(config.brewingDreams.sessionRetention.get(), config.brewingDreams.keepSessions.get())
+  const dreamAgent = createDreamAgentHost(ctx, localStateDir, log, dreamSessionRetention)
   const workspaces = createDshWorkspaces(ctx, localStateDir)
   // 登记清单：例行同步和建对照共用这一个，同时只写一份
   const registryManifest = new RegistryManifest({ memoryRoot, localStateDir, workspaces })
@@ -478,6 +480,7 @@ export async function apply(ctx: Context, config: Config) {
         ...dreamsConfig().badKeys,
         ...(isKnownTier(config.brewingDreams.tier.get()) ? [] : ['tier']),
         ...(isKnownMaxDrillDowns(config.brewingDreams.maxDrillDowns.get()) ? [] : ['maxDrillDowns']),
+        ...dreamSessionRetention().badKeys,
       ],
       log,
     })

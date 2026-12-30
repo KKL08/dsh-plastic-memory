@@ -13,6 +13,7 @@ import { DREAMS_TIERS as SERVER_DREAMS_TIERS, FOCUS_TYPES_DEFAULT } from '../../
 import { DREAMS_DEFAULTS, resolveDreamsConfig } from '../../../src/governance/dreams-gate.ts'
 import { applyOps, DEFAULT_SECTION } from '../../../client/hosts/dsh/settings/config-form.fake.ts'
 import { Config } from '../../../src/index.ts'
+import { resolveDreamSessionRetention } from '../../../src/retention.ts'
 import { SENSITIVITY_PRESETS } from '../../../src/governance/health-presets.ts'
 import { resolveTokenCap, SCAN_TOKEN_CAP_DEFAULT } from '../../../src/governance/checkup-plan.ts'
 import { SEARCH_BUDGET_FLOOR_CHARS, SEARCH_OUTPUT_DEFAULT_CHARS as SERVER_OUTPUT_DEFAULT, outputCharBudgetOf } from '../../../src/tools/search-budget.ts'
@@ -205,6 +206,20 @@ describe('设置页手抄的服务端常量', () => {
     const saved = fieldsOf({})
     const written = applyOps({}, buildOps(saved, { ...saved, dreamsWeeklyCap: 4_500_000 })!)
     expect(new Config(written as never).brewingDreams.weeklyTokenCap.get()).toBe(4_500_000)
+  })
+
+  it('梦境会话的保留：缺省与 Config 一致；坏值同服务端按缺省；写进 Config 原样读回', () => {
+    const config = new Config({} as never)
+    expect({ mode: fieldsOf({}).dreamsRetention, kept: fieldsOf({}).dreamsKeep })
+      .toEqual({ mode: config.brewingDreams.sessionRetention.get(), kept: String(config.brewingDreams.keepSessions.get()) })
+    for (const [mode, kept] of [['archive', 3], ['all', 12], ['never', 0], [1, 2.5], ['recent', '7'], ['recent', Number.NaN], ['recent', 500]]) {
+      const used = resolveDreamSessionRetention(mode, kept)
+      const read = fieldsOf({ brewingDreams: { sessionRetention: mode, keepSessions: kept } })
+      expect([read.dreamsRetention, read.dreamsKeep]).toEqual([used.mode, String(used.kept)])
+    }
+    const saved = fieldsOf({})
+    const written = new Config(applyOps({}, buildOps(saved, { ...saved, dreamsKeep: '12' })!) as never).brewingDreams
+    expect([written.sessionRetention.get(), written.keepSessions.get()]).toEqual(['recent', 12])
   })
 
   it('单次体检的 token 上限：缺省与服务端常量和 Config 一致，在设置页范围里；读值和服务端对同一组输入一致；写进 Config 原样读回', () => {

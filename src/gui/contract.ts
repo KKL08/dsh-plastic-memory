@@ -1,10 +1,11 @@
 /**
  * 保留期和历史保留规则（叶子模块 retention.ts）：RETENTION_MS 是缺省保留期。视图和运行报告里的 retentionMs 是配置的值：待处理视图、运行报告的 ready 分支必带；
  * 全部记忆视图、最近删除视图可缺省，没有时按 RETENTION_MS；
- * 设置页按同一套校验（resolveRetentionMs、resolveHistoryRetention）写保留天数和历史版本清理开关的天数、说明。
+ * 设置页按同一套校验（resolveRetentionMs、resolveHistoryRetention、resolveDreamSessionRetention）写保留天数、历史版本清理开关的天数和说明、梦境会话留几场。
  */
 export {
-  HISTORY_RETENTION_DEFAULTS, RETENTION_MS, resolveHistoryRetention, resolveRetentionMs, retentionDays,
+  DREAM_SESSION_RETENTIONS, DREAM_SESSIONS_KEPT_MAX, type DreamSessionRetention, HISTORY_RETENTION_DEFAULTS, RETENTION_MS, resolveDreamSessionRetention, resolveHistoryRetention,
+  resolveRetentionMs, retentionDays,
 } from '../retention.ts'
 
 /** 存盘形状和两边共用的纯函数（叶子模块 base/shapes.ts），经这里转出给浏览器半侧。 */

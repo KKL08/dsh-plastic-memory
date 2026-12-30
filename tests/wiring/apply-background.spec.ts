@@ -237,6 +237,22 @@ describe('自动体检接线', () => {
     expect(other).not.toContain('maxDrillDowns')
   })
 
+  it('会话保留的两项写坏了：坏配置告警点名写坏的那个', async () => {
+    const DREAMS_BAD_CONFIG = '记忆梦境的配置有不能用的值'
+    const memoryRoot = await seedMemory(await makeTmpRoot())
+    await new AutoCheckupSettingStore(sidecarAt(memoryRoot).autoCheckups).set({ kind: 'all' }, 1)
+    const warnings: string[] = []
+    const timer = fakeTimer()
+    const ctx = mockCtx({ timer, agentDefaultModel: { currentSelection: () => DEFAULT_ROUTE } })
+    await apply({ ...ctx, logger: { info() {}, warn: (msg: string) => { warnings.push(msg) }, error() {} } } as never,
+      new Config({ memoryRoot, brewingDreams: { sessionRetention: 'never', keepSessions: 3 } } as never))
+    await fireFirstCheck(timer.timers.filter(t => !t.every && t.isLive))
+    const warning = warnings.find(w => w.includes(DREAMS_BAD_CONFIG))
+    expect(warning).toContain('sessionRetention')
+    expect(warning).not.toContain('keepSessions')
+    await ctx.dispose()
+  })
+
   it('启动后会话开始运行，到期的梦境等会话空闲满一分钟才跑', async () => {
     const memoryRoot = await seedMemory(await makeTmpRoot())
     const sidecar = sidecarAt(memoryRoot)

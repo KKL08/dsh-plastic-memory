@@ -7,6 +7,7 @@ import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { DreamAgentHost, DreamAgentInput, DreamAgentResult } from '../../capabilities/dream-agent.ts'
 import { modelError, reportedTokens, type ReportedUsage } from '../../governance/semantic-scan.ts'
+import type { DreamSessionRetention } from '../../retention.ts'
 import { sourceKindOf, type RawEvent } from '../../session-log.ts'
 import { DREAM_NOTICE_KIND, SNAPSHOT_SOURCE_KIND } from '../../snapshot-message.ts'
 import type { MemoryLogger } from '../../store.ts'
@@ -14,8 +15,6 @@ import { formatValidity } from '../../validity.ts'
 
 const PREFIX = 'plastic-dream-'
 const TITLE = '记忆梦境 · Brewing Dreams'
-// 侧栏保留最近十场，用户接手的和仍在跑的另留。
-const KEEP = 10
 const investigating = new WeakSet<Agent>()
 
 /** 即使已归档、已释放或上次整理中断，也按同一前缀认梦境会话。 */
@@ -140,14 +139,15 @@ async function prepareWorkspace(registry: Registry, cwd: string) {
   return workspace
 }
 
-async function archiveOld(ctx: Context, registry: Registry, workspace: Workspace, log: MemoryLogger) {
+/** 只留最近 keep 场，用户接手的和仍在跑的另留。 */
+async function archiveOld(ctx: Context, registry: Registry, workspace: Workspace, keep: number, log: MemoryLogger) {
   const archived = new Set(registry.archivedSessionIds)
   const ids = workspace.sessionIds.filter(id => isDreamSession(id) && !archived.has(id))
-  if (ids.length <= KEEP) return
+  if (ids.length <= keep) return
   const query = ctx.get('sessionQuery') as Query
   const records = await query.filterSessions([{ kind: 'id', values: ids }])
   records.sort((a, b) => b.header.createdAt - a.header.createdAt)
-  for (const { header: { id } } of records.slice(KEEP)) {
+  for (const { header: { id } } of records.slice(keep)) {
     if (ctx.get('agents')!.get(id)?.status === 'running') continue
     try {
       const { events } = await query.readSession(id)
@@ -249,7 +249,8 @@ function investigation(input: DreamAgentInput) {
 }
 
 /** 独立工作区里一场一实例。只有发起前的宿主准备失败能回退，账本写入失败照常抛给治理层。 */
-export function createDreamAgentHost(ctx: Context, localStateDir: string, log: MemoryLogger): DreamAgentHost {
+export function createDreamAgentHost(ctx: Context, localStateDir: string, log: MemoryLogger,
+  retention: () => { mode: DreamSessionRetention; kept: number }): DreamAgentHost {
   return {
     isAvailable: () => services(ctx) !== undefined,
     async investigationSessionStatus(sessionId) {
@@ -321,7 +322,8 @@ export function createDreamAgentHost(ctx: Context, localStateDir: string, log: M
           } finally {
             await handle.dispose()
           }
-          await archiveOld(ctx, registry, workspace, log).catch((error: unknown) => {
+          const { mode, kept } = retention()
+          if (mode !== 'all') await archiveOld(ctx, registry, workspace, mode === 'archive' ? 0 : kept, log).catch((error: unknown) => {
             log.warn('[plastic-memory] 读取待归档的梦境会话失败', error)
           })
         }

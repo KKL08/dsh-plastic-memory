@@ -5,6 +5,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DreamAgentInput } from '../../src/capabilities/dream-agent.ts'
 import { apply } from '../../src/hosts/dsh/apply.ts'
+import type { DreamSessionRetention } from '../../src/retention.ts'
 import { createDreamAgentHost, installDreamSessionIsolation, isDreamSession } from '../../src/hosts/dsh/dream-session.ts'
 
 let dir: string
@@ -22,7 +23,7 @@ const input = (): DreamAgentInput => ({
   shouldStop: () => false, submitted: () => false, reminder: () => undefined,
 })
 
-function fixture() {
+function fixture(retention: { mode: DreamSessionRetention; kept: number } = { mode: 'recent', kept: 5 }) {
   const order: string[] = []
   const workspace = {
     id: 'work', title: '工作区', sessionIds: [] as string[], setTitle: vi.fn(),
@@ -51,11 +52,11 @@ function fixture() {
     },
     workspaceRegistry: {
       create: vi.fn(async () => workspace), findByMainDirectory: async () => [workspace], insertBefore: vi.fn(),
-      environments: { mainDirectory: vi.fn() }, archiveSession: vi.fn(), archivedSessionIds: [] as string[],
+      environments: { mainDirectory: vi.fn() }, archiveSession: vi.fn(async (_id: string) => {}), archivedSessionIds: [] as string[],
       resolveBySession: (id: string) => workspace.sessionIds.includes(id) ? workspace : undefined,
     },
     sessionTitle: { rename: vi.fn() }, tools,
-    sessionQuery: { filterSessions: vi.fn(async () => [] as { header: { id: string; createdAt: number } }[]), readSession: async () => ({ events: [] }) },
+    sessionQuery: { filterSessions: vi.fn(async () => [] as { header: { id: string; createdAt: number } }[]), readSession: async (_id: string) => ({ events: [] as object[] }) },
   }
   const log = { warn: vi.fn(), info: vi.fn(), error: vi.fn() }
   let unload: () => void
@@ -64,7 +65,7 @@ function fixture() {
     inject: (_deps: string[], fn: (child: unknown) => () => void) => { unload = fn(ctx) },
     effect: (fn: () => unknown) => fn(),
   } as unknown as Context
-  const host = createDreamAgentHost(ctx, dir, log)
+  const host = createDreamAgentHost(ctx, dir, log, () => retention)
   const end = (turn: number, reason: object) => listeners.get('session/event')!(agent.session, { type: 'turn/end', data: { turn, reason } })
   return { host, ctx, services, agent, end, unload: () => unload(), dispose, order, tools, workspace, listeners, log }
 }
@@ -164,7 +165,7 @@ it('每次结束都通知，含缓存的用量照实给，越线后等到下一�
 
 it('归档失败记日志，仍会继续处理后面的旧会话', async () => {
   const { services, workspace, log, host } = fixture()
-  const rows = Array.from({ length: 12 }, (_, i) => ({ header: { id: 'plastic-dream-old-' + i, createdAt: i } }))
+  const rows = Array.from({ length: 7 }, (_, i) => ({ header: { id: 'plastic-dream-old-' + i, createdAt: i } }))
   workspace.sessionIds.push(...rows.map(row => row.header.id))
   services.sessionQuery.filterSessions.mockResolvedValue(rows)
   services.workspaceRegistry.archiveSession.mockRejectedValueOnce(new Error('归档失败'))
@@ -179,6 +180,39 @@ it('归档清单读取失败只记日志，不改变已结束的结果', async (
   services.sessionQuery.filterSessions.mockRejectedValueOnce(new Error('清单不可读'))
   expect(await host.run(input())).toMatchObject({ kind: 'ended' })
   expect(log.warn).toHaveBeenCalledOnce()
+})
+
+it.each([
+  { name: '默认留最近五场', retention: { mode: 'recent', kept: 5 }, archived: [2, 1, 0] },
+  { name: '按填的数留', retention: { mode: 'recent', kept: 2 }, archived: [5, 4, 3, 2, 1, 0] },
+  { name: '跑完就归档，含刚跑完的这一场', retention: { mode: 'archive', kept: 5 }, archived: [7, 6, 5, 4, 3, 2, 1, 0] },
+  { name: '全部保留', retention: { mode: 'all', kept: 5 }, archived: [] },
+] as const)('会话保留：$name', async ({ retention, archived }) => {
+  const { services, workspace, host } = fixture(retention)
+  const old = Array.from({ length: 7 }, (_, i) => 'plastic-dream-old-' + i)
+  workspace.sessionIds.push(...old)
+  const ids = [...old, 'plastic-dream-spring-1']
+  services.sessionQuery.filterSessions.mockResolvedValue(ids.map((id, i) => ({ header: { id, createdAt: i } })))
+  await host.run(input())
+  expect(services.workspaceRegistry.archiveSession.mock.calls.map(([id]) => ids.indexOf(id))).toEqual(archived)
+})
+
+it('跑完就归档时，用户说过话的会话留着', async () => {
+  const { services, workspace, host } = fixture({ mode: 'archive', kept: 5 })
+  workspace.sessionIds.push('plastic-dream-old-0')
+  services.sessionQuery.filterSessions.mockResolvedValue(['plastic-dream-old-0', 'plastic-dream-spring-1'].map((id, i) => ({ header: { id, createdAt: i } })))
+  services.sessionQuery.readSession = async (id: string) => ({ events: id === 'plastic-dream-old-0' ? [{ type: 'user/message', data: { source: { kind: 'user' } } }] : [] })
+  await host.run(input())
+  expect(services.workspaceRegistry.archiveSession.mock.calls).toEqual([['plastic-dream-spring-1']])
+})
+
+it('会话保留在归档那一刻才读：跑的时候改了，这一场就按新的来', async () => {
+  const retention: { mode: DreamSessionRetention; kept: number } = { mode: 'all', kept: 5 }
+  const { services, host, agent } = fixture(retention)
+  services.sessionQuery.filterSessions.mockResolvedValue([{ header: { id: agent.id, createdAt: 0 } }])
+  agent.whenIdle.mockImplementation(async () => { retention.mode = 'archive' })
+  await host.run(input())
+  expect(services.workspaceRegistry.archiveSession.mock.calls).toEqual([[agent.id]])
 })
 
 it('新建工作区才移到末尾、校正标题，创建时只带给定的模型选项', async () => {

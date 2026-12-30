@@ -63,7 +63,9 @@ export async function runDreamSessionCases(ctx: Context, attempt: Attempt): Prom
   const { provider, model } = fixture.config
   const root = join(process.env.DSH_HOME!, preset)
   const cwd = join(root, 'dreams-workspace')
-  const host = createDreamAgentHost(ctx, root, ctx.logger)
+  // 已归档的会话宿主不再跑模型步，后面还要重开它们；归档另有一条用例
+  const keepAll = () => ({ mode: 'all', kept: 5 }) as const
+  const host = createDreamAgentHost(ctx, root, ctx.logger, keepAll)
   const check = (id: string, fn: () => Promise<void>) => attempt('DREAM-' + preset + '-' + id, async () => {
     await fn()
     return { ok: true, detail: id }
@@ -271,7 +273,7 @@ export async function runDreamSessionCases(ctx: Context, attempt: Attempt): Prom
         }
       } })
       const opts = options('fault-' + ['缺少接口', '没装根', '多露一个'].indexOf(fault))
-      const bad = createDreamAgentHost(broken, root, ctx.logger)
+      const bad = createDreamAgentHost(broken, root, ctx.logger, keepAll)
       assert.equal(bad.isAvailable(), fault !== '缺少接口')
       assert.deepEqual(await bad.run(opts), { kind: 'not-started', reason: fault === '缺少接口' ? 'unavailable' : 'tool-mismatch' })
       assert.equal(requests.length, 0)
@@ -409,7 +411,7 @@ export async function runDreamSessionCases(ctx: Context, attempt: Attempt): Prom
       if (label === 'user') cancel = () => agents.get(('plastic-dream-' + preset + '-user-1') as SessionId)!.cancel({ kind: 'user' })
       const noStatus = new Proxy(ctx, { get: (c, key) => key === 'get'
         ? (service: string) => service === 'sessionStatus' ? undefined : c.get(service) : Reflect.get(c, key) })
-      const runner = label === 'absent' ? createDreamAgentHost(noStatus, root, ctx.logger) : host
+      const runner = label === 'absent' ? createDreamAgentHost(noStatus, root, ctx.logger, keepAll) : host
       const result = ended(await runner.run(options(label)))
       cancel = undefined
       if (label === 'error') assert.deepEqual(result.outcome, { kind: 'model-error', hostCode: 'AUTH' })
@@ -420,10 +422,11 @@ export async function runDreamSessionCases(ctx: Context, attempt: Attempt): Prom
     }
   })
 
-  await check('第十一场归档最早一场，恢复后重查，用户接手或运行中保留', async () => {
+  await check('按设置归档：第六场归档最早一场，恢复后重查，用户接手或运行中保留，跑完就归档含这一场', async () => {
     const state = join(root, 'archive')
     mkdirSync(state, { recursive: true })
-    const isolated = createDreamAgentHost(ctx, state, ctx.logger)
+    const retention: { mode: 'archive' | 'recent' | 'all'; kept: number } = { mode: 'recent', kept: 5 }
+    const isolated = createDreamAgentHost(ctx, state, ctx.logger, () => retention)
     const add = async (i: number) => {
       script('dream_submit')
       const result = ended(await isolated.run(options('archive-' + i)))
@@ -438,13 +441,13 @@ export async function runDreamSessionCases(ctx: Context, attempt: Attempt): Prom
     opened.agent.followup(userMessage())
     await opened.agent.whenIdle()
     await opened.dispose()
-    for (let i = 4; i <= 10; i++) await add(i)
+    for (let i = 4; i <= 5; i++) await add(i)
     assert.ok(!registry.archivedSessionIds.includes(oldest))
-    await add(11)
+    await add(6)
     assert.ok(registry.archivedSessionIds.includes(oldest))
     await registry.unarchiveSession(oldest)
     await (await resume(oldest)).dispose()
-    await add(12)
+    await add(7)
     assert.ok(registry.archivedSessionIds.includes(oldest))
     assert.ok(!registry.archivedSessionIds.includes(taken))
     const running = await resume(busy)
@@ -456,15 +459,22 @@ export async function runDreamSessionCases(ctx: Context, attempt: Attempt): Prom
     running.agent.followup(createUserMessage({ source: { kind: 'plastic-memory', form: 'notice', notice: 'dreams', summary: '继续核对' }, content: [{ type: 'text', text: '继续' }] }))
     try {
       await turn
-      await add(13)
+      await add(8)
       assert.ok(!registry.archivedSessionIds.includes(busy))
     } finally {
       release()
       await running.agent.whenIdle()
       await running.dispose()
     }
-    await add(14)
+    await add(9)
     assert.ok(registry.archivedSessionIds.includes(busy))
+    assert.ok(!registry.archivedSessionIds.includes(taken))
+    retention.mode = 'all'
+    const kept = [await add(10), await add(11)]
+    assert.ok(kept.every(id => !registry.archivedSessionIds.includes(id)))
+    retention.mode = 'archive'
+    const last = await add(12)
+    assert.ok([...kept, last].every(id => registry.archivedSessionIds.includes(id)))
     assert.ok(!registry.archivedSessionIds.includes(taken))
   })
 

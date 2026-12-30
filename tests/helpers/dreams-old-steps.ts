@@ -23,7 +23,7 @@ export function investigationAttempt(mode: typeof oldStepHosts[number], root: st
     tools: { setRoot() {}, guard() {}, register() {}, getAll() {} },
     get: (key: keyof typeof services) => available ? services[key] : undefined,
   }
-  const host = createDreamAgentHost(ctx as never, root, { info() {}, warn() {}, error() {} })
+  const host = createDreamAgentHost(ctx as never, root, { info() {}, warn() {}, error() {} }, () => ({ mode: 'recent', kept: 5 }))
   return {
     name: 'investigate', needsChanges: false,
     async run(run) {

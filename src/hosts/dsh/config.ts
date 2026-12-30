@@ -9,6 +9,7 @@ import { FOCUS_TYPES_DEFAULT } from '../../governance/dreams-tiers.ts'
 import { DRILL_MAX_DEFAULT } from '../../governance/drill-down.ts'
 import { ACCENTS, type Accent } from '../../gui/contract.ts'
 import { SEARCH_SOURCES, type SearchSource } from '../../contract-codes.ts'
+import { DREAM_SESSIONS_KEPT } from '../../retention.ts'
 
 /**
  * 进 GUI 的字段标 `.volatile()`：插件页或 yaml 改了它们，宿主 Loader 把新值写进运行中的引用、发 `loader/volatile-update`，
@@ -115,6 +116,10 @@ export interface Config {
     focusTypes: Volatile<string[]>
     /** 一次运行最多回原对话下钻几处（读到会话日志的才算）；0 是不下钻。坏值按缺省跑，并记一条告警。 */
     maxDrillDowns: Volatile<number>
+    /** 跑完的梦境会话怎么留：archive 跑完就归档，recent（缺省）只留最近 keepSessions 场，all 不归档。开放取值：不认识的按 recent，并记一条告警。下一场会话结束时生效。 */
+    sessionRetention: Volatile<string>
+    /** 只留最近几场时留多少场，最多 100；不是正整数时按缺省，并记一条告警。 */
+    keepSessions: Volatile<number>
     /** 运行前给范围拍整份快照（供还原），缺省开。只在配置文件里改，设置页不露；只在一串运行的第一次开始时看。 */
     restoreSnapshots: Volatile<boolean>
   }
@@ -216,6 +221,9 @@ export const Config = z.object({
     focusTypes: z.array(z.string()).default([...FOCUS_TYPES_DEFAULT]).volatile(),
     // 一次运行最多回原对话下钻几处；坏值在用的时候换成默认值（resolveMaxDrillDowns）
     maxDrillDowns: z.number().default(DRILL_MAX_DEFAULT).volatile(),
+    // 坏值在用的时候换成默认值（resolveDreamSessionRetention）
+    sessionRetention: z.string().default('recent').volatile(),
+    keepSessions: z.number().default(DREAM_SESSIONS_KEPT).volatile(),
     restoreSnapshots: z.boolean().default(SETTING_DEFAULTS.brewingDreams.restoreSnapshots).volatile(),
   }),
   index: z.object({

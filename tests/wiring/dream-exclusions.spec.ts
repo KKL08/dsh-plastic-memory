@@ -21,6 +21,17 @@ import { FakeSessionSearch } from '../helpers/session-search-host.ts'
 import { eventReadText, okResult } from '../helpers/session-tools.ts'
 import { fakeWorkspaceHost } from '../helpers/workspace-host.ts'
 
+// 实现照原样跑，只记下 apply 交给它的会话保留
+const handed = vi.hoisted(() => [] as (() => object)[])
+vi.mock('../../src/hosts/dsh/dream-session.ts', async (original) => {
+  const real = await original<typeof import('../../src/hosts/dsh/dream-session.ts')>()
+  const createDreamAgentHost: typeof real.createDreamAgentHost = (...args) => {
+    handed.push(args[3])
+    return real.createDreamAgentHost(...args)
+  }
+  return { ...real, createDreamAgentHost }
+})
+
 registerPluginCleanup()
 afterEach(() => { vi.restoreAllMocks() })
 
@@ -142,7 +153,7 @@ it('梦境第一步保留发起消息，不组装快照和变化通知，发起�
     sessionTitle: { rename() {} },
   }
   const ctx = { tools, get: (name: keyof typeof services) => services[name] }
-  const host = createDreamAgentHost(ctx as never, localStateDir(t.memoryRoot), quiet)
+  const host = createDreamAgentHost(ctx as never, localStateDir(t.memoryRoot), quiet, () => ({ mode: 'recent', kept: 5 }))
   const result = await host.run({
     runId: 'spring', batch: 1, model: { provider: 'local', model: 'small' }, system: '整理记忆', prompt: '核对记忆',
     timeoutMs: 900_000, signal: new AbortController().signal, tools: [], guard: () => undefined,
@@ -257,4 +268,13 @@ it('工作区更名后仍按主目录排除梦境，登记清单和对照都保�
   const manifest = JSON.parse(await readFile(join(dir, name!), 'utf8'))
   expect(manifest.workspaces).toEqual([{ id: other, mainFolder: '/work/dreams-workspace' }])
   expect((await sidecarAt(t.memoryRoot).workspaceBindings.list()).map(([id]) => id)).toEqual([other])
+})
+
+it('会话保留接的是配置：选项、场数传到归档那一步，坏值换成缺省', async () => {
+  const retentionOf = async (brewingDreams: object) => {
+    await apply(mockCtx({}) as never, new Config({ memoryRoot: await makeTmpRoot(), brewingDreams } as never))
+    return handed.at(-1)!()
+  }
+  expect(await retentionOf({ sessionRetention: 'all', keepSessions: 2 })).toMatchObject({ mode: 'all', kept: 2 })
+  expect(await retentionOf({ sessionRetention: 'never', keepSessions: 0 })).toMatchObject({ mode: 'recent', kept: 5 })
 })
