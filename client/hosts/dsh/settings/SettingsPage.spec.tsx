@@ -538,7 +538,7 @@ function describedText(el: Element): string {
 }
 
 /**
- * 带说明的每一项里，每个可聚焦控件都念得到这一项的说明：控件自己带，或它所在的组容器（分段的 tablist、步进和复选框的 group）带。
+ * 带说明的每一项里，每个可聚焦控件都念得到这一项的说明：控件自己带，或它所在的组容器（分段的 tablist、步进和复选框的 group、单选的 radiogroup）带。
  * 返回核对过的项数和念不到的控件（项的说明 + 控件的名字）。
  */
 function undescribed(panel: HTMLElement): { count: number; missing: string[] } {
@@ -552,7 +552,7 @@ function undescribed(panel: HTMLElement): { count: number; missing: string[] } {
     if (hint === undefined || hint === null || controls.length === 0) continue
     count++
     for (const control of controls) {
-      const group = control.parentElement?.closest('[role="tablist"], [role="group"]')
+      const group = control.parentElement?.closest('[role="tablist"], [role="group"], [role="radiogroup"]')
       const isDescribed = describedText(control).includes(hint) || (group !== null && group !== undefined && item.contains(group) && describedText(group).includes(hint))
       if (!isDescribed) missing.push(`${hint.slice(0, 12)}… ${control.getAttribute('aria-label') ?? control.textContent}`)
     }

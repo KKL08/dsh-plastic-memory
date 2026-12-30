@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path'
 import type { CallHandle } from '../capabilities/call.ts'
+import type { DreamAgentHost } from '../capabilities/dream-agent.ts'
 import type { CommandContextHost } from '../capabilities/caller-identity.ts'
 import type { ModelSource } from '../capabilities/models.ts'
 import type { SessionLogs } from '../capabilities/session-logs.ts'
@@ -106,6 +107,8 @@ export interface MemoryCommandDeps {
   dreamSnapshots?: Pick<DreamSnapshots,
     'runChains' | 'isRunRestored' | 'restorableChains' | 'interruptedRestore' | 'interruptedUndo' | 'undoableRestore' | 'isRestoring' | 'planRestore' | 'restore' | 'continueRestore' | 'rollbackRestore'
     | 'undoCounts' | 'undoRestore' | 'packScopes' | 'packsWith' | 'purge'>
+  /** 报告按宿主登记查调查会话，普通清单不含这些会话。 */
+  investigationSessionStatus?: DreamAgentHost['investigationSessionStatus']
   dreamsConfig?: () => DreamsConfig
   /** 记忆梦境的开关（set-dreams、set-session-review 写它）；缺省时这两条命令回 failed。 */
   dreamsSwitches?: Pick<DreamsStore, 'setEnabled' | 'setSessionReview'>

@@ -197,6 +197,8 @@ export const dreamsResultSchema = z.object({
   newer: z.string(),
   older: z.string(),
   isImportant: z.literal(true).optional(),
+  /** 按用户后来在别的对话里说的改了 older 这一条，不是以 newer 为准；依据节选里有那句原话。 */
+  isLaterSaid: z.literal(true).optional(),
   reason: z.string(),
   excerpts: z.array(dreamsExcerptSchema),
   olderBoundNote: z.string().optional(),
@@ -224,6 +226,27 @@ const dreamsEndSchema = z.object({
   cause: dreamsCauseSchema.optional().catch(undefined),
 }).optional().catch(undefined)
 export type DreamsEnd = NonNullable<z.infer<typeof dreamsEndSchema>>
+
+/** 一次运行的调查记录。会话状态、停止原因和回退原因都按开放取值保存，结论和理由由调用方先遮盖。kept 里 memoryIds 是 findingId 那一对的两条记忆。 */
+const investigationSchema = z.object({
+  chainId: z.string().optional(),
+  sessions: z.array(z.object({
+    sessionId: z.string(), state: z.string(), reason: z.string().optional(), note: z.string().optional(),
+    steps: z.number().optional(), usageTokens: z.number().optional(), at: z.number(),
+  })),
+  fallback: z.string().optional(),
+  kept: z.array(z.object({ memoryId: z.string().optional(), findingId: z.string().optional(), memoryIds: z.array(z.string()).optional(), reason: z.string() })),
+  rejected: z.array(z.object({ action: z.string(), memoryId: z.string().optional(), reason: z.string() })),
+})
+/** 每场结束更新用量，改走下钻补全和处理矛盾时会话列表可以为空。 */
+export type DreamsInvestigation = z.infer<typeof investigationSchema>
+
+const dreamsSuggestionSchema = z.object({
+  kind: z.string(), memoryIds: z.array(z.string()), cause: z.string(),
+  reason: z.string().optional(), missing: z.array(z.string()).optional(),
+})
+/** 只写进报告的建议。理由和可能丢失的内容由调用方先遮盖。 */
+export type DreamsSuggestion = z.infer<typeof dreamsSuggestionSchema>
 
 /**
  * 记忆梦境的批次条目上经梦境撤销撤成的回执，一条一项：前六项原样取自回执（id 是回执自己的 id，同一个 id 只记一次），at 是撤销的时刻。
@@ -622,6 +645,11 @@ const pendingDecisionObjectSchema = z.object({
   dreamsResults: z.array(dreamsResultSchema).optional(),
   /** 记忆梦境的批次条目：这次运行的结局，见 dreamsEndSchema。 */
   dreamsEnd: dreamsEndSchema,
+  // 三项各自容错，某项写坏只丢这一项，回执、稿和其余报告仍可读。
+  investigation: investigationSchema.optional().catch(undefined),
+  dreamsSuggestions: z.array(dreamsSuggestionSchema).optional().catch(undefined),
+  /** 动到重要记忆的回执 id、组号或稿 id。 */
+  dreamsImportantIds: z.array(z.string()).optional().catch(undefined),
   /** 记忆梦境的批次条目：经梦境撤销撤成的回执，见 dreamsUndoneChangesSchema。 */
   undoneChanges: dreamsUndoneChangesSchema,
   /** 冲突：处理建议最近一次没生成成的原因；生成成功时清掉。 */

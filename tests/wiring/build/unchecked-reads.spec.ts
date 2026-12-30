@@ -59,6 +59,7 @@ const ALLOWED: Allowed[] = [
   { file: 'gui/checkup-suggestions.ts', fn: 'follow', read: DECISIONS_LIST, kind: 'missed', why: '这一条这次不生成建议' },
   { file: 'gui/commands-pending.ts', fn: 'onCandidateEntry', read: DECISIONS_LIST, times: 2, kind: 'missed', why: '认不出已有的候选条目时另记一条已结清的' },
   { file: 'tools/dreams-drill.ts', fn: 'run', read: DECISIONS_LIST, kind: 'missed', why: '少认出一处缺口，这次不补' },
+  { file: 'tools/dreams-investigate.ts', fn: 'createInvestigation', read: DECISIONS_LIST, kind: 'missed', why: '漏掉的线索这次不处理，下次再来' },
   { file: 'tools/dreams-tiers.ts', fn: 'run', read: DECISIONS_LIST, kind: 'missed', why: '这一条这次不处理，下次再来' },
   { file: 'tools/related-recheck.ts', fn: 'withdrawRelatedRechecks', read: 'decisions.list', kind: 'missed', why: '复查提醒多留一条' },
   { file: 'tools/related-recheck.ts', fn: 'dropRelatedRechecks', read: 'decisions.list', kind: 'missed', why: '复查提醒多留一条，下次体检再删' },
@@ -95,6 +96,7 @@ const ALLOWED: Allowed[] = [
   // 宿主给的清单
   { file: 'hosts/dsh/cordis-host-session.ts', fn: 'sessionLogSizes', read: 'persistence.list', kind: 'external', why: '宿主的会话' },
   { file: 'governance/session-activity.ts', fn: 'reconcile', read: 'this.deps.source.list', kind: 'external', why: '宿主此刻的对话' },
+  { file: 'hosts/dsh/dream-session.ts', fn: 'installDreamSessionIsolation', read: 'child.agents.list', kind: 'external', why: '宿主进程里现有的 agent' },
   { file: 'hosts/dsh/apply.ts', fn: 'list', read: 'agents?.list', kind: 'external', why: '宿主此刻的对话' },
   { file: 'hosts/dsh/registry-manifest.ts', fn: 'readRegistry', read: 'source.list', kind: 'external', why: '宿主登记的工作区' },
   { file: 'hosts/dsh/workspaces.ts', fn: 'list', read: 'registry?.list', kind: 'external', why: '宿主登记的工作区' },

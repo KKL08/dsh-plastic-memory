@@ -56,7 +56,7 @@ describe('映射表加内核样式', () => {
     const roots = readdirSync(import.meta.dirname, { recursive: true, encoding: 'utf8' })
       .filter(file => file.endsWith('.tsx') && !/\.spec\.tsx$/.test(file))
       .flatMap(file => readFileSync(join(import.meta.dirname, file), 'utf8').match(/<PanelShell\b[^>]*>/g) ?? [])
-    expect(roots).toHaveLength(5)
+    expect(roots).toHaveLength(7)
     expect(roots.filter(root => !root.includes('hostCss={dshThemeCss}'))).toEqual([])
   })
 

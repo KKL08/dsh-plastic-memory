@@ -1,12 +1,13 @@
 import type { ProjectAttribution, ProjectAttributor, SessionFacts } from '../../capabilities/project-attribution.ts'
 import { delegationDepthOf, type DelegationHeader } from './cordis-session-reads.ts'
+import { isDreamSession } from './dream-session.ts'
 import type { WorkspaceBindingTable } from '../../storage/sidecar.ts'
 import type { MemoryLogger } from '../../store.ts'
 import type { KnownWorkspace, WorkspaceBindings } from './workspace-bindings.ts'
 import type { DshWorkspaces } from './workspaces.ts'
 
 export interface SessionAttributionDeps {
-  workspaces: Pick<DshWorkspaces, 'ofSession'>
+  workspaces: Pick<DshWorkspaces, 'ofSession' | 'isDreamDirectory'>
   bindings: Pick<WorkspaceBindings, 'keyOf' | 'folderOf'>
   /** 归属记录：一场对话记在哪个工作区的对照里。 */
   records: Pick<WorkspaceBindingTable, 'ownerOf'>
@@ -86,6 +87,9 @@ export function createSessionAttribution({ workspaces, bindings, records, ofDire
   }
 
   return async facts => {
+    if ((facts.sessionId !== undefined && isDreamSession(facts.sessionId)) || workspaces.isDreamDirectory(facts.cwd)) {
+      return { basis: 'none', isProvisional: false }
+    }
     const identified = await identify(facts)
     if (identified !== undefined) return identified
     const { projectKey, basis } = await ofDirectory(facts.cwd)

@@ -12,6 +12,7 @@ type Item<K extends PendingItem['kind']> = Extract<PendingItem, { kind: K }>
 const A = memory({ id: 'a', name: 'commit-english', content: '提交信息用英文写。', digest: 'sha1:a', updatedAt: 111 })
 const B = memory({ id: 'b', name: 'commit-chinese', content: '提交信息用中文写。', digest: 'sha1:b', updatedAt: 222 })
 const REVIEWED = '记忆梦境核实过这一对，拿不准，交给你定。'
+const UNCHANGED = '记忆梦境看过这一对，这次没有改，原因在梦境报告里。'
 const PENDING = '记忆梦境下次运行时会核实并处理这一对。你也可以现在直接处理。'
 const UNREAD = '这条记忆这次没读到，重新体检后再处理。'
 const UNREAD_HINT = '有一条记忆没读到，先点「立即体检」'
@@ -35,6 +36,14 @@ describe('横向冲突卡上和记忆梦境有关的说明', () => {
     expect(within(el).getByText(REVIEWED)).toBeInTheDocument()
     expect(within(el).getByText('这条还没有建议')).toBeInTheDocument()
     expect(within(el).queryByText(PENDING)).toBeNull()
+  })
+
+  it('梦境看过、这次没有改：标题下写原因在梦境报告里，不写拿不准；建议和按钮照旧', () => {
+    setup([card({ suggestion: keepA, dreamsNote: 'unchanged' })], MODEL)
+    const el = itemOf(horizontal.summary)
+    expect(within(el).getByText(UNCHANGED)).toHaveClass('pm-conflict-note')
+    expect(within(el).queryByText(REVIEWED)).toBeNull()
+    expect(rowLabels(el)).toEqual(['其他处理', '按建议处理'])
   })
 
   it('梦境下一轮会处理、还没有建议：替掉「这条还没有建议」，下面照旧是「其他处理」「给出建议」', () => {

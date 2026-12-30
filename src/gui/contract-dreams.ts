@@ -126,7 +126,24 @@ export const dreamsRunReportSchema = z.object({
     counts: dreamsSkipCountsSchema.optional(),
   }).optional(),
   names: z.record(z.string(), z.string()),
+  /** 归档和删除状态只在读报告时查询，查不到就不带。 */
+  investigation: z.object({
+    chainId: z.string().optional(),
+    sessions: z.array(z.object({
+      sessionId: z.string(), state: z.string(), reason: z.string().optional(), note: z.string().optional(),
+      steps: z.number().optional(), usageTokens: z.number().optional(), at: z.number(),
+      isArchived: z.boolean().optional(), isGone: z.boolean().optional(),
+    })),
+    fallback: z.string().optional(),
+    kept: z.array(z.object({ memoryId: z.string().optional(), findingId: z.string().optional(), memoryIds: z.array(z.string()).optional(), reason: z.string() })),
+    rejected: z.array(z.object({ action: z.string(), memoryId: z.string().optional(), reason: z.string() })),
+  }).optional(),
+  suggestions: z.array(z.object({
+    kind: z.string(), memoryIds: z.array(z.string()), cause: z.string(),
+    reason: z.string().optional(), missing: z.array(z.string()).optional(),
+  })).optional(),
   changes: z.array(z.object({
+    isImportant: z.literal(true).optional(),
     op: z.string(), memoryId: z.string(), kind: z.string(), group: z.string().optional(), isUndoable: z.boolean(), blockReason: runBlockReasonSchema.optional(),
     /** 这一项（成组的整组）全部回执的 op：整批撤销被其中任一条挡住时按它找到这一项。 */
     ops: z.array(z.string()).optional(),
@@ -138,6 +155,8 @@ export const dreamsRunReportSchema = z.object({
   results: z.array(z.object({
     group: z.string(), op: z.string().optional(), fromKind: z.string(), change: z.string(), newer: z.string(), older: z.string(),
     isImportant: z.literal(true).optional(), reason: z.string(), excerpts: z.array(reportExcerptSchema), olderBoundNote: z.string().optional(),
+    /** 按用户后来在别的对话里说的改了 older 这一条，newer 只是原来和它矛盾的另一条；依据节选里有那句原话。 */
+    isLaterSaid: z.literal(true).optional(),
     /** 旧的一方用出处时间当上限时上限那一刻：界面有它就按语言写成说明，没有（旧报告）才显示 olderBoundNote 整句。 */
     olderBoundAt: z.number().optional(),
     /** 和直接做了的同一套撤销资格（见 RUN_BLOCK_REASONS）。 */
@@ -162,6 +181,7 @@ export const dreamsRunReportSchema = z.object({
      * 回执已不在时 isUndone；撤不了时带 blockReason（见 RUN_BLOCK_REASONS）。
      */
     filled: z.array(z.object({
+      isImportant: z.literal(true).optional(),
       memoryId: z.string(), kind: z.string(), opId: z.string(), excerpts: z.array(reportExcerptSchema), gap: z.string().optional(),
       receiptOp: z.string().optional(), isUndone: z.literal(true).optional(), blockReason: runBlockReasonSchema.optional(),
     })),
@@ -171,6 +191,7 @@ export const dreamsRunReportSchema = z.object({
      * 采纳后 receiptOp 是能按 op 撤的回执，回执已不在时 isUndone，撤不了时带 blockReason（见 RUN_BLOCK_REASONS）。
      */
     proposals: z.array(z.object({
+      isImportant: z.literal(true).optional(),
       memoryId: z.string(), kind: z.string(), content: z.string(), reason: z.string().optional(), excerpts: z.array(reportExcerptSchema),
       id: z.string().optional(), state: z.string().optional(), summary: z.string().optional(), factTime: z.string().optional(), original: z.string().optional(), type: z.string().optional(),
       isAdoptable: z.boolean().optional(), receiptOp: z.string().optional(), isUndone: z.literal(true).optional(), blockReason: runBlockReasonSchema.optional(),

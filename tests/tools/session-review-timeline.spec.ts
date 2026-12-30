@@ -854,7 +854,7 @@ it.each([[0, 5], [0, 15], [15, 0]])('合并保留第 %i 秒的原文并入第 %i
     ? JSON.stringify({ merges: [{ keep: keeper!.id, merge: [piece!.id], name: old.name, content: old.content, summary: old.summary, tags: old.tags }] })
     : base.complete(prompt, signal, onUsage) }
   const deps = runDeps(w)
-  const merge = mergeFragmentsStep({ store: w.store, dreams: w.dreams, minActive: 1 })
+  const merge = mergeFragmentsStep({ store: w.store, dreams: w.dreams, decisions: w.decisions, tier: () => 'trust', focusTypes: () => [], minActive: 1 })
   reply({ ...item, evidence: [2] })
   const r = await runDreams(W, { by: 'manual' }, { ...deps, plan: [deps.plan[0]!, merge, sessionReviewStep(reviewDeps(w))] })
   expect(await activeOf(w)).toMatchObject([{ id: keeper!.id, content: old.content }])

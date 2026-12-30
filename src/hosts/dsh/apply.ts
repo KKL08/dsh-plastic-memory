@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import { errorLogLine, logLine } from '../../secrets.ts'
 import type { MemoryLogger } from '../../store.ts'
+import { resolveDreamSessionRetention } from '../../retention.ts'
 import { assembleCore } from '../../assembly/core.ts'
 import { assertFormatSupported } from '../../storage/root-contract.ts'
 import { agentsMdPath, defaultDshDataDir, localStateDir as localStateDirOf } from './data-dir.ts'
@@ -34,11 +35,12 @@ import { createSessionAttribution } from './session-attribution.ts'
 import { createWorkspaceBindings } from './workspace-bindings.ts'
 import { createDshDialogueRouting, createDshSessionSearch } from './session-search.ts'
 import { createSessionToolsDetector, recordSessionToolDialogue } from './session-tools.ts'
+import { createDreamAgentHost, installDreamSessionIsolation, isDreamSession } from './dream-session.ts'
 import { createDshWorkspaces } from './workspaces.ts'
 import type { Config } from './config.ts'
 import type { ProjectAttribution, ProjectAttributor, SessionFacts } from '../../capabilities/project-attribution.ts'
 import type { ReadEventFn } from '../../tools/source.ts'
-import { changeNoticeMessageBody, lastVisibleSnapshot, shouldSendSnapshot, snapshotMessageBody, type CHANGE_NOTICE_KIND } from '../../snapshot-message.ts'
+import { changeNoticeMessageBody, lastVisibleSnapshot, shouldSendSnapshot, snapshotMessageBody, type CHANGE_NOTICE_KIND, type DREAM_NOTICE_KIND } from '../../snapshot-message.ts'
 import { createBackgroundLlmResolver } from '../../governance/background-llm.ts'
 import { isKnownTier } from '../../governance/dreams-tiers.ts'
 import { isKnownMaxDrillDowns } from '../../governance/drill-down.ts'
@@ -67,17 +69,19 @@ declare module '@deepseek-ai/dsh-llm/types' {
     /**
      * 本插件的消息，两种形态：
      *  - snapshot：长期记忆快照，同一来源的新快照取代旧的；唯一一节的正文就是快照文本。
-     *  - notice：变化通知（插件字段 notice 为 change），summary 是宿主限 120 字的一句概括。快照比对不认它。
+     *  - notice：变化通知或记忆梦境，summary 是宿主限 120 字的一句概括。快照比对不认它。
      */
     'plastic-memory': { kind: 'plastic-memory' } & (
       | Extract<ContextFormed, { form: 'snapshot' }>
-      | (Extract<ContextFormed, { form: 'notice' }> & { notice: typeof CHANGE_NOTICE_KIND })
+      | (Extract<ContextFormed, { form: 'notice' }> & { notice: typeof CHANGE_NOTICE_KIND | typeof DREAM_NOTICE_KIND })
     )
   }
 }
 
 /** session/created 回调里用得到的最小 session 结构（真实类型是 dsh-session 的 Session）。 */
 type SessionLike = object & { header?: { id?: string; cwd?: string; delegationDepth?: number; parentSession?: string } }
+
+const isDream = (session: SessionLike | undefined) => session?.header?.id !== undefined && isDreamSession(session.header.id)
 
 /** 宿主收到的文字和异常都遮盖密钥、折成一行。保留参数个数和其余参数的原值。 */
 export function diagnosticLogger(host: MemoryLogger): MemoryLogger {
@@ -88,6 +92,7 @@ export function diagnosticLogger(host: MemoryLogger): MemoryLogger {
 }
 
 export async function apply(ctx: Context, config: Config) {
+  installDreamSessionIsolation(ctx)
   const log = diagnosticLogger(ctx.logger)
   // 插件本次加载的时刻：健康视图带给右侧栏，判断冻结快照是否早于这次启动
   const bootedAt = Date.now()
@@ -201,7 +206,9 @@ export async function apply(ctx: Context, config: Config) {
     workspacesOf, noReview, isDialogueEnabled, dialogueStore, dialogueCatchup, snapshotCache, callCap, fullTextLedger, onRaiseFailed, incremental, isProjectGone, toolDeps, settingChanges,
   } = core
   // 工作区对照：每个工作区用哪份项目记忆，项目现在在哪个文件夹
-  const workspaces = createDshWorkspaces(ctx)
+  const dreamSessionRetention = () => resolveDreamSessionRetention(config.brewingDreams.sessionRetention.get(), config.brewingDreams.keepSessions.get())
+  const dreamAgent = createDreamAgentHost(ctx, localStateDir, log, dreamSessionRetention)
+  const workspaces = createDshWorkspaces(ctx, localStateDir)
   // 登记清单：例行同步和建对照共用这一个，同时只写一份
   const registryManifest = new RegistryManifest({ memoryRoot, localStateDir, workspaces })
   let isUnloading = false
@@ -346,7 +353,7 @@ export async function apply(ctx: Context, config: Config) {
       isGovernanceEnabled: () => config.governance.enabled.get(),
       getReadEvent,
       maxTopics: () => config.index.maxTopics.get(),
-      dreamsSwitches: dreams, dreamSnapshots,
+      dreamsSwitches: dreams, dreamSnapshots, investigationSessionStatus: dreamAgent.investigationSessionStatus,
       // 关掉梦境后由自动体检接手，也叫它查一次，不等它自己的定时检查
       onDreamsChanged: () => {
         void dreamsScheduler?.recheck()
@@ -406,10 +413,12 @@ export async function apply(ctx: Context, config: Config) {
       table: sidecar.activity, processId: genId('proc'), log, now: () => Date.now(),
       interval: (callback, delayMs) => timer.interval(callback, delayMs),
       source: {
-        onStatus: listener => ctx.on('agent/status', ({ agent, status }) => { listener(agent, status) }),
+        onStatus: listener => ctx.on('agent/status', ({ agent, status }) => {
+          if (!isDream(agent.session)) listener(agent, status)
+        }),
         list: () => {
-          const agents = ctx.get('agents') as { list?(): Array<{ status: string }> } | undefined
-          return agents?.list?.().map(agent => ({ agent, status: agent.status }))
+          const agents = ctx.get('agents') as { list?(): Array<{ session: SessionLike; status: string }> } | undefined
+          return agents?.list?.().filter(agent => !isDream(agent.session)).map(agent => ({ agent, status: agent.status }))
         },
         // 不经会话适配器：这里只为判空闲，不往会话归属对照里记
         workspaceKeyOf: async agent => (await attributeSession(factsOf((agent as { session?: SessionLike }).session?.header))).projectKey ?? GLOBAL_SCOPE_KEY,
@@ -417,10 +426,11 @@ export async function apply(ctx: Context, config: Config) {
     })
     activityBoard = board
     void board.start().catch((err: unknown) => { log.warn('[plastic-memory] 活动表启动失败，记忆梦境不会自动运行', err) })
+    const tiers = { tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get() }
     // 回看补记（记忆梦境的一步）和它的未回看计数共用：不经会话适配器，列会话不往会话归属对照里记
     const reviewDeps: SessionReviewDeps = {
       store, dreams, host, noReview, workspacesOf, types: () => registry.all(),
-      tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get(),
+      ...tiers,
       config: () => dreamsConfig().config, now: () => Date.now(),
     }
     // 记忆梦境：独立定时检查门槛
@@ -441,13 +451,19 @@ export async function apply(ctx: Context, config: Config) {
         isGovernanceEnabled: () => config.governance.enabled.get(),
         plan: dreamsPlan({
           tidy: { store, checkups, maxTopics: () => config.index.maxTopics.get(), now: () => Date.now(), typeRecall: type => registry.get(type).recall, log },
-          merge: { store, dreams },
+          merge: { store, dreams, decisions, ...tiers },
           // 体检一步沿用梦境模型，不写体检完成记录（这一步不传 checkups）
           checkup: { scan: { store, registry, decisions, dreams, cache: scanCache, ignores, holds, instructions, ...incremental, log } },
-          drill: { store, decisions, host, noReview, maxDrillDowns: () => config.brewingDreams.maxDrillDowns.get(), now: () => Date.now() },
+          investigate: {
+            ...reviewDeps, agent: dreamAgent, store, dreams, decisions, memoryRoot, homeDir, log,
+            isRunRestored: id => dreamSnapshots.isRunRestored(id), maxDrillDowns: () => config.brewingDreams.maxDrillDowns.get(),
+            recordsEnabled: isDialogueEnabled, searchEnabled: () => toolDeps.search.searchSource!() !== 'memory', dialogue: toolDeps.search.dialogue,
+            requestPending: async () => { await views?.request(['pending']) },
+          },
+          drill: { store, decisions, host, noReview, ...tiers, maxDrillDowns: () => config.brewingDreams.maxDrillDowns.get(), now: () => Date.now() },
           resolve: {
             store, decisions, dreams, host, noReview, memoryRoot, homeDir,
-            tier: () => config.brewingDreams.tier.get(), focusTypes: () => config.brewingDreams.focusTypes.get(), now: () => Date.now(), log,
+            isRunRestored: id => dreamSnapshots.isRunRestored(id), ...tiers, now: () => Date.now(), log,
           },
           thin: { store, snapshots, historyRetention, now: () => Date.now(), log },
           review: reviewDeps,
@@ -464,6 +480,7 @@ export async function apply(ctx: Context, config: Config) {
         ...dreamsConfig().badKeys,
         ...(isKnownTier(config.brewingDreams.tier.get()) ? [] : ['tier']),
         ...(isKnownMaxDrillDowns(config.brewingDreams.maxDrillDowns.get()) ? [] : ['maxDrillDowns']),
+        ...dreamSessionRetention().badKeys,
       ],
       log,
     })
@@ -553,13 +570,15 @@ export async function apply(ctx: Context, config: Config) {
   // 类型图内（该包非直接依赖），故按最小结构签名订阅；运行时事件名只是字符串，行为不受影响。
   const lifecycle = ctx as unknown as {
     on(name: 'session/created' | 'session/disposed', fn: (session: SessionLike) => void): () => void
-    on(name: 'session/event', fn: (session: object, event: { type: string; time?: number; data?: unknown }) => void): () => void
+    on(name: 'session/event', fn: (session: SessionLike, event: { type: string; time?: number; data?: unknown }) => void): () => void
   }
   lifecycle.on('session/created', session => {
-    // 已经挂在工作区上的对话，早些建好对照、补上归属记录，不组装。新对话这时多半还没挂上，归哪个项目以每一轮开头认的为准，
-    // 所以这次认不出来也不用管
-    host.prewarm(session).catch(() => {})
-    host.remember(session.header)
+    if (!isDream(session)) {
+      // 已经挂在工作区上的对话，早些建好对照、补上归属记录，不组装。新对话这时多半还没挂上，归哪个项目以每一轮开头认的为准，
+      // 所以这次认不出来也不用管
+      host.prewarm(session).catch(() => {})
+      host.remember(session.header)
+    }
     // 第一个会话出现时写一遍全局视图（不 await）：浏览器半侧首次打开记忆页要有内容。
     if (startupViewsPending && views) {
       startupViewsPending = false
@@ -568,7 +587,7 @@ export async function apply(ctx: Context, config: Config) {
   })
   lifecycle.on('session/disposed', session => { host.endTurn(session) })
   lifecycle.on('session/event', (session, event) => {
-    callCap.observe(session, event)
+    if (!isDream(session)) callCap.observe(session, event)
     // 这一轮定下的项目只给这一轮派出的子 agent 跟着用，结束后会话对象可能还留着
     if (event.type === 'turn/end') host.endTurn(session)
     // 快照按 session 冻结，压缩结束后由下一个发送点重建。
@@ -587,6 +606,7 @@ export async function apply(ctx: Context, config: Config) {
   deletions.on('workspace/session-deleted', ({ sessionIds }) => { for (const id of sessionIds) dialogueCatchup.dropSession(id) })
   // 用户自己装了宿主的官方会话工具时，它给过模型的整条原话也算本会话给过。只旁听定稿后的结果，不改它
   ctx.on('tools/result', (exec, result) => {
+    if (isDream(exec.agent?.session)) return
     sessionTools?.observe(exec, result)
     recordSessionToolDialogue(exec, result, { ledger: fullTextLedger, evidence: dialogueCatchup.evidence, host })
   })
@@ -621,6 +641,7 @@ export async function apply(ctx: Context, config: Config) {
   // 之后的空 decision：系统提示词已在 node 0，直接追加到会话尾部。
   // prepend 让本监听排在最外层，不依赖插件加载顺序。
   ctx.on('agent/pre-step', async ({ agent, turn, step, signal }, next) => {
+    if (isDream(agent.session)) return next()
     const decision = await next()
     if (decision.kind !== 'enter' || signal.aborted) return decision
     if (decision.messages.length === 0 && step === 1) return decision
@@ -663,12 +684,14 @@ function beforeRetry(ctx: Context, appendLatest: (session: Session, signal: Abor
     ): () => void
   }
   requests.on('agent/request-error', async ({ agent, signal }, next) => {
+    if (isDream(agent.session)) return next()
     const action = await next()
     if (action?.kind === 'retry') await appendLatest(agent.session, signal)
     return action
   }, { prepend: true })
   // 回复被输出上限截断时，压缩放在下游的 beforeResend 里：要等它做完，才能按压缩后的可见历史判断发不发
   requests.on('agent/request-finish', async ({ agent, signal }, next) => {
+    if (isDream(agent.session)) return next()
     const action = await next()
     if (action?.kind !== 'retry') return action
     return {

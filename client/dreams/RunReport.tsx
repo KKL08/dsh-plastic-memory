@@ -1,10 +1,12 @@
 /**
  * 运行记录：每次运行一行可折叠的标题「时间 · 状态」。最近一次展开，其余收起，超过 5 次的收进「展开更早的」。
- * 标题行右侧是一行概要（改了几条记忆、整理了几个主题、几份稿等你看），收起时也看得到。展开后依次是：「改了哪些记忆」，一条改动一行
- * （处理矛盾、补上的内容、采纳过的稿、回看补记写下的都在这里），先露 5 行 → 主题名 → 「有 N 份稿等你看」→「看了哪些对话」（默认收起）
+ * 标题行右侧是一行概要（改了几条记忆、整理了几个主题、几份稿等你看、几条建议），收起时也看得到。展开后依次是：梦境的结论和「查看过程」
+ * （见 Investigation.tsx）→「改了哪些记忆」，一条改动一行
+ * （处理矛盾、补上的内容、采纳过的稿、回看补记写下的都在这里，动了重要记忆的排最前），先露 5 行 → 主题名 → 「有 N 份稿等你看」→
+ * 「建议」「看过，不用改」「没有采用的改动」→「看了哪些对话」（默认收起）
  * → 末尾「还原到这次运行之前」（这一串此刻能还原时才有）。范围有做到一半的还原时，列表上方写「上次还原没做完」和两个处理按钮。
  * - 一行写记忆名和一句白话：标签写加了、去掉了哪些（只有一侧读得到时那一侧照列标签）；时间类字段、召回档位直接写改前改后，
- *   有效期按日期写；名称、摘要、正文的改前改后收在「看改前改后」里。不放依据引文。
+ *   有效期按日期写；名称、摘要、正文的改前改后收在「看改前改后」里。不放依据引文，只有按用户后来说的改掉的矛盾附上那句原话。
  * - 梦境自动整理的行不给撤销，要退回就整串还原；只有用户采纳的稿那几行（采纳过的推断补充、交给你又被采纳的）留单撤。
  *   撤销按钮能不能点只作提示，以点下时 undo 的结果为准；正在运行的那次显示、不能撤；改前快照过了保留期的不给按钮，写过期。
  * - 还原先发预览拿条数，再弹确认框（焦点在「取消」）；确认后才真的还原，做成后重取报告，这一串写「已还原 · 时刻」，
@@ -20,7 +22,7 @@ import type { Failure, Ok, UndoBlock } from '../command/protocol.ts'
 import type { BorrowedSession } from '../gateway.ts'
 import { formatCalendarDay, formatDayTime, formatNumber, useT, type Translate } from '../i18n.tsx'
 import type { LocaleKey } from '../locales.ts'
-import { scopeLabel, type PageScope } from '../nav.ts'
+import { scopeLabel, type NavStore, type PageScope } from '../nav.ts'
 import { RequestBox } from '../pending/model-edit.tsx'
 import { RECALL_MODES } from '../memory-types.ts'
 import { Dialog } from '../ui/controls.tsx'
@@ -32,6 +34,7 @@ import { Icon } from '../ui/Icon.tsx'
 import { Module } from '../ui/Module.tsx'
 import { StatusMarker } from '../ui/StatusMarker.tsx'
 import { dreamsCauseText } from './cause-text.ts'
+import { Conclusion, Findings } from './Investigation.tsx'
 import { nameOf, scopedName, sessionTitle } from './names.ts'
 import { draftCount, runItems, type Proposal, type ReportLoad, type ReviewItem } from './report.ts'
 
@@ -128,22 +131,38 @@ const SHOWN_TOPICS = 3
 /** 行里直接写的改前改后，值超过这么长截断。 */
 const INLINE_MAX = 60
 
-export function RunReport({ scope, session, load, isOff, focus, now, headingRef, onChanged, onShowDrafts }: {
+interface RunListProps {
   scope: PageScope
   session: BorrowedSession
+  /** 打开梦境会话的出口从这里取。 */
+  nav: NavStore
   load: ReportLoad
   /** 这个范围的梦境关着（有记录时上方写一句）。 */
   isOff: boolean
   /** 立即运行刚做完的那次：展开并滚到它（nonce 每次运行换新，同一批次再跑一次也展开）。 */
   focus?: { entryId: string; nonce: number } | undefined
   now: number
-  /** 运行记录的标题（从别处跳过来时焦点落在它上面）。 */
-  headingRef?: Ref<HTMLHeadingElement>
   /** 自己的命令做成后（或报告已落后）重取报告。 */
   onChanged: () => void
-  /** 点了「有 N 份稿等你看」：调用方在本页展开梦境稿所在的那一档。 */
+  /** 点了「有 N 份稿等你看」：调用方带用户到梦境稿所在的那一档。 */
   onShowDrafts: () => void
-}) {
+  /** 在梦境会话里显示时是那场会话的 id：不出打开它自己的入口。 */
+  currentSessionId?: string | undefined
+}
+
+/** 记忆页的运行记录：小标题带次数，下面是列表。headingRef 是小标题（从别处跳过来时焦点落在它上面）。 */
+export function RunReport({ headingRef, ...props }: RunListProps & { headingRef?: Ref<HTMLHeadingElement> }) {
+  const t = useT()
+  const count = props.load.kind === 'ready' ? runItems(props.load.report.runs).length : 0
+  return (
+    <Module title={t('dreams.runs.title')} count={count > 0 ? formatNumber(count) : undefined} headingRef={headingRef}>
+      <RunList {...props} />
+    </Module>
+  )
+}
+
+/** 运行记录的列表，不带小标题。 */
+export function RunList({ scope, session, nav, load, isOff, focus, now, onChanged, onShowDrafts, currentSessionId }: RunListProps) {
   const t = useT()
   const runner = useCommandRunner(session)
   const [isMore, setMore] = useState(false)
@@ -206,6 +225,7 @@ export function RunReport({ scope, session, load, isOff, focus, now, headingRef,
                   undo={undoOf(r)}
                   entryOf={entryOf}
                   scope={scope}
+                  nav={nav}
                   isFirst={i === 0}
                   runner={runner}
                   retentionDays={days}
@@ -213,6 +233,7 @@ export function RunReport({ scope, session, load, isOff, focus, now, headingRef,
                   now={now}
                   onChanged={onChanged}
                   onShowDrafts={onShowDrafts}
+                  currentSessionId={currentSessionId}
                 />
               ))}
             </ul>
@@ -223,11 +244,7 @@ export function RunReport({ scope, session, load, isOff, focus, now, headingRef,
       </>
     )
   }
-  return (
-    <Module title={t('dreams.runs.title')} count={list.length > 0 ? formatNumber(list.length) : undefined} headingRef={headingRef}>
-      <div ref={root} className="pm-dreams-runs-block">{body}</div>
-    </Module>
-  )
+  return <div ref={root} className="pm-dreams-runs-block">{body}</div>
 }
 
 /** 正在做的还原、回到还原前、撤回（报告里范围被认领着的那几样）各写哪一句。 */
@@ -487,6 +504,7 @@ type Row = {
   lines: readonly ReactNode[]
   details: readonly Detail[]
   undo: ReactNode
+  isImportant: boolean
   /** 单撤的反馈画在这一行下面；没有撤销的行没有。 */
   feedbackId: string | undefined
 }
@@ -494,7 +512,7 @@ type Row = {
 /** 还原的条数（预览和真的还原回的是同一份，和实际写回取自同一份清单）。 */
 type RestoreOutcome = NonNullable<Ok['dreamsRestore']>
 
-function Run({ run, isRestorable, undo, entryOf, scope, isFirst, runner, retentionDays, focusNonce, now, onChanged, onShowDrafts }: {
+function Run({ run, isRestorable, undo, entryOf, scope, nav, isFirst, runner, retentionDays, focusNonce, now, onChanged, onShowDrafts, currentSessionId }: {
   /** 这一项的报告（一串合成的，见 runItems）。 */
   run: DreamsRunReport
   /** 出不出「还原到这次运行之前」：这一串此刻能还原，且这个范围没有做到一半的还原。 */
@@ -504,6 +522,7 @@ function Run({ run, isRestorable, undo, entryOf, scope, isFirst, runner, retenti
   /** 回执所在的批次条目：采纳稿的单撤按它发。 */
   entryOf: (op: string) => string
   scope: PageScope
+  nav: NavStore
   isFirst: boolean
   runner: CommandRunner
   retentionDays: number
@@ -511,6 +530,7 @@ function Run({ run, isRestorable, undo, entryOf, scope, isFirst, runner, retenti
   now: number
   onChanged: () => void
   onShowDrafts: () => void
+  currentSessionId: string | undefined
 }) {
   const t = useT()
   const [isOpen, setOpen] = useState(isFirst)
@@ -612,7 +632,7 @@ function Run({ run, isRestorable, undo, entryOf, scope, isFirst, runner, retenti
   const detailsOf = (op: string | undefined) => (op === undefined ? [] : run.changes.find(c => (c.ops ?? [c.op]).includes(op) && c.kind === 'edit')?.details ?? [])
   const importantChip = <Chip variant="neutral">{t('dreams.result.important')}</Chip>
   const receiptRow = (key: string, op: string | undefined, head: ReactNode, lines: readonly ReactNode[], details: readonly Detail[], undo: ReactNode, isImportant = false): Row => ({
-    key, head: <>{isImportant ? importantChip : null}<span className="pm-dreams-row-text">{head}</span></>, lines, details, undo,
+    key, head: <>{isImportant ? importantChip : null}<span className="pm-dreams-row-text">{head}</span></>, lines, details, undo, isImportant,
     feedbackId: undo === null || op === undefined ? undefined : opKey(run.entryId, op),
   })
   const rows: Row[] = [
@@ -620,34 +640,36 @@ function Run({ run, isRestorable, undo, entryOf, scope, isFirst, runner, retenti
       key: `c|${c.op}`,
       head: (
         <>
+          {c.isImportant === true ? importantChip : null}
           <Chip variant="result">{changeChip(t, c)}</Chip>
           <span className="pm-dreams-row-text">{t('dreams.quoted', { text: run.names[c.memoryId] ?? t('dreams.runs.gone') })}</span>
         </>
       ),
       lines: changeLines(t, c, now), details: c.kind === 'edit' ? foldDetails(c.details ?? []) : [],
-      undo: null, feedbackId: undefined,
+      undo: null, feedbackId: undefined, isImportant: c.isImportant === true,
     })),
     ...run.results.map((r): Row => ({
       key: `group|${run.entryId}|${r.group}`,
       head: (
         <>
           {r.isImportant === true ? importantChip : null}
-          <span className="pm-dreams-row-text">{t(resultKey(r.change), { newer: nameOf(t, run, r.newer), older: nameOf(t, run, r.older) })}</span>
+          <span className="pm-dreams-row-text">{t(r.isLaterSaid === true ? 'dreams.result.laterSaid' : resultKey(r.change), { newer: nameOf(t, run, r.newer), older: nameOf(t, run, r.older) })}</span>
         </>
       ),
       lines: [
+        ...(r.isLaterSaid === true ? r.excerpts.filter(e => e.speaker === 'user').map(e => t('dreams.result.saidLater', { text: e.text })) : []),
         <span key="reason" className="pm-dreams-oneline" title={r.reason}>{r.reason}</span>,
         // 有上限的时刻就按界面语言拼句；旧报告只有服务端存的整句，照原样显示
         ...(r.olderBoundAt !== undefined ? [t('dreams.result.olderBound', { date: formatCalendarDay(r.olderBoundAt, now, t) })]
           : r.olderBoundNote !== undefined ? [r.olderBoundNote] : []),
       ],
       details: foldDetails((r.details ?? []).filter(d => d.kind === 'edit')),
-      undo: null, feedbackId: undefined,
+      undo: null, feedbackId: undefined, isImportant: r.isImportant === true,
     })),
-    ...filled.map(f => receiptRow(`f|${f.opId}`, f.receiptOp, filledText(t, run, f), [], foldDetails(detailsOf(f.receiptOp)), null)),
+    ...filled.map(f => receiptRow(`f|${f.opId}`, f.receiptOp, filledText(t, run, f), [], foldDetails(detailsOf(f.receiptOp)), null, f.isImportant)),
     ...adopted.map(p => receiptRow(
       `p|${p.receiptOp!}`, p.receiptOp, filledText(t, run, p), [], foldDetails(detailsOf(p.receiptOp)),
-      adoptedUndo(p.isUndone === true, p.receiptOp, p.memoryId, p.blockReason),
+      adoptedUndo(p.isUndone === true, p.receiptOp, p.memoryId, p.blockReason), p.isImportant,
     )),
     ...receiptItems.map(item => receiptRow(
       `r|${item.id}`, item.receiptOp, reviewItemText(t, run, item),
@@ -656,17 +678,19 @@ function Run({ run, isRestorable, undo, entryOf, scope, isFirst, runner, retenti
       item.action === 'handed' && item.draftState === 'adopted' && item.isUndone !== true ? adoptedUndo(false, item.receiptOp, item.memoryId, item.blockReason) : null,
       item.isImportant,
     )),
-  ]
+  ].sort((a, b) => Number(b.isImportant) - Number(a.isImportant))
   const shownRows = isAllRows ? rows : rows.slice(0, SHOWN_ROWS)
 
   const topics = run.indexTopics ?? []
   const drafts = draftCount(run)
+  const suggestions = run.suggestions?.length ?? 0
   const changedMemories = changedMemoryCount(run)
   const summary = [
     // 整批撤销过的运行：改动都撤了，写撤销了几条，不写改了几条（读起来像改动还在）
     changedMemories > 0 ? t(isUndone ? 'dreams.runs.summary.undoneChanges' : 'dreams.runs.summary.changes', { n: formatNumber(changedMemories) }) : '',
     topics.length > 0 ? t('dreams.runs.summary.topics', { n: formatNumber(topics.length) }) : run.indexOps > 0 ? t('dreams.index.line', { n: formatNumber(run.indexOps) }) : '',
     drafts > 0 ? t('dreams.runs.summary.drafts', { n: formatNumber(drafts) }) : '',
+    suggestions > 0 ? t('dreams.runs.summary.suggestions', { n: formatNumber(suggestions) }) : '',
   ].filter(s => s !== '')
 
   return (
@@ -682,6 +706,7 @@ function Run({ run, isRestorable, undo, entryOf, scope, isFirst, runner, retenti
       {isOpen
         ? (
           <div id={bodyId} className="pm-dreams-run-body">
+            {run.investigation !== undefined ? <Conclusion investigation={run.investigation} nav={nav} currentSessionId={currentSessionId} /> : null}
             {run.restoreNote !== undefined ? <p className="pm-dreams-note">{t('dreams.runs.restoreNote', { note: run.restoreNote })}</p> : null}
             {run.skipped !== undefined ? <SkippedNote skipped={run.skipped} /> : null}
             {isUndone && review?.items.some(i => i.action === 'handed') ? <p className="pm-dreams-row-sub">{t('dreams.runs.undoAll.undoneReview')}</p> : null}
@@ -709,7 +734,8 @@ function Run({ run, isRestorable, undo, entryOf, scope, isFirst, runner, retenti
             {drafts > 0
               ? <button type="button" className="pm-link pm-dreams-more" onClick={onShowDrafts}>{t(drafts === 1 ? 'dreams.runs.drafts.one' : 'dreams.runs.drafts', { n: formatNumber(drafts) })}</button>
               : null}
-            {review !== undefined ? <Sessions run={run} receipts={new Set(receiptItems.map(i => i.id))} /> : null}
+            <Findings run={run} />
+            {review !== undefined && (review.sessions.length > 0 || review.unavailable !== undefined) ? <Sessions run={run} receipts={new Set(receiptItems.map(i => i.id))} /> : null}
             {/* 还原在展开后的末尾：看完这次做了什么再决定 */}
             {isRestorable
               ? (
@@ -1206,7 +1232,7 @@ export const runReportCss = `
 .pm-dreams-run-summary { flex: 1 1 0; min-width: 0; margin-left: 8px; font-size: 13px; font-weight: 400; color: var(--pm-text-2); text-align: right; overflow-wrap: anywhere; }
 .pm-dreams-run-body { display: flex; flex-direction: column; gap: 12px; padding: 0 0 8px; }
 .pm-dreams-restore-tail { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
-.pm-dreams-run-body > .pm-dreams-more { align-self: flex-start; }
+.pm-dreams-run-body > .pm-dreams-more, .pm-dreams-sessions > .pm-dreams-more { align-self: flex-start; }
 .pm-dreams-row { position: relative; display: flex; flex-direction: column; gap: 4px; border-radius: 8px; }
 .pm-dreams-row-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .pm-dreams-row-text { flex: 1; min-width: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); overflow-wrap: anywhere; }

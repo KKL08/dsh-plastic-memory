@@ -158,6 +158,11 @@ export interface OptionalServices {
   pluginNavigation: {
     openBundle(packageName: string): void
   }
+  /** ui-workspace：在主视图打开一场会话（同时离开记忆页）、取消归档（宿主拒绝时 reject）。 */
+  uiWorkspace: {
+    openSession(sessionId: string): void
+    unarchiveSession?(sessionId: string): Promise<void>
+  }
   /** ui-settings：插件配置（profile 行 id 即 entryId）。 */
   configForms: { get(entryId: string): ConfigForm }
   /** dsh-client-connection：按逻辑通道调宿主那一半注册的处理函数，不绑会话；传输失败 reject。 */

@@ -19,7 +19,8 @@ import { libraryView, pendingView } from '../../../test-views.ts'
 import { registerChatCards, type TurnTailProps } from './index.tsx'
 import { MemoryCommandRow, type MemoryCommandNode } from './MemoryCommandRow.tsx'
 import { MemoryToolRow, type MemoryToolViewProps } from './MemoryToolRow.tsx'
-import { savedTurnDefinition, type SavedMemory, type SavedTurnData } from './saved-turn.ts'
+import { dreamTurnDefinition } from './dream-turn.ts'
+import { SAVED_TURN_KEY, savedTurnDefinition, type SavedMemory, type SavedTurnData } from './saved-turn.ts'
 import { SavedMemoriesCard, savedMemoriesCardCss } from './SavedMemoriesCard.tsx'
 import { MEMORY_TOOLS } from './tool-summary.ts'
 import { LibraryTab } from '../../../library/LibraryTab.tsx'
@@ -1706,19 +1707,19 @@ function tailProps(data: SavedTurnData | undefined, cwd = '/w/app'): TurnTailPro
   const sessions: SessionListState = { ids: ['s1'], byId: { s1: { id: 's1', displayTitle: 's1', running: false, cwd, updatedAt: 1, retainedBy: {} } }, phase: 'ready' }
   return {
     sessionId: 's1', seq: 10,
-    turn: { end: { seq: 20 }, data: { source: () => ({ getSnapshot: () => data, subscribe: () => () => {} }) } },
+    turn: { end: { seq: 20 }, data: { source: key => ({ getSnapshot: () => (key === SAVED_TURN_KEY ? data as never : undefined), subscribe: () => () => {} }) } },
     useSessions: selector => selector(sessions),
     useResource: () => ({ status: 'none', value: undefined, failure: undefined }),
   }
 }
 
 describe('注册', () => {
-  it('九个工具名各注册一个折叠行；uiConversation 就位后注册 Turn 数据和交付卡', () => {
+  it('记忆工具名各注册一个折叠行，梦境的提交另注册一张卡；uiConversation 就位后注册 Turn 数据、交付卡和梦境的结果卡', () => {
     const { registered, definitions } = fakeHost()
-    expect(registered.filter(r => r.options.name === 'tool.call.toolview').map(r => r.options.key)).toEqual([...MEMORY_TOOLS])
-    expect(registered.filter(r => r.options.name === 'conversation.chat.turnTail')).toHaveLength(1)
+    expect(registered.filter(r => r.options.name === 'tool.call.toolview').map(r => r.options.key)).toEqual([...MEMORY_TOOLS, 'dream_submit'])
+    expect(registered.filter(r => r.options.name === 'conversation.chat.turnTail').map(r => r.options.id)).toEqual(['plastic-memory-saved', 'plastic-memory-dream'])
     expect(registered.filter(r => r.options.name === 'conversation.chat.commandview').map(r => r.options.key)).toEqual(['memory'])
-    expect(definitions).toEqual([savedTurnDefinition])
+    expect(definitions).toEqual([savedTurnDefinition, dreamTurnDefinition])
   })
 
   it('交付卡插槽：本轮没有新记时什么都不渲染；有时删除经宿主发 /memory forget', async () => {

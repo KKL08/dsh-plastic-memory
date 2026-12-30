@@ -170,11 +170,11 @@ async function dreamOnce() {
   const noReview = { isMarkedNoReview: async () => false }
   const plan = dreamsPlan({
     tidy: { store, checkups: new CheckupRecordStore(new InMemoryKvTable<CheckupRecord>()), maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' },
-    merge: { store, dreams },
+    merge: { store, dreams, decisions, tier: () => 'trust', focusTypes: () => [] },
     // 体检一步下面过滤掉了，不会跑
     checkup: { scan: {} as never },
-    drill: { store, decisions, host, noReview, maxDrillDowns: () => 5, now: () => NOW },
-    resolve: { store, decisions, dreams, host, noReview, memoryRoot: root, tier: () => 'trust', focusTypes: () => [], now: () => NOW, log: { info() {}, warn() {}, error() {} } },
+    drill: { store, decisions, tier: () => 'trust', focusTypes: () => [], host, noReview, maxDrillDowns: () => 5, now: () => NOW },
+    resolve: { store, decisions, dreams, isRunRestored: async () => false, host, noReview, memoryRoot: root, tier: () => 'trust', focusTypes: () => [], now: () => NOW, log: { info() {}, warn() {}, error() {} } },
     // 疏化一步下面过滤掉了，不会跑
     thin: { store, snapshots, historyRetention: () => HISTORY_RETENTION_DEFAULTS, now: () => NOW, log: { info() {}, warn() {}, error() {} } },
     // 回看补记一步下面过滤掉了，不会跑

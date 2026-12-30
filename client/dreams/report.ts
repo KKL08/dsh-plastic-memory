@@ -3,7 +3,7 @@
  * 体检视图没有 dreams（上一个发布版的进程写的）、开关表读不全、视图里没有这个范围时一律按读不到，不当成关、0、跟随。
  */
 import { useEffect, useRef, useState } from 'react'
-import { checkupKey, sameScope, type CheckupView, type DreamsOverview, type DreamsReport, type DreamsRunReport, type ScopeDreams } from '../../src/gui/contract.ts'
+import { checkupKey, sameScope, type CheckupView, type DreamsOverview, type DreamsReport, type DreamsRunReport, type Scope, type ScopeDreams } from '../../src/gui/contract.ts'
 import { NOT_RUN_KEYS } from '../command/protocol.ts'
 import { useGateway, type BorrowedSession } from '../gateway.ts'
 import { useT } from '../i18n.tsx'
@@ -123,13 +123,51 @@ export function runItems(runs: readonly DreamsRunReport[]): RunItem[] {
     groups.set(key, [...(groups.get(key) ?? []), run])
   }
   return [...groups].map(([key, group]): RunItem => {
-    const sorted = [...group].sort((a, b) => b.at - a.at)
+    const sorted = group.map(uniqueSuggestions).sort((a, b) => b.at - a.at)
     if (sorted.length === 1) return { run: sorted[0]!, entryIds: [sorted[0]!.entryId], entryOf: () => sorted[0]!.entryId }
     const owner = new Map<string, string>()
     for (const run of sorted) for (const op of receiptOps(run)) owner.set(op, run.entryId)
     return { run: mergeChain(key, sorted), entryIds: sorted.map(r => r.entryId), entryOf: op => owner.get(op)! }
   }).sort((a, b) => b.run.at - a.run.at)
 }
+
+/**
+ * 从「全部」的报告里挑出开过某场会话的那次运行，连同它的范围和那场会话的状态。report 只留这一项（同一串的几次都在），
+ * 还原没做完的提示只留这个范围的。
+ */
+export function reportOfSession(report: ReadyReport, sessionId: string): { report: ReadyReport; scope: Scope; state: string } | undefined {
+  for (const { run, entryIds } of runItems(report.runs)) {
+    const session = run.investigation?.sessions.find(s => s.sessionId === sessionId)
+    if (session === undefined) continue
+    const { scope } = run
+    const inScope = <T extends { scope: Scope }>(list: readonly T[] | undefined) => list?.filter(x => sameScope(x.scope, scope))
+    return {
+      scope, state: session.state,
+      report: {
+        ...report, runs: report.runs.filter(r => entryIds.includes(r.entryId)),
+        runningRestores: inScope(report.runningRestores), interruptedRestores: inScope(report.interruptedRestores), interruptedUndos: inScope(report.interruptedUndos),
+        restoreUndos: inScope(report.restoreUndos)?.filter(u => u.chain === run.chain),
+      },
+    }
+  }
+  return undefined
+}
+
+type Suggestion = NonNullable<DreamsRunReport['suggestions']>[number]
+
+/** 动作相同、说的是同样几条记忆（不管先后）的建议只列一次：留有重要记忆或会漏内容的那条，别的留后一条。 */
+function dedupe(suggestions: readonly Suggestion[]): Suggestion[] {
+  const isGuarded = (s: Suggestion) => s.cause === 'important' || s.cause === 'lost-content'
+  const byKey = new Map<string, Suggestion>()
+  for (const s of suggestions) {
+    const key = [s.kind, ...[...s.memoryIds].sort()].join('|')
+    const seen = byKey.get(key)
+    if (seen === undefined || isGuarded(s) || !isGuarded(seen)) byKey.set(key, s)
+  }
+  return [...byKey.values()]
+}
+
+const uniqueSuggestions = (run: DreamsRunReport): DreamsRunReport => (run.suggestions === undefined ? run : { ...run, suggestions: dedupe(run.suggestions) })
 
 /** 一次运行里能按 op 撤的回执。 */
 function receiptOps(run: DreamsRunReport): string[] {
@@ -157,6 +195,9 @@ function mergeChain(chain: string, sorted: readonly DreamsRunReport[]): DreamsRu
   const tokens = sorted.flatMap(r => (r.usageTokens === undefined ? [] : [r.usageTokens]))
   const topics = [...new Set(ordered.flatMap(r => r.indexTopics ?? []))]
   const undone = ordered.flatMap(r => r.undoneChanges ?? [])
+  const investigations = ordered.flatMap(r => (r.investigation === undefined ? [] : [r.investigation]))
+  // 让路后接着做的那次可能再提一遍同样的建议
+  const suggestions = dedupe(ordered.flatMap(r => r.suggestions ?? []))
   const skipped = sorted.find(r => r.skipped !== undefined)?.skipped
   return {
     entryId: chain, chain, scope: latest.scope, at: latest.at,
@@ -172,6 +213,15 @@ function mergeChain(chain: string, sorted: readonly DreamsRunReport[]): DreamsRu
     // 跳过的操作只有最近一次运行带（梦境记录只存最近一次）
     ...(skipped !== undefined ? { skipped } : {}),
     names: Object.assign({}, ...ordered.map(r => r.names)) as Record<string, string>,
+    ...(investigations.length > 0
+      ? {
+        investigation: {
+          sessions: investigations.flatMap(i => i.sessions), kept: investigations.flatMap(i => i.kept), rejected: investigations.flatMap(i => i.rejected),
+          ...(investigations.at(-1)!.fallback !== undefined ? { fallback: investigations.at(-1)!.fallback } : {}),
+        },
+      }
+      : {}),
+    ...(suggestions.length > 0 ? { suggestions } : {}),
     changes: ordered.flatMap(r => r.changes),
     results: ordered.flatMap(r => r.results.map(x => ({ ...x, group: `${r.entryId}|${x.group}` }))),
     ...(undone.length > 0 ? { undoneChanges: undone } : {}),

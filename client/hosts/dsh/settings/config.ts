@@ -19,8 +19,9 @@ export type { ConfigForm, ConfigFormSnapshot, ConfigPathOp } from '../host.ts'
 // —— 配置段 ——
 
 import {
-  ACCENTS, DECAY_DAYS_MAX, GENERAL_SCENE, HISTORY_RETENTION_DEFAULTS, MAX_SCENES, SCENE_MAX_TYPES, SEARCH_SOURCES,
-  parseEmbeddingUrl, resolveHistoryRetention, resolveRetentionMs, retentionDays, type SemanticState,
+  ACCENTS, DECAY_DAYS_MAX, DREAM_SESSION_RETENTIONS, DREAM_SESSIONS_KEPT_MAX, GENERAL_SCENE, HISTORY_RETENTION_DEFAULTS, MAX_SCENES, SCENE_MAX_TYPES, SEARCH_SOURCES,
+  parseEmbeddingUrl, resolveDreamSessionRetention, resolveHistoryRetention, resolveRetentionMs, retentionDays,
+  type DreamSessionRetention, type SemanticState,
 } from '../../../../src/gui/contract.ts'
 import {
   BUILTIN_TYPE_NAMES, PRESET_TYPE_NAMES, TYPE_DEFINITIONS,
@@ -28,7 +29,7 @@ import {
 } from '../../../memory-types.ts'
 import { OVERFLOW_MODES, PROMOTE_TARGETS, parsePositiveInt, type PluginConfig } from '../../../plugin-config.ts'
 
-export { ACCENTS, DECAY_DAYS_MAX, GENERAL_SCENE, MAX_SCENES, SCENE_MAX_TYPES, SEARCH_SOURCES }
+export { ACCENTS, DECAY_DAYS_MAX, DREAM_SESSION_RETENTIONS, DREAM_SESSIONS_KEPT_MAX, GENERAL_SCENE, MAX_SCENES, SCENE_MAX_TYPES, SEARCH_SOURCES }
 
 function isBuiltinType(name: string): name is BuiltinTypeName {
   return (BUILTIN_TYPE_NAMES as readonly string[]).includes(name)
@@ -385,6 +386,10 @@ export interface SettingsFields {
   dreamsFocusTypes: string[] | undefined
   /** 记忆梦境最近 7 天的用量上限（brewingDreams.weeklyTokenCap，token），已按服务端的口径读：0 是不设上限。 */
   dreamsWeeklyCap: number
+  /** 跑完的梦境会话怎么留（brewingDreams.sessionRetention），已按服务端的口径读。 */
+  dreamsRetention: DreamSessionRetention
+  /** 只留最近几场时留几场（brewingDreams.keepSessions），草稿里是框里的文字。 */
+  dreamsKeep: string
   /** 每次检索最多返回的字数（search.outputCharBudget），已按服务端拿去和裁剪阈值比的口径读（searchOutputBudgetOf）。 */
   searchOutputBudget: number
   /** 记忆梦境两次运行的最短间隔（brewingDreams.minIntervalDays，天），以下三项同按 resolveDreamsConfig 的口径读。 */
@@ -423,6 +428,8 @@ const PATHS: Record<Exclude<keyof SettingsFields, ListFields>, string[]> = {
   timelineView: ['timelineView'],
   dreamsTier: ['brewingDreams', 'tier'],
   dreamsWeeklyCap: ['brewingDreams', 'weeklyTokenCap'],
+  dreamsRetention: ['brewingDreams', 'sessionRetention'],
+  dreamsKeep: ['brewingDreams', 'keepSessions'],
   searchOutputBudget: ['search', 'outputCharBudget'],
   dreamsIntervalDays: ['brewingDreams', 'minIntervalDays'],
   dreamsMinChanges: ['brewingDreams', 'minChanges'],
@@ -447,7 +454,7 @@ const DEFAULTS: SettingsFields = {
   semanticApiKeyRef: 'PLASTIC_MEMORY_EMBEDDING_API_KEY',
   searchSource: 'both', searchToolOutput: false, memoryQuotes: true, historyCleanup: HISTORY_RETENTION_DEFAULTS.cleanupOldVersions, accent: 'ella',
   timelineView: true, dreamsTier: 'gatekeep', dreamsFocusTypes: undefined,
-  dreamsWeeklyCap: 2_000_000,
+  dreamsWeeklyCap: 2_000_000, dreamsRetention: 'recent', dreamsKeep: '5',
   searchOutputBudget: 7500, dreamsIntervalDays: 7, dreamsMinChanges: 30, dreamsMinMessages: 50, dreamsIdleMinutes: 30,
   scanTokenCap: 200_000,
 }
@@ -649,6 +656,7 @@ export function fieldsOf(section: unknown, user?: unknown): SettingsFields {
   const types = at(section, ['customTypes'])
   const template = at(section, PATHS.template)
   const scenes = scenesOf(at(section, ['scenes']))
+  const sessions = resolveDreamSessionRetention(at(section, PATHS.dreamsRetention), at(section, PATHS.dreamsKeep))
   return {
     template: typeof template !== 'string' || template === '' ? DEFAULTS.template
       : template === GENERAL_SCENE || Object.hasOwn(scenes, template) ? template : GENERAL_SCENE,
@@ -676,6 +684,8 @@ export function fieldsOf(section: unknown, user?: unknown): SettingsFields {
     dreamsTier: stringOr(at(section, PATHS.dreamsTier), DEFAULTS.dreamsTier),
     dreamsFocusTypes: at(user, DREAMS_FOCUS_PATH) === undefined ? undefined : focusTypesOf(at(section, DREAMS_FOCUS_PATH)),
     dreamsWeeklyCap: weeklyCapOf(at(section, PATHS.dreamsWeeklyCap)),
+    dreamsRetention: sessions.mode,
+    dreamsKeep: String(sessions.kept),
     searchOutputBudget: searchOutputBudgetOf(at(section, PATHS.searchOutputBudget)),
     dreamsIntervalDays: dreamsThresholdOf(at(section, PATHS.dreamsIntervalDays), DEFAULTS.dreamsIntervalDays),
     dreamsMinChanges: dreamsThresholdOf(at(section, PATHS.dreamsMinChanges), DEFAULTS.dreamsMinChanges),
@@ -806,7 +816,7 @@ export function semanticProblem(f: Pick<SettingsFields, (typeof SEMANTIC_FIELDS)
 /**
  * 草稿 → 一次提交的操作。只写和已存值不同的字段；scenes、customTypes 按键 set / unset，不整段覆盖
  * （宿主 unset 字典里的键时从 schema 默认值起算再删，删掉的出厂场景不会被补回）。
- * 上限草稿不合法时返回 undefined（调用方不提交）。
+ * 上限、梦境会话留几场的草稿不合法时返回 undefined（调用方不提交）。
  * @param counts 各类型的记忆条数，只用来算没存过时重要记忆类型的缺省（focusTypesIn）；不给按还没读到。
  * @param vector 正在用的向量文件，只用来算没设过维度时框里原来显示什么（shownDimensions）；不给按还没读到。
  * @param isPassageLimitSet 配置里写着原话段数上限（hasPassageLimit）：改检索输出上限时同一次清掉，免得它继续压着、字数调了没效果。
@@ -825,10 +835,10 @@ export function buildOps(saved: SettingsFields, draft: SettingsFields, counts?: 
       if (isNewDimensions) ops.push({ op: 'set', path: PATHS[key], value: parseDimensions(draft.semanticDimensions ?? '') })
       continue
     }
-    if (key === 'budget') {
-      const n = parsePositiveInt(draft.budget)
+    if (key === 'budget' || key === 'dreamsKeep') {
+      const n = parsePositiveInt(draft[key])
       if (n === undefined) return undefined
-      if (String(n) !== saved.budget) ops.push({ op: 'set', path: PATHS.budget, value: n })
+      if (String(n) !== saved[key]) ops.push({ op: 'set', path: PATHS[key], value: n })
       continue
     }
     ops.push({ op: 'set', path: PATHS[key], value: draft[key] })

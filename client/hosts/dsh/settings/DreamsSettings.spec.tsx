@@ -86,7 +86,7 @@ const capLess = () => within(capGroup()).getByRole('button', { name: '少 50 万
 
 const TIER_RESIDENT = '梦境要改重要记忆时，先等你确认，还是直接改。'
 const TIER_INFO = [
-  '先问你：梦境要改重要记忆时，先放进记忆页「待处理」里等你确认；不重要的直接改。',
+  '先问你：梦境要改写或补充重要记忆的正文时，先放进记忆页「待处理」里等你确认；要合并重要记忆时不动手，只在梦境报告里给出建议。不重要的直接改。',
   '梦境自主优化：重要记忆也直接改，梦境报告里排最前、标「重要」，可以撤销。',
   '两档都一样：梦境没把握的改动一律交给你定；上了锁的记忆只提醒，不改。',
 ]
@@ -119,7 +119,7 @@ describe('改重要记忆前', () => {
     expect(control).toHaveAccessibleDescription('Whether Brewing Dreams waits for your confirmation or goes ahead when it wants to change an important memory.')
     fireEvent.click(within(item).getByRole('button', { name: 'About before changing important memories' }))
     expect([...item.querySelector('.pm-info-pop')!.children].map(el => el.textContent)).toEqual([
-      'Ask me first: before Brewing Dreams changes an important memory, it puts the change under To do on the Memory page for you to confirm. Other memories are changed directly.',
+      'Ask me first: when Brewing Dreams wants to rewrite or add to the content of an important memory, it puts the change under To do on the Memory page for you to confirm. When it wants to merge important memories, it only suggests that in the Brewing Dreams report. Other memories are changed directly.',
       'Let Brewing Dreams handle it: important memories are changed too, listed first in the Brewing Dreams report and marked Important, and can be undone.',
       "Either way: changes Brewing Dreams isn't sure about are always left to you, and locked memories only get a reminder and are never changed.",
     ])
@@ -478,7 +478,7 @@ const itemLabels = () => [...part().querySelectorAll('.pm-setting-label')].map(e
 describe('两次运行的最短间隔', () => {
   it('缺省 7 天，排在每周用量上限后面、挨着「更多运行条件」；读屏名少 1 天、多 1 天，一次走 1 天，1–30 天两端停住', () => {
     setup()
-    expect(itemLabels().slice(4, 7)).toEqual(['每周用量上限', '两次运行的最短间隔', '更多运行条件'])
+    expect(itemLabels().slice(5, 8)).toEqual(['每周用量上限', '两次运行的最短间隔', '更多运行条件'])
     expect(intervalGroup()).toHaveTextContent('7 天')
     fireEvent.click(within(intervalGroup()).getByRole('button', { name: '多 1 天' }))
     expect(intervalGroup()).toHaveTextContent('8 天')
@@ -685,5 +685,87 @@ describe('记忆梦境的「更多运行条件」', () => {
       expect(stepGroup(name)).toHaveAccessibleDescription('体检已在配置文件里关闭')
       for (const button of within(stepGroup(name)).getAllByRole('button')) expect(button).toBeDisabled()
     }
+  })
+})
+
+describe('整理完的会话：跑完就归档、只保留最近几场、全部保留', () => {
+  const keep = () => within(part()).getByRole('radiogroup', { name: '整理完的会话' })
+  const option = (name: RegExp) => within(keep()).getByRole('radio', { name })
+  const count = () => within(keep()).getByRole('textbox', { name: '保留几场' })
+  const item = () => keep().closest('.pm-setting') as HTMLElement
+  const dreams = (form: ReturnType<typeof setup>['form']) => (form.getSnapshot().value as { brewingDreams: { sessionRetention: string; keepSessions: number } }).brewingDreams
+
+  it('默认选中「只保留最近 5 场」，说明写过程留在哪', () => {
+    setup()
+    expect(within(keep()).getAllByRole('radio').map(r => r.getAttribute('aria-label'))).toEqual(['跑完就归档', '只保留最近 5 场', '全部保留'])
+    expect(option(/最近 5 场/)).toBeChecked()
+    expect(count()).toHaveValue('5')
+    expect(keep()).toHaveAccessibleDescription('整理的过程留在「记忆梦境」工作区的会话里。')
+    expect(save()).toBeDisabled()
+  })
+
+  it('改数字：确认写前后两种说法，保存后只写 keepSessions', async () => {
+    const { form } = setup()
+    fireEvent.change(count(), { target: { value: '3' } })
+    fireEvent.click(save())
+    expect(confirmLines()).toEqual(['整理完的会话：只保留最近 5 场 → 只保留最近 3 场'])
+    await clickDialogSave()
+    expect(form.calls.at(-1)!.ops).toEqual([{ op: 'set', path: ['brewingDreams', 'keepSessions'], value: 3 }])
+  })
+
+  it.each([['跑完就归档', 'archive'], ['全部保留', 'all']])('选「%s」：只写 sessionRetention，数字不动', async (name, value) => {
+    const { form } = setup()
+    fireEvent.click(option(new RegExp(name)))
+    fireEvent.click(save())
+    expect(confirmLines()).toEqual([`整理完的会话：只保留最近 5 场 → ${name}`])
+    await clickDialogSave()
+    expect(form.calls.at(-1)!.ops).toEqual([{ op: 'set', path: ['brewingDreams', 'sessionRetention'], value }])
+    expect(dreams(form).keepSessions).toBe(5)
+  })
+
+  it('选着别的时直接改数字：换成「只保留最近几场」，两项一起存，确认只写一行', async () => {
+    const { form } = setup({ value: { brewingDreams: { ...DEFAULT_SECTION.brewingDreams, sessionRetention: 'all' } } })
+    expect(option(/全部保留/)).toBeChecked()
+    fireEvent.change(count(), { target: { value: '8' } })
+    expect(option(/最近 8 场/)).toBeChecked()
+    fireEvent.click(save())
+    expect(confirmLines()).toEqual(['整理完的会话：全部保留 → 只保留最近 8 场'])
+    await clickDialogSave()
+    expect(dreams(form)).toMatchObject({ sessionRetention: 'recent', keepSessions: 8 })
+  })
+
+  it.each(['0', '', '2.5', '几场'])('填「%s」：就地写原因，不能保存；换到别的选项，数字回到已存的，又能保存', (text) => {
+    setup()
+    fireEvent.change(count(), { target: { value: text } })
+    expect(count()).toBeInvalid()
+    expect(within(keep()).getByRole('status')).toHaveTextContent('填一个大于 0 的整数。')
+    expect(save()).toBeDisabled()
+    fireEvent.click(option(/全部保留/))
+    expect(count()).toHaveValue('5')
+    expect(count()).toBeValid()
+    expect(save()).toBeEnabled()
+  })
+
+  it('填过 100 就停在 100，照常能存', async () => {
+    const { form } = setup()
+    fireEvent.change(count(), { target: { value: '500' } })
+    expect(count()).toHaveValue('100')
+    expect(count()).toBeValid()
+    fireEvent.click(save())
+    await clickDialogSave()
+    expect(dreams(form).keepSessions).toBe(100)
+  })
+
+  it('项名后的「i」写默认值和上限、哪些不归档、什么时候生效、要哪版 DeepSeek Harness', () => {
+    setup()
+    fireEvent.click(within(item()).getByRole('button', { name: '关于整理完的会话' }))
+    for (const text of ['默认保留最近 5 场，最多可以填 100。', '你在里面发过言的会话一直保留。', '改动在下一场会话结束时生效。', '需要 DeepSeek Harness 0.4.0-rc.1 或更高版本，更早的版本没有这些会话。']) {
+      expect(within(item()).getByText(text)).toBeInTheDocument()
+    }
+  })
+
+  it('体检关着：选项和数字都置灰', () => {
+    setup({ value: { governance: { ...DEFAULT_SECTION.governance, enabled: false } } })
+    for (const control of [...within(keep()).getAllByRole('radio'), count()]) expect(control).toBeDisabled()
   })
 })

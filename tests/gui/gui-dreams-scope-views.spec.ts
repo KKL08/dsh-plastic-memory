@@ -247,19 +247,19 @@ describe('横向冲突卡上和记忆梦境有关的说明', () => {
     expect((await horizontal(e)).dreamsNote).toBe('pending')
   })
 
-  it('梦境看过、依据和两条此刻的扫描指纹一致：核实过、交给你定', async () => {
+  it.each([undefined, 'investigate-1'])('梦境按 %s 看过、依据和两条此刻的扫描指纹一致：核实过、交给你定', async version => {
     const e = world()
     await e.dreams.setEnabled(GLOBAL, true)
     const { entry, left, right } = await seedConflict(e, {}, {}, ['global', 'global'])
-    await e.sidecar.pending.put(entry.id, { ...entry, dreamsReview: { runId: 'run_1', at: NOW, outcome: 'change-unclear', basis: pairBasis([left, right]) } })
+    await e.sidecar.pending.put(entry.id, { ...entry, dreamsReview: { runId: 'run_1', at: NOW, outcome: 'change-unclear', basis: pairBasis([left, right], version) } })
     expect((await horizontal(e)).dreamsNote).toBe('reviewed')
   })
 
-  it('梦境看过之后成员改了：不再算核实过，回到梦境下一轮会处理', async () => {
+  it.each([undefined, 'investigate-1'])('梦境按 %s 看过之后成员改了：不再算核实过，回到梦境下一轮会处理', async version => {
     const e = world()
     await e.dreams.setEnabled(GLOBAL, true)
     const { entry, left, right } = await seedConflict(e, {}, {}, ['global', 'global'])
-    await e.sidecar.pending.put(entry.id, { ...entry, dreamsReview: { runId: 'run_1', at: NOW, outcome: 'change-unclear', basis: pairBasis([left, right]) } })
+    await e.sidecar.pending.put(entry.id, { ...entry, dreamsReview: { runId: 'run_1', at: NOW, outcome: 'change-unclear', basis: pairBasis([left, right], version) } })
     await e.store.updateIfLive({ id: 'mem_a' }, cur => ({ ...cur, content: '提交信息一律用英文写', updatedAt: NOW }))
     expect((await horizontal(e)).dreamsNote).toBe('pending')
   })
@@ -286,6 +286,45 @@ describe('横向冲突卡上和记忆梦境有关的说明', () => {
     expect(await missedNote()).toBe('reviewed')
     await e.store.updateIfLive({ id: 'mem_a' }, cur => ({ ...cur, content: '提交信息一律用英文写', updatedAt: NOW }))
     expect(await missedNote()).toBeUndefined()
+  })
+
+  /** 待处理视图里这条目的卡，按界面读到的样子取（过一遍契约）。 */
+  async function pairCard(e: World, kind: 'conflict-horizontal' | 'missed-change') {
+    const found = pendingViewSchema.parse((await collectGlobalViews(e)).pending).items.find(i => i.kind === kind)
+    if (found?.kind !== 'conflict-horizontal' && found?.kind !== 'missed-change') throw new Error(`没有 ${kind} 卡`)
+    return found
+  }
+  const PLAN = { kind: 'as-versions', current: 'mem_b' } as const
+
+  it.each([
+    ['调查判断两条都不动', 'investigate-1', 'not-same-dimension', 'unchanged'],
+    ['旧步骤给出同样的结论', undefined, 'not-same-dimension', 'reviewed'],
+    ['调查拿不准', 'investigate-1', 'change-unclear', 'reviewed'],
+  ] as const)('%s：冲突卡和漏记的变化卡写同一种说明，只有这次没改时漏记的变化不带建议留作当前的那条', async (_label, version, outcome, note) => {
+    const e = world()
+    await e.dreams.setEnabled(GLOBAL, true)
+    const { entry, left, right } = await seedConflict(e, {}, {}, ['global', 'global'])
+    const dreamsReview = { runId: 'run_1', at: NOW, outcome, basis: pairBasis([left, right], version) }
+    await e.sidecar.pending.put(entry.id, { ...entry, dreamsReview })
+    expect((await pairCard(e, 'conflict-horizontal')).dreamsNote).toBe(note)
+    await e.sidecar.pending.put(entry.id, { ...entry, kind: 'missed-change', plan: PLAN, dreamsReview })
+    const missed = await pairCard(e, 'missed-change')
+    expect(missed.dreamsNote).toBe(note)
+    expect('current' in missed ? missed.current : undefined).toBe(note === 'unchanged' ? undefined : 'mem_b')
+  })
+
+  it('调查判断两条都不动之后成员改了：不再写这次没改，漏记的变化照旧带建议留作当前的那条', async () => {
+    const e = world()
+    await e.dreams.setEnabled(GLOBAL, true)
+    const { entry, left, right } = await seedConflict(e, {}, {}, ['global', 'global'])
+    const dreamsReview = { runId: 'run_1', at: NOW, outcome: 'not-same-dimension' as const, basis: pairBasis([left, right], 'investigate-1') }
+    await e.store.updateIfLive({ id: 'mem_a' }, cur => ({ ...cur, content: '提交信息一律用英文写', updatedAt: NOW }))
+    await e.sidecar.pending.put(entry.id, { ...entry, dreamsReview })
+    expect((await pairCard(e, 'conflict-horizontal')).dreamsNote).toBe('pending')
+    await e.sidecar.pending.put(entry.id, { ...entry, kind: 'missed-change', plan: PLAN, dreamsReview })
+    const missed = await pairCard(e, 'missed-change')
+    expect(missed.dreamsNote).toBeUndefined()
+    expect('current' in missed ? missed.current : undefined).toBe('mem_b')
   })
 
   it('一条全局一条项目的一对：梦境开着也不带说明', async () => {

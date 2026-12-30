@@ -1,9 +1,12 @@
 import type { MemoryStore } from '../store.ts'
 import { mergePlan } from '../governance/changeset-plans.ts'
 import { buildMergePrompt, mergeBasisFingerprint, mergeBatches, mergeGroupId, parseMergeOutput, planMerges } from '../governance/dreams-merge.ts'
+import { dispositionOf, isImportant, resolveTier } from '../governance/dreams-tiers.ts'
+import { lostInMerge } from '../governance/merge-check.ts'
+import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import { MERGE_MIN_ACTIVE } from '../governance/dreams-gate.ts'
 import type { DreamsStore } from '../governance/dreams-records.ts'
-import { DREAMS_APPLY_MAX_OPS, type DreamsStep } from './dreams-run.ts'
+import { DREAMS_APPLY_MAX_OPS, DreamsEntryGone, type DreamsStep } from './dreams-run.ts'
 import { activeMembers, ask, unreadError } from './dreams-tidy.ts'
 
 /**
@@ -18,7 +21,10 @@ import { activeMembers, ask, unreadError } from './dreams-tidy.ts'
  */
 
 export interface MergeStepDeps {
-  store: Pick<MemoryStore, 'readIndex' | 'readRaw'>
+  store: Pick<MemoryStore, 'readIndex' | 'readRaw' | 'writeSection'>
+  decisions: Pick<PendingDecisionsStore, 'appendDreamsSuggestion' | 'appendDreamsImportantIds'>
+  tier: () => unknown
+  focusTypes: () => readonly string[]
   /** 用户撤销过的合并结论。 */
   dreams: Pick<DreamsStore, 'undoneMerges'>
   /** 在用记忆满几条才合并，缺省 MERGE_MIN_ACTIVE；只有测试会传别的值。 */
@@ -61,13 +67,37 @@ export const mergeFragmentsStep = (deps: MergeStepDeps): DreamsStep => ({
       }
       const { drafts, dropped } = planMerges(parsed, shown, { undone, maxMembers: DREAMS_APPLY_MAX_OPS })
       for (const d of dropped) ctx.skip({ kind: 'merge', target: d.target, reason: d.reason })
+      if (!drafts.length) continue
+      // 按回复回来时的出处和类型判重要，落盘核对的依据仍是提问时的那一版。
+      const current = await activeMembers(deps.store, ctx)
       for (const draft of drafts) {
         if (ctx.shouldStop()) return
+        const members = [draft.keeper, ...draft.merged]
+        const memoryIds = members.map(m => m.id)
+        const focus = deps.focusTypes()
+        const important = memoryIds.some(id => {
+          const record = current.get(id)
+          return record !== undefined && isImportant(record, focus)
+        })
+        const hold = dispositionOf({ isLocked: false, isConfident: true, isImportant: important, tier: resolveTier(deps.tier()) }) === 'hold'
+        const missing = hold ? [] : lostInMerge(members, draft.fused)
+        if (hold || missing.length) {
+          // 这一批可能只有建议。空变更集走运行自己的建账路径，不改记忆也不占名额。
+          if (ctx.entryId() === undefined) await ctx.apply([])
+          const saved = await deps.store.writeSection(() => deps.decisions.appendDreamsSuggestion(ctx.runId, {
+            kind: 'merge', memoryIds, ...(hold ? { cause: 'important' } : { cause: 'lost-content', missing }),
+          }))
+          if (!saved) throw new DreamsEntryGone()
+          continue
+        }
         const group = mergeGroupId(ctx.runId, draft.conclusion)
         const plan = mergePlan({ group, keeper: draft.keeper, merged: draft.merged, fused: draft.fused, fingerprint: mergeBasisFingerprint })
         const r = await ctx.apply(plan, { fingerprint: mergeBasisFingerprint })
         ctx.markUnprocessed(r.outcomes.flatMap(o => (o.kind === 'skipped' && o.reason === 'quota' ? [o.memoryId] : [])))
-        if (r.groups?.find(g => g.group === group)?.state === 'applied') ctx.holdForNextRun([draft.keeper.id])
+        if (r.groups?.find(g => g.group === group)?.state === 'applied') {
+          ctx.holdForNextRun([draft.keeper.id])
+          if (important && !await deps.store.writeSection(() => deps.decisions.appendDreamsImportantIds(ctx.runId, [group]))) throw new DreamsEntryGone()
+        }
       }
     }
     if (unread > 0) throw unreadError(unread)

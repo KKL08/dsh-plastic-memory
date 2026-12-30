@@ -508,6 +508,12 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       }
     }
 
+    if (process.env.HOST_CONTRACT_PHASE?.startsWith('dream-')) {
+      const { runDreamSessionCases } = await import('./dream-session.ts')
+      await runDreamSessionCases(ctx, attempt)
+      return finish()
+    }
+
     if (process.env.HOST_CONTRACT_PHASE === 'panel') {
       await attempt('H45-PANEL', async () => {
         // 下界由连接服务签发登录链接，新版由网页服务收集入口。只在内存里换取本次登录的 Cookie。

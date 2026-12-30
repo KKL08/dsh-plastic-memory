@@ -292,7 +292,7 @@ function deps(plan: DreamsStep[]): DreamsRunDeps {
   }
 }
 const tierDeps = (): ResolveFindingsDeps => ({
-  store, decisions, dreams,
+  store, decisions, dreams, isRunRestored: async () => false,
   host: {
     readSessionLog: async (id) => {
       logReads.push(id)
@@ -577,6 +577,53 @@ describe('没把握：两档都交给用户，条目照旧，记下这次核实�
     expect(await get('mem_old')).toMatchObject({ status: 'active', content: '项目用 npm 管依赖' })
   }
 
+  it('改用包管理器的原话没读完，保留原卡和旧记忆', async () => {
+    const text = '从今天起改用 pnpm。下面是贴的资料：' + '文'.repeat(2100) + '以上只是假设，还是用 npm'
+    const [old, neu] = await npmPair({ neu: { text, content: '从今天起改用 pnpm' } })
+    await report([old, neu])
+    reply = confident()
+    await handedOver('evidence-not-qualified')
+    expect(prompts[0]!.user).toContain(DIALOGUE_CLIPPED_MARK)
+    expect(prompts[0]!.user).not.toContain('以上只是假设')
+  })
+
+  it('出处窗口末尾漏掉撤回，引用前面的完整用户消息也保留原卡', async () => {
+    const [old, neu] = await npmPair({ neu: { more: at => [
+      ...Array.from({ length: TIER_WINDOW_MAX_MESSAGES }, (_, i) => assistantSays(i + 2, '收到', at)),
+      messageFrom('user', TIER_WINDOW_MAX_MESSAGES + 2, '别改，还是用 npm', at),
+    ] } })
+    await report([old, neu])
+    reply = confident()
+    await handedOver('evidence-not-qualified')
+    expect(prompts[0]!.user).toContain(DIALOGUE_OMITTED_AFTER)
+    expect(prompts[0]!.user).not.toContain('别改，还是用 npm')
+  })
+
+  it('两处出处重叠，末尾没读完的撤回只编号一次，另一处的前一句也不能直接采用', async () => {
+    const tail = TIER_WINDOW_MAX_MESSAGES + 2
+    const events = [messageFrom('user', 1, '从今天起改用 pnpm', NEW_AT),
+      ...Array.from({ length: TIER_WINDOW_MAX_MESSAGES }, (_, i) => assistantSays(i + 2, '收到', NEW_AT)),
+      messageFrom('user', tail, '补充说明' + '文'.repeat(2100) + '还是用 npm', NEW_AT)]
+    const [old, neu] = await npmPair({
+      old: { events, range: [tail, tail], at: NEW_AT },
+      neu: { extra: { sourceTrail: [{ sessionId: 's_mem_old', eventRange: [1, tail], at: NEW_AT, sourceMode: 'user-explicit', change: 'create', by: 'main' }] } },
+    })
+    await report([old, neu])
+    reply = confident()
+    await handedOver('evidence-not-qualified')
+    expect(prompts[0]!.user.match(/补充说明/g)).toHaveLength(1)
+  })
+
+  it('记忆之外的工具结果没读完，也不能单凭开头改记忆', async () => {
+    const [old, neu] = await npmPair({ neu: { more: at => [
+      toolCall(2, 'read', { path: join(project, 'package.json') }, at),
+      toolResult(3, 2, 'packageManager 是 pnpm@9' + '文'.repeat(2100), at),
+    ] } })
+    await report([old, neu])
+    reply = confident({}, undefined, 'packageManager')
+    await handedOver('evidence-not-qualified')
+  })
+
   it('依据只有读记忆文件的结果：不算有把握', async () => {
     await mkdir(join(root, '.state'), { recursive: true })
     await writeFile(join(root, '.state', 'notes-copy.txt'), '项目改用 pnpm')
@@ -813,13 +860,13 @@ describe('出处的窗口', () => {
     expect((await get('mem_old')).status).toBe('deleted')
   })
 
-  it('保存的区间是一整轮（120 多条）：上限照样生效，用户那句话截短后留着，其余按离保存点从近到远放，截掉的每段标出来', async () => {
+  it('保存的区间是一整轮（120 多条）：上限照样生效，用户那句话截短后留着，其余按离保存点从近到远放，截掉的每段标出来，保留原卡', async () => {
     const said = `从今天起改用 pnpm。${'细节'.repeat(3000)}`
     const events: RawEvent[] = [{ type: 'turn/start', seq: 0, time: NEW_AT }, messageFrom('user', 1, said, NEW_AT)]
     for (let i = 2; i <= 121; i++) events.push(longAssistant(i, NEW_AT))
     const old = await memory('mem_old', { text: '项目用 npm 管依赖', at: OLD_AT, factTime: '2025-03-01', mode: 'agent-inferred' })
     const neu = await memory('mem_new', { text: said, content: '从今天起改用 pnpm', at: NEW_AT, factTime: '2025-06-01', events, range: [0, 121] })
-    await report([old, neu])
+    const entry = await report([old, neu])
     reply = confident()
     await run()
     expect(prompts).toHaveLength(1)
@@ -833,7 +880,8 @@ describe('出处的窗口', () => {
     const shown = [...user.matchAll(/第\d+段长+/g)].map(m => m[0])
     expect(shown.length + 1).toBeLessThanOrEqual(TIER_WINDOW_MAX_MESSAGES)
     expect(shown.reduce((n, t) => n + t.length, 0) + TIER_WINDOW_MESSAGE_MAX_CHARS).toBeLessThanOrEqual(TIER_WINDOW_MAX_CHARS)
-    expect((await get('mem_old')).status).toBe('deleted')
+    expect(await get('mem_old')).toEqual(old)
+    expect((await openEntry(entry.id))?.dreamsReview?.outcome).toBe('evidence-not-qualified')
   })
 
   it('没取到轮起点、区间退成整份会话（[0, 最后一个序号]）：同样截到上限，区间里用户的话先留，再留离保存点最近的', async () => {
@@ -1798,11 +1846,11 @@ describe('运行计划和配置', () => {
   it('计划按顺序：维护、整理主题索引、合并零碎记忆、增量体检、下钻补全、处理矛盾、回看补记、逐条整理，最后疏化历史版本', () => {
     const tidy = { store, checkups: new CheckupRecordStore(new InMemoryKvTable<CheckupRecord>()), maxTopics: () => 30, now: () => NOW, typeRecall: () => 'search' as const }
     const { host: { readSessionLog }, noReview } = tierDeps()
-    const drill = { store, decisions, host: { readSessionLog, listSessions: async () => [], archivedSessionIds: async () => new Set<string>() }, noReview, maxDrillDowns: () => 5, now: () => NOW }
+    const drill = { store, decisions, tier: () => tier, focusTypes: () => focus, host: { readSessionLog, listSessions: async () => [], archivedSessionIds: async () => new Set<string>() }, noReview, maxDrillDowns: () => 5, now: () => NOW }
     const checkup = { scan: {} as never, resolveLlm: async () => ({ llm: null, isSelected: false, fellBack: false }) }
     const thin = { store, snapshots, historyRetention: () => HISTORY_RETENTION_DEFAULTS, now: () => NOW, log: { info() {}, warn() {}, error() {} } }
-    const plan = dreamsPlan({ tidy, merge: { store, dreams }, checkup, drill, resolve: tierDeps(), thin, review: {} as never })
-    expect(plan.map(s => s.name)).toEqual(['maintain', 'organize-index', 'merge-fragments', 'checkup', 'drill-down', 'resolve-findings', 'session-review', 'tidy-memories', 'thin-history'])
+    const plan = dreamsPlan({ tidy, merge: { store, dreams, decisions, tier: () => tier, focusTypes: () => focus }, checkup, drill, resolve: tierDeps(), thin, review: {} as never })
+    expect(plan.map(s => s.name)).toEqual(['maintain', 'organize-index', 'merge-fragments', 'checkup', 'investigate', 'drill-down', 'resolve-findings', 'session-review', 'tidy-memories', 'thin-history'])
   })
 
   it('档位和重点类型的缺省值；写了的值原样读出', () => {

@@ -117,3 +117,21 @@ export function versionsToThin(candidates: readonly ThinCandidate[], retention: 
 export function retentionDays(ms: number): number {
   return ms / DAY_MS
 }
+
+/** 梦境跑完的会话怎么留（brewingDreams.sessionRetention）：跑完就归档、只留最近几场、全部保留。 */
+export const DREAM_SESSION_RETENTIONS = ['archive', 'recent', 'all'] as const
+export type DreamSessionRetention = (typeof DREAM_SESSION_RETENTIONS)[number]
+/** 只留最近几场时默认留几场（brewingDreams.keepSessions）。 */
+export const DREAM_SESSIONS_KEPT = 5
+/** 最多留几场，填得更大也按它。 */
+export const DREAM_SESSIONS_KEPT_MAX = 100
+
+/** 配置原值 → 实际用的：不认识的留法按只留最近几场，不是正整数的场数按默认；badKeys 是用了默认值的键。 */
+export function resolveDreamSessionRetention(mode: unknown, kept: unknown): { mode: DreamSessionRetention; kept: number; badKeys: string[] } {
+  const known = DREAM_SESSION_RETENTIONS.find(value => value === mode)
+  const isCount = Number.isInteger(kept) && (kept as number) > 0
+  return {
+    mode: known ?? 'recent', kept: isCount ? Math.min(kept as number, DREAM_SESSIONS_KEPT_MAX) : DREAM_SESSIONS_KEPT,
+    badKeys: [...(known ? [] : ['sessionRetention']), ...(isCount ? [] : ['keepSessions'])],
+  }
+}

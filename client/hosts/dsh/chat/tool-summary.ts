@@ -5,7 +5,7 @@
  * 「搜到几条」只能从 `src/tools/*` 的结果文本里读；那几句是服务端的中文定稿，改了要同步这里的正则。
  * 其余工具的摘要只看参数。
  */
-import { ALL_TOPICS, maskSecretSurface, type MemoryCard } from '../../../../src/gui/contract.ts'
+import { ALL_TOPICS, DREAM_SUBMIT_TOOL, maskSecretSurface, parseDreamSubmission, type MemoryCard } from '../../../../src/gui/contract.ts'
 import { projectFolderName } from '../../../path.ts'
 import type { LocaleKey } from '../../../locales.ts'
 
@@ -196,7 +196,7 @@ function scopeSummary(args: Args): Summary {
  * 折叠行摘要。`resultText` 为 null 表示还在跑；参数还没齐时返回 null（行里只留标题）。
  * 作用域这类嵌套文案先由调用方翻译 `scope` 再填进外层（见 toolSummaryText）。
  */
-export function toolSummary(toolName: MemoryToolName, args: Args | undefined, resultText: string | null): (Summary & { scope?: Summary }) | null {
+export function toolSummary(toolName: MemoryToolName | typeof DREAM_SUBMIT_TOOL, args: Args | undefined, resultText: string | null): (Summary & { scope?: Summary }) | null {
   if (args === undefined) return null
   switch (toolName) {
     case 'memory_save': {
@@ -239,5 +239,9 @@ export function toolSummary(toolName: MemoryToolName, args: Args | undefined, re
     }
     case 'memory_load_tools':
       return { key: 'chat.tool.loadTools' }
+    case DREAM_SUBMIT_TOOL:
+      return resultText !== null && parseDreamSubmission(resultText)?.status === 'submitted' ? { key: 'chat.tool.dreamSubmit' } : null
+    default:
+      return null
   }
 }

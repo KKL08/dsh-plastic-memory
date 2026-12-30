@@ -328,19 +328,19 @@ export function parseDrillReply(raw: string): DrillReply | undefined {
 
 /** 一份补写稿：细化（整段新正文，可选新摘要）或补回的过去版本。 */
 export type DrillDraft =
-  | { kind: 'refine'; content: string; summary?: string }
+  | { kind: 'refine'; content: string; summary?: string; reason?: string }
   | { kind: 'recovered'; content: string; summary: string; factTime: string; reason?: string }
 
 /**
  * 判定一份补写回复。稿里的文字先整理：add、content 去掉首尾空白，summary、reason 折成一行（dreams-tidy 的 oneLine）；整理后是空串的当没给。
  * - result none → none；
- * - refine 要有 add，和现在的正文（去掉首尾空白后比）不同。另起一行接在原文后，按拼好的整段检查；summary 有才带上。
+ * - refine 要有 add，去掉首尾空白后在原文中找不到。另起一行接在原文后，按拼好的整段检查；summary 有才带上。
  *   recover 要有 content、summary、isFactTime 认得的 factTime；reason 有才带上。
  *   两种都要：content 不超长（isContentLong）；summary 不超过 TIDY_SUMMARY_MAX 字；content、summary、reason 里没有遮盖的占位
  *   （SECRET_MASK：模型把遮过的记忆原样写了回来，写下去会把原值换成占位）。
  *   不满足、或 result 不认识 → skip draft-unusable；
  * - evidence 不是数组按空；每项都要是 refs 里有的整数编号，有一项不是 → skip unknown-ref（拒收，不交给用户）；
- * - evidence 为空 → hand-over；全部在 userRefs 里（用户本人的原话）→ direct；其余 → hand-over。refs 去重、按出现先后。
+ * - evidence 为空 → 细化交给用户，补回缺少出处锚、按稿不可用跳过；全部在 userRefs 里（用户本人的原话）→ direct；其余 → hand-over。refs 去重、按出现先后。
  */
 export function judgeDrillReply(reply: DrillReply, input: {
   current: Pick<MemoryRecord, 'content'>
@@ -357,7 +357,7 @@ export function judgeDrillReply(reply: DrillReply, input: {
   const isUsable = !isContentLong(content) && (summary === undefined || [...summary].length <= TIDY_SUMMARY_MAX)
     && ![content, summary, reason].some(t => t?.includes(SECRET_MASK) === true)
   let draft: DrillDraft
-  if (reply.result === 'refine' && isUsable && text !== input.current.content.trim()) {
+  if (reply.result === 'refine' && isUsable && !input.current.content.includes(text)) {
     draft = { kind: 'refine', content, ...(summary !== undefined ? { summary } : {}) }
   } else if (reply.result === 'recover' && isUsable && summary !== undefined && reply.factTime !== undefined && isFactTime(reply.factTime)) {
     draft = { kind: 'recovered', content, summary, factTime: reply.factTime, ...(reason !== undefined ? { reason } : {}) }
@@ -370,6 +370,7 @@ export function judgeDrillReply(reply: DrillReply, input: {
     if (typeof e !== 'number' || !Number.isInteger(e) || !input.refs.has(e)) return { kind: 'skip', reason: 'unknown-ref' }
     if (!refs.includes(e)) refs.push(e)
   }
+  if (draft.kind === 'recovered' && refs.length === 0) return { kind: 'skip', reason: 'draft-unusable' }
   const isDirect = refs.length > 0 && refs.every(n => input.userRefs.has(n))
   return { kind: isDirect ? 'direct' : 'hand-over', draft, refs }
 }

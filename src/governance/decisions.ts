@@ -9,6 +9,7 @@ import {
   type Finding, type SuggestionBasis, type SuggestionFailure, type RecoveredVersionReceipt, type DrillDownReport, type SessionReviewReport,
   type RuleEditReceipt, type MissReason, type DefaultProject, pendingDecisionSchema,
 } from './schema.ts'
+import type { DreamsInvestigation, DreamsSuggestion } from './schema.ts'
 import { composeRuleEdit, locateRuleLine, locateUndoLine, replaceRuleLine, type RuleEdit } from './rule-edit.ts'
 import type { ReadInstructions } from './instructions.ts'
 import { isUndoable, isUndoExpired } from './undo-rules.ts'
@@ -574,6 +575,13 @@ function withoutGroup(entry: PendingDecision, group: string): PendingDecision {
   const { openGroups, ...rest } = entry
   const left = openGroups.filter(g => g !== group)
   return left.length > 0 ? { ...rest, openGroups: left } : rest
+}
+
+/** 即使没有记忆改动，这些回执和报告也需要保留各自的入口。重要标记本身不构成报告。 */
+function hasRunReport(entry: PendingDecision): boolean {
+  return (entry.indexRun?.receipts.length ?? 0) > 0 || (entry.recoveredVersions?.length ?? 0) > 0
+    || entry.drillDown !== undefined || entry.sessionReview !== undefined
+    || entry.investigation !== undefined || entry.dreamsSuggestions !== undefined
 }
 
 /** 批次条目还有记忆的回执等着补记：这次收不了尾（见 finishChangeRun）。 */
@@ -1638,11 +1646,54 @@ export class PendingDecisionsStore {
     await this.table.put(id, { ...entry, recoveredVersions: entry.recoveredVersions.map(r => (r.op === receipt.op ? receipt : r)) })
   }
 
-  /** 记下这次运行的下钻报告（整份换掉 drillDown）。条目已不在、不是 brewing-dreams-run 返回 false；读不出时报错。在写入段里调用。 */
+  /**
+   * 累计整串的调查用量，已收尾的运行也算。旧记录没有串号时算不了，账本读不全时报错。
+   * 调用方传入 investigationChainUsage，避免账本经调查和指令模块循环引用自身。
+   */
+  async investigationUsage(
+    chainId: string | undefined, sum: (runs: readonly DreamsInvestigation[], chainId: string) => number | undefined,
+  ): Promise<number | undefined> {
+    if (chainId === undefined) return undefined
+    const { entries, isComplete } = await this.listSettledChecked()
+    if (!isComplete) throw new Error('账本读不全，无法累计调查用量')
+    const runs = entries.flatMap(e => e.kind === 'brewing-dreams-run' && e.investigation ? [e.investigation] : [])
+    return sum(runs, chainId)
+  }
+
+  /** 在写入段内用本次运行的完整调查记录替换旧值，第二场也要带上第一场。条目已不在或不是梦境批次返回 false。 */
+  async recordInvestigation(id: string, investigation: DreamsInvestigation): Promise<boolean> {
+    const entry = await this.readForWrite(id)
+    if (entry?.kind !== 'brewing-dreams-run') return false
+    await this.table.put(id, { ...entry, investigation })
+    return true
+  }
+
+  /** 在写入段内按提出顺序追加一条建议，保留其他步骤留下的建议。条目已不在或不是梦境批次返回 false。 */
+  async appendDreamsSuggestion(id: string, suggestion: DreamsSuggestion): Promise<boolean> {
+    const entry = await this.readForWrite(id)
+    if (entry?.kind !== 'brewing-dreams-run') return false
+    await this.table.put(id, { ...entry, dreamsSuggestions: [...entry.dreamsSuggestions ?? [], suggestion] })
+    return true
+  }
+
+  /** 在写入段内追加重要改动的回执 id、组号或稿 id。条目已不在或不是梦境批次返回 false。 */
+  async appendDreamsImportantIds(id: string, ids: readonly string[]): Promise<boolean> {
+    const entry = await this.readForWrite(id)
+    if (entry?.kind !== 'brewing-dreams-run') return false
+    await this.table.put(id, { ...entry, dreamsImportantIds: [...entry.dreamsImportantIds ?? [], ...ids] })
+    return true
+  }
+
+  /** 逐项记录和收尾共用。用户可能已经处理了先前出过的稿，后写的运行快照要保留账本里的决定。条目已不在、不是 brewing-dreams-run 返回 false；读不出时报错。在写入段里调用。 */
   async recordDrillReport(id: string, report: DrillDownReport): Promise<boolean> {
     const entry = await this.readForWrite(id)
     if (entry === undefined || entry.kind !== 'brewing-dreams-run') return false
-    await this.table.put(id, { ...entry, drillDown: report })
+    const existing = new Map(entry.drillDown?.proposals.map(p => [p.id, p]))
+    const proposals = report.proposals.map(p => {
+      const saved = p.id && existing.get(p.id)
+      return saved ? { ...p, state: saved.state, receiptOp: saved.receiptOp } : p
+    })
+    await this.table.put(id, { ...entry, drillDown: { ...report, proposals } })
     return true
   }
 
@@ -1712,20 +1763,20 @@ export class PendingDecisionsStore {
   }
 
   /**
-   * 一条变更集条目上的组都撤干净之后：一条回执都没剩的整条移出账本（只对 addChangeRun、addDreamsRun 记的条目）。在写入段里调用。
+   * 一条变更集条目上的组都撤干净之后：没有回执和报告的整条移出账本（只对 addChangeRun、addDreamsRun 记的条目）。在写入段里调用。
    * hasPendingChanges 为真：还有记忆的回执等着补记（文件已提交），条目留着。
    */
   async removeEmptyRun(id: string, hasPendingChanges: () => boolean = () => false): Promise<void> {
     const entry = await this.table.get(id)
     if (entry?.settled === undefined || entry.changes === undefined || entry.changes.length > 0 || (entry.openGroups?.length ?? 0) > 0) return
-    if ((entry.indexRun?.receipts.length ?? 0) > 0 || (entry.recoveredVersions?.length ?? 0) > 0 || entry.drillDown !== undefined || entry.sessionReview !== undefined || hasPendingChanges()) return
+    if (hasRunReport(entry) || hasPendingChanges()) return
     await this.table.delete(id)
   }
 
   /**
    * 一次变更集收尾：一个操作都没做成（或都撤掉了）的整条移出账本；做成了的补上给视图和旧版本读的整条指纹回执（receipts）、
    * 涉及的记忆和改前快照（取第一条回执的）。返回留下的条目。只用在 addChangeRun、addDreamsRun 记的条目上。
-   * 带索引操作回执的（记忆梦境）：同整理索引的收尾，清掉没确认的（isPending 说还在等补做的留着）；还有索引回执的不移出账本。
+   * 带索引操作回执的（记忆梦境）：同整理索引的收尾，清掉没确认的（isPending 说还在等补做的留着）；还有索引回执或报告的不移出账本。
    * hasPendingChanges 为真：有记忆文件已提交、回执还等着补记，这时收尾会把它的撤销入口丢掉。条目原样留着，抛 RunReceiptsPending，
    * 调用方这次不算收尾完成、下次再收。不传按没有算。
    * dreamsEnd：记忆梦境这次运行的结局，和回执在同一次写入里记上，已有的直接覆盖；原样返回、移出账本、抛错时都不写。
@@ -1743,7 +1794,7 @@ export class PendingDecisionsStore {
     if (hasPendingChanges()) throw new RunReceiptsPending(id)
     const { changes } = stored
     const entry = stored.indexRun === undefined ? stored : { ...stored, indexRun: { receipts: stored.indexRun.receipts.filter(r => r.isConfirmed === true || isPending(r.op)) } }
-    if (changes.length === 0 && ((entry.indexRun?.receipts.length ?? 0) > 0 || (entry.recoveredVersions?.length ?? 0) > 0 || entry.drillDown !== undefined || entry.sessionReview !== undefined)) {
+    if (changes.length === 0 && hasRunReport(entry)) {
       const done: PendingDecision = {
         ...entry, receipts: [], ...(input.summary !== undefined ? { summary: input.summary } : {}), ...(input.dreamsEnd !== undefined ? { dreamsEnd: input.dreamsEnd } : {}),
       }

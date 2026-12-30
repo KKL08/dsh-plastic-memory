@@ -18,6 +18,8 @@ export interface DialogueSource {
   sessionId: string
   events: readonly RawEvent[]
   omitted?: { before?: boolean; after?: boolean; gapBefore?: readonly number[] }
+  /** 去重前，这段里最后一条被省去或截短的用户消息序号。只影响依据判定。 */
+  lastUnreadUserSeq?: number
   clipped?: ReadonlyMap<number, number>
 }
 
@@ -43,8 +45,17 @@ export interface DialogueRef {
   speaker: DialogueSpeaker
   /** 这条消息给模型看到的原文（messageText 取出的，未遮盖；截短的是截短后那部分，不带截短标记）。 */
   text: string
+  /** 自己被截短，或这段里后面有用户原话没读全。只作核实依据，不能直接写入。 */
+  truncated?: boolean
   /** 事件时刻（毫秒）；宿主没给时缺省。 */
   at?: number
+}
+
+/**
+ * 最后一条没读全的用户消息在原段里的下标。它可能撤回前面的话，排在它后面的完整消息仍可用。
+ */
+export function lastUnreadUser(rows: readonly DialogueRef[], complete: (row: DialogueRef, index: number) => boolean): number {
+  return rows.findLastIndex((row, i) => row.speaker === 'user' && !complete(row, i))
 }
 
 export interface NumberedDialogue {
@@ -71,7 +82,7 @@ export function numberDialogue(sources: readonly DialogueSource[], startAt = 1, 
   const seen = new Set<string>()
   const refs = new Map<number, DialogueRef>()
   let next = startAt
-  const blocks = sources.map(({ sessionId, events, omitted, clipped }) => {
+  const blocks = sources.map(({ sessionId, events, omitted, clipped, lastUnreadUserSeq }) => {
     const lines: string[] = []
     for (const event of events) {
       const seq = event.seq
@@ -89,6 +100,7 @@ export function numberDialogue(sources: readonly DialogueSource[], startAt = 1, 
       const ref: DialogueRef = { sessionId, seq, speaker: message.role, text, ...(event.time !== undefined ? { at: event.time } : {}) }
       let line = renderDialogueLine({ ...ref, text: limit === undefined ? text : text + DIALOGUE_CLIPPED_MARK })
       if (!opts.numberSpeakers || opts.numberSpeakers.includes(ref.speaker)) {
+        if (limit !== undefined || (lastUnreadUserSeq !== undefined && seq < lastUnreadUserSeq)) ref.truncated = true
         refs.set(next, ref)
         line = `${DIALOGUE_REF_PREFIX}${next++}] ${line}`
       }

@@ -68,6 +68,7 @@ export async function dreamsReport(deps: MemoryCommandDeps, command: CommandOf<'
     ok: true, cmd: command.cmd,
     dreamsReport: await readDreamsReport(command.scope, {
       store: deps.store, decisions: deps.decisions, snapshots: deps.snapshots, checkups: deps.checkups,
+      investigationSessionStatus: deps.investigationSessionStatus,
       ...(deps.dreams !== undefined ? { dreams: deps.dreams } : {}),
       ...(deps.dreamSnapshots !== undefined ? { chains: deps.dreamSnapshots } : {}),
       ...(host.sessionTitleOf !== undefined ? { sessionTitleOf: (id: string) => host.sessionTitleOf!(id) } : {}),

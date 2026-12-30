@@ -1,7 +1,7 @@
 import type { MemoryStore } from '../store.ts'
 import { maskSecretSurface, maskSecrets } from '../secrets.ts'
 import { scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
-import { kindOf, type DreamsUndoneChange, type PendingDecision, type ReviewDraftRecord } from '../governance/schema.ts'
+import { kindOf, type DreamsInvestigation, type DreamsUndoneChange, type PendingDecision, type ReviewDraftRecord } from '../governance/schema.ts'
 import type { PendingDecisionsStore } from '../governance/decisions.ts'
 import type { SnapshotStore } from '../governance/snapshots.ts'
 import type { CheckupRecordStore } from '../governance/checkup-records.ts'
@@ -32,6 +32,8 @@ export interface DreamsReportDeps {
   dreams?: Pick<DreamsStore, 'read'>
   /** 会话标题；缺省或拿不到时不写标题（界面写「未命名会话」）。 */
   sessionTitleOf?: (sessionId: string) => Promise<string | undefined>
+  /** 按调查会话 id 查当前状态。普通会话清单会排除调查会话，不能用它判断会话已删。 */
+  investigationSessionStatus?: (sessionId: string) => Promise<{ isArchived?: boolean; isGone?: boolean }>
   /** 运行前快照的说明：每次运行属于哪一串、那一串能不能还原、还原了没有，范围有没有做到一半的还原。缺省时这些都不带。 */
   chains?: Pick<DreamSnapshots, 'runChains' | 'restorableChains' | 'interruptedRestore' | 'interruptedUndo' | 'undoableRestore'>
 }
@@ -111,11 +113,36 @@ function ledgerLabel(scope: Scope): string {
   return scope.kind === 'workspace' ? scope.workspacePath : scopeKey(scope)
 }
 
+// 回执组和稿先按原顺序拼完，稿的下标要和展开结果对上。只在报告内排序，同档保留原顺序。
+function importantFirst(a: { isImportant?: boolean }, b: { isImportant?: boolean }): number {
+  return Number(b.isImportant === true) - Number(a.isImportant === true)
+}
+
+/**
+ * 运行已经停下，会话还记着 running、submitted：应用中途退出，或改动没有全部写入，按中途停下给出。
+ * submitted 的另给 reason: 'submitted'，界面据此写结论里的改动可能没有全部写入。
+ */
+function stoppedSession(s: DreamsInvestigation['sessions'][number]): DreamsInvestigation['sessions'][number] {
+  if (s.state === 'submitted') return { ...s, state: 'stopped', reason: 'submitted' }
+  return s.state === 'running' ? { ...s, state: 'stopped' } : s
+}
+
 async function runReport(entry: PendingDecision, state: DreamsState, nameCache: RecordCache, gone: ReadonlySet<string>, deps: DreamsReportDeps, isRestored: boolean): Promise<DreamsRunReport> {
   const scope = scopeOfLedger(entry.workspaces![0]!)
   const record = state.records.get(scopeKey(scope))
   const changes = entry.changes ?? []
-  const results = [...(entry.dreamsResults ?? [])].sort((a, b) => Number(b.isImportant === true) - Number(a.isImportant === true))
+  const results = entry.dreamsResults ?? []
+  const investigation = entry.investigation
+  const important = new Set(entry.dreamsImportantIds)
+  // 回看和已采纳的稿用写入操作号关联回执；矛盾结果只带组号。回执 id 和写入操作号不能混用。
+  const importantOps = new Set<string>()
+  for (const receipt of changes) {
+    if (!important.has(receipt.id)) continue
+    importantOps.add(receipt.op)
+    if (receipt.group !== undefined) important.add(receipt.group)
+  }
+  const mark = (id: string | undefined, op?: string) =>
+    (id !== undefined && important.has(id)) || (op !== undefined && importantOps.has(op)) ? { isImportant: true as const } : {}
   const resultGroups = new Set(results.map(r => r.group))
   const review = entry.sessionReview
   const drill = entry.drillDown
@@ -152,6 +179,9 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
   )
   const mentioned = new Set<string>([
     ...changes.map(c => c.memoryId),
+    ...(investigation?.kept ?? []).flatMap(k => [...(k.memoryId === undefined ? [] : [k.memoryId]), ...(k.memoryIds ?? [])]),
+    ...(investigation?.rejected ?? []).flatMap(r => r.memoryId ?? []),
+    ...(entry.dreamsSuggestions ?? []).flatMap(s => s.memoryIds),
     ...undoneChanges.map(u => u.memoryId),
     ...results.flatMap(r => [r.newer, r.older]),
     ...(drill === undefined ? [] : [...drill.unreadable, ...drill.filled, ...drill.proposals].map(d => d.memoryId)),
@@ -172,9 +202,16 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
     ...(isUndoIncomplete ? { isUndoIncomplete: true as const } : {}),
     ...(record?.lastResult?.entryId === entry.id ? { usageTokens: record.lastResult.usageTokens, ...skippedOf(record.lastResult.skipped) } : {}),
     names: Object.fromEntries([...mentioned].flatMap(id => (names.has(id) ? [[id, names.get(id)!]] : []))),
-    changes: await changeItems(changes.filter(c => c.group === undefined || !resultGroups.has(c.group)), blocks, filledExcerpts, current, deps),
+    ...(investigation === undefined ? {} : {
+      investigation: {
+        ...investigation,
+        sessions: await Promise.all(investigation.sessions.map(async s => ({ ...(runState.state === 'running' ? s : stoppedSession(s)), ...await deps.investigationSessionStatus?.(s.sessionId) }))),
+      },
+    }),
+    ...(entry.dreamsSuggestions === undefined ? {} : { suggestions: entry.dreamsSuggestions }),
+    changes: await changeItems(changes.filter(c => c.group === undefined || !resultGroups.has(c.group)), blocks, filledExcerpts, important, current, deps),
     ...(undoneChanges.length > 0 ? { undoneChanges } : {}),
-    results: await Promise.all(results.map(async (r) => {
+    results: (await Promise.all(results.map(async (r) => {
       const receipts = changes.filter(c => c.group === r.group)
       const group = receipts.map(c => c.op)
       const op = group[0]
@@ -187,11 +224,11 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
         ...(receipts.length > 0 ? { details: await Promise.all(receipts.map(c => changeDetail(c, current, deps))) } : {}),
         ...(targets.length > 0 ? { targets } : {}),
         fromKind: r.fromKind, change: r.change, newer: r.newer, older: r.older,
-        ...(r.isImportant === true ? { isImportant: true as const } : {}), reason: r.reason, excerpts: r.excerpts,
+        ...(r.isImportant === true ? { isImportant: true as const } : mark(r.group)), ...(r.isLaterSaid === true ? { isLaterSaid: true as const } : {}), reason: r.reason, excerpts: r.excerpts,
         ...(r.olderBoundNote !== undefined ? { olderBoundNote: r.olderBoundNote } : {}),
         ...(r.olderBoundAt !== undefined ? { olderBoundAt: r.olderBoundAt } : {}),
       }
-    })),
+    }))).sort(importantFirst),
     indexOps: (entry.indexRun?.receipts ?? []).filter(r => r.isConfirmed === true).length,
     ...topicsOf(entry.indexRun?.receipts ?? []),
     ...(drill === undefined ? {} : {
@@ -202,16 +239,16 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
           // 补写的回执在 changes 里（id 等于 opId），补回的历史版本在 recoveredVersions 里（op 等于 opId）
           const receiptOp = f.kind === 'recovered' ? (recovered.has(f.opId) ? f.opId : undefined) : changes.find(c => c.id === f.opId)?.op
           return {
-            memoryId: f.memoryId, kind: f.kind, opId: f.opId, gap: f.gap, excerpts: f.excerpts,
+            memoryId: f.memoryId, kind: f.kind, opId: f.opId, ...mark(f.opId), gap: f.gap, excerpts: f.excerpts,
             ...(receiptOp !== undefined ? { receiptOp } : isPending ? {} : { isUndone: true as const }),
             ...blockOf(blocks, receiptOp),
           }
-        }),
+        }).sort(importantFirst),
         proposals: drill.proposals.map((p, index) => {
           const d = drillDrafts[index]!
           const isGone = p.receiptOp !== undefined && !ops.has(p.receiptOp) && !recovered.has(p.receiptOp) && !isPending
           return {
-            memoryId: p.memoryId, kind: p.kind, content: d.content, ...(p.reason !== undefined ? { reason: p.reason } : {}), excerpts: p.excerpts,
+            memoryId: p.memoryId, kind: p.kind, ...mark(p.id, p.receiptOp), content: d.content, ...(p.reason !== undefined ? { reason: p.reason } : {}), excerpts: p.excerpts,
             ...(p.id !== undefined ? { id: p.id } : {}), ...(p.state !== undefined ? { state: p.state } : {}),
             ...(d.summary !== undefined ? { summary: d.summary } : {}), ...(p.factTime !== undefined ? { factTime: p.factTime } : {}),
             ...(d.target?.original !== undefined ? { original: d.target.original, type: d.target.type } : {}),
@@ -220,7 +257,7 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
             ...(isGone ? { isUndone: true as const } : {}),
             ...blockOf(blocks, p.receiptOp),
           }
-        }),
+        }).sort(importantFirst),
       },
     }),
     ...(review === undefined ? {} : {
@@ -233,13 +270,13 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
             ...(s.reason !== undefined ? { reason: s.reason } : {}), ...(s.throughSeq !== undefined ? { throughSeq: s.throughSeq } : {}),
           }
         })),
-        items: await Promise.all(review.items.map(async (i, index) => {
+        items: (await Promise.all(review.items.map(async (i, index) => {
           // 带稿的条目才展开出稿（i.draft 有它才有）
           const draft = reviewDrafts.get(index)
           const name = i.memoryId !== undefined && i.scopeKey !== undefined ? await nameIn(i.scopeKey, i.memoryId) : undefined
           const targetName = i.target === undefined ? undefined : await nameIn(i.target.scopeKey, i.target.memoryId)
           return {
-            id: i.id, sessionId: i.sessionId, kind: i.kind, action: i.action, ...(i.isImportant ? { isImportant: true as const } : {}),
+            id: i.id, sessionId: i.sessionId, kind: i.kind, action: i.action, ...(i.isImportant ? { isImportant: true as const } : mark(i.id, i.receiptOp)),
             ...(i.reason !== undefined ? { reason: i.reason } : {}),
             ...(i.receiptOp !== undefined ? { receiptOp: i.receiptOp } : {}),
             ...(i.memoryId !== undefined ? { memoryId: i.memoryId } : {}),
@@ -256,7 +293,7 @@ async function runReport(entry: PendingDecision, state: DreamsState, nameCache: 
             isAdoptable: draft?.isAdoptable ?? false,
             excerpts: i.excerpts,
           }
-        })),
+        }))).sort(importantFirst),
       },
     }),
   }
@@ -346,7 +383,7 @@ const blockOf = (blocks: ReadonlyMap<string, RunBlockReason>, op: string | undef
  */
 async function changeItems(
   receipts: readonly ChangeReceipt[], blocks: ReadonlyMap<string, RunBlockReason>, filledExcerpts: ReadonlyMap<string, DreamsRunReport['changes'][number]['excerpts']>,
-  current: CurrentOf, deps: Pick<DreamsReportDeps, 'snapshots'>,
+  important: ReadonlySet<string>, current: CurrentOf, deps: Pick<DreamsReportDeps, 'snapshots'>,
 ): Promise<DreamsRunReport['changes']> {
   const items: DreamsRunReport['changes'] = []
   const seenGroups = new Set<string>()
@@ -360,12 +397,13 @@ async function changeItems(
     items.push({
       op: receipt.op, memoryId: receipt.memoryId, kind: receipt.kind, ...(receipt.group !== undefined ? { group: receipt.group } : {}),
       isUndoable: block === undefined, ...blockOf(blocks, receipt.op),
+      ...(important.has(receipt.group ?? receipt.id) ? { isImportant: true as const } : {}),
       ops: group.map(r => r.op),
       details: await Promise.all(group.map(r => changeDetail(r, current, deps))),
       excerpts: group.flatMap(r => filledExcerpts.get(r.id) ?? []),
     })
   }
-  return items
+  return items.sort(importantFirst)
 }
 
 /**

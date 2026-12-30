@@ -6,7 +6,7 @@ import { maintainStep, runDreams, type DreamsStep } from '../../src/tools/dreams
 import { mergeFragmentsStep } from '../../src/tools/dreams-merge.ts'
 import { sessionReviewStep } from '../../src/tools/dreams-review.ts'
 import {
-  ENGLISH, GLOBAL, NOW, PNPM, SAY_ENGLISH, W, activeOf, dream, dropWorld, enableReview, entry, entryOf, intercept, ledgerEntry, logOf, markOf,
+  ENGLISH, GLOBAL, NOW, PNPM, SAY_ENGLISH, W, activeOf, assistant, dream, dropWorld, enableReview, entry, entryOf, intercept, ledgerEntry, logOf, markOf,
   newWorld, relate, reportOf, reviewDeps, runDeps, sec, seed, turn, undo, user, REVIEW_SYSTEM, type ReviewWorld,
 } from '../helpers/session-review-world.ts'
 import { REVIEW_RELATION_SYSTEM_PROMPT } from '../../src/governance/session-review.ts'
@@ -50,6 +50,28 @@ describe('模型输出逐条处置', () => {
       expect((await markOf(w))?.seq).toBe(6)
     })
   }
+
+  it('回看时原话没读完，邮件末尾的限制没看到，只出稿不新建', async () => {
+    const text = '以后提交信息一律用英文写。下面是邮件原文：' + '文'.repeat(4100) + '只限这封邮件'
+    w.sessions.set('s1', logOf('s1', [turn(0, sec(0)), user(1, text, sec(1))]))
+    w.reviewReplies.push({ items: [ENGLISH] })
+    const r = await dream(w)
+    expect(w.reviewPrompts[0]).toContain(SAY_ENGLISH)
+    expect(w.reviewPrompts[0]).not.toContain('只限这封邮件')
+    expect(await activeOf(w)).toEqual([])
+    expect(await draftsOf(r.entryId)).toMatchObject([{ action: 'handed', draftState: 'open', draft: { content: ENGLISH.content } }])
+    expect((await markOf(w))?.seq).toBe(1)
+  })
+
+  it.each(['用户', '助手'])('回看时后面的%s长消息没读完，只有用户的话影响前一句', async speaker => {
+    const tail = speaker === '用户' ? user : assistant
+    w.sessions.set('s1', logOf('s1', [turn(0, sec(0)), user(1, SAY_ENGLISH, sec(1)),
+      tail(2, '文'.repeat(4100) + '仅限这次', sec(2))]))
+    w.reviewReplies.push({ items: [ENGLISH] })
+    const r = await dream(w)
+    expect(await activeOf(w)).toHaveLength(speaker === '用户' ? 0 : 1)
+    expect(await draftsOf(r.entryId)).toHaveLength(speaker === '用户' ? 1 : 0)
+  })
 
   it('坏一条只丢一条：同一批里好的照写', async () => {
     w.reviewReplies.push({ items: [{ ...ENGLISH, name: '' }, PNPM] })
@@ -488,7 +510,7 @@ describe('同一次运行里刚合并的保留方', () => {
   }
   /** 计划：维护 → 合并零碎记忆 → 回看补记（插件计划里的先后），合并做完时记下 A 的文件原文。 */
   async function dreamWithMerge(onMerged: (text: string) => void = () => {}) {
-    const merge = mergeFragmentsStep({ store: w.store, dreams: w.dreams, minActive: 1 })
+    const merge = mergeFragmentsStep({ store: w.store, dreams: w.dreams, decisions: w.decisions, tier: () => 'trust', focusTypes: () => [], minActive: 1 })
     const watched: DreamsStep = { ...merge, async run(ctx) { await merge.run(ctx); onMerged(await fileOf(KEEPER.id)) } }
     return runDreams(W, { by: 'manual' }, { ...runDeps(w), plan: [maintainStep({ store: w.store, maxTopics: () => 30 }), watched, sessionReviewStep(reviewDeps(w))] })
   }

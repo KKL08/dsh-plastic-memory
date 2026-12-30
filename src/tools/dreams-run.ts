@@ -14,7 +14,7 @@ import { ModelSelectionUnreadable, type ResolvedLlm } from '../governance/backgr
 import { modelError, type SemanticLlm } from '../governance/semantic-scan.ts'
 import type { DreamsCause } from '../base/shapes.ts'
 import { DREAMS_INITIATOR } from '../governance/write-gate.ts'
-import { changeQuota, countChanges, dreamContentFingerprint, dreamsGate, resolveDreamsEnabled, type DreamsConfig } from '../governance/dreams-gate.ts'
+import { changeQuota, countChanges, dreamContentFingerprint, dreamsGate, resolveDreamsEnabled, usageWithin, type DreamsConfig } from '../governance/dreams-gate.ts'
 import { chainIdOf, type DreamsLastResult, type DreamsState, type DreamsStore } from '../governance/dreams-records.ts'
 import type { DreamSnapshots } from '../governance/dream-snapshots.ts'
 import { ACTIVITY_REREAD_MS, isAnyRunning, type ActivityView } from '../governance/session-activity.ts'
@@ -77,6 +77,18 @@ export interface DreamsStepContext {
   startedAt: number
   /** 上次做完之后内容变了的记忆数；unknown：做完过但基线不可用。 */
   changes: number | 'unknown'
+  /** 没有串号的旧续跑无法累计调查用量。 */
+  chainId?: string
+  /** 本次已走调查路径，原来的下钻和处理矛盾应跳过。 */
+  isInvestigated: boolean
+  /** 除卸载外，让路、丢失认领也要立刻打断在途的调查请求。 */
+  investigationSignal: AbortSignal
+  /** 建会话期间被取消，运行按让路收尾。 */
+  yieldInvestigation(): void
+  /** 已经扣除这次运行之前各步的用量，零上限表示不限。 */
+  weeklyTokensLeft(): number
+  /** 整次运行收尾后用同一个待处理结果通知各场。 */
+  acknowledgements: Array<(hasPending: boolean) => Promise<void>>
   /** 以前没做完的运行留下的账本条目（已收尾；没应用过操作的不在账本里）；重跑时据此看上次已经生效了什么。 */
   previousEntryIds: readonly string[]
   /** 这次运行的账本条目；还没应用过变更集时没有。 */
@@ -107,6 +119,8 @@ export interface DreamsStepContext {
   quotaLeft(): number
   /** 这条记忆这次还能动：这次已经改动过它（不再占名额），或者还有名额。 */
   canChange(memoryId: string): boolean
+  /** 本范围已经占过改动名额的记忆，按记忆编号查重。 */
+  readonly changedIds: ReadonlySet<string>
   /** 这条记忆上一次做完之后内容变了（没做完过、基线不可用时都算变了）。按这次运行开始时读到的比。 */
   isChanged(memoryId: string): boolean
   /** 上一次做完时的基线里有几条记忆；没做完过、基线不可用时是 0。 */
@@ -134,7 +148,7 @@ export interface DreamsStepContext {
    * 这一步有没处理完的（模型回复读不出、读不全）：这一步的状态留 not-run，跳过清单记一条（kind 'step'），其余步骤照常做，
    * 整次运行按出错收（连续出错次数加一、按退避重试）。
    */
-  fail(reason: string): void
+  fail(reason: string, failure?: ReturnType<typeof modelError>): void
   /**
    * 把一对直接处理掉的矛盾记到这次运行的批次条目上（梦境报告读它；重要的排在前面，见 PendingDecisionsStore.appendDreamsResult）。
    * 和 apply 一样占住条目写，写在 store.writeSection 里（和回执的补记、撤销整批互斥）；条目中途被撤销、移出账本了抛 DreamsEntryGone。
@@ -205,6 +219,8 @@ export async function writeRecoveredVersion(
   const versionId = newVersionId(input.endedAt, listing.versions.map(v => v.versionId))
   const version = recoveredVersionAt(again!, versionId, input.build)
   if (version === undefined) return { kind: 'skipped', reason: 'has-secret' }
+  // 上次写好后中断，重跑又交同一段历史：已经有了就不再写第二份。
+  if (listing.versions.some(v => v.record.content === version.record.content && v.record.factTime === version.record.factTime)) return { kind: 'skipped', reason: 'handled-before' }
   const isNoted = await deps.decisions.appendRecoveredVersion(entryId, { op: input.op, memoryId: found!.record.id, scopeKey: input.basis.scopeKey, versionId, at: deps.now() })
   if (!isNoted) return { kind: 'entry-gone' }
   await deps.store.history.write(layer, version)
@@ -243,7 +259,7 @@ export type CreateOutcome = { kind: 'created'; memoryId: string; receiptOp: stri
 /** applied：写下了，versionId 是版本标识；skipped：没写，原因见 DreamsStepContext.recoverVersion。 */
 export type RecoverVersionOutcome =
   | { kind: 'applied'; versionId: string }
-  | { kind: 'skipped'; reason: 'stopped' | 'gone' | 'basis-changed' | 'locked' | 'history-unreadable' | 'has-secret' }
+  | { kind: 'skipped'; reason: 'stopped' | 'gone' | 'basis-changed' | 'locked' | 'history-unreadable' | 'has-secret' | 'handled-before' }
 
 export interface DreamsStep {
   name: string
@@ -354,7 +370,11 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
 
   // 1 认领
   let isLost = false
-  const claim = await deps.claimScope(scope, () => { isLost = true })
+  const investigation = new AbortController()
+  const claim = await deps.claimScope(scope, () => {
+    isLost = true
+    investigation.abort()
+  })
   if ('busy' in claim) return { kind: 'busy', ...NOTHING }
   let stopPolling: (() => void) | undefined
   try {
@@ -406,12 +426,16 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
     let isYielding = false
     let sawStop = false
     const since = isManual && opts.yieldOnlyToNew === true ? startedAt : undefined
+    const yieldInvestigation = () => {
+      isYielding = true
+      investigation.abort()
+    }
     const checkYield = async () => {
       try {
-        if (isAnyRunning(await deps.activity(ACTIVITY_REREAD_MS), scope, since)) isYielding = true
+        if (isAnyRunning(await deps.activity(ACTIVITY_REREAD_MS), scope, since)) yieldInvestigation()
       } catch (err) {
         log.warn('[plastic-memory] 活动表读不出，记忆梦境先停下', err)
-        isYielding = true
+        yieldInvestigation()
       }
     }
     stopPolling = deps.interval(() => { void checkYield() }, DREAMS_YIELD_POLL_MS)
@@ -509,6 +533,16 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
     }
     const ctx: DreamsStepContext = {
       scope, runId, startedAt, changes: 'unknown',
+      chainId: chainIdOf(previous, runId), isInvestigated: false, acknowledgements: [],
+      investigationSignal: opts.signal ? AbortSignal.any([opts.signal, investigation.signal]) : investigation.signal,
+      yieldInvestigation() {
+        yieldInvestigation()
+        sawStop = true
+      },
+      weeklyTokensLeft() {
+        const cap = gate.config.weeklyTokenCap
+        return cap > 0 ? cap - usageWithin(state.usageRuns, deps.now()) - result.usageTokens : Infinity
+      },
       previousEntryIds: previous?.entryIds ?? [],
       entryId: () => entryId,
       shouldStop,
@@ -573,6 +607,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
         return r
       },
       quotaLeft: () => Math.max(0, quotaLimit - carried - used.size),
+      get changedIds() { return new Set(Object.keys(initialMarks).filter(id => used.has(keyOf(id)))) },
       canChange: memoryId => used.has(keyOf(memoryId)) || carried + used.size < quotaLimit,
       isChanged: memoryId => !hasBaseline || previousMarks?.[memoryId] !== initialMarks[memoryId],
       baselineSize: () => Object.keys(previousMarks ?? {}).length,
@@ -584,10 +619,11 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
         isStepNotDone = true
         noteSkipped('step', stepName, reason)
       },
-      fail(reason) {
+      fail(reason, failure) {
         isStepNotDone = true
         hasFailedStep = true
-        failCause ??= { ...atStep(), kind: 'error', code: reason }
+        failCause ??= failure ? { ...atStep(), ...failure, ...(failure.message !== undefined ? { message: clipped(failure.message) } : {}) }
+          : { ...atStep(), kind: 'error', code: reason }
         noteSkipped('step', stepName, reason)
       },
       async recordResult(result) {
@@ -769,6 +805,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       } catch (err) {
         // 报告里有交给用户的稿：没记上就丢了。这次不能记成做完（做完会推水位，下次就不再看这几条），按出错收，下次运行重做。
         // 重做时这次已经补回的历史版本可能再补一遍：两版各有回执，都能撤
+        ctx.acknowledgements.length = 0
         log.warn('[plastic-memory] 记忆梦境的下钻报告没记上，这次按出错收，下次运行重做', err)
         if (result.kind === 'completed') result.kind = 'failed'
       }
@@ -789,6 +826,7 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       }
     } catch (err) {
       // 条目没收成：这次不能记成做完（做完会把它从记录里拿掉，就没人再收了），按出错收，下次运行先收它
+      ctx.acknowledgements.length = 0
       log.warn('[plastic-memory] 记忆梦境的批次条目没收尾，这次按出错收，下次运行再收', err)
       if (result.kind === 'completed') {
         result.kind = 'failed'
@@ -825,6 +863,15 @@ export async function runDreams(scope: Scope, opts: DreamsRunOptions, deps: Drea
       } catch (err) {
         log.warn('[plastic-memory] 记忆梦境这一串做完了，注意事项或没有改动的运行前快照没删成：注意事项下一串照带，快照到期由清扫删', err)
       }
+    }
+    if (ctx.acknowledgements.length) {
+      // 回看补记也可能在调查之后出稿，等所有步骤收尾再统一判断。
+      const { entries, isComplete } = await deps.decisions.listAllChecked()
+      const hasPending = !isComplete || entries.some(e => e.id === runId
+        ? e.drillDown?.proposals.some(p => p.state === 'open') || e.sessionReview?.items.some(i => i.draftState === 'open')
+        : !e.settled && (e.dreamsHold?.runId === runId || e.dreamsReview?.runId === runId
+          || (e.firstSeenAt >= startedAt && e.workspaces?.includes(ledgerLabel(scope)))))
+      for (const acknowledge of ctx.acknowledgements) await acknowledge(hasPending)
     }
     return result
   } finally {

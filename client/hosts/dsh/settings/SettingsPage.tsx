@@ -29,7 +29,7 @@ import {
   SEARCH_OUTPUT_DEFAULT_CHARS, SEARCH_SOURCES, SEMANTIC_FIELDS, SENSITIVITIES, SENSITIVITY_NUMBERS, STEP_RANGES, configuredRoot, customTypeChanges, presetTypeChanges, builtinTypeChanges, droppedTypes, editedFields, fieldsOf,
   focusTypesBefore, focusTypesIn, toggleFocusType, governanceEnabled, hasPassageLimit, isDialogueInUse, parseDimensions, retentionRulesOf, sceneChanges, sceneTypes,
   stepDreamsCap, stepInRange, shownDimensions,
-  DREAMS_TIERS, type ConfigForm, type ListFields, type MemoryCounts, type Migrations, type SettingsFields, type StepField,
+  DREAM_SESSION_RETENTIONS, DREAM_SESSIONS_KEPT_MAX, DREAMS_TIERS, type ConfigForm, type ListFields, type MemoryCounts, type Migrations, type SettingsFields, type StepField,
 } from './config.ts'
 import { Dialog, InfoPopover, Stepper, Switch, TextField, aboutInfo } from '../../../ui/controls.tsx'
 import { DialogueRecordsItem, useDialogueRecords } from './DialogueRecords.tsx'
@@ -53,7 +53,7 @@ const TAB_FIELDS: Record<Tab, ReadonlyArray<keyof SettingsFields>> = {
     'semanticEnabled', 'semanticBaseUrl', 'semanticModel', 'semanticDimensions',
   ],
   manage: [
-    'dreamsTier', 'dreamsFocusTypes', 'dreamsIntervalDays', 'dreamsWeeklyCap', 'dreamsMinChanges', 'dreamsMinMessages', 'dreamsIdleMinutes',
+    'dreamsTier', 'dreamsFocusTypes', 'dreamsRetention', 'dreamsKeep', 'dreamsIntervalDays', 'dreamsWeeklyCap', 'dreamsMinChanges', 'dreamsMinMessages', 'dreamsIdleMinutes',
     'scanTokenCap', 'promoteTarget', 'sensitivity', 'historyCleanup',
   ],
   look: ['accent', 'timelineView'],
@@ -746,6 +746,9 @@ const FIELD_LABELS: Record<VisibleField, LocaleKey> = {
   memoryQuotes: 'settings.quotes.label',
   dreamsTier: 'settings.dreamsTier.label',
   dreamsFocusTypes: 'settings.dreamsFocus.short',
+  // 两项合成一行，由 dreamsRetention 那一行写（changeLines），dreamsKeep 自己不出行
+  dreamsRetention: 'settings.dreamsSessions.label',
+  dreamsKeep: 'settings.dreamsSessions.label',
   dreamsIntervalDays: 'settings.dreamsInterval.label',
   dreamsWeeklyCap: 'settings.dreamsCap.label',
   dreamsMinChanges: 'settings.dreamsChanges.label',
@@ -787,6 +790,9 @@ function valueText(t: Translate, key: Exclude<VisibleField, ListFields>, fields:
       return dimensions === undefined ? t('settings.semantic.dimensionsOwn') : formatNumber(dimensions)
     }
     case 'dreamsWeeklyCap': return capText(t, fields.dreamsWeeklyCap)
+    case 'dreamsRetention':
+    case 'dreamsKeep':
+      return sessionsText(t, fields.dreamsRetention, String(parsePositiveInt(fields.dreamsKeep) ?? fields.dreamsKeep))
     case 'dreamsTier': return isTier(fields.dreamsTier) ? t(`settings.dreamsTier.${fields.dreamsTier}`) : t('settings.history.unknownValue', { value: fields.dreamsTier })
     case 'searchOutputBudget':
     case 'dreamsIntervalDays':
@@ -801,6 +807,11 @@ function valueText(t: Translate, key: Exclude<VisibleField, ListFields>, fields:
 /** 用量上限的显示：0 是配置文件里写的不设上限。 */
 function capText(t: Translate, cap: number): string {
   return cap === 0 ? t('settings.dreamsCap.noCap') : t('settings.dreamsCap.value', { n: formatNumber(cap) })
+}
+
+/** 跑完的梦境会话怎么留：选项的读屏名、确认框里的说法。 */
+function sessionsText(t: Translate, retention: SettingsFields['dreamsRetention'], n: string): string {
+  return t(`settings.dreamsSessions.${retention}`, { n })
 }
 
 function isTier(value: string): value is (typeof DREAMS_TIERS)[number] {
@@ -821,6 +832,7 @@ function changeLines(t: Translate, saved: SettingsFields, fields: SettingsFields
   // 改过的预设存在 customTypes 里，所以 customTypes 变了也要看预设那一行；通用类型同理，两项都写在 builtinDecayDays 那一行
   const isChanged = (key: keyof SettingsFields) => changed.has(key)
     || (key === 'removedPresets' && changed.has('customTypes')) || (key === 'builtinDecayDays' && changed.has('builtinTypeOverrides'))
+    || (key === 'dreamsRetention' && changed.has('dreamsKeep'))
   const lines = (Object.keys(FIELD_LABELS) as VisibleField[]).filter(isChanged).map((key) => {
     let change: string
     if (key === 'removedPresets') {
@@ -836,7 +848,7 @@ function changeLines(t: Translate, saved: SettingsFields, fields: SettingsFields
       const moved = Object.entries(migrations).flatMap(([from, m]) => m.action === 'retype' ? [from, m.to] : [])
       const without = (types: SettingsFields['customTypes']) => Object.fromEntries(Object.entries(types).filter(([name]) => !moved.includes(name)))
       change = partsText(t, customTypeChanges(without(saved.customTypes), without(fields.customTypes)))
-    } else if (key === 'builtinTypeOverrides') {
+    } else if (key === 'builtinTypeOverrides' || key === 'dreamsKeep') {
       change = ''
     } else if (key === 'builtinDecayDays') {
       const days = (n: number | null) => n === null ? t('settings.types.periodNone') : t('settings.types.periodDays', { n })
@@ -1035,7 +1047,7 @@ function ModelSelectionItem({ id, selectionKey, choices, offHint }: {
 
 /**
  * 「怎么管 › 记忆梦境」的几项：入口落在「全部」的记忆梦境视图，带「全部」上的默认开关（读法同记忆页，读不到不写）；
- * 模型立即生效；改重要记忆前、重要记忆的类型（它的子项）、每周用量上限、四个自动运行的门槛进草稿、随保存行一起存；本周用量只读，取体检视图。
+ * 模型立即生效；改重要记忆前、重要记忆的类型（它的子项）、整理完的会话怎么留、每周用量上限、四个自动运行的门槛进草稿、随保存行一起存；本周用量只读，取体检视图。
  * 门槛里最常调的间隔天数不折叠，挨着节末的「更多运行条件」，四个门槛怎么配合写在它的「i」里；另三项收在「更多运行条件」里。
  * 按范围的开关在记忆页，这里不放。体检关了时入口以外都置灰、说明换成原因。
  * 重要记忆的类型只列当前场景的类型；生效的（focusTypesIn）里有、场景里没有的列在末尾、标「已不在当前场景」，可以取消。
@@ -1080,6 +1092,7 @@ function DreamsItems({ id, saved, fields: f, counts, locked, offHint, choices, e
     ? t(hasCap ? 'settings.dreamsCap.hint' : 'settings.dreamsCap.hint.noCap', { a: formatNumber(defaults.overview.weekTokens) })
     : t(hasCap ? 'settings.dreamsCap.hint.unreadable' : 'settings.dreamsCap.hint.noCapUnreadable')
   const focusLabel = `${id}-dreams-focus`
+  const sessionsLabel = `${id}-dreams-sessions`
   const check = (name: string, isExtra: boolean) => {
     const checkId = `${id}-dreams-focus-${name}`
     const label = typeLabel(t, name, { customTypes: f.customTypes })
@@ -1117,6 +1130,51 @@ function DreamsItems({ id, saved, fields: f, counts, locked, offHint, choices, e
             <div className="pm-dreams-focus" role="group" aria-labelledby={focusLabel} aria-describedby={hintId}>
               {pool.map(name => check(name, false))}
               {extras.map(name => check(name, true))}
+            </div>
+          )}
+        </SettingsHinted>
+      </SettingsItem>
+      <SettingsItem
+        label={t('settings.dreamsSessions.label')}
+        labelId={sessionsLabel}
+        hint={offHint ?? t('settings.dreamsSessions.hint')}
+        info={isOff ? undefined : aboutInfo(t, 'settings.dreamsSessions.label', [
+          'settings.dreamsSessions.info.default', 'settings.dreamsSessions.info.taken', 'settings.dreamsSessions.info.when', 'settings.dreamsSessions.info.host',
+        ])}
+        disabled={isOff}
+      >
+        <SettingsHinted>
+          {hintId => (
+            <div role="radiogroup" aria-labelledby={sessionsLabel} aria-describedby={hintId}>
+              {DREAM_SESSION_RETENTIONS.map((v) => {
+                const optionId = `${sessionsLabel}-${v}`
+                // 数字框嵌在整句里，前后两段从同一条文案拆；英文没有后一段
+                const [lead, tail] = sessionsText(t, v, '|').split('|')
+                return (
+                  <div key={v} className="pm-scene-check pm-dreams-retention">
+                    <input
+                      type="radio" id={optionId} name={sessionsLabel} aria-label={sessionsText(t, v, f.dreamsKeep)}
+                      checked={f.dreamsRetention === v} disabled={locked || isOff}
+                      // 换到别的选项时数字用不上，填了一半的退回已存的，不挡保存
+                      onChange={() => { edit({ dreamsRetention: v, dreamsKeep: saved.dreamsKeep }) }}
+                    />
+                    <label className="pm-scene-check-label" htmlFor={optionId}>{lead}</label>
+                    {v === 'recent'
+                      ? (
+                        <>
+                          <TextField
+                            id={`${optionId}-count`} label={t('settings.dreamsSessions.count')} value={f.dreamsKeep} inputMode="numeric" disabled={locked || isOff}
+                            // 直接改数字就是选这一项；超过上限停在上限
+                            onChange={(text) => { edit({ dreamsRetention: 'recent', dreamsKeep: (parsePositiveInt(text) ?? 0) > DREAM_SESSIONS_KEPT_MAX ? String(DREAM_SESSIONS_KEPT_MAX) : text }) }}
+                            error={parsePositiveInt(f.dreamsKeep) === undefined ? t('settings.budget.invalid') : undefined}
+                          />
+                          {tail ? <span className="pm-scene-check-label">{tail}</span> : null}
+                        </>
+                      )
+                      : null}
+                  </div>
+                )
+              })}
             </div>
           )}
         </SettingsHinted>
@@ -1175,6 +1233,11 @@ function MemoryRoot({ configured }: { configured: string }) {
 export const settingsPageCss = `
 .pm-settings { display: flex; flex-direction: column; gap: 32px; }
 .pm-dreams-focus { display: grid; align-self: stretch; grid-template-columns: repeat(auto-fill, minmax(192px, 1fr)); gap: 0 16px; }
+.pm-dreams-retention { flex-wrap: wrap; }
+.pm-dreams-retention .pm-input { width: 56px; height: 28px; padding: 0 8px; text-align: center; }
+.pm-setting--disabled .pm-dreams-retention .pm-scene-check-label { color: var(--pm-text-3); }
+/* 填错的原因排到这一行下面，和选项的字对齐 */
+.pm-dreams-retention .pm-input-invalid { order: 1; flex-basis: 100%; padding-left: 21px; }
 .pm-setting-value { margin: 0; font-size: 13px; line-height: 1.5; color: var(--pm-text); }
 .pm-settings-tabs { max-width: 560px; margin-bottom: 24px; }
 /* 窄宽、英文放不下时折行，不撑出横向滚动：标签栏和卡里的分段控件都保持等宽格，字多的格折成两行，滑块跟着变高 */

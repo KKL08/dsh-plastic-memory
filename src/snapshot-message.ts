@@ -8,12 +8,15 @@ export const SNAPSHOT_SOURCE_KIND = 'plastic-memory'
 /** 插件自有的 notice 形态消息用插件字段 notice 区分用途；change 是长期记忆的变化通知。 */
 export const CHANGE_NOTICE_KIND = 'change'
 
+/** 调查的发起和追问共用同一来源，和变化通知一样不参与快照比对。 */
+export const DREAM_NOTICE_KIND = 'dreams'
+
 /** 本插件发的消息里给模型看的正文和来源，接线把它交给宿主建消息。source 的两种形态按 form 区分。 */
 export interface InjectedMessageBody {
   content: { type: 'text'; text: string }[]
   source: { kind: typeof SNAPSHOT_SOURCE_KIND } & (
     | { form: 'snapshot'; sections: { name: string; text: string }[] }
-    | { form: 'notice'; summary: string; notice: typeof CHANGE_NOTICE_KIND }
+    | { form: 'notice'; summary: string; notice: typeof CHANGE_NOTICE_KIND | typeof DREAM_NOTICE_KIND }
   )
 }
 
