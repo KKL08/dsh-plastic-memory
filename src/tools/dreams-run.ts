@@ -219,6 +219,8 @@ export async function writeRecoveredVersion(
   const versionId = newVersionId(input.endedAt, listing.versions.map(v => v.versionId))
   const version = recoveredVersionAt(again!, versionId, input.build)
   if (version === undefined) return { kind: 'skipped', reason: 'has-secret' }
+  // 上次写好后中断，重跑又交同一段历史：已经有了就不再写第二份。
+  if (listing.versions.some(v => v.record.content === version.record.content && v.record.factTime === version.record.factTime)) return { kind: 'skipped', reason: 'handled-before' }
   const isNoted = await deps.decisions.appendRecoveredVersion(entryId, { op: input.op, memoryId: found!.record.id, scopeKey: input.basis.scopeKey, versionId, at: deps.now() })
   if (!isNoted) return { kind: 'entry-gone' }
   await deps.store.history.write(layer, version)
@@ -257,7 +259,7 @@ export type CreateOutcome = { kind: 'created'; memoryId: string; receiptOp: stri
 /** applied：写下了，versionId 是版本标识；skipped：没写，原因见 DreamsStepContext.recoverVersion。 */
 export type RecoverVersionOutcome =
   | { kind: 'applied'; versionId: string }
-  | { kind: 'skipped'; reason: 'stopped' | 'gone' | 'basis-changed' | 'locked' | 'history-unreadable' | 'has-secret' }
+  | { kind: 'skipped'; reason: 'stopped' | 'gone' | 'basis-changed' | 'locked' | 'history-unreadable' | 'has-secret' | 'handled-before' }
 
 export interface DreamsStep {
   name: string

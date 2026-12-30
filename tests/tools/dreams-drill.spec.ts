@@ -335,6 +335,16 @@ describe('补缺口：依据是用户原话的直接写', () => {
     expect((await entryOf('run_1'))!.drillDown!.proposals).toHaveLength(retracted ? 1 : 0)
   })
 
+  it('下钻再交同一句补充时跳过，正文中间已有的段落也不重复写', async () => {
+    const content = REFINED + '\n以后按月复查。'
+    await seed([{ ...DECISION, content }])
+    requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]
+    fillReplies = [REFINE_FROM_USER]
+    expect((await dream()).kind).toBe('completed')
+    expect((await get('mem_d')).content).toBe(content)
+    expect(await skippedOf()).toEqual([{ step: 'drill-down', kind: 'drill-down', target: 'mem_d', reason: 'draft-unusable' }])
+  })
+
   it('决定缺依据：读锚指向的那一段，按用户原话细化正文；回执和报告记在这次运行的批次条目上', async () => {
     await seed([DECISION])
     requestReplies = [{ requests: [requestOf('mem_d', 'missing-basis')] }]

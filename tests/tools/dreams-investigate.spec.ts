@@ -683,6 +683,23 @@ const changes = '生产库允许写入，由管理员复核。'
 const later = '生产库现在允许写入，改为管理员复核。'
 const correction = conflict(production, changes)
 
+it('调查续跑再交同一句补充，保留已写的正文并记录未采用原因', async () => {
+  const add = '依据：周一人手不足'
+  const content = '每周五发布。\n' + add
+  const [r] = await seed(w, [{ type: 'decision', name: '发布日', content }])
+  await dialogue(1, '因为周一人手不足')
+  await run(async ctx => {
+    const { b, evidence } = await investigateDialogue(ctx, '人手不足')
+    await call(b, 'read_memory', { memory: 'm1' })
+    expect(await submit(b, { ...refine, evidence, add })).toContain('已提交')
+    await b.execute()
+    expect((await w.store.get(r.id, W))?.content).toBe(content)
+    expect((await ledgerEntry(w, ctx.runId))?.investigation?.rejected).toEqual([
+      { action: 'refine', memoryId: r.id, reason: 'text-unusable' },
+    ])
+  })
+})
+
 it('从另一场原话找回决定理由，细化写下后报告立即有依据，重跑不会补第二遍', async () => {
   const [r] = await seed(w, [{ type: 'decision', name: '发布日', content: '每周五发布。' }])
   await dialogue(1, '因为周一人手不足')
@@ -1115,6 +1132,37 @@ it('写完第一对后在下一项退出，已完成的报告和结案都在，�
     expect([...b.refs.f.values()].map(f => f.id)).toEqual([next.entry.id])
   })
   expect(await w.store.get(rows[0].id, W)).toEqual(before)
+})
+
+it('补回写好后在下一项中断，重跑再交同一段历史不写第二份', async () => {
+  await seed(w, ['mem_a', 'mem_b'].map(id => ({ id, sourceTrail: [anchor('s1')] })))
+  const stop = new AbortController()
+  let count = 0
+  const result = await runDreams(W, { by: 'manual', signal: stop.signal }, { ...runDeps(w), plan: [{ name: 'investigate', needsChanges: false, async run(ctx) {
+    const b = await createInvestigation(ctx, deps)()
+    await readOne(b)
+    await readOne(b, 'm2')
+    expect(await submit(b, past, { ...refine, memory: 'm2', evidence: ['e2'] })).toContain('已提交')
+    deps.host = { ...w.host, async archivedSessionIds() {
+      if (++count === 2) stop.abort()
+      return new Set<string>()
+    } }
+    await b.execute()
+  } }] })
+  deps.host = w.host
+  expect(result.kind).toBe('lost')
+  expect((await ledgerEntry(w, result.runId!))?.drillDown?.filled).toHaveLength(1)
+  const id = await run(async ctx => {
+    const b = await createInvestigation(ctx, deps)()
+    await readOne(b)
+    expect(await submit(b, past)).toContain('已提交')
+    await b.execute()
+  })
+  const { versions } = await w.store.history.list(layerOf((await w.store.locate('mem_a', W))!), 'mem_a')
+  expect(versions.map(v => v.record.content)).toEqual([past.past.content])
+  const row = await ledgerEntry(w, id)
+  expect(row?.investigation?.rejected).toMatchObject([{ action: 'refine', memoryId: 'mem_a', reason: 'handled-before' }])
+  expect(row?.recoveredVersions ?? []).toEqual([])
 })
 
 it.each(['出稿', '直接补'])('同一句话给两条正文相同的记忆补证，%s时两条都有结果', async mode => {
