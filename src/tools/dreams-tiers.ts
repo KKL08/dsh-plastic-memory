@@ -8,7 +8,7 @@ import { drillAnchorKey, type DrillAnchor } from '../governance/drill-down.ts'
 import {
   buildTierPrompt, contentAnchorOf, dispositionOf, isImportant, isPairInScope, judgeConfidence, olderBoundNote, pairBasis, parseTierReply,
   resolveTier, tierConclusion, tierPlan, TIER_ATTEMPTS_MAX, TIER_EXCERPT_MAX, TIER_MAX_PER_RUN, TIER_REASON_DEFAULT, TIER_REASON_MAX,
-  TIER_WINDOW_MAX_CHARS, TIER_WINDOW_MAX_MESSAGES, TIER_WINDOW_MESSAGE_MAX_CHARS, type EvidenceKind,
+  TIER_WINDOW_MAX_CHARS, TIER_WINDOW_MAX_MESSAGES, TIER_WINDOW_MESSAGE_MAX_CHARS, type ConfidenceResult, type EvidenceKind, type TierReply,
 } from '../governance/dreams-tiers.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { MEMORY_TOOL_NAMES } from '../contract-codes.ts'
@@ -17,14 +17,17 @@ import { ledgerLabel, scopeOfLedger } from '../scope.ts'
 import { hasSecret, maskSecrets } from '../secrets.ts'
 import { oneLine } from '../governance/dreams-tidy.ts'
 import { resolveGroupId } from '../governance/dreams-merge.ts'
-import { numberDialogue, type DialogueSource } from '../governance/session-excerpt.ts'
-import { TIER_FINDING_KINDS, kindOf, type DreamsExcerpt, type DreamsHold, type PendingDecision, type TierFindingKind, type TierOutcome } from '../governance/schema.ts'
+import { numberDialogue, type DialogueRef, type DialogueSource } from '../governance/session-excerpt.ts'
+import { TIER_FINDING_KINDS, kindOf, type DreamsExcerpt, type DreamsHold, type DreamsResult, type PendingDecision, type TierFindingKind, type TierOutcome } from '../governance/schema.ts'
+import { basisOf, type ChangeOp } from '../governance/changeset.ts'
+import type { OpStep } from '../storage/table.ts'
+import type { ApplyOptions } from './changeset.ts'
 import { resolvedFindingStep } from '../governance/op-steps.ts'
 import { activeMembers, ask, unreadError } from './dreams-tidy.ts'
-import { locateCopy, readCopyEvidenceForDeletion, workspaceLabel } from './workspace-gate.ts'
+import { locateCopy, readCopyEvidenceForDeletion } from './workspace-gate.ts'
 import { anchorTimeMatches, excludesPluginEvidence, isOwnEvent, isRealUserMessage, relocateByTime, type SessionLog } from '../session-log.ts'
 import type { NoReviewList } from '../storage/no-review.ts'
-import type { DreamsStep } from './dreams-run.ts'
+import type { DreamsStep, DreamsStepContext } from './dreams-run.ts'
 import { drillOpen, noteUnreadable, type DrillUnreadableReason } from './dreams-drill.ts'
 import type { SessionLogs } from '../capabilities/session-logs.ts'
 import { memoryRootAliases } from '../storage/paths.ts'
@@ -192,8 +195,6 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
     const entries = [...sorted.slice(start), ...sorted.slice(0, start)]
     const all = await activeMembers(deps.store, ctx)
     const read = (id: string) => locateCopy(deps.store, id, ctx.scope)
-    const memberEvidence = (id: string, workspace: string | undefined) => readCopyEvidenceForDeletion(deps.store, scopeOfLedger(workspace!), id)
-    const warn = (message: string) => { deps.log.warn(`[plastic-memory] ${message}`) }
     const scopeLabel = ledgerLabel(ctx.scope)
     let calls = 0
     let attempts = 0
@@ -218,55 +219,26 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
         const locked = (records: readonly MemoryRecord[]) => records.some(r => isLocked(r, deps.now()))
         if (unlock && locked(pair)) continue
         const skip = (reason: string) => ctx.skip({ kind: 'resolve', target: entry.id, reason })
-        const reviseResult = (result: 'written' | 'stale' | 'gone' | 'claimed') => {
-          if (result !== 'written') skip(result === 'stale' ? 'basis-changed' : result === 'gone' ? 'entry-changed' : 'busy')
-        }
-        const recheckPair = (current: PendingDecision, live: ReadonlyArray<MemoryRecord | undefined>) =>
-          checkFinding(current, live, entry, scopeLabel, basis)
         if (unlock) {
           let reopened: PendingDecision | undefined
-          const result = await deps.decisions.reviseFinding(entry.id, (current, live) => {
-            const checked = recheckPair(current, live)
-            if ('reason' in checked || locked(checked.pair) || current.dreamsHold?.cause !== 'locked') return undefined
+          const result = await revisePair({ entry, basis }, ctx, deps, (current, live) => {
+            if (locked(live) || current.dreamsHold?.cause !== 'locked') return undefined
             const { dreamsHold, change: _change, evidence: _evidence, ...rest } = current
             reopened = { ...rest, kind: dreamsHold.fromKind }
             return reopened
-          }, read, memberEvidence, warn)
-          reviseResult(result)
+          })
           if (result !== 'written') continue
           entry = reopened!
         }
         if (entry.dreamsReview?.basis === basis) continue
         const fromKind = kindOf(entry) as TierFindingKind
         const conclusion = tierConclusion(pair)
-        const notify = (current: PendingDecision, proposal?: DreamsHold['proposal']): PendingDecision => {
-          const { suggestion: _suggestion, suggestionFailure: _failure, suggestionAttempts: _attempts, plan: _plan,
-            sourceCheck: _sourceCheck, dreamsReview: _review, change: _change, evidence: _evidence, ...rest } = current
-          return { ...rest, kind: 'important-pending', dreamsHold: {
-            runId: ctx.runId, at: deps.now(), cause: proposal === undefined ? 'locked' : 'important', fromKind, conclusion,
-            ...(proposal === undefined ? {} : { proposal }),
-          } }
-        }
-        const handOver = async (outcome: TierOutcome) => {
-          if (ctx.shouldStop()) return
-          reviseResult(await deps.decisions.reviseFinding(entry.id, (current, live) => {
-            const checked = recheckPair(current, live)
-            if ('reason' in checked) return undefined
-            if (locked(checked.pair)) return notify(current)
-            return { ...current, dreamsReview: { runId: ctx.runId, at: deps.now(), outcome, basis } }
-          }, read, memberEvidence, warn))
-        }
-        if (undone.has(conclusion)) { await handOver('undone-before'); continue }
+        const finding = { entry, basis, conclusion }
+        if (undone.has(conclusion)) { await applyFindingConclusion({ ...finding, outcome: 'undone-before' }, ctx, deps); continue }
         if (ctx.shouldStop()) return
-        if (locked(pair)) {
-          reviseResult(await deps.decisions.reviseFinding(entry.id, (current, live) => {
-            const checked = recheckPair(current, live)
-            return !('reason' in checked) && locked(checked.pair) ? notify(current) : undefined
-          }, read, memberEvidence, warn))
-          continue
-        }
+        if (locked(pair)) { await applyFindingConclusion({ ...finding, outcome: 'locked' }, ctx, deps); continue }
         if (ctx.shouldStop()) return
-        if (pair.some(hasSecret)) { await handOver('has-secret'); continue }
+        if (pair.some(hasSecret)) { await applyFindingConclusion({ ...finding, outcome: 'has-secret' }, ctx, deps); continue }
         if (ctx.shouldStop()) return
         const isRunLimit = calls >= TIER_MAX_PER_RUN || attempts >= TIER_ATTEMPTS_MAX
         if (isRunLimit || ctx.quotaLeft() === 0) {
@@ -332,72 +304,8 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
         if (ctx.shouldStop()) return
         if (reply === undefined) { unread++; continue }
         const judged = judgeConfidence({ reply, pair, evidence, canChange: id => ctx.canChange(id) })
-        if (!judged.isConfident) {
-          if (judged.doubt === 'quota') { skip('quota'); ctx.markUnprocessed(entry.memoryIds) }
-          else await handOver(judged.doubt)
-          continue
-        }
-        if (ctx.shouldStop()) return
-        const { newer, older, change, order } = judged
-        const important = isImportant(older, deps.focusTypes())
-        const ops = tierPlan({ runId: ctx.runId, conclusion, change, newer, older, draft: reply.draft })
-        if (ops === undefined) { await handOver('draft-unusable'); continue }
-        if (change === 'correct' && hasSecret({ ...older, ...ops[0]!.patch } as MemoryRecord)) { await handOver('has-secret'); continue }
-        // 调模型在锁外，期间写进的密钥（如标签）不改依据，写前要在现读的两条上再查一遍，和入口查的一致。
-        const hasSecretNow = (live: readonly MemoryRecord[]) => live.some(hasSecret)
-          || (change === 'correct' && hasSecret({ ...live.find(r => r.id === older.id)!, ...ops[0]!.patch } as MemoryRecord))
-        const reason = cleanText(reply.reason ?? '', TIER_REASON_MAX) || TIER_REASON_DEFAULT
-        const excerpts = judged.evidence.map((number): DreamsExcerpt => {
-          const ref = dialogue.refs.get(number)!
-          return { sessionId: ref.sessionId, seq: ref.seq, speaker: ref.speaker as 'user' | 'tool', text: cleanText(ref.text, TIER_EXCERPT_MAX), ...(ref.at !== undefined ? { at: ref.at } : {}) }
-        })
-        // 交给用户的方案只记上限的时刻，界面按语言写成句子；直接处理的结果记时刻，也照旧记整句（只认整句的读取方照样有说明）
-        const boundAt = order.olderBoundAt === undefined ? {} : { olderBoundAt: order.olderBoundAt }
-        const bound = order.olderBoundAt === undefined ? {} : { olderBoundNote: olderBoundNote(order.olderBoundAt) }
-        if (ctx.shouldStop()) return
-        if (dispositionOf({ isLocked: false, isConfident: true, isImportant: important, tier: resolveTier(deps.tier()) }) === 'hold') {
-          reviseResult(await deps.decisions.reviseFinding(entry.id, (current, live) => {
-            const checked = recheckPair(current, live)
-            if ('reason' in checked) return undefined
-            if (locked(checked.pair)) return notify(current)
-            if (hasSecretNow(checked.pair)) return undefined
-            return { ...notify(current, { ops, newer: newer.id, reason, excerpts, ...boundAt }), change,
-              evidence: excerpts.map(({ sessionId, seq }) => ({ sessionId, seq })) }
-          }, read, memberEvidence, warn))
-          continue
-        }
-        const release = await deps.decisions.hold(entry.id)
-        if (release === undefined) { skip('busy'); continue }
-        try {
-          if (ctx.shouldStop()) return
-          const current = await deps.decisions.get(entry.id)
-          const live = await Promise.all((current?.memoryIds ?? []).map(read))
-          if (ctx.shouldStop()) return
-          const checked = checkFinding(current, live, entry, scopeLabel, basis)
-          if ('reason' in checked) {
-            // 依据和锁同时变化时，沿用先报锁定的顺序；依据不符的返回已保证两条都在用。
-            skip(checked.reason === 'basis-changed' && locked(live as MemoryRecord[]) ? 'locked' : checked.reason)
-            continue
-          }
-          if (locked(checked.pair)) { skip('locked'); continue }
-          if (hasSecretNow(checked.pair)) { skip('basis-changed'); continue }
-          if (ctx.shouldStop()) return
-          const result = await ctx.apply(ops, {
-            ...(change === 'correct' ? { asOf: asOf(settledAt(newer)) } : {}),
-            afterCommit: () => [resolvedFindingStep({
-              entryId: entry.id, ...(change === 'state-change' ? { olderId: older.id, olderScope: workspaceLabel(older) } : {}),
-            })],
-          })
-          if (result.outcomes.some(o => o.kind === 'skipped' && o.reason === 'quota')) ctx.markUnprocessed(entry.memoryIds)
-          const group = resolveGroupId(ctx.runId, conclusion)
-          if (result.groups?.find(g => g.group === group)?.state !== 'applied') continue
-          // 每一步都不用写：本来就没事可做，只记明细
-          if (!result.outcomes.some(o => o.kind === 'applied')) { ctx.skip({ kind: 'resolve', target: entry.id, reason: 'no-change', isCounted: false }); continue }
-          // 连同处理掉的那张卡的描述和成员顺序：还原这次运行时按它们把卡挂回去（current 已过 checkFinding）
-          await ctx.recordResult({ group, fromKind, change, newer: newer.id, older: older.id, at: deps.now(),
-            ...(important ? { isImportant: true } : {}), reason, excerpts, ...bound, ...boundAt, summary: current!.summary, memoryIds: [...current!.memoryIds] })
-          if (change === 'correct') ctx.holdForNextRun([older.id])
-        } finally { await release() }
+        const result = await applyFindingConclusion({ ...finding, judged, refs: dialogue.refs, draft: reply.draft, reason: reply.reason }, ctx, deps)
+        if (result === 'stopped') return
       }
       if (unread > 0) throw unreadError(unread)
     } finally {
@@ -405,6 +313,152 @@ export const resolveFindingsStep = (deps: ResolveFindingsDeps): DreamsStep => ({
     }
   },
 })
+
+type FindingDeps = Pick<ResolveFindingsDeps, 'store' | 'decisions' | 'log' | 'now' | 'tier' | 'focusTypes'>
+
+interface FindingBasis { entry: PendingDecision; basis: string; version?: number | string }
+
+/** 改卡前在认领内重读，按同一份配对依据复核；条目消失或被占用时只记跳过。 */
+async function revisePair(
+  { entry, basis, version }: FindingBasis, ctx: DreamsStepContext, deps: FindingDeps,
+  revise: (current: PendingDecision, pair: [MemoryRecord, MemoryRecord]) => PendingDecision | undefined,
+) {
+  const read = (id: string) => locateCopy(deps.store, id, ctx.scope)
+  const memberEvidence = (id: string, workspace: string | undefined) => readCopyEvidenceForDeletion(deps.store, scopeOfLedger(workspace!), id)
+  const warn = (message: string) => { deps.log.warn(`[plastic-memory] ${message}`) }
+  const result = await deps.decisions.reviseFinding(entry.id, (current, live) => {
+    const checked = checkFinding(current, live, entry, ledgerLabel(ctx.scope), basis, version)
+    return 'reason' in checked ? undefined : revise(current, checked.pair)
+  }, read, memberEvidence, warn)
+  if (result !== 'written') ctx.skip({ kind: 'resolve', target: entry.id, reason: result === 'stale' ? 'basis-changed' : result === 'gone' ? 'entry-changed' : 'busy' })
+  return result
+}
+
+/**
+ * 处理一对发现的核实结论，复核通过才改卡或成组写入、结案、记结果。basis 和 conclusion 取自核实时的同一对记忆。
+ * refs 用核实时的编号。返回 stopped 时调用方结束这一步，续读位置仍由调用方记。
+ */
+export async function applyFindingConclusion(input: FindingBasis & { conclusion: string } & (
+  | { judged: ConfidenceResult; refs: ReadonlyMap<number, DialogueRef>; draft?: TierReply['draft']; reason?: string }
+  | { outcome: 'locked' | 'undone-before' | 'has-secret' }
+), ctx: DreamsStepContext, deps: FindingDeps): Promise<'stopped' | void> {
+  const { entry, basis, conclusion } = input
+  const fromKind = kindOf(entry) as TierFindingKind
+  const locked = (records: readonly MemoryRecord[]) => records.some(r => isLocked(r, deps.now()))
+  const skip = (reason: string) => ctx.skip({ kind: 'resolve', target: entry.id, reason })
+  const notify = (current: PendingDecision, proposal?: DreamsHold['proposal']): PendingDecision => {
+    const { suggestion: _suggestion, suggestionFailure: _failure, suggestionAttempts: _attempts, plan: _plan,
+      sourceCheck: _sourceCheck, dreamsReview: _review, change: _change, evidence: _evidence, ...rest } = current
+    return { ...rest, kind: 'important-pending', dreamsHold: {
+      runId: ctx.runId, at: deps.now(), cause: proposal === undefined ? 'locked' : 'important', fromKind, conclusion,
+      ...(proposal === undefined ? {} : { proposal }),
+    } }
+  }
+  const handOver = async (outcome: TierOutcome) => {
+    if (ctx.shouldStop()) return
+    await revisePair(input, ctx, deps, (current, live) => {
+      if (locked(live)) return notify(current)
+      return { ...current, dreamsReview: { runId: ctx.runId, at: deps.now(), outcome, basis } }
+    })
+  }
+  if ('outcome' in input) {
+    if (input.outcome === 'locked') await revisePair(input, ctx, deps, (current, live) => locked(live) ? notify(current) : undefined)
+    else await handOver(input.outcome)
+    return
+  }
+  const { judged } = input
+  if (!judged.isConfident) {
+    if (judged.doubt === 'quota') { skip('quota'); ctx.markUnprocessed(entry.memoryIds) }
+    else await handOver(judged.doubt)
+    return
+  }
+  if (ctx.shouldStop()) return 'stopped'
+  const { newer, older, change, order } = judged
+  const important = isImportant(older, deps.focusTypes())
+  const ops = tierPlan({ runId: ctx.runId, conclusion, change, newer, older, draft: input.draft })
+  if (ops === undefined) { await handOver('draft-unusable'); return }
+  if (change === 'correct' && hasSecret({ ...older, ...ops[0]!.patch } as MemoryRecord)) { await handOver('has-secret'); return }
+  const reason = cleanText(input.reason ?? '', TIER_REASON_MAX) || TIER_REASON_DEFAULT
+  const excerpts = judged.evidence.map((number): DreamsExcerpt => {
+    const ref = input.refs.get(number)!
+    return { sessionId: ref.sessionId, seq: ref.seq, speaker: ref.speaker as 'user' | 'tool', text: cleanText(ref.text, TIER_EXCERPT_MAX), ...(ref.at !== undefined ? { at: ref.at } : {}) }
+  })
+  // 交给用户的方案只记上限的时刻，界面按语言写成句子；直接处理的结果记时刻，也照旧记整句（只认整句的读取方照样有说明）
+  const boundAt = order.olderBoundAt === undefined ? {} : { olderBoundAt: order.olderBoundAt }
+  const bound = order.olderBoundAt === undefined ? {} : { olderBoundNote: olderBoundNote(order.olderBoundAt) }
+  if (ctx.shouldStop()) return 'stopped'
+  if (dispositionOf({ isLocked: false, isConfident: true, isImportant: important, tier: resolveTier(deps.tier()) }) === 'hold') {
+    await revisePair(input, ctx, deps, (current, live) => {
+      if (locked(live)) return notify(current)
+      if (hasSecretNow(live, ops)) return undefined
+      return { ...notify(current, { ops, newer: newer.id, reason, excerpts, ...boundAt }), change,
+        evidence: excerpts.map(({ sessionId, seq }) => ({ sessionId, seq })) }
+    })
+    return
+  }
+  return commitFinding({
+    entry, basis, conclusion, version: input.version, ops,
+    ...(change === 'correct' ? { asOf: asOf(settledAt(newer)) } : {}),
+    result: { change, newer: newer.id, older: older.id, ...(important ? { isImportant: true } : {}), reason, excerpts, ...bound, ...boundAt },
+  }, ctx, deps)
+}
+
+// 核实期间写进的密钥（如标签）不改依据，写前要在现读的两条和改完的整条上再查一遍。
+function hasSecretNow(live: readonly MemoryRecord[], ops: readonly ChangeOp[]) {
+  return live.some(hasSecret) || ops.some(op => op.kind === 'edit' && hasSecret({ ...live.find(r => r.id === op.memoryId)!, ...op.patch } as MemoryRecord))
+}
+
+/**
+ * 占住发现并复核两边，按结论组号写入，结案和附加步骤跟写入共用操作日志。成功才按原卡的描述和成员顺序记结果。
+ * basis 按同一个 version 计算。单条纠错的 asOf 和 anchor 取自原话，result.older 指被改的一方。
+ */
+export async function commitFinding(input: FindingBasis & Pick<ApplyOptions, 'asOf' | 'anchor'> & {
+  conclusion: string
+  ops: readonly ChangeOp[]
+  afterCommit?: readonly OpStep[]
+  result: Omit<DreamsResult, 'group' | 'fromKind' | 'at' | 'summary' | 'memoryIds'>
+}, ctx: DreamsStepContext, deps: Pick<FindingDeps, 'store' | 'decisions' | 'now'>): Promise<'stopped' | void> {
+  const { entry, basis, version, conclusion, ops } = input
+  const locked = (records: readonly MemoryRecord[]) => records.some(r => isLocked(r, deps.now()))
+  const skip = (reason: string) => ctx.skip({ kind: 'resolve', target: entry.id, reason })
+  const release = await deps.decisions.hold(entry.id)
+  if (release === undefined) { skip('busy'); return }
+  try {
+    if (ctx.shouldStop()) return 'stopped'
+    const current = await deps.decisions.get(entry.id)
+    const live = await Promise.all((current?.memoryIds ?? []).map(id => locateCopy(deps.store, id, ctx.scope)))
+    if (ctx.shouldStop()) return 'stopped'
+    const checked = checkFinding(current, live, entry, ledgerLabel(ctx.scope), basis, version)
+    if ('reason' in checked) {
+      // 依据和锁同时变化时，沿用先报锁定的顺序；依据不符的返回已保证两条都在用。
+      skip(checked.reason === 'basis-changed' && locked(live as MemoryRecord[]) ? 'locked' : checked.reason)
+      return
+    }
+    if (locked(checked.pair)) { skip('locked'); return }
+    if (hasSecretNow(checked.pair, ops)) { skip('basis-changed'); return }
+    if (ctx.shouldStop()) return 'stopped'
+    const group = resolveGroupId(ctx.runId, conclusion)
+    // 单条更新只带目标本身，另一方也要在写入段里复核。并成历史版本才清掉旧成员的其他未决卡。
+    const grouped = ops.map(op => ({
+      ...op, group, basis: op.basis.length === 1 ? [...op.basis, basisOf(checked.pair.find(r => r.id !== op.memoryId)!)] : op.basis,
+    }))
+    const merged = ops.some(op => op.into?.as === 'version')
+    const result = await ctx.apply(grouped, {
+      asOf: input.asOf, anchor: input.anchor,
+      afterCommit: () => [resolvedFindingStep({
+        entryId: entry.id, ...(merged ? { olderId: input.result.older, olderScope: ledgerLabel(ctx.scope) } : {}),
+      }), ...(input.afterCommit ?? [])],
+    })
+    if (result.outcomes.some(o => o.kind === 'skipped' && o.reason === 'quota')) ctx.markUnprocessed(entry.memoryIds)
+    if (result.groups?.find(g => g.group === group)?.state !== 'applied') return
+    // 每一步都不用写：本来就没事可做，只记明细
+    if (!result.outcomes.some(o => o.kind === 'applied')) { ctx.skip({ kind: 'resolve', target: entry.id, reason: 'no-change', isCounted: false }); return }
+    // 连同处理掉的那张卡的描述和成员顺序：还原这次运行时按它们把卡挂回去（current 已过 checkFinding）
+    await ctx.recordResult({ ...input.result, group, fromKind: kindOf(entry) as TierFindingKind, at: deps.now(),
+      summary: current!.summary, memoryIds: [...current!.memoryIds] })
+    if (!merged) ctx.holdForNextRun([input.result.older])
+  } finally { await release() }
+}
 
 /** 续读位置的先后：先比挂账时刻，再比条目 id。 */
 function compareCursor(a: ResolveCursor, b: ResolveCursor): number {
@@ -418,7 +472,7 @@ function compareCursor(a: ResolveCursor, b: ResolveCursor): number {
  */
 function checkFinding(
   current: PendingDecision | undefined, live: ReadonlyArray<MemoryRecord | undefined>, expected: PendingDecision,
-  scopeLabel: string, basis: string | undefined,
+  scopeLabel: string, basis: string | undefined, version?: number | string,
 ): { pair: [MemoryRecord, MemoryRecord]; basis: string } | { reason: 'entry-changed' | 'member-gone' | 'basis-changed' } {
   if (current === undefined || current.settled !== undefined || isUserRaised(current) || kindOf(current) !== kindOf(expected)
     || current.baselineRef !== undefined || !isPairInScope(current, scopeLabel)
@@ -426,7 +480,7 @@ function checkFinding(
     || !isDeepStrictEqual(current.dreamsReview, expected.dreamsReview)) return { reason: 'entry-changed' }
   if (live.length !== 2 || live.some(r => r?.status !== 'active')) return { reason: 'member-gone' }
   const pair = live as [MemoryRecord, MemoryRecord]
-  const freshBasis = pairBasis(pair)
+  const freshBasis = pairBasis(pair, version)
   if (basis !== undefined && freshBasis !== basis) return { reason: 'basis-changed' }
   return { pair, basis: freshBasis }
 }

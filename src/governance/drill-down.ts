@@ -328,7 +328,7 @@ export function parseDrillReply(raw: string): DrillReply | undefined {
 
 /** 一份补写稿：细化（整段新正文，可选新摘要）或补回的过去版本。 */
 export type DrillDraft =
-  | { kind: 'refine'; content: string; summary?: string }
+  | { kind: 'refine'; content: string; summary?: string; reason?: string }
   | { kind: 'recovered'; content: string; summary: string; factTime: string; reason?: string }
 
 /**

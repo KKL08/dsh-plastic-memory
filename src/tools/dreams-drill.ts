@@ -11,13 +11,13 @@ import { RECOVERED_VERSION, REPLACED_VERSION, STATE_CHANGE_VERSION, byVersionEnd
 import { anchorTimeMatches, isOwnEvent, isRealUserMessage, messageText, relocateByTime, type RawEvent, type SessionLog } from '../session-log.ts'
 import type { NoReviewList } from '../storage/no-review.ts'
 import { isCompleteRead, type LocatedRecord } from '../storage/table.ts'
-import { numberDialogue } from '../governance/session-excerpt.ts'
+import { numberDialogue, type DialogueRef } from '../governance/session-excerpt.ts'
 import { basisOf, scopeKeyOf, type ChangeOp, type FieldPatch, type OpBasis } from '../governance/changeset.ts'
 import { droppedText, oneLine } from '../governance/dreams-tidy.ts'
 import { GLOBAL_SCOPE_KEY, ledgerLabel, scopeKey, scopeOfLedger, type Scope } from '../scope.ts'
 import { clipText } from '../save-signals.ts'
 import { hasSecret, maskSecrets } from '../secrets.ts'
-import { incompleteScopeError, recoverBlock, recoveredVersionAt, writeRecoveredVersion, type DreamsStep, type RecoverVersionInput } from './dreams-run.ts'
+import { incompleteScopeError, recoverBlock, recoveredVersionAt, writeRecoveredVersion, type DreamsStep, type DreamsStepContext, type RecoverVersionInput } from './dreams-run.ts'
 import { batchUndoneAt, isDreamsRunning, type ReviewDraftDeps } from './dreams-review.ts'
 import { applyChangeset } from './changeset.ts'
 import { CHANGE_RECEIPT_STEP, drillProposalAdoptedStep, ledgerSteps } from '../governance/op-steps.ts'
@@ -338,7 +338,6 @@ export const drillDownStep = (deps: DrillDownStepDeps): DreamsStep => ({
     const byCandidate = new Map(offered.map(c => [c.record.id, c]))
     const candidates = new Map(offered.map(c => [c.record.id, c.anchors]))
     const seen = new Set<string>()
-    const mask = (text: string) => maskSecrets(text, { severity: 'suspected' })
     let seq = 0
     for (const raw of requests) {
       if (ctx.shouldStop()) return
@@ -373,40 +372,53 @@ export const drillDownStep = (deps: DrillDownStepDeps): DreamsStep => ({
         ctx.skip({ kind: 'drill-down', target: request.memoryId, reason: judged.reason })
         continue
       }
-      const refs = judged.refs.map(n => numbered.refs.get(n)!)
-      const excerpts = drillExcerpts(refs)
-      const { draft } = judged
-      const opId = `${ctx.runId}:drill:${++seq}`
-      const r = cand.record
-      if (judged.kind === 'hand-over') {
-        // 采纳时照自动补写的同一条路写：细化按出稿时的正文、摘要核对，补回按出稿时的扫描指纹核对，操作 id 就是稿的 id
-        ctx.drillLog.proposals.push({
-          id: opId, state: 'open', memoryId: request.memoryId, gap: request.gap, kind: draft.kind, content: mask(draft.content),
-          ...(draft.summary !== undefined ? { summary: mask(draft.summary) } : {}),
-          ...(draft.kind === 'recovered' ? { factTime: draft.factTime, ...(draft.reason !== undefined ? { reason: mask(draft.reason) } : {}) } : {}),
-          excerpts, basis: basisOf(r),
-          ...(draft.kind === 'refine' ? { expect: refineExpect(r, draft.summary !== undefined) } : { anchor: recoveredAnchor(refs, r.updatedAt, request.anchor) }),
-        })
-        continue
-      }
-      if (draft.kind === 'refine') {
-        const op: ChangeOp = {
-          id: opId, kind: 'edit', memoryId: r.id, scopeKey: scopeKeyOf(r), basis: [basisOf(r)], change: 'refine',
-          patch: { content: draft.content, ...(draft.summary !== undefined ? { summary: draft.summary } : {}) },
-          expect: refineExpect(r, draft.summary !== undefined),
-        }
-        const o = (await ctx.apply([op])).outcomes.find(x => x.opId === opId)
-        if (o?.kind === 'applied') ctx.drillLog.filled.push({ memoryId: r.id, gap: request.gap, kind: 'refine', opId, excerpts })
-        else if (o?.kind === 'skipped' && o.reason === 'quota') ctx.markUnprocessed([r.id])
-      } else {
-        const anchor = recoveredAnchor(refs, r.updatedAt, request.anchor)
-        const done = await ctx.recoverVersion({ op: opId, basis: basisOf(r), endedAt: anchor.at, build: (current, versionId) => recoveredVersion(current, { draft, anchor, versionId, op: opId, at: deps.now() }) })
-        if (done.kind === 'applied') ctx.drillLog.filled.push({ memoryId: r.id, gap: request.gap, kind: 'recovered', opId, excerpts })
-        else if (done.reason === 'history-unreadable') ctx.markUnprocessed([r.id])
-      }
+      await applyDrillConclusion({
+        record: cand.record, gap: request.gap, anchor: request.anchor, opId: `${ctx.runId}:drill:${++seq}`,
+        kind: judged.kind, draft: judged.draft, refs: judged.refs.map(n => numbered.refs.get(n)!),
+      }, ctx, deps.now)
     }
   },
 })
+
+/**
+ * 按判好的去向补写一条或留下采纳稿，结果记在这次运行的下钻账里。refs 是判定采信的依据，按引用顺序给。
+ * opId 由调用方在整次运行内分配，补回历史版本和采纳稿都用它认回执。
+ */
+export async function applyDrillConclusion(input: {
+  record: MemoryRecord; gap: string; anchor: Pick<DrillAnchor, 'kind'>; opId: string
+  kind: 'direct' | 'hand-over'; draft: DrillDraft; refs: readonly DialogueRef[]
+}, ctx: DreamsStepContext, now: () => number): Promise<void> {
+  const { record: r, gap, anchor: anchorFrom, opId, kind, draft, refs } = input
+  const excerpts = drillExcerpts(refs)
+  const mask = (text: string) => maskSecrets(text, { severity: 'suspected' })
+  if (kind === 'hand-over') {
+    // 采纳时照自动补写的同一条路写：细化按出稿时的正文、摘要核对，补回按出稿时的扫描指纹核对，操作 id 就是稿的 id
+    ctx.drillLog.proposals.push({
+      id: opId, state: 'open', memoryId: r.id, gap, kind: draft.kind, content: mask(draft.content),
+      ...(draft.summary !== undefined ? { summary: mask(draft.summary) } : {}),
+      ...(draft.kind === 'recovered' ? { factTime: draft.factTime } : {}),
+      ...(draft.reason !== undefined ? { reason: mask(draft.reason) } : {}),
+      excerpts, basis: basisOf(r),
+      ...(draft.kind === 'refine' ? { expect: refineExpect(r, draft.summary !== undefined) } : { anchor: recoveredAnchor(refs, r.updatedAt, anchorFrom) }),
+    })
+    return
+  }
+  if (draft.kind === 'refine') {
+    const op: ChangeOp = {
+      id: opId, kind: 'edit', memoryId: r.id, scopeKey: scopeKeyOf(r), basis: [basisOf(r)], change: 'refine',
+      patch: { content: draft.content, ...(draft.summary !== undefined ? { summary: draft.summary } : {}) },
+      expect: refineExpect(r, draft.summary !== undefined),
+    }
+    const o = (await ctx.apply([op])).outcomes.find(x => x.opId === opId)
+    if (o?.kind === 'applied') ctx.drillLog.filled.push({ memoryId: r.id, gap, kind: 'refine', opId, excerpts })
+    else if (o?.kind === 'skipped' && o.reason === 'quota') ctx.markUnprocessed([r.id])
+  } else {
+    const anchor = recoveredAnchor(refs, r.updatedAt, anchorFrom)
+    const done = await ctx.recoverVersion({ op: opId, basis: basisOf(r), endedAt: anchor.at, build: (current, versionId) => recoveredVersion(current, { draft, anchor, versionId, op: opId, at: now() }) })
+    if (done.kind === 'applied') ctx.drillLog.filled.push({ memoryId: r.id, gap, kind: 'recovered', opId, excerpts })
+    else if (done.reason === 'history-unreadable') ctx.markUnprocessed([r.id])
+  }
+}
 
 /** 细化要核对的原值：正文，稿带摘要时连同摘要。 */
 const refineExpect = (r: MemoryRecord, hasSummary: boolean): FieldPatch => ({ content: r.content, ...(hasSummary ? { summary: r.summary } : {}) })

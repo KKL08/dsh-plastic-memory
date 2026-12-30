@@ -308,9 +308,9 @@ export function isPairInScope(entry: Pick<PendingDecision, 'workspaces'>, scopeL
 
 /**
  * 一对的配对依据：核实提示词版本，加上两条的副本键、扫描指纹和内容时间上限（按副本键排序），取 sha1。
- * dreamsReview.basis 记它：两边任一条变了、或核实提示词换了版本，就重新核实。version 只给测试造上一版的依据用。
+ * dreamsReview.basis 记它：两边任一条变了、或核实提示词换了版本，就重新核实。调查传自己的字符串版本，处理矛盾默认用当前提示词版本。
  */
-export function pairBasis(pair: readonly [MemoryRecord, MemoryRecord], version: number = TIER_PROMPT_VERSION): string {
+export function pairBasis(pair: readonly [MemoryRecord, MemoryRecord], version: number | string = TIER_PROMPT_VERSION): string {
   return sha1([version, pairParts(pair, r => `${scanFingerprint(r)}:${settledAt(r).to}`)])
 }
 
