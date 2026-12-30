@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, readdirSync, statSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { PendingDecisionsStore } from '../../src/governance/decisions.ts'
+import { adviceIgnoreSchema, memorySnapshotSchema, pendingDecisionSchema, scanCacheSchema } from '../../src/governance/schema.ts'
+import { SidecarStore } from '../../src/storage/sidecar.ts'
+import { memoryCommandResultSchema } from '../../src/gui/contract.ts'
 import type { DreamAgentInput, DreamAgentResult } from '../../src/capabilities/dream-agent.ts'
 import { resolveTestModel } from './test-model.ts'
 import { httpFixture, type DreamRequest } from './http-fixture.ts'
@@ -462,4 +467,263 @@ export async function runDreamSessionCases(ctx: Context, attempt: Attempt): Prom
     assert.ok(registry.archivedSessionIds.includes(busy))
     assert.ok(!registry.archivedSessionIds.includes(taken))
   })
+
+  if (preset === 'standard') {
+    const permissions = ctx.get('permissionPresets') as { set(session: unknown, name: string): void }
+    for (const auto of [false, true]) {
+      await check((auto ? '自动审查' : '默认') + '档六个工具都不请求用户审批', async () => {
+        script(...names.filter(name => name !== 'dream_submit'), 'dream_submit')
+        const mode = fixture.mode
+        assert.ok(typeof mode === 'object' && mode.kind === 'dream')
+        let reviews = 0
+        fixture.mode = { kind: 'dream', reply(request) {
+          if (!declared(request).length && JSON.stringify(request.system).includes('final authorization reviewer')) {
+            reviews++
+            return JSON.stringify({ risk: 'low', decision: 'allow' })
+          }
+          return mode.reply(request)
+        } }
+        const result = await run(auto ? 'auto' : 'default', { async onStart(id) {
+          if (auto) permissions.set(agents.get(id as SessionId)!.session, 'auto')
+        } })
+        assert.equal(result.outcome, 'submitted')
+        assert.deepEqual(executed.sort(), names)
+        assert.equal(reviews, auto ? names.length : 0)
+        const log = await query.readSession(result.sessionId)
+        assert.ok(!log.events.some(e => e.type === 'approval/asked'))
+      })
+    }
+
+    await check('工具执行途中停止，结束并释放会话', async () => {
+      script('dream_read_memory', 'dream_submit')
+      const input = options('stop-tool')
+      const result = ended(await host.run({ ...input, tools: input.tools.map(t => t.name !== 'dream_read_memory' ? t : {
+        ...t, async execute() {
+          agents.get('plastic-dream-standard-stop-tool-1' as SessionId)!.cancel({ kind: 'user' })
+          return '已停止'
+        },
+      }) }))
+      assert.equal(result.outcome, 'user')
+      assert.equal(requests.length, 1)
+    })
+  }
+
+  if (preset === 'ptc') {
+    await check('重启后只打开旧调查不发请求，工具为空', async () => {
+      script()
+      const opened = await resume('plastic-dream-standard-literal-1')
+      try {
+        await opened.agent.whenIdle()
+        assert.deepEqual(visible(opened.agent), [])
+        assert.equal(requests.length, 0)
+      } finally { await opened.dispose() }
+    })
+    return
+  }
+
+  await check('立即运行直接纠错和补缺，重要矛盾待确认，释放后卡片仍能取报告', async () => {
+    const plan = await seedPlan(ctx, join(root, 'manual'))
+    const result = await plan.run()
+    const { sessions } = result.report.investigation!
+    assert.deepEqual(sessions.map(s => s.state), ['executed'])
+    const [session] = sessions
+    assert.equal(await unread(session.sessionId), true)
+    assert.deepEqual(result.legacy, [])
+    assert.deepEqual(result.contents, expected)
+    const entry = await plan.ledger.getIncludingSettled(result.report.entryId)
+    assert.deepEqual(entry!.changes!.map(c => c.memoryId).sort(), [plan.ids[0], plan.ids[4]].sort())
+    assert.equal(await plan.ledger.get(plan.pairs[0]), undefined)
+    const pending = await plan.ledger.get(plan.pairs[1])
+    assert.equal(pending?.kind, 'important-pending')
+    assert.equal(pending.dreamsHold?.proposal?.ops.length, 1)
+    assert.deepEqual(result.report.results.map(r => r.older), [plan.ids[0]])
+    assert.deepEqual(result.report.changes.map(c => c.memoryId), [plan.ids[4]])
+    assert.equal(agents.get(session.sessionId as SessionId), undefined)
+    const before = fixture.requests.length
+    const opened = await resume(session.sessionId)
+    try {
+      assert.deepEqual(visible(opened.agent), [])
+      const card = await plan.command('dreams-report', { scope: { kind: 'all' } }, opened.agent)
+      assert.equal(card.dreamsReport?.status, 'ready')
+      assert.deepEqual(card.dreamsReport.runs.find(r => r.entryId === result.report.entryId), result.report)
+    } finally { await opened.dispose() }
+    assert.equal(fixture.requests.length, before)
+  })
+
+  await check('缺少工具根时立即运行仍下钻和核实矛盾，报告没有调查', async () => {
+    const plan = await seedPlan(ctx, join(root, 'legacy'))
+    const result = await plan.run('legacy')
+    assert.equal(result.report.investigation, undefined)
+    assert.deepEqual(result.legacy, ['挑缺口', '补缺口', '核实', '核实'])
+    assert.deepEqual(result.contents, expected)
+    assert.equal((await plan.ledger.get(plan.pairs[1]))?.kind, 'important-pending')
+  })
+
+  await check('读完出处后用户停止，未封存不写，下次立即运行另开会话', async () => {
+    const plan = await seedPlan(ctx, join(root, 'stop'))
+    const stopped = await plan.run('stop')
+    const [first] = stopped.report.investigation!.sessions
+    assert.equal(stopped.report.investigation!.sessions.length, 1)
+    assert.equal(first.state, 'stopped')
+    assert.equal(first.reason, 'user')
+    assert.equal(agents.get(first.sessionId as SessionId), undefined)
+    assert.deepEqual(stopped.contents, original)
+    assert.deepEqual(stopped.report.changes, [])
+    assert.deepEqual(stopped.report.results, [])
+    assert.equal((await plan.ledger.get(plan.pairs[1]))?.dreamsHold, undefined)
+    assert.deepEqual(stopped.legacy, [])
+    const next = await plan.run('again')
+    const [second] = next.report.investigation!.sessions
+    assert.notEqual(second.sessionId, first.sessionId)
+    assert.equal(second.state, 'executed')
+  })
+}
+
+const original = ['星港周一发布。', '星港周三发布。', '星港简报用英文。', '星港简报用中文。', '星港缓存放内存。']
+const basis = '依据：离线演示不能访问远程缓存。'
+const expected = [original[1], original[1], original[2], original[3], original[4] + '\n' + basis]
+
+/** 在独立项目里保存带真实会话出处的五条记忆，两对矛盾直接按体检格式挂账。 */
+export async function seedPlan(ctx: Context, workspacePath: string) {
+  mkdirSync(workspacePath, { recursive: true })
+  workspacePath = realpathSync(workspacePath)
+  const agents = ctx.get('agents')!
+  const ids: string[] = []
+  const pairs: string[] = []
+  const ledger = planLedger()
+  const save = ctx.tools.get('memory_save') as unknown as { execute(input: object, exec: object): Promise<{ record: { id: string } }> }
+  for (const [i, content] of original.entries()) {
+    const handle = await agents.create({ sessionId: randomUUID() as SessionId, meta: { cwd: workspacePath } })
+    try {
+      const { agent } = handle
+      const text = i === 4 ? content + basis : (i % 2 ? '更正之前的记录，以这条为准。' : '') + content
+      agent.session.append('turn/start', { turn: 1 })
+      agent.session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }), { surfaceOp: 'append' })
+      const result = await save.execute({
+        action: 'create', scope: 'workspace', force: true, name: content.slice(0, -1), summary: content, content, tags: [],
+        type: i < 2 ? 'knowledge' : i < 4 ? 'preference' : 'decision', sourceMode: i === 4 ? 'agent-inferred' : 'user-explicit',
+        factTime: i % 2 ? '2025-06-01' : '2025-01-01',
+      }, { agent, signal: new AbortController().signal })
+      assert.ok(result.record, JSON.stringify(result))
+      ids.push(result.record.id)
+      agent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    } finally { await handle.dispose() }
+    if (i % 2) {
+      const { entry } = await ledger.upsert({
+        memoryIds: ids.slice(-2), workspaces: [workspacePath, workspacePath], summary: i === 1 ? '发布日期不同' : '简报语言不同',
+      }, Date.now())
+      pairs.push(entry.id)
+    }
+  }
+  return manualPlan(ctx, workspacePath, ids, pairs)
+}
+
+function planLedger() {
+  const sidecar = new SidecarStore({ root: join(process.env.DSH_HOME!, 'memories'), schemas: {
+    snapshots: memorySnapshotSchema, pending: pendingDecisionSchema, scanCache: scanCacheSchema, adviceIgnores: adviceIgnoreSchema,
+  } })
+  return new PendingDecisionsStore(sidecar.pending)
+}
+
+/** 从宿主命令读回报告和正文，按本次运行的条目编号定位，避免读到上一场。 */
+export function manualPlan(ctx: Context, workspacePath: string, ids: string[], pairs: string[]) {
+  const scope = { kind: 'workspace', workspacePath }
+  const commands = ctx.get('commands') as {
+    execute(agent: Agent, line: string, attachments: [], signal: AbortSignal): Promise<{ result: { text: string } }>
+  }
+  async function command(name: string, args: object, agent?: Agent) {
+    const handle = agent ? undefined : await ctx.get('agents')!.create({ sessionId: randomUUID() as SessionId, meta: { cwd: workspacePath } })
+    try {
+      const response = await commands.execute(agent ?? handle!.agent, '/memory ' + name + ' ' + JSON.stringify(args), [], new AbortController().signal)
+      const r = memoryCommandResultSchema.parse(JSON.parse(response.result.text))
+      assert.ok(r.ok, JSON.stringify(r))
+      return r
+    } finally { await handle?.dispose() }
+  }
+  async function report(entryId: string) {
+    const { dreamsReport } = await command('dreams-report', { scope: { kind: 'all' } })
+    assert.equal(dreamsReport?.status, 'ready')
+    const run = dreamsReport.runs.find(r => r.entryId === entryId)
+    assert.ok(run, JSON.stringify(dreamsReport))
+    return run
+  }
+  async function runNow(legacy: boolean) {
+    // 插件持有自己的宿主作用域。仅在这次命令执行期间遮住作用域共用的接口。
+    const proto = Object.getPrototypeOf(ctx.tools)
+    const setRoot = proto.setRoot
+    if (legacy) proto.setRoot = undefined
+    try {
+      return await command('run-dreams', { scope })
+    } finally {
+      if (legacy) proto.setRoot = setRoot
+    }
+  }
+  async function run(mode: 'legacy' | 'stop' | 'again' | 'normal' = 'normal') {
+    const legacy: string[] = []
+    let active: Agent | undefined
+    const off = ctx.on('agent/created', ({ agent }): undefined => {
+      if (agent.id.startsWith('plastic-dream-')) active = agent
+    }, { global: true })
+    // 停止后下次收到的线索可能不同，只提交核对结论，不重复引用上一场的编号。
+    httpFixture!.mode = mode === 'again' ? {
+      kind: 'dream', reply: r => declared(r).includes('dream_submit') ? { tool: 'dream_submit', input: submit } : emptySteps,
+    } : planReplies(legacy, () => {
+      if (mode === 'stop') active!.cancel({ kind: 'user' })
+    })
+    try {
+      const r = await runNow(mode === 'legacy')
+      assert.ok(r.dreams?.runId, JSON.stringify(r))
+      const row = await report(r.dreams.runId)
+      const contents = []
+      for (const memoryId of ids) {
+        const { detail } = await command('memory-detail', { memoryId, layer: scope })
+        assert.equal(detail?.status, 'active')
+        contents.push(detail.memory.content)
+      }
+      return { report: row, contents, legacy }
+    } finally {
+      off()
+    }
+  }
+  return { run, runNow, command, ledger: planLedger(), ids, pairs }
+}
+
+const emptySteps = JSON.stringify({ operations: [], merges: [], findings: [] })
+
+function planReplies(legacy: string[], beforeSubmit: () => void) {
+  let step = 0
+  return { kind: 'dream' as const, reply(request: DreamRequest) {
+    const text = (request.messages as { content: { text?: string }[] }[])[0].content.map(b => b.text).join('')
+    if (declared(request).includes('dream_submit')) {
+      const callId = 'read_' + ++step
+      if (step <= 4) return { tool: 'dream_read_source', input: { memory: 'm' + step }, callId }
+      if (step === 5) return { tool: 'dream_read_memory', input: { memory: 'm5' }, callId }
+      if (step === 6) return { tool: 'dream_read_source', input: { memory: 'm5' }, callId }
+      beforeSubmit()
+      const items = [1, 2].map(i => ({
+        action: 'correct', finding: 'f' + i, newer: 'm' + i * 2, change: 'correct', subject: '星港',
+        dimension: i === 1 ? '发布日期' : '简报语言', draft: { content: original[i * 2 - 1] },
+        evidence: ['e' + i * 2], reason: '用户明确更正了旧说法',
+      }))
+      return { tool: 'dream_submit', callId, input: { outcome: 'changes', note: '核实了两处更正和缓存依据', items: [
+        ...items, { action: 'refine', memory: 'm5', add: basis, evidence: ['e5'], source: 'stated', reason: '原话说明了原因' },
+      ] } }
+    }
+    if (text.startsWith('候选记忆')) {
+      legacy.push('挑缺口')
+      const [{ id }] = JSON.parse(text.split('\n')[1])
+      return JSON.stringify({ requests: [{ id, gap: 'missing-basis', anchor: 1, purpose: 'fill-gap' }] })
+    }
+    if (text.startsWith('记忆\n')) {
+      legacy.push('补缺口')
+      return JSON.stringify({ result: 'refine', add: basis, evidence: [1] })
+    }
+    if (text.startsWith('发现种类')) {
+      legacy.push('核实')
+      const [a, b] = JSON.parse(text.split('\n')[1])
+      return JSON.stringify({ ids: [a.id, b.id], subject: '星港', dimension: a.name.includes('发布') ? '发布日期' : '简报语言',
+        compatible: false, newer: b.id, change: 'correct', uncertain: false, evidence: [2], reason: '用户明确更正了旧说法', draft: { content: b.content } })
+    }
+    return emptySteps
+  } }
 }

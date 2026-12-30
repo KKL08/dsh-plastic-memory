@@ -253,7 +253,18 @@ boot_dream_session() {
       name: file://$REPO/scripts/host-contract/verify-plugin.ts
       inject: [tools]
 EOF
-    if [ "$preset" = ptc ]; then
+    # 办公模板启用带缺口的决定类型。审查插件只在选中自动审查的会话里调模型。
+    if [ "$preset" = standard ]; then
+      cat >> "$TMP/$phase.yml" <<EOF
+- id: plastic-memory
+  config:
+    writeMode: proactive
+    template: office
+- insert:
+    - id: auto-review
+      name: file://$HOST/node_modules/@deepseek-ai/dsh-experimental-auto-review/lib/index.js
+EOF
+    else
       printf -- '- id: ui-cua\n  disabled: true\n- id: cua-runtime\n  disabled: true\n' >> "$TMP/$phase.yml"
     fi
     code=0
