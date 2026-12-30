@@ -22,8 +22,8 @@ import type { SegmentGiven } from '../search/full-text-ledger.ts'
 
 export { DIALOGUE_CANDIDATE_LIMIT, DIALOGUE_EVIDENCE_MAX_TOKENS, type DialogueContextFilter } from '../search/dialogue-candidates.ts'
 
-/** 原话检索和附原话合计最多占六秒，从检索开始算；到点丢弃结果，不拖累记忆一路。 */
-export const DIALOGUE_PATH_BUDGET_MS = 6000
+/** 原话检索和附原话合计最多占七秒，从检索开始算；到点丢弃结果，不拖累记忆一路。 */
+export const DIALOGUE_PATH_BUDGET_MS = 7000
 /** 原话执行器的边界，配置均在每次请求时读取。 */
 export interface DialogueSearchDeps {
   /** 固定提供方直接查；按代取关键词索引时，每次只对放行的会话判断落后。 */
