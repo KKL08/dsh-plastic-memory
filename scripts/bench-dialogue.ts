@@ -12,7 +12,7 @@
  *                                                          换成 shaped 语料（缺省 default），和 --tier、自定规模都能同传
  *
  * shaped 语料：同样的会话数和轮数，词表两千个词按 1/名次 抽；每十条助手消息里一条是四段以上、检索词分散在各段的长消息；
- * 另加压力样例。会话档多出 2、5、20 个词和压力样例四种查询的耗时、分阶段、候选统计，以及带已知裁剪阈值的两者都查。
+ * 另加压力样例。会话档多出 2、5、20 个词、21 个词放宽和压力样例五种查询的耗时、分阶段、候选统计，以及带已知裁剪阈值的两者都查。
  * 巨大日志一档沿用 default 语料。新读数都只报告，不加判定。
  *
  * 判定（任何一行 FAIL 退出码为 1）：
@@ -73,6 +73,11 @@ export const SESSION_TIER_ITEMS = {
   buildAdvances: { label: '首次建库用的后台推进次数', unit: '次' },
   buildLogRead: { label: '首次建库期间读会话日志合计', unit: 'ms' },
   logReadMax: { label: '读一份会话日志最长', unit: 'ms' },
+  keywordBuild: { label: '已有记录首次建关键词索引', unit: 'ms' },
+  keywordSize: { label: '关键词索引体积', unit: 'MB' },
+  addOneP50: { label: '逐条新增消息追赶中位数', unit: 'ms' },
+  addOneP95: { label: '逐条新增消息追赶 p95', unit: 'ms' },
+  dropSession: { label: '删除一个会话及关键词索引', unit: 'ms' },
   dbSize: { label: '建完的库体积', unit: 'MB' },
   buildRss: { label: '建库进程内存峰值', unit: 'MB' },
   rebuild: { label: '整份重建', unit: 'ms' },
@@ -118,11 +123,11 @@ export const HUGE_TIER_ITEMS = {
 export const DIALOGUE_BENCH_CORPORA = ['default', 'shaped'] as const
 export type DialogueBenchCorpus = (typeof DIALOGUE_BENCH_CORPORA)[number]
 
-/** shaped 语料四种查询的名字和说法；耗时、分阶段、候选统计按查询各出一组行。 */
-const SHAPED_QUERY_LABELS = { q2: '2 个词', q5: '5 个词', q20: '20 个词', pressure: '压力样例 3 个词' } as const
+/** shaped 语料五种查询的名字和说法；耗时、分阶段、候选统计按查询各出一组行。 */
+const SHAPED_QUERY_LABELS = { q2: '2 个词', q5: '5 个词', q20: '20 个词', relaxed: '21 个词放宽', pressure: '压力样例 3 个词' } as const
 type ShapedQueryKind = keyof typeof SHAPED_QUERY_LABELS
 /** 分阶段包含查库和装填；端到端减去这些阶段的耗时，余量沿用库外统计列。 */
-export const PHASE_METHODS = ['search', 'countMessages', 'termHits', 'indexedSegmentsOf', 'segmentsOf', 'turnsOf', 'neighborsOf', 'buildWindows'] as const
+export const PHASE_METHODS = ['search', 'stats', 'messages', 'indexedSegmentsOf', 'segmentsOf', 'turnsOf', 'neighborsOf', 'buildWindows'] as const
 const queryItems = (kind: ShapedQueryKind) => {
   const label = `原话查询（${SHAPED_QUERY_LABELS[kind]}）`
   return {
@@ -143,7 +148,7 @@ const queryItems = (kind: ShapedQueryKind) => {
 }
 /** shaped 语料会话档多出的行。 */
 export const SHAPED_TIER_ITEMS = {
-  ...queryItems('q2'), ...queryItems('q5'), ...queryItems('q20'), ...queryItems('pressure'),
+  ...queryItems('q2'), ...queryItems('q5'), ...queryItems('q20'), ...queryItems('relaxed'), ...queryItems('pressure'),
   neighbors300P50: { label: '取邻居（最多 300 个目标）中位数', unit: 'ms' },
   neighbors300P95: { label: '取邻居（最多 300 个目标）p95', unit: 'ms' },
   neighbors1200P50: { label: '取邻居（最多 1200 个目标）中位数', unit: 'ms' },
@@ -230,9 +235,10 @@ const QUERY_WORDS = {
 } as const
 /** 压力样例的三个词都不在词表里：一个罕见标识符，另两个只在目标长回答里同时出现。 */
 export const PRESSURE_WORDS = { rare: 'qzrareident', one: 'qztgtone', two: 'qztgttwo' } as const
-/** shaped 语料四种查询的原文。 */
+/** shaped 语料五种查询的原文。 */
 export const SHAPED_QUERIES: Record<ShapedQueryKind, string> = {
   q2: QUERY_WORDS.q2.join(' '), q5: QUERY_WORDS.q5.join(' '), q20: QUERY_WORDS.q20.join(' '),
+  relaxed: [...QUERY_WORDS.q20, 'absentword'].join(' '),
   pressure: [PRESSURE_WORDS.rare, PRESSURE_WORDS.one, PRESSURE_WORDS.two].join(' '),
 }
 /** 只含罕见标识符的短消息条数。 */

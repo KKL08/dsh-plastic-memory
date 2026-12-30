@@ -65,7 +65,7 @@ import { CHANGE_KINDS } from '../../src/record-schema.ts'
 import { SidecarStore } from '../../src/storage/sidecar.ts'
 import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
-import { DIALOGUE_BM25_WEIGHTS, dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
+import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { createCordisHostSession, type CordisHostSessionDeps } from '../../src/hosts/dsh/cordis-host-session.ts'
 import { PendingDecisionsStore, baselineFingerprint, conflictFingerprint } from '../../src/governance/decisions.ts'
 import { INSTRUCTION_MAX_BYTES } from '../../src/governance/instructions.ts'
@@ -74,11 +74,10 @@ import { readIndexFiles } from '../../src/storage/index-store.ts'
 import { workspaceDirName } from '../../src/storage/paths.ts'
 import { readIndex } from '../../src/topic-index.ts'
 import { DIALOGUE_INCOMPLETE_NOTES, dialogueNote } from '../../src/search/dialogue-format.ts'
-import { MESSAGE_INDEX_RULE } from '../../src/search/segments.ts'
 import type { TestModelState } from './test-model.ts'
 import { FIXED_SUGGESTION, fixedAssignments, fixedFinding, httpFixture } from './http-fixture.ts'
 import { CheckupDiagnostics } from './checkup-diagnostics.ts'
-import { createIndexedCandidates } from '../../src/search/dialogue-candidates.ts'
+import { createKeywordCandidates } from '../../src/search/keyword-candidates.ts'
 import { createDialogueEvidence } from '../../src/search/dialogue-evidence.ts'
 import { clip, DialogueStage } from './dialogue-stage.ts'
 import { runRelocationCases } from './relocation.ts'
@@ -2136,7 +2135,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
 
     // H34 对话记录库：从宿主真会话的日志建库，再用同一套分词搜中文双字词。H22 的会话里用户本人发的那条要搜得到，
     // 定时任务发的那条不收；库里的文本和发出去的逐字相同。先在临时库核对，再从同项目的另一会话调用已安装插件的检索工具，用中文查到这条原话。
-    // 宿主有全文搜索服务时，已安装的插件从宿主的索引里找，那里只收落了盘的会话；H22 的会话只在内存里，所以另开一场落盘的来说、来搜。
+    // 关键词索引建完前可能走宿主搜索。宿主只收落盘的会话，有搜索服务时另开一场落盘的来说、来搜。
     await attempt('H34-DIALOGUE-RECORDS', async () => {
       if (!sq || probeParent?.header.cwd === undefined) return { ok: false, detail: '前提缺失：H22 没建出会话' }
       const pid = probeParent.header.id
@@ -2147,7 +2146,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       const probeHost = createCordisHostSession({ lookup: key => ctx.get(key), logger: quiet, attribution: directoryAsProject })
       const tokenizer = await dialogueTokenizer()
       const catchup = new DialogueCatchup({
-        store: records, log: quiet,
+        store: records, keywordDir: probeRoot, log: quiet,
         host: probeHost,
         noReview: { isMarkedNoReview: async () => false, sessionIds: async () => new Set<string>() },
         tokenizer: async () => tokenizer,
@@ -2164,10 +2163,25 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         for (let i = 0; i < 5 && built.kind === 'ready' && built.status !== 'ready'; i++) built = await catchup.advance(5_000)
         const builtStatus = built.kind === 'ready' ? built.status : built.kind
         const listed = built.kind === 'ready' ? built.coverage.sessions : 0
-        const hits = records.search(readiness.gen, tokenizer.match('dialoguereferenceprobe')!.all, { limit: 10, weights: DIALOGUE_BM25_WEIGHTS })
-        const fromSchedule = records.search(readiness.gen, tokenizer.match('定时任务')!.all, { limit: 10, weights: DIALOGUE_BM25_WEIGHTS })
+        const candidates = (gen: number, ids: readonly string[]) => {
+          const status = catchup.keywordStatus(gen, ids)
+          if (!status.available) return undefined
+          return { ...status, provider: createKeywordCandidates({ store: () => status.store, tokenizer: async () => tokenizer }) }
+        }
+        const evidence = createDialogueEvidence(records)
+        const read = evidence.open()
+        const index = candidates(readiness.gen, [pid])
+        if (read.status === 'none' || !index || index.builtAt === undefined || index.lagging) return { ok: false, detail: '关键词索引未建全' }
+        const lookup = await index.provider.prepare()
+        const search = async (query: string) => {
+          const found = await lookup({ query, sessionIds: [pid], includeTools: true, evidence: read, currentSessionId: pid, contextFilter: { excludeMessages: undefined, isInContext: () => false } })
+          if ('kind' in found) throw new Error('关键词索引不可用')
+          return found.messages.filter(message => message.tier !== 'partial')
+        }
+        const hits = await search('dialoguereferenceprobe')
+        const fromSchedule = await search('定时任务')
         const hit = hits.find(h => h.sessionId === pid)
-        const hitText = hit === undefined ? undefined : records.indexedSegmentsOf(readiness.gen, hit.sessionId, hit.seq, MESSAGE_INDEX_RULE).segments.map(s => s.text).join('')
+        const hitText = hit === undefined ? undefined : records.segmentsOf(read.gen, hit.sessionId, hit.seq, hit.seq).map(s => s.text).join('')
         const sidecar = new SidecarStore({ root: probeRoot, schemas: { snapshots: memorySnapshotSchema, pending: pendingDecisionSchema, scanCache: scanCacheSchema, adviceIgnores: adviceIgnoreSchema } })
         const memoryStore = new MemoryStore(new FileTable({ root: probeRoot, stats: sidecar.recallStats }), quiet, sidecar.recallStats)
         const noReview = { sessionIds: async () => new Set<string>() }
@@ -2175,7 +2189,7 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
         const searchSession = createSession({ cwd })
         const result = await executeSearch({ query: 'dialoguereferenceprobe', source: 'dialogue' }, { agent: { session: searchSession, options: {} }, signal: new AbortController().signal } as unknown as Parameters<typeof executeSearch>[1], {
           store: memoryStore, registry: buildTypeRegistry({ template: 'coding', customTypes: {} }), host: probeHost, searchSource: () => 'dialogue',
-          dialogue: { candidates: createIndexedCandidates({ store: records, tokenizer: async () => tokenizer }), evidence: createDialogueEvidence(records), catchup, host: probeHost, noReview, workspacesOf: async sessions => sessions.map(s => s.cwd), tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
+          dialogue: { candidates, evidence, catchup, host: probeHost, noReview, workspacesOf: async sessions => sessions.map(s => s.cwd), tokenizer: async () => tokenizer, hasBackgroundTimer: () => true },
         })
         const ref = result.dialogueText?.match(/〔引用 ([^〕]+)〕/)?.[1]
         const source = ref === undefined ? undefined : await executeSource({ messageRef: ref }, { workspacePath: cwd, session: { id: pid } }, {
