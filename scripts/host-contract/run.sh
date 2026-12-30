@@ -232,7 +232,8 @@ boot_session_stat() {
   boot_search_phase session-stat "$home"
 }
 
-# 两次启动分别用标准和程序调用预设，第二次恢复第一次的日志。工作区登记从 0.4.0-rc.1 起才有梦境需要的接口。
+# 两次启动分别用标准和程序调用预设，第二次恢复第一次的日志。0.4.1-alpha.1 起标准预设默认关着，要打开 legacyEnabled 才能设成默认，
+# 之前的版本没有这一项。工作区登记从 0.4.0-rc.1 起才有梦境需要的接口。
 boot_dream_session() {
   local home="$TMP/dream-session" patch="$TMP/dream.yml" fixture="$TMP/dream.json" preload package phase preset code
   local no_key=(env -u DEEPSEEK_API_KEY -u TEST_LLM_API_KEY -u TEST_LLM_PROVIDER -u TEST_LLM_MODEL -u HOST_CONTRACT_HTTP_KEY)
@@ -248,6 +249,7 @@ boot_dream_session() {
 - id: agent-preset-registry
   config:
     default: $preset
+    legacyEnabled: true
 - insert:
     - id: plastic-memory-host-contract
       name: file://$REPO/scripts/host-contract/verify-plugin.ts

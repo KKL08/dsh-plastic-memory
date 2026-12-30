@@ -491,6 +491,11 @@ export async function runDreamSessionCases(ctx: Context, attempt: Attempt): Prom
             reviews++
             return JSON.stringify({ risk: 'low', decision: 'allow' })
           }
+          // 0.4.1-alpha.1 起一次审一条回复里的全部调用，用 verdict 工具作答，序号从会话开头连着数；这里每条回复只有一个调用
+          if (declared(request).join() === 'verdict') {
+            reviews++
+            return { tool: 'verdict', input: { verdicts: [{ index: reviews, risk: 'low', userApproval: 'direct', outcome: 'allow' }] } }
+          }
           return mode.reply(request)
         } }
         const result = await run(auto ? 'auto' : 'default', { async onStart(id) {
