@@ -274,7 +274,7 @@ const SAYINGS = {
   // 结果里的提示
   more: { text: '另有 … 条命中没有列出；要看后面的，原样带上 query、不带 offset 再搜一次，会接着给。', roads: { 原样再搜: go(({ args }) => without(args, 'offset'), newPassages) } },
   moreCut: { text: '省略的原话，原样带上 query、不带 offset 再搜一次，会接着给。', roads: { 原样再搜: go(({ args }) => without(args, 'offset'), newPassages) } },
-  weakDialogue: { text: WEAK_WORDS, seen: /没有一条消息同时含全部关键词，[^\n]*命中弱/, roads: weakRoads(searched) },
+  weakDialogue: { text: WEAK_WORDS, seen: /这次给出的是含部分关键词的消息，[^\n]*命中弱/, roads: weakRoads(searched) },
   // 退回只查记忆时来源不换，再搜可能又查得了原话
   weakMemory: { text: WEAK_WORDS, seen: /没有记忆[^\n]*命中弱/, roads: weakRoads(something) },
   slow: { text: '过往对话的原话这次没在时限内查完，只查了记忆；需要原话时可以再搜一次。', roads: { 再搜一次: go(({ args }) => args, passages) } },
@@ -629,7 +629,7 @@ describe('原话的连搜名额', () => {
     }
     const weak = await textAfter(used, { query: WEAK })
     expect(weak.split('\n').at(-1)).toMatch(NO_PAGING)
-    expect(weak).toContain('没有一条消息同时含全部关键词，排第一的对上的查询内容不到一半，以下按相关性排序。\n')
+    expect(weak).toContain('这次给出的是含部分关键词的消息，排第一的对上的查询内容不到一半，以下按相关性排序。\n')
     expect(weak).not.toContain('再搜')
     const weakBefore = await textAfter(usedBefore, { query: WEAK })
     expect(weakBefore).toContain(`以下按相关性排序。${WEAK_WORDS}\n`)
@@ -774,8 +774,6 @@ const STATEMENTS = [
   'offset … 之后没有更早的版本了。',
   '未核实：这一版被替换时，没有核实它当时是否成立',
   '原话还在整理，稍后再查',
-  // 讲的是请用户去改宿主的配置
-  '要搜的话，请用户在 DeepSeek Harness 的配置里打开 session-search-sqlite 的 indexToolResults。',
   // 讲的是别的工具
   '整条 update（传 content）会替换全部正文，这样改之前先读全文；只改其中几处用 edits。',
   '… 条记忆附的出处原话已省略，可用 memory_source 传记忆 id 回查',

@@ -1,5 +1,5 @@
 import { setImmediate } from 'node:timers/promises'
-import type { DialogueKeywordStore, KeywordMessage, KeywordScope } from '../storage/dialogue-keywords.ts'
+import type { KeywordMessage, KeywordReader, KeywordScope } from '../storage/dialogue-keywords.ts'
 import { COMMON_TERM_RATIO, COVERAGE_ORDER_MAX_TERMS, DIALOGUE_CANDIDATE_LIMIT, DIALOGUE_EVIDENCE_MAX_TOKENS, DIALOGUE_QUERY_MAX_CHARS, MISSED_HIT_MIN_WORDS, queryTermsOf } from './dialogue-candidates.ts'
 import type { DialogueCandidateInput, DialogueCandidateLookup, DialogueCandidateProvider } from './dialogue-candidates.ts'
 import { keywordBody, keywordFrequency, keywordHits, keywordTerms, keywordWhole } from './dialogue-keyword-text.ts'
@@ -63,7 +63,7 @@ function newer(a: { at?: number; docId: number }, b: { at?: number; docId: numbe
 }
 
 /** 全中优先占名额，余下的给保留词的并集。索引里的全中可能在核对正文后降档。 */
-async function shortlist(store: DialogueKeywordStore, input: DialogueCandidateInput, words: Word[], kept: Word[], checked: ReadonlySet<number>) {
+async function shortlist(store: KeywordReader, input: DialogueCandidateInput, words: Word[], kept: Word[], checked: ReadonlySet<number>) {
   const { evidence, contextFilter } = input
   const ids = new Set<number>()
   // 即使索引全中已满，排除上下文后也可能不足一千条。
@@ -217,7 +217,7 @@ async function rank(found: Verified[], kept: Word[], average: number, evidence: 
 
 interface Dependencies {
   /** 按证据读取的代号选索引，分词器加载期间可能换代。 */
-  store(gen: number): DialogueKeywordStore
+  store(gen: number): KeywordReader
   tokenizer(): Promise<DialogueTokenizer>
 }
 

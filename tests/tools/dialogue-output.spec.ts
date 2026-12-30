@@ -235,7 +235,7 @@ it('当前会话在范围内时，计数范围的括注放在消息条数句号�
   expect(text).not.toContain('。（计数包含当前上下文里的消息）')
 })
 
-it('没追平且两个检索项都未命中时只给覆盖说明，不断言零条或不存在', async () => {
+it('没追平且两个检索项都未命中时只对已查部分说没有找到', async () => {
   const { finish, retrieval } = await setup([row(0, 1, 'alpha')], 'missing absent')
   retrieval.isComplete = false
   retrieval.notes = ['对话记录库还没追完，覆盖时间暂不可用。']
@@ -244,17 +244,17 @@ it('没追平且两个检索项都未命中时只给覆盖说明，不断言零�
   const text = renderDialogueSearch(await finish())
   expect(text).not.toContain('0 条')
   expect(text).not.toContain('一条都没命中')
-  expect(text).not.toContain('没有找到')
-  expect(text).toBe('对话记录库还没追完，覆盖时间暂不可用。')
+  expect(text).not.toMatch(/过往对话里没有找到|没有一条消息|消息条数/)
+  expect(text).toBe('对话记录库还没追完，覆盖时间暂不可用。\n已经查到的部分里没有找到。')
 })
 
-it('没追平但放宽已有命中时仍列范围条数和零命中检索项', async () => {
+it('没追平但放宽已有命中时只说明部分命中，不列条数和零命中词', async () => {
   const { finish, retrieval } = await setup([row(0, 1, 'alpha')], 'alpha absent')
   retrieval.isComplete = false
   retrieval.notes = ['对话记录库还没追完，覆盖时间暂不可用。']
   const text = renderDialogueSearch(await finish())
   expect(text).toContain('对话记录库还没追完，覆盖时间暂不可用。')
-  expect(text).toContain('alpha 1 条、absent 0 条')
-  expect(text).toContain('范围内一条都没命中的：absent。')
+  expect(text).toContain('这次给出的是含部分关键词的消息。')
+  expect(text).not.toMatch(/没有找到|没有一条消息|消息条数|一条都没命中|alpha 1 条|absent 0 条/)
   expect(text).toContain('〔引用 s#1〕')
 })

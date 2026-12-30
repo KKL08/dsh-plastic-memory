@@ -27,7 +27,7 @@ beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'dialogue-search-'))
 afterEach(async () => { db.close(); await rm(dir, { recursive: true, force: true }) })
 async function setup(complete = true) {
   const tokenizer = await dialogueTokenizer({ log: { warn() {} } })
-  const state = db.prepare({ segmentRule: 1, tokenizer: 1, intake: 1 }, tokenizer.dictionaryVersion ?? '', '/sessions')
+  const state = db.prepare({ segmentRule: 1, tokenizer: tokenizer.tokenizerVersion, intake: 1 }, tokenizer.dictionaryVersion ?? '', '/sessions')
   if (state.status === 'none') throw new Error('未建库')
   const gen = state.write.gen
   const add = (id: string, texts: string[], cwd = '/proj', speaker = 'user') => {
@@ -51,13 +51,13 @@ async function setup(complete = true) {
 }
 const search = async (deps: SearchToolDeps, source?: 'memory' | 'dialogue' | 'both', query = '部署') => renderSearchResult(await executeSearch({ query, source }, fakeExec(), deps))
 
-it('库已建完但新会话排队时只说明覆盖不完整', async () => {
+it('库已建完但新会话排队时只对已查部分说没有找到', async () => {
   const { deps, host } = await setup()
   host.readSessionLog.mockImplementation(async id => sessionLog([user(1, id === 'new' ? '独有队列词' : '部署')]))
   host.listSessions.mockResolvedValue([{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }, { id: 'new', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }])
   const text = await search(deps, 'dialogue', '独有队列词')
-  expect(text).not.toContain('没有找到')
-  expect(text).toMatch(/覆盖|还在整理/)
+  expect(text).not.toMatch(/过往对话里没有找到|没有一条消息|消息条数|一条都没命中/)
+  expect(text).toBe('对话记录库还没追完，覆盖时间暂不可用。\n已经查到的部分里没有找到。')
 })
 it('等待会话表期间删库时暂不可用且不重建文件', async () => {
   const { deps, host } = await setup()
@@ -148,17 +148,21 @@ it('同一条消息里命中的段不相连：给出第 0、2 段，中间用省
   expect(text).not.toContain('无关的一段')
 })
 it('长句查询放宽时也列范围消息条数', async () => {
-  const { deps, host, add } = await setup()
+  const { deps, host, add, gen } = await setup()
   add('long', ['部署数据库连接失败排查'])
   host.listSessions.mockResolvedValue([{ id: 'long', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }])
   const text = await search(deps, 'dialogue', '部署数据库连接失败排查详细过程')
   expect(text).toContain('部署数据库连接失败排查')
+  expect(db.state()).toMatchObject({ status: 'ready', read: { gen } })
+  expect(db.coverage(gen).queued).toBe(0)
   expect(text).toContain('各关键词在范围内出现的消息条数：')
 })
 it('首条缺词但其他消息分别命中时仍列消息条数', async () => {
-  const { deps, host, add } = await setup()
+  const { deps, host, add, gen } = await setup()
   add('terms', ['alpha', 'beta'])
   host.listSessions.mockResolvedValue([{ id: 'terms', cwd: '/proj', parentSessionId: undefined, delegationDepth: 0, isSubagent: false, isLive: false }])
   const text = await search(deps, 'dialogue', 'alpha beta')
+  expect(db.state()).toMatchObject({ status: 'ready', read: { gen } })
+  expect(db.coverage(gen).queued).toBe(0)
   expect(text).toContain('各关键词在范围内出现的消息条数')
 })

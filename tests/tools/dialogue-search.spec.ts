@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { assembleCore } from '../../src/assembly/core.ts'
+import { coreInputs } from '../helpers/core-inputs.ts'
 import type { HostSessionEntry } from '../../src/capabilities/session-logs.ts'
 import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
@@ -9,7 +11,7 @@ import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
 import { DIALOGUE_PATH_BUDGET_MS } from '../../src/tools/dialogue-search.ts'
 import { executeSearch, renderSearchResult, type SearchToolDeps, type SearchContext } from '../../src/tools/search.ts'
 import { executeSource, renderSourceResult } from '../../src/tools/source.ts'
-import { createSearchTool } from '../../src/tools/search-tool.ts'
+import { createSearchTool, searchDefinition } from '../../src/tools/search-tool.ts'
 import { DIALOGUE_SECTION_HEADING, MEMORY_SECTION_HEADING } from '../../src/search/dialogue-format.ts'
 import { NoReviewList } from '../../src/storage/no-review.ts'
 import { MemoryStore } from '../../src/store.ts'
@@ -17,7 +19,7 @@ import { buildTypeRegistry } from '../../src/type-registry.ts'
 import { ownDirectory } from '../helpers/attribution.ts'
 import { InMemoryTable } from '../helpers/in-memory-table.ts'
 import { InMemoryBatchKvTable } from '../helpers/in-memory-kv.ts'
-import { sourceHost, sessionLog, user } from '../helpers/source-host.ts'
+import { event, sourceHost, sessionLog, user } from '../helpers/source-host.ts'
 import { fakeExec } from '../helpers/exec.ts'
 import { record } from '../helpers/record.ts'
 import { messageBatch } from '../helpers/dialogue-batch.ts'
@@ -109,6 +111,32 @@ it('原文逐字保留并安全缩进，每个引用能展开全文', async () =
   }
   expect(host.readSessionLog).not.toHaveBeenCalled()
 })
+it.each([
+  ['get_user_name', 'getUserName'],
+  ['cafe', 'café'],
+  ['id', 'userId'],
+])('用 %s 查原话，给出含 %s 的段落，不误报已经给过', async (query, word) => {
+  const inputs = coreInputs(dir)
+  const { host } = await setup()
+  const body = `压轴的例子是 ${word}。`
+  Object.assign(inputs.capabilities.host, host, sourceHost({ s: {
+    header: { id: 's', isSeeded: false }, inheritedEventCount: 0,
+    events: [event(0, 'turn/start'), user(1, '背景文字。\n\n'.repeat(4000) + body)],
+  } }))
+  inputs.capabilities.attribution.ofListed = ownDirectory
+  inputs.settings.search.source = { get: () => 'dialogue' }
+  const core = assembleCore(inputs)
+  try {
+    const tool = searchDefinition(core.toolDeps.search)
+    const args = { query }
+    const text = tool.render(await tool.execute(args, fakeExec()), args)
+    expect(text).toContain(body)
+    expect(text).not.toContain('已经给过全文')
+  } finally {
+    for (const cleanup of core.cleanups) await cleanup.run()
+  }
+})
+
 it('工具声明含三个可选来源及引用能力', async () => {
   const { deps } = await setup()
   const tool = createSearchTool(deps)
@@ -117,6 +145,8 @@ it('工具声明含三个可选来源及引用能力', async () => {
   expect(tool.description).toMatch(/^查长期记忆[^。]*本项目过往对话的原话/)
   expect(tool.description).toMatch(/引用[^。]*memory_source[^。]*整条[^。]*前后各一轮/)
   expect(tool.description).not.toContain('完整内容')
+  expect(tool.description.split('\n')).toContain('- 原话里代码标识符的写法互通：getUserName、get_user_name、getusername 搜任一种都能找到另外两种；只写其中一截也能找到。')
+  expect(tool.description.split('\n')).toContain('- 结果里每条消息带引用，memory_source 带上引用能读整条和前后各一轮。')
 })
 it('工具说明讲清原话照原文给、可能含密钥；结果分段和附着原话由结果自己标出，说明里不再讲', async () => {
   const { deps } = await setup()
@@ -206,22 +236,26 @@ it('工具开关同时过滤命中和邻居，切换不改代数', async () => {
   expect(await search(deps, 'dialogue')).toContain('工具：部署')
   const state = db.state(); expect(state.status !== 'none' && state.read.gen).toBe(gen)
 })
-it('对话记录库在建时查已建部分，零命中不声称没有找到', async () => {
+it('对话记录库在建时查已建部分，零命中只说明已查部分', async () => {
   const { deps } = await setup(false)
   const partial = await search(deps, 'dialogue')
   expect(partial).toContain('对话记录库还在建，已覆盖 1 个会话')
   expect(partial).toContain('s#2'); expect(partial).toContain('部署')
   const text = await search(deps, 'dialogue', '不存在词')
-  expect(text).toContain('对话记录库还在建'); expect(text).not.toContain('没有找到')
+  expect(text).toContain('对话记录库还在建')
+  expect(text).toContain('已经查到的部分里没有找到。')
+  expect(text).not.toMatch(/过往对话里没有找到|消息条数|一条都没命中/)
 })
-it('追赶没完成时只给覆盖说明，完整覆盖零命中才说没有找到', async () => {
+it('追赶没完成时限定没找到的范围，完整覆盖零命中才说没有找到', async () => {
   const { deps, host, noReview, tokenizer } = await setup()
   expect(await search(deps, 'dialogue', '不存在词')).toContain('过往对话里没有找到')
   let clock = 0
   deps.dialogue!.catchup = new DialogueCatchup({ store: db, host, noReview, workspacesOf: ownDirectory, tokenizer: async () => tokenizer, knownWorkspaces: async () => ['/proj'], isEnabled: () => true, sessionStore: '/sessions', log: { info() {}, warn() {}, error() {} }, now: () => { clock += 400; return clock } })
   host.readSessionLog.mockClear()
   const text = await search(deps, 'dialogue', '不存在词')
-  expect(text).toContain('覆盖时间暂不可用'); expect(text).not.toContain('没有找到')
+  expect(text).toContain('覆盖时间暂不可用')
+  expect(text).toContain('已经查到的部分里没有找到。')
+  expect(text).not.toMatch(/过往对话里没有找到|消息条数|一条都没命中/)
   expect(host.readSessionLog).not.toHaveBeenCalled()
   const connection = secondConnection(join(dir, 'db'))
   connection.prepare('UPDATE segments SET at = ?').run(1000); connection.close()

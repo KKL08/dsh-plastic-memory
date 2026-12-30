@@ -465,8 +465,8 @@ describe('没查全的原因', () => {
     expect(await reasons(host => { host.coverage = nth => nth === 3 ? { complete: false, progress: { state: 'indexing', counts } } : { complete: true } })).toEqual(['index-incomplete'])
   })
 
-  it.each([['indexing'], ['settled']])('只有不带计数的 %s：算查全', async state => {
-    expect(await reasons(host => { host.coverage = () => ({ complete: false, progress: { state } }) })).toEqual([])
+  it.each([['indexing', ['indexing']], ['settled', []]])('只有不带计数的 %s：不算没建完，还在建的照实交出', async (state, expected) => {
+    expect(await reasons(host => { host.coverage = () => ({ complete: false, progress: { state } }) })).toEqual(expected)
   })
 
   it('会话不在宿主存储里，或这个会话的历史没法全搜：有会话没查成', async () => {

@@ -6,7 +6,7 @@ import { MESSAGE_INDEX_RULE, SEGMENT_RULE_VERSION, indexedSegmentCount } from '.
 import type { SessionLog } from '../session-log.ts'
 import { estimateTokens } from '../snapshot.ts'
 import { DialogueKeywordStore, listKeywordFiles, removeKeywordFiles } from '../storage/dialogue-keywords.ts'
-import type { KeywordBatch } from '../storage/dialogue-keywords.ts'
+import type { KeywordBatch, KeywordReader } from '../storage/dialogue-keywords.ts'
 import {
   DialogueStoreUnavailable, type DialogueCoverage, type DialogueRecordStore, type DialogueStoreState, type DialogueVersions,
 } from '../storage/dialogue-records.ts'
@@ -96,7 +96,7 @@ export interface SessionCoverage {
 /** 只对本次放行的会话判断落后。覆盖数按整代已追平的会话算，建完过的时刻不随新增消息改变。 */
 export type DialogueKeywordStatus =
   | { available: false }
-  | { available: true; builtAt: number | undefined; lagging: boolean; coveredSessions: number; store: Pick<DialogueKeywordStore, 'search' | 'messages' | 'stats'> }
+  | { available: true; builtAt: number | undefined; lagging: boolean; coveredSessions: number; store: KeywordReader }
 
 export interface DialogueCatchupDeps {
   store: DialogueRecordStore

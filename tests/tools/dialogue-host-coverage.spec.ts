@@ -20,6 +20,7 @@ import { event, SOURCE_TIME, sourceHost, user } from '../helpers/source-host.ts'
 // 用宿主搜索取候选时，没查全的几种原因各说各的：追库和对话记录库是真的，宿主搜索能力是假的
 
 const LOG = { info() {}, warn() {}, error() {} }
+const PARTIAL_EMPTY = '已经查到的部分里没有找到。'
 const INDEX_NOTE = 'DeepSeek Harness 的会话索引还没建完，这次原话可能没查全。'
 const SESSION_NOTE = '有会话这次没能查到，原话可能没查全。'
 const TIMEOUT_NOTE = '这次原话检索没在时限内查完，结果可能不全。'
@@ -62,48 +63,49 @@ it('都查全了：没有找到就直说，没有别的说明', async () => {
   expect(await notesOf(searchOf())).toEqual([DIALOGUE_NO_HIT])
 })
 
-it('宿主只说正在建索引、没给建到多少：算查全，没有多出说明', async () => {
-  expect(await notesOf(searchOf({ isComplete: false, progress: { state: 'indexing' } }))).toEqual([DIALOGUE_NO_HIT])
+it('宿主只说正在建索引、没给建到多少：没结果时说可能没查全', async () => {
+  expect(await notesOf(searchOf({ isComplete: false, progress: { state: 'indexing' } }))).toEqual([INDEX_NOTE, PARTIAL_EMPTY])
 })
 
 it.each([
   ['还没建完', { state: 'indexing', counts: { indexed: 2, total: 9 } }],
   ['读不出', { state: 'failed' }],
 ] as const)('宿主的索引%s：只说宿主的索引，不说对话记录库没追完，也不断言没有找到', async (_, progress) => {
-  expect(await notesOf(searchOf({ isComplete: false, progress }))).toEqual([INDEX_NOTE])
+  expect(await notesOf(searchOf({ isComplete: false, progress }))).toEqual([INDEX_NOTE, PARTIAL_EMPTY])
 })
 
-it('有会话没查成：只说有会话没查到', async () => {
+it('有会话没查成：说明原因并限定没找到的范围', async () => {
   const search = searchOf({ isComplete: true }, [{ sessionId: 's', seq: 0, text: '部署' }])
   search.partial.add('s')
-  expect(await notesOf(search)).toEqual([SESSION_NOTE])
+  expect(await notesOf(search)).toEqual([SESSION_NOTE, PARTIAL_EMPTY])
 })
 
-it('到时限没查完：只说没在时限内查完', async () => {
-  expect(await notesOf(searchOf(), { deadline: Date.now() - 1 })).toEqual([TIMEOUT_NOTE])
+it('到时限没查完：说明超时并限定没找到的范围', async () => {
+  expect(await notesOf(searchOf(), { deadline: Date.now() - 1 })).toEqual([TIMEOUT_NOTE, PARTIAL_EMPTY])
 })
 
 it('有命中对话记录库还没收到：说记录库覆盖到哪；一条都没收过时说还没追完', async () => {
   const later: CorpusMessage[] = [{ sessionId: 's', seq: 9, text: '刚说的部署' }]
-  expect(await notesOf(searchOf(undefined, later))).toEqual([COVERED])
+  expect(await notesOf(searchOf(undefined, later))).toEqual([COVERED, PARTIAL_EMPTY])
   db.destroy()
-  expect(await notesOf(searchOf(undefined, later), { events: [event(0, 'turn/start')] })).toEqual([DIALOGUE_COVERAGE_PENDING])
+  expect(await notesOf(searchOf(undefined, later), { events: [event(0, 'turn/start')] })).toEqual([DIALOGUE_COVERAGE_PENDING, PARTIAL_EMPTY])
 })
 
 it('几种原因都有时各说一句，记录库自己也没追完时不重复说', async () => {
   const search = searchOf({ isComplete: false, progress: { state: 'failed' } }, [{ sessionId: 's', seq: 9, text: '刚说的部署' }])
   search.partial.add('s')
-  expect(await notesOf(search)).toEqual([COVERED, INDEX_NOTE, SESSION_NOTE])
+  expect(await notesOf(search)).toEqual([COVERED, INDEX_NOTE, SESSION_NOTE, PARTIAL_EMPTY])
   // 有个会话的日志读不到、一直排着队，记录库自己也算没追完
   const sessions = ['s', 'unreadable']
-  expect(await notesOf(searchOf(), { sessions })).toEqual([COVERED])
-  expect(await notesOf(search, { sessions })).toEqual([COVERED, INDEX_NOTE, SESSION_NOTE])
+  expect(await notesOf(searchOf(), { sessions })).toEqual([COVERED, PARTIAL_EMPTY])
+  expect(await notesOf(search, { sessions })).toEqual([COVERED, INDEX_NOTE, SESSION_NOTE, PARTIAL_EMPTY])
 })
 
-it('要搜工具输出而宿主没给它建索引：说明要打开宿主的哪一项；不搜工具输出时不说', async () => {
+it('要搜工具输出而宿主没给它建索引：只说明这次没有搜工具输出；不搜工具输出时不说', async () => {
   const notes = await notesOf(searchOf(), { includeTools: true })
   expect(notes).toHaveLength(2)
-  expect(notes[0]).toMatch(/^这次没有搜工具输出：DeepSeek Harness 没给它建索引。.*session-search-sqlite.*indexToolResults/)
+  expect(notes[0]).toBe('这次没有搜工具输出。')
+  expect(notes.join('')).not.toContain('indexToolResults')
   expect(notes[1]).toBe(DIALOGUE_NO_HIT)
   expect(await notesOf(searchOf())).toEqual([DIALOGUE_NO_HIT])
 })

@@ -6,7 +6,7 @@ import { identityOf, messageKey, segmentKey, turnKey, type MessageIdentity } fro
 import type { DialogueEvidence, DialogueEvidenceRead } from '../search/dialogue-evidence.ts'
 import { onlyVisible, type DialogueCandidateProvider, type DialogueCandidates, type DialogueContextFilter, type DialogueRelaxation, type MessageOf } from '../search/dialogue-candidates.ts'
 import { isSameAsMemory } from '../search/memory-quotes.ts'
-import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_PARTIAL_NOTE, DIALOGUE_PARTIAL_LOW_COVERAGE, DIALOGUE_PARTIAL_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, dialogueUnmatchedNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING, DIALOGUE_INCOMPLETE_NOTES, DIALOGUE_TOOL_OUTPUT_UNINDEXED, givenBeforeNote } from '../search/dialogue-format.ts'
+import { dialogueBudgetOf, excludedMessagesNote, dialogueNote, coverageNote, omittedNote, excerptNote, formatMessageRef, messageReferenceNote, renderDialogueLine, wrapDialogueQuote, dialogueSessionHeading, DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE, DIALOGUE_LOW_COVERAGE_NOTE, DIALOGUE_PARTIAL_NOTE, DIALOGUE_PARTIAL_LOW_COVERAGE, DIALOGUE_PARTIAL_LOW_COVERAGE_NOTE, DIALOGUE_SUBSTRING_FALLBACK_NOTE, dialogueTermHitNote, dialogueUnmatchedNote, relatedMemoryNote, SAME_AS_MEMORY_NOTE, DIALOGUE_SEGMENT_GAP, DIALOGUE_SESSIONS_UNAVAILABLE, DIALOGUE_NO_HIT, DIALOGUE_PARTIAL_EMPTY, keywordBuildingNote, DIALOGUE_REREAD_EMPTY_NOTE, DIALOGUE_COVERAGE_PENDING, DIALOGUE_INCOMPLETE_NOTES, DIALOGUE_TOOL_OUTPUT_UNINDEXED, givenBeforeNote } from '../search/dialogue-format.ts'
 import { buildWindows, trimWindows, DIALOGUE_MAX_WINDOWS } from '../search/dialogue-windows.ts'
 import type { DialogueWindow, DialogueWindowMessage, DialogueWindowFill, MergeLimit } from '../search/dialogue-windows.ts'
 import { judgeTopHit } from '../search/coverage.ts'
@@ -26,8 +26,10 @@ export { messageReader, queryAndRank, DIALOGUE_CANDIDATE_LIMIT, DIALOGUE_EVIDENC
 export const DIALOGUE_PATH_BUDGET_MS = 6000
 /** 原话执行器的边界，配置均在每次请求时读取。 */
 export interface DialogueSearchDeps {
-  /** 自建索引的一路：查出哪些消息、按什么名次，和 evidence 读的是同一份原话。 */
-  candidates: DialogueCandidateProvider
+  /** 固定提供方直接查；按代取关键词索引时，每次只对放行的会话判断落后。 */
+  candidates: DialogueCandidateProvider | ((gen: number, sessionIds: readonly string[]) => {
+    provider: DialogueCandidateProvider; builtAt: number | undefined; lagging: boolean; coveredSessions: number
+  } | undefined)
   /** 用宿主全文搜索的一路，和这次走哪条路的判定；宿主没有这组能力就不给，一直用自建的。 */
   hostSearch?: { candidates: DialogueCandidateProvider; routing: DialogueRouting }
   /** 读正文、邻居、轮次和收录状态。 */
@@ -52,7 +54,7 @@ export interface ListedSessions { table: SessionTable; entries: HostSessionEntry
 /** 渲染用窗口保留装填信息，标题与对应记忆由执行器补齐。 */
 export interface DialogueSearchWindow extends Omit<DialogueWindow, 'messages'> {
   title?: string
-  /** 会话已归档；只在走宿主搜索时标。 */
+  /** 会话已归档。 */
   isArchived?: true
   messages: Array<DialogueWindowMessage & { relatedMemory?: string }>
 }
@@ -146,8 +148,8 @@ export type DialogueUnready = DialogueSearchResult & { kind: 'off' | 'unavailabl
 /** 查库、排好分档的一次原话检索：融合和装填之前的那一半，候选、检索项和正文都出自同一次读取。 */
 export interface DialogueRetrieval extends DialogueCandidates {
   kind: 'ready'
-  /** 候选是走哪条路找到的；已归档的会话只在走宿主时排后并标注。 */
-  route: Exclude<DialogueRoute, 'host-unavailable'>
+  /** 候选是走哪条路找到的。 */
+  route: DialogueRoute
   /** 这次读取：之后补读、取邻居、核修订号、问换没换代都用它。 */
   evidence: DialogueEvidenceRead
   notes: string[]
@@ -161,7 +163,7 @@ export interface DialogueRetrieval extends DialogueCandidates {
   messageOf: MessageOf
 }
 
-/** 查什么。hostDeadline：用宿主搜索时，到这个时刻（毫秒时间戳）不再等宿主的查询；走宿主那条路要给，自建的不用。 */
+/** 查什么。hostDeadline：到这个时刻（毫秒时间戳）停止核对关键词或等待宿主查询。 */
 export interface DialogueQueryArgs { query: string; hostDeadline?: number }
 
 /** 追水位、选路、放行、定读哪一代，再交给候选提供方查；上下文快照由调用方在检索开始时读取，不从日志取正文。 */
@@ -169,18 +171,21 @@ export async function retrieveDialogue(args: DialogueQueryArgs, context: SearchC
   const readiness = await catchUpFor(context, deps)
   if (readiness.kind === 'off') return { kind: 'off', notes: [], windows: [] }
   if (readiness.kind === 'unavailable') return { kind: 'unavailable', notes: [], windows: [] }
-  // 追完库才问走哪条路：追库途中宿主的服务就绪了，之后收的消息没有全文索引，按追库之前的判定去查自建索引会漏掉
-  const route = deps.hostSearch?.routing.current() ?? 'self-built'
-  if (route === 'host-unavailable') return { kind: 'unavailable', notes: [], windows: [] }
-  const findCandidates = await (route === 'host' ? deps.hostSearch!.candidates : deps.candidates).prepare()
   let sessionIds = await allowedSessions(context, deps)
   if (!sessionIds) return { kind: 'unavailable', notes: [DIALOGUE_SESSIONS_UNAVAILABLE], windows: [] }
   if (deps.isEnabled?.() === false) return { kind: 'off', notes: [], windows: [] }
-  // 异步等待期间可能删库或切代；从这里到提供方开始查都不让出，自建索引那一路同步查完、取完段。
+  // 追库和列会话期间可能切代，按实际读取的这一代选索引。
   const evidence = deps.evidence.open()
   if (evidence.status === 'none') return { kind: 'unavailable', notes: [], windows: [] }
   const isContextUnknown = sessionIds.includes(context.session.id) && contextFilter.excludeMessages === undefined
   if (isContextUnknown) sessionIds = sessionIds.filter(id => id !== context.session.id)
+  const index = typeof deps.candidates === 'function' ? deps.candidates(evidence.gen, sessionIds) : undefined
+  const own = typeof deps.candidates === 'function' ? index?.provider : deps.candidates
+  const useHost = (own === undefined || index && index.builtAt === undefined) && deps.hostSearch?.routing.isAvailable()
+  const provider = useHost ? deps.hostSearch!.candidates : own
+  if (!provider) return { kind: 'unavailable', notes: [], windows: [] }
+  const findCandidates = await provider.prepare()
+  if (!evidence.isCurrent()) return { kind: 'unavailable', notes: [], windows: [] }
   const includeTools = deps.includeTools?.() ?? false
   const found = await findCandidates({ query: args.query, sessionIds, contextFilter, includeTools, evidence, currentSessionId: context.session.id, deadline: args.hostDeadline })
   if ('kind' in found) return { kind: 'unavailable', notes: [], windows: [] }
@@ -188,16 +193,18 @@ export async function retrieveDialogue(args: DialogueQueryArgs, context: SearchC
   // 对话记录库收全了，候选这一路自己也没说漏了什么，才算查全
   const incomplete = found.incomplete ?? []
   const isStoreComplete = evidence.status === 'ready' && readiness.isCaughtUp && readiness.coverage.queued === 0 && evidence.gen === readiness.gen
-  const isComplete = isStoreComplete && incomplete.length === 0
+  const isBuilding = !useHost && index && (index.builtAt === undefined || index.lagging)
+  const isComplete = isStoreComplete && !isBuilding && incomplete.every(reason => reason === 'indexing')
+  if (isBuilding) notes.push(keywordBuildingNote(index.coveredSessions))
   if (evidence.status !== 'ready') notes.push(dialogueNote('dialogue-index-building', readiness.coverage.sessions))
   if (!isStoreComplete || incomplete.includes('not-caught-up')) notes.push(readiness.coverage.coveredUntil === undefined ? DIALOGUE_COVERAGE_PENDING : coverageNote(readiness.coverage.coveredUntil))
-  for (const reason of incomplete) if (reason !== 'not-caught-up') notes.push(DIALOGUE_INCOMPLETE_NOTES[reason])
+  for (const reason of incomplete) if (reason !== 'not-caught-up' && reason !== 'indexing') notes.push(DIALOGUE_INCOMPLETE_NOTES[reason])
   if (found.isToolOutputUnindexed) notes.push(DIALOGUE_TOOL_OUTPUT_UNINDEXED)
   if (found.isTokenizerDegraded) notes.push(dialogueNote('dialogue-tokenizer-basic'))
   if (isContextUnknown) notes.push(DIALOGUE_CONTEXT_UNAVAILABLE)
   if (found.query !== args.query) notes.push('检索词超过 2048 字符，原话只按前 2048 字符查。')
   if (found.excludedInContext > 0) notes.push(excludedMessagesNote(found.excludedInContext, found.isExcludedAtLeast))
-  return { ...found, kind: 'ready', route, evidence, notes, isComplete, contextFilter, allowed: new Set(sessionIds), includesCurrent: sessionIds.includes(context.session.id), messageOf: onlyVisible(evidence.allSegments, includeTools, contextFilter.isInContext) }
+  return { ...found, kind: 'ready', route: useHost ? 'host' : 'self-built', evidence, notes, isComplete, contextFilter, allowed: new Set(sessionIds), includesCurrent: sessionIds.includes(context.session.id), messageOf: onlyVisible(evidence.allSegments, includeTools, contextFilter.isInContext) }
 }
 
 /** 融合和装填时别的路带来的东西；只查原话时都没有。 */
@@ -342,7 +349,7 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
   } catch { /* 邻居不可读时仍给出命中消息。 */ }
   const attached = input.attached ?? new Set<string>()
   // 读归档状态会让出，放在补读和取邻居之后；读不到就不排、不标
-  const archived = retrieval.route === 'host' ? await deps.host.archivedSessionIds().catch(() => null) : null
+  const archived = await deps.host.archivedSessionIds().catch(() => null)
   const messages = archived === null ? fused : archivedLast(fused, archived, attached)
   // 命中段和邻居里本会话给过全文的：在分窗之前筛掉，不进窗口、不占名额
   const wasGiven = input.wasGiven ?? (() => false)
@@ -367,7 +374,10 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
   const reassemble: DialogueRefit['reassemble'] = (keep, isShownInFull, shownQuotes, hasQuoteInFull, quotedTexts = []) => {
     const verified = isHostReported ? [...verifiedHere, ...quotedTexts.map(text => retrieval.matchedTerms(text))] : []
     const hasWholeMessage = verified.some(matched => terms.every(term => matched.includes(term)))
-    const unmatchedTerms = retrieval.isComplete ? (relaxation.unmatchedTerms ?? []).filter(term => !verified.some(matched => matched.includes(term))) : []
+    const noHit = !retrieval.isRereadEmpty && !hasKeywords && !verified.some(matched => matched.length > 0)
+    const indexing = noHit && retrieval.incomplete?.includes('indexing')
+    const isComplete = retrieval.isComplete && !indexing
+    const unmatchedTerms = isComplete ? (relaxation.unmatchedTerms ?? []).filter(term => !verified.some(matched => matched.includes(term))) : []
     const trimmed = trimWindows(fill, keep)
     const finalRelated = new Map([...related].map(([turn, memory]) => [turn, memory.memory === undefined ? memory : {
       label: memory.label, content: isShownInFull(memory.memory) ? memory.memory.content : undefined,
@@ -383,6 +393,7 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     const shown = [...hits, ...mergedHits]
     const first = shown.filter(m => !pure.has(messageKey(m))).sort((a, b) => a.rank - b.rank)[0]
     const notes = [...retrieval.notes]
+    if (indexing) notes.push(DIALOGUE_INCOMPLETE_NOTES['index-incomplete'])
     const canRetry = input.canRetry?.() !== false
     if (first !== undefined) {
       // 向量或记忆可能把子串命中排到整词命中之前，说明按给出的消息里关键词名次最前的一条判。
@@ -391,7 +402,7 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
       if (!relaxation.isRelaxed && lead?.tier === 'substring') notes.push(DIALOGUE_SUBSTRING_FALLBACK_NOTE)
       if (relaxation.isRelaxed && messages.length > 0 && !hasWholeMessage) {
         const weak = judgeTopHit(retrieval.termGroups(), terms, terms.map(term => first.originalMatched.includes(term))).weak
-        const [enough, low, lowWithRetry] = isHostReported && !retrieval.isComplete
+        const [enough, low, lowWithRetry] = !isComplete
           ? [DIALOGUE_PARTIAL_NOTE, DIALOGUE_PARTIAL_LOW_COVERAGE, DIALOGUE_PARTIAL_LOW_COVERAGE_NOTE]
           : [DIALOGUE_OR_FALLBACK_NOTE, DIALOGUE_LOW_COVERAGE, DIALOGUE_LOW_COVERAGE_NOTE]
         notes.push(!weak ? enough : canRetry ? lowWithRetry : low)
@@ -400,9 +411,10 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     // 找到过候选、补读后一路不剩：库里有过命中，不下「没有」的结论；全中那批最终一条原话都没给出（独立的和附在记忆下面的）时说明原因
     if (retrieval.isRereadEmpty) {
       if (hits.every(m => pure.has(messageKey(m))) && !hasQuoteInFull) notes.push(DIALOGUE_REREAD_EMPTY_NOTE)
-    } else if (!hasKeywords && retrieval.isComplete && !verified.some(matched => matched.length > 0)) {
+    } else if (noHit) {
       // 核对过正文的消息里已经有含查询词的，就不说没有找到
-      notes.push(pure.size ? '按查询词没有找到原话。' : DIALOGUE_NO_HIT)
+      if (isComplete) notes.push(pure.size ? '按查询词没有找到原话。' : DIALOGUE_NO_HIT)
+      else if (!pure.size) notes.push(DIALOGUE_PARTIAL_EMPTY)
     }
     const semanticRefs: string[] = []
     const outsideRefs: string[] = []
@@ -412,8 +424,8 @@ export async function finishDialogue(retrieval: DialogueRetrieval, deps: Dialogu
     }
     if (semanticRefs.length) notes.push(`这几条按意思相近（向量近似）找到，没有命中查询词（${semanticRefs.join('、')}）。`)
     if (outsideRefs.length) notes.push(`这几条按意思相近（向量近似）找到，按查询词没有排进候选（${outsideRefs.join('、')}）。`)
-    if ((relaxation.counts ?? relaxation.unmatchedTerms) && (retrieval.isComplete || hasKeywords) && (relaxation.isRelaxed || !hasKeywords)) {
-      const termNote = relaxation.counts ? dialogueTermHitNote(terms.map((label, i) => ({ label, count: relaxation.counts!.terms[i]! })), relaxation.commonTerms, retrieval.includesCurrent)
+    if ((relaxation.counts ?? relaxation.unmatchedTerms) && (isComplete || hasKeywords) && (relaxation.isRelaxed || !hasKeywords)) {
+      const termNote = isComplete && relaxation.counts ? dialogueTermHitNote(terms.map((label, i) => ({ label, count: relaxation.counts!.terms[i]!, upperBound: relaxation.counts!.upperBounds?.[i] })), relaxation.commonTerms, retrieval.includesCurrent)
         : dialogueUnmatchedNote(unmatchedTerms, relaxation.commonTerms)
       if (termNote) notes.push(termNote)
     }

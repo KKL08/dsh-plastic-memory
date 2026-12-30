@@ -840,9 +840,9 @@ async function searchSources(args: SearchArgs, exec: CallHandle, deps: SearchToo
   const memories = () => memoryTask ??= executeMemorySearch(args, exec, sharedDeps, run, listed => { listing = listed })
   const wantsQuotes = source === 'both' && isQuoting
   const bridgeDeadline = deadline - (DIALOGUE_PATH_BUDGET_MS - MEMORY_BRIDGE_DEADLINE_MS)
-  // 向量一路的时限和宿主查询的截止时间都按 Date.now 算，检索的时限按 now 算，换算成剩下的时长再比
+  // 向量一路的时限和候选查询的截止时间都按 Date.now 算，检索的时限按 now 算，换算成剩下的时长再比
   const pathDeadline = Date.now() + (source === 'dialogue' ? bridgeDeadline : deadline) - now()
-  const hostDeadline = Math.min(pathDeadline, run.semantic?.deadline ?? Infinity) - HOST_SEARCH_RESERVE_MS
+  const hostDeadline = Math.min(pathDeadline, run.semantic?.deadline ?? Infinity) - CANDIDATE_SEARCH_RESERVE_MS
   const dialogueTask = runPath('dialogue', async () => {
     if (!deps.dialogue) throw new Error('缺少原话依赖')
     const dialogue = { ...deps.dialogue, isEnabled: () => deps.searchSource?.() !== 'memory' }
@@ -911,10 +911,10 @@ async function searchSources(args: SearchArgs, exec: CallHandle, deps: SearchToo
 const SEMANTIC_MESSAGE_LIMIT = 50
 
 /**
- * 宿主的查询比后面几步里最早的时限提前这么多毫秒停下。停下之后还要读回正文、挑段，取向量命中、取语义桥的记忆，再融合和开窗；
- * 不提前的话，宿主慢的时候那几步没有时间，会没有提示地丢掉，或者整路超时。暂定值。
+ * 候选查询比后面几步里最早的时限提前这么多毫秒停下。停下之后还要读回正文、挑段，取向量命中、取语义桥的记忆，再融合和开窗；
+ * 不提前的话，查询慢的时候那几步没有时间，会没有提示地丢掉，或者整路超时。暂定值。
  */
-const HOST_SEARCH_RESERVE_MS = 500
+const CANDIDATE_SEARCH_RESERVE_MS = 500
 
 async function semanticDialogue(query: NonNullable<SearchRun['semantic']>, retrieval: DialogueRetrieval) {
   const remaining = query.deadline - Date.now()

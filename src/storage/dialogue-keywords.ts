@@ -262,3 +262,6 @@ function openStore(path: string): DatabaseSync {
     throw err
   }
 }
+
+/** 检索只读索引。 */
+export type KeywordReader = Pick<DialogueKeywordStore, 'search' | 'messages' | 'stats'>

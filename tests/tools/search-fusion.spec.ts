@@ -423,7 +423,7 @@ describe('去重', () => {
   })
 
   it('唯一命中是已附轮里的缺词消息时，只给逐词计数，不加放宽说明、不另起窗口', async () => {
-    const { deps } = await setup([anchored('se', [10, 12], { id: 'mem_e', name: '写锁事务', content: '写锁 事务 要先拿' })], { sessions: ['se'] })
+    const { deps } = await setup([anchored('se', [10, 12], { id: 'mem_e', name: '写锁事务', content: '写锁 事务 要先拿' })], { sessions: ['se'], logs: { cur: logOf('cur', []) } })
     const { result } = await run(deps, '写锁 事务')
     expect(result.hits[0]!.quote).toContain('用户：写锁要拿')
     expect(result.dialogueText).not.toContain(DIALOGUE_OR_FALLBACK_NOTE)
