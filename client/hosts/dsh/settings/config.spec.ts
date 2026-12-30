@@ -471,6 +471,14 @@ describe('检索和体检的新设置项', () => {
     expect(buildOps(saved, base())).toEqual([])
   })
 
+  it('检索工具输出：缺省关，读配置里写的值，坏值按关，改了写 search.dialogueToolResults', () => {
+    expect(fieldsOf(DEFAULT_SECTION).searchToolOutput).toBe(false)
+    expect(fieldsOf({ search: { dialogueToolResults: true } }).searchToolOutput).toBe(true)
+    expect(fieldsOf({ search: { dialogueToolResults: 'yes' } }).searchToolOutput).toBe(false)
+    const saved = base()
+    expect(buildOps(saved, { ...saved, searchToolOutput: true })).toEqual([{ op: 'set', path: ['search', 'dialogueToolResults'], value: true }])
+  })
+
   it('对话记录库用不用得上：检索来源含原话、或检索结果附带原话开着', () => {
     expect(isDialogueInUse(base({ searchSource: 'memory', memoryQuotes: false }))).toBe(false)
     expect(isDialogueInUse(base({ searchSource: 'memory', memoryQuotes: true }))).toBe(true)

@@ -49,7 +49,7 @@ type Tab = (typeof TABS)[number]
 const TAB_FIELDS: Record<Tab, ReadonlyArray<keyof SettingsFields>> = {
   what: ['template', 'scenes', 'removedPresets', 'customTypes', 'builtinDecayDays', 'builtinTypeOverrides'],
   how: [
-    'budget', 'overflow', 'searchSource', 'searchOutputBudget', 'evidence', 'memoryQuotes',
+    'budget', 'overflow', 'searchSource', 'searchToolOutput', 'searchOutputBudget', 'evidence', 'memoryQuotes',
     'semanticEnabled', 'semanticBaseUrl', 'semanticModel', 'semanticDimensions',
   ],
   manage: [
@@ -288,7 +288,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
           <SettingsSideItem
             label={t('settings.source.label')}
             hint={t('settings.source.hint')}
-            info={<InfoPopover label={t('settings.source.infoLabel')}><span>{t('settings.source.info')}</span><span>{t('settings.source.toolOutput')}</span></InfoPopover>}
+            info={<InfoPopover label={t('settings.source.infoLabel')}><span>{t('settings.source.info')}</span></InfoPopover>}
             status={searchState?.hasHostSessionTools === true && isDialogueInUse(f)
               ? <p className="pm-setting-hint" role="status">{t('settings.source.hostTools')}</p>
               : undefined}
@@ -302,6 +302,15 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
               onChange={(searchSource) => { edit({ searchSource }) }}
             />
           </SettingsSideItem>
+          {/* 只查记忆时检索不碰原话，但按引用看原对话仍看这一项：换一句说明，开关照常能改 */}
+          <SettingsSwitchItem
+            label={t('settings.toolOutput.label')}
+            htmlFor={`${id}-tool-output`}
+            hint={t(f.searchSource === 'memory' ? 'settings.toolOutput.memoryOnly' : 'settings.toolOutput.hint')}
+            info={f.searchSource === 'memory' ? undefined : aboutInfo(t, 'settings.toolOutput.label', ['settings.toolOutput.info.scope', 'settings.toolOutput.info.semantic', 'settings.toolOutput.info.reading'])}
+          >
+            <Switch id={`${id}-tool-output`} checked={f.searchToolOutput} disabled={locked} onChange={(searchToolOutput) => { edit({ searchToolOutput }) }} />
+          </SettingsSwitchItem>
           <StepItem
             id={id}
             field="searchOutputBudget"
@@ -731,6 +740,7 @@ const FIELD_LABELS: Record<VisibleField, LocaleKey> = {
   budget: 'settings.budget.label',
   overflow: 'settings.overflow.label',
   searchSource: 'settings.source.label',
+  searchToolOutput: 'settings.toolOutput.label',
   searchOutputBudget: 'settings.searchOutput.label',
   evidence: 'settings.evidence.label',
   memoryQuotes: 'settings.quotes.label',
@@ -763,6 +773,7 @@ function valueText(t: Translate, key: Exclude<VisibleField, ListFields>, fields:
     case 'sensitivity': return t(`settings.sensitivity.${fields.sensitivity}`)
     case 'promoteTarget': return t(`settings.target.${fields.promoteTarget}`)
     case 'searchSource': return t(`settings.source.${fields.searchSource}`)
+    case 'searchToolOutput': return onOff(t, fields.searchToolOutput)
     case 'memoryQuotes': return onOff(t, fields.memoryQuotes)
     case 'historyCleanup': return onOff(t, fields.historyCleanup)
     case 'accent': return t(`settings.accent.${fields.accent}`)
