@@ -87,6 +87,8 @@ export interface NavTarget {
    * 只对写它的那次导航有效。
    */
   section?: 'runs' | 'settings'
+  /** 和 section: 'runs' 一起给：运行记录里要展开并滚到的那一次（运行报告的 entryId），焦点落在它的标题行上。只对写它的那次导航有效。 */
+  runId?: string
   /**
    * 从对话（右侧栏、对话卡、输入框「记忆」按钮）进来。那个对话就是当前选中的会话：它的项目在标题行和左栏标「当前对话」，
    * 没有记忆也列进左栏。
@@ -144,7 +146,7 @@ export interface NavStore {
    * 没有（点左栏图标、宿主恢复上次的面板）就按默认落点。
    */
   takeEntry(): boolean
-  /** 页内用：只改给出的字段；组定位（level）、跳到「新」（newItem）、直接打开详情（detail）连同它的结果行（recentResult）、定位那一张卡（decisionId）和梦境页的那一块（section）不沿用。 */
+  /** 页内用：只改给出的字段；组定位（level）、跳到「新」（newItem）、直接打开详情（detail）连同它的结果行（recentResult）、定位那一张卡（decisionId）、梦境页的那一块（section）和那一次运行（runId）不沿用。 */
   update(patch: Partial<NavTarget>): void
   /**
    * 跳到宿主插件页里本插件的配置（记忆页的「设置」）；出口不可用时什么都不做。
@@ -181,7 +183,7 @@ export function createNavStore(
     enter(next) { entered = true; set(toNavTarget(next)) },
     takeEntry() { const was = entered; entered = false; return was },
     update(patch) {
-      const { level: _level, newItem: _newItem, detail: _detail, recentResult: _recentResult, decisionId: _decisionId, section: _section, ...rest } = target
+      const { level: _level, newItem: _newItem, detail: _detail, recentResult: _recentResult, decisionId: _decisionId, section: _section, runId: _runId, ...rest } = target
       set({ ...rest, ...patch })
     },
     openSettings(focus) {

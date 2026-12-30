@@ -418,6 +418,7 @@ describe('立即运行', () => {
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
     await waitFor(() => { expect(toggleOf(records()[1]!)).toHaveAttribute('aria-expanded', 'true') })
     expect(scrolled).toContain(records()[1])
+    expect(toggleOf(records()[1]!)).not.toHaveFocus()
     fireEvent.click(toggleOf(records()[1]!))
     expect(toggleOf(records()[1]!)).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))

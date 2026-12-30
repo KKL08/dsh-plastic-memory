@@ -12,7 +12,7 @@
 
 ![Version](https://img.shields.io/badge/version-0.2.3-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
-![Platform](https://img.shields.io/badge/platform-DeepSeek%20Harness%20v0.2.2--rc.1%20%E2%80%93%20v0.4.0--rc.1-4D6BFF)
+![Platform](https://img.shields.io/badge/platform-DeepSeek%20Harness%20v0.2.2--rc.1%20%E2%80%93%20v0.4.1--alpha.1-4D6BFF)
 
 [Installation](#installation) · [Getting started](#getting-started) · [Guides](#guides) · [Feedback](#feedback)
 
@@ -102,7 +102,7 @@ Everyone works with agents in their own way, and memory shouldn't be a rigid pre
 
 ## Installation
 
-Requires DeepSeek Harness v0.2.2-rc.1 or later, and supports v0.4.0-rc.1. The plugin is published as the npm package `dsh-plastic-memory`; installing it with the commands below is recommended and quick. Both the desktop app and the web version are supported; the desktop app currently gives the best experience.
+Supports DeepSeek Harness v0.2.2-rc.1 through v0.4.1-alpha.1. The plugin is published as the npm package `dsh-plastic-memory`; installing it with the commands below is recommended and quick. Both the desktop app and the web version are supported; the desktop app currently gives the best experience.
 
 **Desktop app (recommended)**: open the Plugins page in the sidebar, click Add plugin, enter the package name `dsh-plastic-memory` and confirm.
 

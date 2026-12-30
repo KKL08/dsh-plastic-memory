@@ -464,6 +464,8 @@ export const pendingCss = `
 .pm-pending-item--marked .pm-pending-body { padding-left: 22px; }
 .pm-pending-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--pm-text-2); }
 .pm-pending-hint .pm-link { margin-left: 8px; font-size: 12px; }
+/* 折到下一行时和说明左对齐，间隔用文字里的空格 */
+.pm-pending-hint .pm-dreams-why { margin-left: 0; }
 .pm-pending-item .pm-pending-error { margin-top: 6px; }
 .pm-pending-refused { margin: 0; padding: 4px 0; font-size: 12px; line-height: 1.5; color: var(--pm-text); }
 .pm-pending-item--result { transition: opacity 120ms ease-out; }

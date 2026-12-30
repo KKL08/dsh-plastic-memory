@@ -96,16 +96,37 @@ describe('漏记的变化', () => {
     expect(within(cardOfTitle('漏记了一次变化')).queryByText(REVIEWED)).toBeNull()
   })
 
-  it('梦境看过、这次没有改的一对：标题下写原因在梦境报告里，不写拿不准；没有方案，点主按钮先让选', () => {
+  it('梦境看过、这次没有改的一对：标题下写这次没有改，不写体检的理由；没有方案，主按钮叫「选出现在的状态」，点了先让选', () => {
     const { commands } = setup([{ ...missed, current: undefined, dreamsNote: 'unchanged' } as PendingItem])
     const card = cardOfTitle('漏记了一次变化')
-    expect(within(card).getByText('记忆梦境看过这一对，这次没有改，原因在梦境报告里。')).toHaveClass('pm-pending-hint')
+    expect(within(card).getByText('记忆梦境看过这一对，这次没有改。')).toHaveClass('pm-pending-hint')
     expect(within(card).queryByText('记忆梦境核实过这一对，拿不准，交给你定。')).toBeNull()
     expect(within(card).queryByText('建议留作当前')).toBeNull()
-    expect(planOf(card)[0]).toBe('建议：选出哪条是现在的状态。')
-    fireEvent.click(within(card).getByRole('button', { name: '按建议处理' }))
+    expect(planOf(card)).toEqual(['建议：选出哪条是现在的状态。'])
+    expect(card).not.toHaveTextContent('端口从 8100 改成了 8200')
+    expect(rowLabels(card)).toEqual(['其他处理', '选出现在的状态'])
+    fireEvent.click(within(card).getByRole('button', { name: '选出现在的状态' }))
     expect(within(card).getByRole('group', { name: '哪条是现在的状态？' })).toBeInTheDocument()
     expect(commands()).toEqual([])
+  })
+
+  it('梦境看过、这次没有改的一对：「看原因 ›」打开记忆梦境页的那一次运行，范围不变；没有那次运行的记录时不出链接', () => {
+    const nav = createNavStore({ view: 'todo', scope: { kind: 'workspace', workspacePath: '/w/app' }, memoryId: 'old' })
+    const unchanged = { ...missed, current: undefined, dreamsNote: 'unchanged' } as PendingItem
+    const { gateway } = setup([{ ...unchanged, dreamsRunId: 'pd_run1' } as PendingItem], {}, nav)
+    fireEvent.click(within(cardOfTitle('漏记了一次变化')).getByRole('button', { name: '看原因 ›' }))
+    expect(nav.get()).toEqual({ view: 'dreams', section: 'runs', runId: 'pd_run1', scope: { kind: 'workspace', workspacePath: '/w/app' }, memoryId: undefined })
+    act(() => { gateway.setView('pending', view(unchanged)) })
+    expect(within(cardOfTitle('漏记了一次变化')).getByText('记忆梦境看过这一对，这次没有改。')).toBeInTheDocument()
+    expect(within(cardOfTitle('漏记了一次变化')).queryByRole('button', { name: '看原因 ›' })).toBeNull()
+  })
+
+  it('梦境没看过、体检也没给方案的一对：主按钮同样叫「选出现在的状态」，照旧写体检的理由；有方案的仍叫「按建议处理」', () => {
+    const { gateway } = setup([{ ...missed, current: undefined } as PendingItem])
+    expect(planOf(cardOfTitle('漏记了一次变化'))).toEqual(['建议：选出哪条是现在的状态。', '理由：端口从 8100 改成了 8200。'])
+    expect(rowLabels(cardOfTitle('漏记了一次变化'))).toEqual(['其他处理', '选出现在的状态'])
+    act(() => { gateway.setView('pending', view(missed)) })
+    expect(rowLabels(cardOfTitle('漏记了一次变化'))).toEqual(['其他处理', '按建议处理'])
   })
 
   it('有建议留作当前的那条：「按建议处理」直接发 resolve as-versions 带 current（建议的那条）；结果写明谁替换了谁、旧的在最近删除里能恢复几天，带撤销', async () => {
@@ -119,16 +140,16 @@ describe('漏记的变化', () => {
     expect(commands().at(-1)).toEqual({ cmd: 'undo', decisionId: 'd-m' })
   })
 
-  it('没有建议时「按建议处理」先在卡里选留作当前的那条，默认选后记下的那条、可以改选；「取消」收起、什么都不发', async () => {
+  it('没有建议时「选出现在的状态」先在卡里选留作当前的那条，默认选后记下的那条、可以改选；「取消」收起、什么都不发', async () => {
     const { commands } = setup([{ ...missed, current: undefined } as PendingItem])
     expect(screen.queryByText('建议留作当前')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
+    fireEvent.click(screen.getByRole('button', { name: '选出现在的状态' }))
     const panel = () => screen.getByRole('group', { name: '哪条是现在的状态？' })
     expect(within(panel()).getByRole('radio', { name: 'port-8200' })).toBeChecked()
     fireEvent.click(within(panel()).getByRole('button', { name: '取消' }))
     expect(screen.queryByRole('group', { name: '哪条是现在的状态？' })).toBeNull()
     expect(commands()).toEqual([])
-    fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
+    fireEvent.click(screen.getByRole('button', { name: '选出现在的状态' }))
     fireEvent.click(within(panel()).getByRole('radio', { name: 'port-8100' }))
     await act(async () => { fireEvent.click(within(panel()).getByRole('button', { name: '新的替换旧的' })) })
     expect(commands()).toEqual([{ cmd: 'resolve', decisionId: 'd-m', verdict: 'as-versions', current: 'old' }])
@@ -155,7 +176,7 @@ describe('漏记的变化', () => {
 describe('漏记的变化：面板与失败', () => {
   it('选择面板开着时有一条变成读不到：面板收起，右上角「不再提醒」回来', () => {
     const { gateway } = setup([{ ...missed, current: undefined } as PendingItem])
-    fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
+    fireEvent.click(screen.getByRole('button', { name: '选出现在的状态' }))
     expect(screen.getByRole('group', { name: '哪条是现在的状态？' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '不再提醒' })).toBeNull()
     act(() => { gateway.setView('pending', view({ ...missed, current: undefined, left: null } as PendingItem)) })
@@ -627,7 +648,7 @@ describe('用新的替换旧的：说法对含密钥的旧条目也成立', () =
     const card = cardOfTitle('漏记了一次变化')
     expect(card.querySelector('.pm-plan-sec')?.textContent).toBe('建议：选出哪条是现在的状态。')
     expect(card.querySelector('.pm-unified-actions > .pm-unified-consequence')?.textContent).toBe('另一条进「最近删除」，不再带入对话，可以撤销；它里面没有密钥或像密钥的内容时，会留作现在那条的历史版本。')
-    fireEvent.click(screen.getByRole('button', { name: '按建议处理' }))
+    fireEvent.click(screen.getByRole('button', { name: '选出现在的状态' }))
     expect(within(screen.getByRole('group', { name: '哪条是现在的状态？' })).getByText('旧的那条进「最近删除」，不再带入对话，可以撤销。它里面没有密钥或像密钥的内容时，会留作新的那条的历史版本。')).toBeInTheDocument()
   })
 

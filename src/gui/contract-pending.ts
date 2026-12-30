@@ -243,10 +243,12 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
     sourceCheck: z.enum(SOURCE_CHECKS).optional(),
     /**
      * 和记忆梦境有关的说明（见 views.ts dreamsNoteOf）：reviewed 梦境核实过这一对、拿不准，依据没变就不再看；
-     * unchanged 梦境的调查看过这一对、这次没有改，原因在梦境报告里，依据没变同样不再看；
+     * unchanged 梦境的调查看过这一对、这次没有改，原因在那次运行的报告里（见 dreamsRunId），依据没变同样不再看；
      * pending 两条同在一个梦境范围、条目记了两条的范围，梦境下一轮拿得起它。其余缺省；不认识的取值按缺省。只是说明，不影响分组、圆点和件数。
      */
     dreamsNote: z.enum(['reviewed', 'unchanged', 'pending']).optional().catch(undefined),
+    /** dreamsNote 是 unchanged 时，看过这一对的那次梦境运行（运行报告的 entryId）；记录已过期清掉、或那个范围关了梦境时缺省。 */
+    dreamsRunId: z.string().optional(),
     /** 用户在记忆查看里手动指出的这一对（条目带标记）。 */
     isUserRaised: z.literal(true).optional().catch(undefined),
     /** 手动指出时这一对为什么不在待处理里（建卡时定下的分类）；expired 带那一条此刻的名字。指向的记忆读不到时缺省。 */
@@ -306,6 +308,8 @@ export const pendingItemSchema = z.discriminatedUnion('kind', [
     isMemberUnlocated: z.literal(true).optional(),
     /** 同横向冲突的 reviewed、unchanged；unchanged 时不带 current。这种卡不写梦境下一轮会处理。 */
     dreamsNote: z.enum(['reviewed', 'unchanged']).optional().catch(undefined),
+    /** 同横向冲突。 */
+    dreamsRunId: z.string().optional(),
   }),
   /**
    * 例外提示：范围更窄的一条另有做法。横向是两条记忆；纵向是一条记忆加指令文件里的出处 baselineRef。

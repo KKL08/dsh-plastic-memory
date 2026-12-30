@@ -11,7 +11,7 @@ import {
   readSharedSettings, registryPresence, writeHostDescription, type SharedSettings,
 } from './storage/root-contract.ts'
 import { describeError } from './storage/state-files.ts'
-import { createPointer, listPointerCandidates, pointerPath, readPointer, writePointer } from './storage/user-pointer.ts'
+import { createPointer, ensureUserDir, listPointerCandidates, pointerPath, readPointer, writePointer } from './storage/user-pointer.ts'
 
 /**
  * DSH 以外的宿主用哪个记忆根、能不能用。用哪个看路径指针，能不能用看用户的授权；接入、新建、撤销都要用户在本机确认之后才调。
@@ -298,6 +298,7 @@ export async function createRoot(connecting: ConnectingHost): Promise<Connected 
   if (survey.kind === 'stopped') return survey
   if (survey.kind === 'legacy') return stopped('choice', 'not-offered', survey.message)
   if (survey.kind !== 'empty') return stopped('choice', 'not-offered', '这台机器上已经有记忆库了，没有新建，请选用已有的那一份。')
+  await ensureUserDir()
   await mkdir(survey.create.memoryRoot, { recursive: true })
   await mkdir(survey.create.localStateDir, { recursive: true })
   return connect(connecting, survey.create, false)

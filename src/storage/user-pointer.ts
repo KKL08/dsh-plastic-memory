@@ -1,14 +1,27 @@
-import { rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, rm } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { z } from 'zod'
 import { absolutePath, createContractFile, readContractDir, readContractFile, writeContractFile, type ContractRead } from './contract-file.ts'
-import { userDir } from './paths.ts'
+import { defaultUserDir, userDir } from './paths.ts'
 
 /**
  * 用户目录和里面的路径指针：这台机器上的几个宿主靠它找到同一个记忆根。位置和格式发出去之后就难改。
  */
 
 export { userDir }
+
+/**
+ * 用户目录不在就建，只有本人能打开：里面有对话原文。要在用户目录里建东西之前先调，不然它会按系统默认的权限建出来。
+ * 已经在的不改权限。缺省位置的外层 `.lightcone/` 也由我们建，同样处理；环境变量指到别处时，缺的上级不是我们的，按系统默认。
+ * 建不了不在这里报错：接着写的那一步自己会报，或者退回老位置。
+ */
+export async function ensureUserDir(): Promise<void> {
+  const dir = userDir()
+  try {
+    if (dir !== defaultUserDir()) await mkdir(dirname(dir), { recursive: true })
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+  } catch { /* 见上 */ }
+}
 
 const POINTER_FILE = 'pointer.json'
 const CANDIDATES_DIR = 'candidates'
@@ -34,11 +47,13 @@ export async function readPointer(): Promise<ContractRead<MemoryPointer>> {
 
 /** 整份替换。只给用户确认过要换的场合用，另加一种：自动搬家时，指针正好指着搬走的那一对。自动补写用 createPointer。 */
 export async function writePointer(value: MemoryPointer): Promise<void> {
+  await ensureUserDir()
   await writeContractFile(pointerPath(), value)
 }
 
 /** 只创建、不覆盖：已经有一份（哪怕坏了）就一个字节不动，返回 false。 */
 export async function createPointer(value: MemoryPointer): Promise<boolean> {
+  await ensureUserDir()
   return createContractFile(pointerPath(), value)
 }
 
@@ -58,6 +73,7 @@ export async function listPointerCandidates(): Promise<{ candidates: MemoryPoint
 }
 
 export async function writePointerCandidate(host: string, value: MemoryPointer): Promise<void> {
+  await ensureUserDir()
   await writeContractFile(pointerCandidatePath(host), value)
 }
 

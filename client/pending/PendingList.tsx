@@ -381,9 +381,10 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
 
   function renderCard(item: TodoItem, onDone: (outcome: Outcome) => void, onRefused: () => void): ReactElement {
     const props = { session, now, typeLabel, onDone, onRefused }
+    const onOpenRun = (runId: string) => { nav.update({ view: 'dreams', section: 'runs', runId, memoryId: undefined }) }
     switch (item.kind) {
       case 'secret': return <SecretCard item={item} {...props} />
-      case 'conflict-horizontal': return <HorizontalCard item={item} {...props} />
+      case 'conflict-horizontal': return <HorizontalCard item={item} {...props} onOpenRun={onOpenRun} />
       case 'conflict-vertical': return <VerticalCard item={item} {...props} />
       case 'promote-candidate': {
         const target = config === undefined ? undefined : config.globalPromoteTarget === 'agents-md' ? 'agents-md' : 'global'
@@ -399,7 +400,7 @@ export function PendingList({ nav, session, scope, workspacePath, pending, items
       )
       case 'unreadable-file': return <UnreadableCard item={item} {...props} />
       case 'advice': return <AdviceCard item={item} {...props} batchNotice={batchRefusals.get(batchKey(item))?.notice} projects={projects} defaultProject={defaultProject} />
-      case 'missed-change': return <MissedChangeCard item={item} {...props} />
+      case 'missed-change': return <MissedChangeCard item={item} {...props} onOpenRun={onOpenRun} />
       case 'exception': return <ExceptionCard item={item} {...props} />
       case 'premise-changed': return (
         <PremiseCard item={item} {...props} onEditDecision={(decision) => { nav.update({ view: 'library', scope: scopeOfMemory(decision), memoryId: decision.id }) }} />

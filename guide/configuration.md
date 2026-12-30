@@ -33,9 +33,11 @@
 | `brewingDreams.idleMinutes`      | `30`              | 记忆梦境：涉及的项目目录都没有会话在跑、并且空闲达到设定的分钟数才开始；设置页「怎么管 › 记忆梦境 › 更多运行条件 › 最短空闲时间」也能改（5 到 120 分钟） |
 | `brewingDreams.weeklyTokenCap`   | `2000000`         | 记忆梦境：最近七天的用量上限（token），到了就不再开始新的一次；`0` 为不限。设置页「怎么管 › 记忆梦境 › 每周用量上限」也能改（200 万到 1,000 万） |
 | `brewingDreams.maxChangeRatio`   | `0.3`             | 记忆梦境：一次运行最多改动这个范围在用记忆的比例（0 到 1）；按比例算出的上限不到 10 条时，上限取 10 条；剩下的留给下一次（只能在配置文件里改） |
-| `brewingDreams.tier`             | `'gatekeep'`      | 记忆梦境处理矛盾的档位：`gatekeep`（先问你）改重要记忆前先等你确认 / `trust`（梦境自主优化）直接改、在报告里标「重要」；设置页「怎么管 › 记忆梦境 › 改重要记忆前」也能改 |
-| `brewingDreams.focusTypes`       | `['preference', 'profile', 'decision']` | 「先问你」档下，这些类型里你明说过的记忆有矛盾时由你来定；设置页「哪些类型算重要记忆」也能改 |
-| `brewingDreams.maxDrillDowns`    | `5`               | 记忆梦境：一次运行最多回原对话补全几处，`0` 为不回原对话（只能在配置文件里改） |
+| `brewingDreams.tier`             | `'gatekeep'`      | 记忆梦境改动重要记忆的方式：`gatekeep`（先问你）改写或补充前先等你确认，合并只给出建议 / `trust`（梦境自主优化）直接改、在报告里标「重要」；设置页「怎么管 › 记忆梦境 › 改重要记忆前」也能改 |
+| `brewingDreams.focusTypes`       | `['preference', 'profile', 'decision']` | 这些类型里你明说过的记忆算重要记忆，选「先问你」时由你决定怎么改；设置页「哪些类型算重要记忆」也能改 |
+| `brewingDreams.maxDrillDowns`    | `5`               | 记忆梦境：一次运行最多回原对话补全几处，`0` 为不补全（只能在配置文件里改） |
+| `brewingDreams.sessionRetention` | `'recent'`        | 记忆梦境整理完的会话怎么保留：`recent` 只保留最近几场 / `archive` 每场结束后归档 / `all` 全部保留。你在里面发过言的会话始终保留。需要 DeepSeek Harness 0.4.0-rc.1 及以上版本；设置页「怎么管 › 记忆梦境 › 整理完的会话」也能改 |
+| `brewingDreams.keepSessions`     | `5`               | 选 `recent` 时保留最近几场，最多 `100`；设置页同一处也能改 |
 | `index.maxTopics`                | `30`              | 每个作用域（全局、每个项目各算）最多几个主题，到了上限不再新建主题（只能在配置文件里改）。开着记忆梦境时，主题数到上限的 90%，梦境运行时会去掉没有记忆的主题；想留着某个空主题，在它的主题页里写一行备注 |
 | `subagent.maxSavesPerSession`    | `10`              | 每个子 agent 会话最多新建几条记忆（只能在配置文件里改），改了下一次保存生效 |
 | `accent`                         | `'ella'`          | 界面主题色：`ella`（艾拉主题色）/ `blue-whale`（大肥鱼主题色，跟随 DeepSeek Harness 品牌蓝） |
