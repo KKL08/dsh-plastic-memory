@@ -237,8 +237,30 @@ describe('检索折叠行：按这次调用的参数说清做了什么', () => {
     expect(rowSummary(search({ query: '数据库' }, sections([hit('mem_1'), hit('mem_2')].join('\n\n'), dialogue)))).toBe('搜到 2 条「数据库」')
     expect(rowSummary(search({ query: '数据库' }, sections(hit('mem_1'), dialogue)))).toBe('搜到 1 条「数据库」')
     expect(rowSummary(search({ query: '数据库' }, sections(hit('mem_1'), undefined)))).toBe('搜到 1 条「数据库」')
-    expect(rowSummary(search({ query: '数据库' }, sections('没有匹配的记忆。', dialogue)))).toBe('没有搜到「数据库」')
-    expect(rowSummary(search({ query: '数据库' }, sections(undefined, dialogue)))).toBe('没有搜到「数据库」')
+    // 记忆里没有、过往对话里有：说在过往对话里搜到了
+    const none = '没有匹配的记忆。'
+    const givenBefore = '有 2 条消息命中的段在本会话里已经给过全文，不再重复。可用 memory_source 带上引用再看：s0#1、s1#3'
+    for (const memories of [none, undefined]) {
+      for (const found of [dialogue, givenBefore, `没有原话段同时含全部关键词，以下按相关性排序。\n${givenBefore}`]) {
+        expect(rowSummary(search({ query: '数据库' }, sections(memories, found)))).toBe('在过往对话里搜到了「数据库」')
+      }
+    }
+    expect(enSummary(search({ query: 'db' }, sections(none, dialogue)))).toBe('Found “db” in past conversations')
+    expect(rowSummary(search({ query: '数据库', after: '7d' }, `只看 2026-12-25 00:21 起的内容。\n${sections('这个范围内没有找到。', dialogue)}`))).toBe('在过往对话里搜到了「数据库」')
+    // 原话里自己带着段标题也不影响
+    expect(rowSummary(search({ query: '数据库' }, sections(none, dialogue.replace('数据库超时', '数据库\n\n【其他原话】\n超时'))))).toBe('在过往对话里搜到了「数据库」')
+    // 命中太多、正文一段都放不下时只剩这句
+    expect(rowSummary(search({ query: '数据库' }, sections(none, '另有 3 条命中没有列出，原话不翻页。')))).toBe('在过往对话里搜到了「数据库」')
+    // 设置选了只查原话、调用没带 source：结果没有段标题
+    const quoted = dialogue.replace('[mem_t] 部署｜排查', '部署排查')
+    for (const found of [quoted, quoted.slice(quoted.indexOf('<past-dialogue>')), givenBefore]) {
+      expect(rowSummary(search({ query: '数据库' }, found))).toBe('在过往对话里搜到了「数据库」')
+    }
+    expect(rowSummary(search({ query: '数据库' }, '过往对话里没有找到。'))).toBe('没有搜到「数据库」')
+    // 两边都没有、原话没查成，或只有还在当前上下文里的：仍说没有搜到
+    for (const missing of ['过往对话里没有找到。', '已经查到的部分里没有找到。', '当前对话里还有 6 条消息也含这些词，它们还在上下文里，没有列出。\n除了还在当前上下文里的，这个范围内没有找到。', '过往对话的原话暂时查不了，这次只查了记忆。', '原话的连续检索次数已用完，请根据已有结果回答；查记忆不受限，source 传 memory。']) {
+      expect(rowSummary(search({ query: '数据库' }, sections(none, missing)))).toBe('没有搜到「数据库」')
+    }
     // 按类型列用同一个计数：带不带段标题都一样
     const types = { types: ['profile'] }
     expect(rowSummary(search(types, [hit('mem_1'), hit('mem_2')].join('\n\n')))).toBe('列出 2 条「用户画像」类的记忆')

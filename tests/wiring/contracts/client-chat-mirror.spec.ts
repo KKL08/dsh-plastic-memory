@@ -7,7 +7,7 @@ import { renderSaveResult } from '../../../src/tools/save.ts'
 import { globalUpdateGuide } from '../../../src/pipeline.ts'
 import { renderSearchResult } from '../../../src/tools/search.ts'
 import { renderDialogueSearch } from '../../../src/tools/dialogue-search.ts'
-import { DIALOGUE_NO_HIT, DIALOGUE_QUERY_REQUIRED, DIALOGUE_SECTION_HEADING, DIALOGUE_SESSIONS_UNAVAILABLE, MEMORY_SECTION_HEADING, dialogueNote, renderSearchSections } from '../../../src/search/dialogue-format.ts'
+import { DIALOGUE_NO_HIT, DIALOGUE_QUERY_REQUIRED, DIALOGUE_SECTION_HEADING, DIALOGUE_SESSIONS_UNAVAILABLE, MEMORY_SECTION_HEADING, dialogueNote, givenBeforeNote, omittedNote, renderSearchSections } from '../../../src/search/dialogue-format.ts'
 import { record } from '../../helpers/record.ts'
 import { readFileSync } from 'node:fs'
 
@@ -96,6 +96,18 @@ describe('对话卡解析的文本格式与服务端渲染器一致', () => {
     expect(countSearchHits(both([hit('a')]))).toBe(1)
     expect(countSearchHits(both([]))).toBe(0)
     expect(countSearchHits(renderSearchSections({ dialogue: dialogueText }))).toBe(0)
+    // 记忆里没有、原话里有（含本会话已给过、不再列正文的）：折叠行说在过往对话里搜到了；两边都没有才说没有搜到
+    const summaryOf = (text: string) => toolSummary('memory_search', { query: '数据库' }, renderSearchResult({ hits: [], note: '没有匹配的记忆。', dialogueText: text, onlyDialogue: false }))?.key
+    const without = (result: { notes: string[]; givenBefore?: string; omitted?: string }) => renderDialogueSearch({ kind: 'ready', windows: [], ...result })
+    expect(summaryOf(dialogueText)).toBe('chat.tool.search.dialogue.found')
+    expect(summaryOf(without({ notes: [], givenBefore: givenBeforeNote(['s1#1']) }))).toBe('chat.tool.search.dialogue.found')
+    expect(summaryOf(without({ notes: [], omitted: omittedNote(3, false) }))).toBe('chat.tool.search.dialogue.found')
+    expect(summaryOf(without({ notes: [DIALOGUE_NO_HIT] }))).toBe('chat.tool.search.none')
+    // 设置选了只查原话、调用没带 source：服务端只给原话正文，没有段标题
+    const onlyDialogueOf = (text: string) => toolSummary('memory_search', { query: '数据库' }, renderSearchResult({ hits: [], dialogueText: text, onlyDialogue: true }))?.key
+    expect(onlyDialogueOf(renderDialogueSearch({ kind: 'ready', notes: [], windows: [{ sessionId: 's1', title: '数据库排查', rank: 0, messages: [message(1, '数据库超时')] }] }))).toBe('chat.tool.search.dialogue.found')
+    expect(onlyDialogueOf(without({ notes: [], givenBefore: givenBeforeNote(['s1#1']) }))).toBe('chat.tool.search.dialogue.found')
+    expect(onlyDialogueOf(without({ notes: [DIALOGUE_NO_HIT] }))).toBe('chat.tool.search.none')
     expect(countSearchHits(renderSearchSections({ memories: renderSearchResult({ hits: [hit('a')] }) }))).toBe(1)
   })
 

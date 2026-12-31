@@ -78,6 +78,14 @@ function pathNoteOf(text: string): string | undefined {
 }
 
 /**
+ * 记忆一条没命中的结果里，过往对话有没有搜到：给了正文的包在 past-dialogue 标签里；一段正文都没给时，
+ * 只剩已给过全文（服务端 `givenBeforeNote`）或没有列出（`omittedNote`）的说明。
+ */
+function hasDialogueHits(text: string): boolean {
+  return /^(?:<past-dialogue>$|有 \d+ 条消息命中的段在本会话里已经给过全文|另有 \d+ 条命中没有列出)/m.test(text)
+}
+
+/**
  * `renderSearchResult`：每条命中一段，段首「[id] 类型｜摘要」。开头的路径说明和第一条命中只隔一个换行，先去掉再数。
  * 同时搜过往对话时分「【记忆条目】」「【其他原话】」两段（`renderSearchSections`），只数记忆条目段；
  * 原话段在最后，记忆正文里也可能写着这个标题，所以从最后一处切。
@@ -155,7 +163,8 @@ function searchSummary(args: Args, resultText: string | null): Summary {
   }
   if (resultText === null) return { key: 'chat.tool.search.running', params: { query } }
   const count = countSearchHits(resultText)
-  return count === 0 ? { key: 'chat.tool.search.none', params: { query } } : { key: 'chat.tool.search.found', params: { count, query } }
+  if (count > 0) return { key: 'chat.tool.search.found', params: { count, query } }
+  return { key: hasDialogueHits(resultText) ? 'chat.tool.search.dialogue.found' : 'chat.tool.search.none', params: { query } }
 }
 
 /** `memory_forget` 的「已遗忘 N 条记忆」；全部不存在时没有这句。 */
