@@ -36,7 +36,7 @@ import { canRecordSegments, finalizeSearch, prepareSearchBudget, type BrowseRowD
 
 /** memory_search 运行时需要的会话上下文，由宿主会话适配器的 contextOf 提供。 */
 export interface SearchContext {
-  /** 宿主委派信息；子 agent 只读自己的会话。 */
+  /** 宿主委派信息：收录原话时标出是不是子 agent 会话。 */
   delegation?: object
   workspacePath: string | undefined
   /** 这场会话用不用全局记忆；不给按用（见 sessionScopeOf）。 */

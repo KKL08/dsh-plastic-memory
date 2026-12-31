@@ -72,7 +72,8 @@ function env(opts: { maxTopics?: number; isJournaled?: boolean } = {}) {
   const snapshots = new SnapshotStore(sidecar.snapshots)
   const ignores = new AdviceIgnoreStore(sidecar.adviceIgnores)
   let seq = 0
-  const save = async (partial: object, o: { session?: string; delegation?: SaveDelegation } = {}): Promise<PipelineResult> => {
+  /** isUserSpeaking：这一轮里有用户本人发来的消息。 */
+  const save = async (partial: object, o: { session?: string; delegation?: SaveDelegation; isUserSpeaking?: boolean } = {}): Promise<PipelineResult> => {
     clock.now += MINUTE
     return runSavePipeline(candidate({ scope: 'workspace', force: true, sourceMode: 'agent-inferred', ...partial }), {
       store, registry, workspacePath: WS,
@@ -80,6 +81,7 @@ function env(opts: { maxTopics?: number; isJournaled?: boolean } = {}) {
       snapshots, decisions, callId: `call-${seq}`, now,
       ...(opts.maxTopics !== undefined ? { maxTopics: opts.maxTopics } : {}),
       ...(o.delegation !== undefined ? { delegation: o.delegation } : {}),
+      ...(o.isUserSpeaking ? { turn: { isUserInitiated: true, evidence: { user: true, tool: false } } } : {}),
     })
   }
   const undo = (decisionId: string) => executeUndo({ decisionId }, { workspacePath: WS }, { store, decisions, snapshots, ignores, now })
@@ -218,6 +220,18 @@ describe('新建时给主题', () => {
     expect(await entryOf(dir())).toEqual(entryBefore)
     await e.store.update(r.record, rec => ({ ...rec, delegation: { ...rec.delegation!, reviewed: { by: 'main', at: T0 } } }), at())
     expect(await membersOf(dir(), UNSORTED_TITLE)).toEqual([r.record.id, 'mem_d'])
+  })
+
+  it('用户本人对子 agent 明说的：当场归进主题；待确认的那条经用户确认补证后进索引', async () => {
+    const e = env()
+    await seed(e)
+    const child = { session: 'sub-1', delegation: SUBAGENT }
+    const stated = saved(await e.save({ type: 'project', sourceMode: 'user-explicit', topic: '上线' }, { ...child, isUserSpeaking: true }))
+    expect(await membersOf(dir(), '上线')).toContain(stated.record.id)
+    const pending = saved(await e.save({ type: 'project', force: false, name: '回滚', content: '回滚要先停队列', summary: '回滚步骤', sourceMode: 'environment-observed' }, child))
+    expect((await placement(dir()))[pending.record.id]).toBeUndefined()
+    updated(await e.save({ action: 'update', change: 'corroborate', id: pending.record.id, sourceMode: 'user-explicit' }, { ...child, isUserSpeaking: true }))
+    expect(await membersOf(dir(), UNSORTED_TITLE)).toContain(pending.record.id)
   })
 
   it('主题名和说明里的密钥：索引文件和操作日志里都是遮过的，结果里回显的名字也是', async () => {

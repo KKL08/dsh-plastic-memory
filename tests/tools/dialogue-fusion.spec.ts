@@ -483,8 +483,9 @@ describe('原话向量', () => {
   it.each(['未获允许的会话', '当前上下文'])('%s 中的五十一条消息不占前五十个名额', async kind => {
     const context = kind === '当前上下文'
       ? { session: { id: 'dense', lastSeq: 502, ...readsOf({ surface: { nodes: Array.from({ length: 51 }, (_, i) => i * 10 + 1) } }) } }
-      : { delegation: {}, session: { id: 'e', lastSeq: 12 } }
-    const { deps } = await indexed({ source: 'dialogue', sessions: ['dense', 'e'], context })
+      : { session: { id: 'cur', lastSeq: 12 } }
+    const { deps, noReview } = await indexed({ source: 'dialogue', sessions: ['dense', 'e'], context })
+    if (kind === '未获允许的会话') await noReview.mark('dense', 1000)
     const { text } = await run(deps, 'release')
     expect(text).toContain('部署前先跑测试')
     expect(text).not.toContain('大量同文')

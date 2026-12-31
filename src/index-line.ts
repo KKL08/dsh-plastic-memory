@@ -24,9 +24,12 @@ export const UNATTENDED_NOTE = '（无人值守时写入）'
 /**
  * 注入侧的无人值守标注：看最近一次写下内容的锚（补证不改内容，不算）。
  * 没记发起方的锚（旧版本写的、宿主给不出的）不标：说不清的不当成无人值守。
+ * 别人开的轮里用户本人插话明说的也不标（用户在子 agent 干活途中发话）。
  */
 export function unattendedNote(r: MemoryRecord): string {
-  const initiator = anchorsOf(r).find(a => a.change !== 'corroborate')?.initiator
+  const written = anchorsOf(r).find(a => a.change !== 'corroborate')
+  if (written?.sourceMode === 'user-explicit' && written.evidence?.user === true) return ''
+  const initiator = written?.initiator
   return initiator !== undefined && !isUserInitiator(initiator) ? UNATTENDED_NOTE : ''
 }
 

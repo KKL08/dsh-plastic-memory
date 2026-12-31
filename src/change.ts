@@ -116,7 +116,7 @@ function sourceOf(anchor: SourceAnchor): NonNullable<MemoryRecord['source']> {
  * 改动性质的落盘行为表：按声明的性质，在当前这一版上拼出新记录。纯函数，不查门禁、不碰存储。
  *
  * | 性质     | 正文等字段 | 确认时间               | 出处清单                 | 最近一次内容改动 |
- * | 补证     | 不动       | 刷新                   | 加锚                     | 不动             |
+ * | 补证     | 不动（只认把握和 delegation） | 刷新                   | 加锚                     | 不动             |
  * | 细化     | 按 fields  | 来源是用户明说才刷新   | 加锚                     | 记这一次         |
  * | 纠错     | 按 fields  | 同上                   | 加锚                     | 记这一次         |
  * | 状态变化 | 按 fields  | 刷新                   | 只留这次的锚（旧锚随历史版本走）；没有新留版本时加锚 | 记这一次，状态起点改成这一刻 |
@@ -138,7 +138,7 @@ export function applyChange(current: MemoryRecord, change: Change): MemoryRecord
     // 多了一处佐证：把握只升不降
     const given = change.fields.confidence
     const confidence = given === undefined ? current.confidence : Math.max(current.confidence, given)
-    return { ...current, ...provenance, confidence, lastConfirmedAt: at }
+    return { ...current, ...provenance, ...('delegation' in change.fields ? { delegation: change.fields.delegation } : {}), confidence, lastConfirmedAt: at }
   }
   const isUserStated = change.anchor?.sourceMode === 'user-explicit'
   return {

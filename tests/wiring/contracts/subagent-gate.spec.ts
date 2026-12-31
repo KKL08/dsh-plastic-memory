@@ -201,8 +201,8 @@ describe('子 agent 只读门', () => {
 
     const search = await h.call('memory_search', { query: 'zebra' }, 1) as { hits: Array<{ id: string }> }
     expect(search.hits.map(x => x.id)).toEqual([id])
-    // source 不经只读门；出处在主会话的记录由溯源自己的会话限制拒绝（委派信息经宿主会话适配器带到）
-    expect(await h.call('memory_source', { memoryId: id }, 1)).toMatchObject({ kind: 'rejected', code: 'subagent-restricted', memoryId: id })
+    // source 不经只读门；出处在主会话的记录子 agent 也能回查
+    expect(await h.call('memory_source', { memoryId: id }, 1)).toMatchObject({ kind: 'ok', memoryId: id })
     expect(await h.call('memory_source', { memoryId: id })).toMatchObject({ kind: 'ok', memoryId: id })
     expect(await h.call('memory_health', {}, 1)).not.toMatchObject({ code: SUBAGENT_READONLY })
     expect(await h.assemble(1)).toContain(`[${id}] 子代理门探针`)
@@ -241,27 +241,15 @@ describe('子 agent 只读门', () => {
   })
 })
 
-/** memory_save 说明里的子 agent 规则段：能写哪两类、project 只记观察到的状态、有配额（实际上限由超额时的拒绝原因给）、存入即待确认、回复里报出来。 */
-function expectSubagentRules(description: string) {
-  expect(description).toContain('子 agent 会话里')
-  expect(description).toMatch(/knowledge.*project/)
-  expect(description).toContain('不记决定和目标')
-  expect(description).toContain('新建条数有上限')
-  expect(description).toContain('待确认')
-  expect(description).toContain('在回复里报')
-}
-
-describe('memory_save 的子 agent 规则段', () => {
-  it('治理开启：说明带规则段，不再写「不可用」；治理关闭：写「不可用」、不带规则段；热切换后说明跟着换', async () => {
+describe('memory_save 的说明', () => {
+  it('治理开启：不写子 agent 的规则；治理关闭：写子 agent 不可用；热切换后说明跟着换', async () => {
     const h = await boot()
     const on = h.defs.get('memory_save')!.description
-    expectSubagentRules(on)
-    expect(on).not.toContain(SUBAGENT_READONLY)
+    expect(on).not.toContain('子 agent')
 
     await h.setGovernance(false)
     const off = h.defs.get('memory_save')!.description
     expect(off).toContain(`子 agent 会话里不可用（返回 ${SUBAGENT_READONLY}）`)
-    expect(off).not.toContain('不记决定和目标')
 
     await h.setGovernance(true)
     expect(h.defs.get('memory_save')!.description).toBe(on)

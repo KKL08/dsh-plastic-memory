@@ -240,7 +240,7 @@ async function locateAnchor(args: SourceArgs & { memoryId: string }, context: So
   const found = await deps.store.locate(args.memoryId, { workspacePath: context.workspacePath })
   const record = found === undefined ? undefined : byPosition(found)
   if (!record || record.status === 'deleted') return { kind: 'not-found', memoryId: args.memoryId }
-  const project = anchorReadPolicy(record, '', { workspacePath: context.workspacePath, usesGlobal: context.usesGlobal })
+  const project = anchorReadPolicy(record, { workspacePath: context.workspacePath, usesGlobal: context.usesGlobal })
   if (!project.ok) return { kind: 'forbidden', memoryId: args.memoryId }
   const anchors: ListedAnchor[] = anchorsOf(record).map(anchor => ({ anchor }))
   try {
@@ -260,7 +260,6 @@ async function locateAnchor(args: SourceArgs & { memoryId: string }, context: So
   })
   const anchorIndex = (args.anchor ?? 1) - 1
   const selected = unique[anchorIndex]?.anchor
-  if (args.hop && context.delegation !== undefined) return { kind: 'rejected', memoryId: args.memoryId, code: 'subagent-restricted', reason: '父子会话之间的追溯带回主会话做' }
   const policy = checkAnchor(record, selected?.sessionId ?? unique[0]?.anchor.sessionId ?? '', context)
   if (!policy.ok) {
     const { ok: _ok, ...failure } = policy
@@ -272,7 +271,7 @@ async function locateAnchor(args: SourceArgs & { memoryId: string }, context: So
   if (args.hop === 'child' && isDshAnchor(selected) && selected.sessionId === record.delegation?.sessionId) return invalid(args.memoryId, '这个出处就在子会话里，直接读即可')
   // DeepSeek Harness 上的 hop 读的是委派信息里的父子会话，不读选中的锚
   const unreadableNote = args.hop && (deps.currentHost ?? DSH_HOST) === DSH_HOST ? undefined : unreadableNoteOf(selected, deps.currentHost)
-  // 原话出处指向模型引用的过往原话：按原话检索的口径再过一道会话放行（当前项目、没标不回看、子 agent 只读自己的）。
+  // 原话出处指向模型引用的过往原话：按原话检索的口径再过一道会话放行（当前项目、没标不回看）。
   // 写入处锚、旧锚照旧只看记忆本身；hop 不读选中的锚，不过这一道
   if (unreadableNote === undefined && !args.hop && isQuoteAnchor(selected)) {
     const blocked = await quoteSessionProblem(policy.anchor, context, deps)
@@ -286,7 +285,7 @@ async function locateAnchor(args: SourceArgs & { memoryId: string }, context: So
  * 会话没了由 quoteReadPolicy 判，和记忆带原话同一个口径；只收过了记忆规则的锚，直接拿引用来问的走不到这里。
  */
 async function quoteSessionProblem(anchor: CheckedAnchor, context: SourceContext, deps: SourceToolDeps): Promise<
-  { kind: 'unavailable'; reason: string } | { kind: 'forbidden'; isQuoteSession: true } | { kind: 'rejected'; code: SourceRejectCode; reason: string } | undefined
+  { kind: 'unavailable'; reason: string } | { kind: 'forbidden'; isQuoteSession: true } | undefined
 > {
   const { listSessions } = deps.host
   const unavailable = { kind: 'unavailable' as const, reason: '这次读不到会话信息，稍后再试' }
@@ -297,8 +296,7 @@ async function quoteSessionProblem(anchor: CheckedAnchor, context: SourceContext
   const policy = sessionReadPolicy(table, anchor.sessionId, context)
   if (policy.ok) return undefined
   if (policy.kind === 'unavailable') return unavailable
-  if (policy.kind === 'forbidden') return { kind: 'forbidden', isQuoteSession: true }
-  return { kind: 'rejected', code: policy.code, reason: policy.reason }
+  return { kind: 'forbidden', isQuoteSession: true }
 }
 
 function eventText(event: RawEvent, include: SourceArgs['include']) {

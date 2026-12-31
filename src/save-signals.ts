@@ -103,7 +103,7 @@ export const TOPIC_NAME_PROBLEM_TEXT: Record<TopicNameProblem, string> = {
 }
 export const TOPIC_ABOUT_IGNORED_TEXT = '归进了现有主题，topicAbout 没有生效，主题说明没改；现有主题的说明由整理索引维护。'
 export const TOPIC_ABOUT_ALONE_TEXT = '只给了 topicAbout、没给 topic，topicAbout 没有生效；新建主题时两个一起传。'
-export const TOPIC_DEFERRED_SUBAGENT_TEXT = '子 agent 会话里 topic 不生效：这条记录接受后再归主题。'
+export const TOPIC_DEFERRED_SUBAGENT_TEXT = '这次不是用户本人明说的，topic 不生效：这条记录接受后再归主题。'
 export const TOPIC_PENDING_TEXT = '记忆已保存；归主题这一步还没做完，插件之后会自动补做。'
 export const TOPIC_UNREADABLE_TEXT = '主题索引现在读不出，主题没有改动；稍后再试。'
 export const TOPIC_SKIPPED_TEXT = '主题索引这时改不了，主题没有改动；稍后再试。'

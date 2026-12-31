@@ -24,7 +24,7 @@ export const sourceAnchorSchema = z.object({
   at: z.number(),
   /**
    * 当轮起点那条用户消息的宿主来源标记，原样记下；开放取值，宿主给不出时缺省。
-   * 委派给子 agent 的任务宿主也标成 user：判断是不是用户本人，要连 by 一起看（by 是 subagent 时不是）。
+   * 0.2.3 以前的宿主把委派给子 agent 的任务也标成 user：by 是 subagent 时，是不是用户本人看 evidence.user。
    */
   initiator: z.string().optional(),
   /** user：锚范围内有用户本人发起的消息；tool：有工具结果（本插件的工具、读记忆根下文件的结果不算）。缺的一项按不知道处理 */
@@ -138,7 +138,7 @@ export const memoryRecordSchema = z.object({
     parentSessionId: z.string(),
     /** 解析不到根会话时缺省，不阻塞保存 */
     rootSessionId: z.string().optional(),
-    /** 谁把它升成主档；缺省 = 待确认 */
+    /** 谁把它升成主档；缺省 = 待确认。用户在子 agent 对话里明说、存下即生效的记 main，时刻同 createdAt */
     reviewed: z.object({ by: z.enum(['user', 'main']), at: z.number() }).optional(),
   }).optional(),
   /** 软删时刻（清扫按它计窗口）。 */
@@ -198,7 +198,7 @@ export function hasStaleFactTime(record: Pick<MemoryRecord, 'lastChange' | 'isFa
 export function isPendingDelegated(record: Pick<MemoryRecord, 'delegation'>): boolean {
   return record.delegation !== undefined && record.delegation.reviewed === undefined
 }
-/** 记录不是待确认的两种原因：子 agent 改写（pipeline.ts）、主会话接受（tools/confirm.ts）的拒绝原因共用。 */
+/** 记录不是待确认的两种原因：子 agent 自行改写（pipeline.ts）、主会话接受（tools/confirm.ts）的拒绝原因共用。 */
 export const NOT_DELEGATED_REASON = '是主会话写的或用户手建的'
 export const ALREADY_REVIEWED_REASON = '已经被接受了'
 export type SourceMode = NonNullable<MemoryRecord['source']>['sourceMode']

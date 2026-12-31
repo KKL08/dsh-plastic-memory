@@ -51,7 +51,7 @@ describe('MemoryCard', () => {
     expect(screen.getByText('2025 年 12 月 3 日')).toBeInTheDocument()
   })
 
-  it('子 Agent 写入的记忆：元信息在时间后面写第几层和是否确认；普通记忆不写', () => {
+  it('子 Agent 写入的记忆：元信息在时间后面写第几层、待确认或用户已改；普通记忆不写', () => {
     const metaOf = (delegation: MemoryCardData['delegation']) => {
       const { container, unmount } = renderInShell(<MemoryCard memory={memory(delegation === undefined ? {} : { delegation })} now={NOW} typeLabel="行为偏好" />)
       const texts = [...container.querySelector('.pm-mc-meta')!.children].map(s => s.textContent)
@@ -59,7 +59,7 @@ describe('MemoryCard', () => {
       return texts
     }
     expect(metaOf({ depth: 1 })).toEqual(['行为偏好', '本项目', '你明确说的', '9 月 12 日', '子 Agent 写入 · 第 1 层 · 待确认'])
-    expect(metaOf({ depth: 2, reviewed: 'main' })).toEqual(['行为偏好', '本项目', '你明确说的', '9 月 12 日', '子 Agent 写入 · 第 2 层 · 主会话已接受'])
+    expect(metaOf({ depth: 2, reviewed: 'main' })).toEqual(['行为偏好', '本项目', '你明确说的', '9 月 12 日', '子 Agent 写入 · 第 2 层'])
     expect(metaOf({ depth: 3, reviewed: 'user' })).toEqual(['行为偏好', '本项目', '你明确说的', '9 月 12 日', '子 Agent 写入 · 第 3 层 · 用户已改'])
     expect(metaOf(undefined)).toEqual(['行为偏好', '本项目', '你明确说的', '9 月 12 日'])
   })
@@ -72,7 +72,7 @@ describe('MemoryCard', () => {
       return text
     }
     expect(textOf({ depth: 1 })).toBe('Written by a subagent · level 1 · pending review')
-    expect(textOf({ depth: 2, reviewed: 'main' })).toBe('Written by a subagent · level 2 · accepted by the main session')
+    expect(textOf({ depth: 2, reviewed: 'main' })).toBe('Written by a subagent · level 2')
     expect(textOf({ depth: 2, reviewed: 'user' })).toBe('Written by a subagent · level 2 · edited by you')
   })
 

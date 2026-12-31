@@ -85,7 +85,7 @@ export interface SaveCandidate {
 export type MessageRefCheck =
   | { kind: 'same-turn' }
   | { kind: 'quote'; quote: Omit<ChangeAnchor, 'sourceMode'> }
-  | { kind: 'rejected'; code: Extract<RejectCode, 'message-ref-invalid' | 'message-ref-unavailable' | 'subagent-restricted'>; reason: string }
+  | { kind: 'rejected'; code: Extract<RejectCode, 'message-ref-invalid' | 'message-ref-unavailable'>; reason: string }
 
 export type { SaveEdit } from './edits.ts'
 
@@ -116,8 +116,8 @@ export type PipelineResult =
   /** supersedeOutcomes：显式传了非空 supersedes 才有，按去重后的输入顺序。 */
   | { kind: 'saved'; record: MemoryRecord; warnings?: SaveWarning[]; similar?: SimilarMemory[]; supersedeOutcomes?: SupersedeOutcome[] }
   /** isAppended：追加式状态变化，旧正文原样在新正文开头，没有另存历史版本。 */
-  | { kind: 'updated'; record: MemoryRecord; warnings?: SaveWarning[]; isAppended?: true; supersedeOutcomes?: SupersedeOutcome[] }
-  /** isFromSubagent：子 agent 撞上主档，改不了也不能 force，结果文案改为让它向委派方说明分歧。 */
+  | { kind: 'updated'; record: MemoryRecord; warnings?: SaveWarning[]; isAppended?: true; /** 子 agent 改的：结果让它告诉委派方。 */ isFromSubagent?: true; supersedeOutcomes?: SupersedeOutcome[] }
+  /** isFromSubagent：子 agent 自行写入时撞上主档，改不了也不能 force，结果文案改为让它向委派方说明分歧。 */
   | { kind: 'duplicate-suspected'; existing: SimilarMemory; isFromSubagent?: true }
   | { kind: 'rejected'; code: RejectCode; reason: string; subcode?: SaveRejectSubcode }
 
@@ -127,7 +127,6 @@ export type PipelineResult =
  * target-superseded：update 的目标已被取代（回 target-missing），原因指出取代它的那条。
  * supersede-target-missing：supersedes 里有定位不到的 id（回 target-missing），整条没写，原因逐个列出并附最接近的候选。
  * subagent-*：子 agent 写入约束的各条（都回 subagent-restricted），见 checkSubagentWrite。
- * subagent-message-ref：子 agent 的 messageRef 引用了别的会话（核对见 tools/quote-ref.ts）：带回主会话，不提示重发。
  */
 export type SaveRejectSubcode =
   | 'changed-after-read'
@@ -140,8 +139,8 @@ export type SaveRejectSubcode =
   | 'subagent-allow-secret'
   | 'subagent-target-gone'
   | 'subagent-not-own'
+  | 'subagent-global'
   | 'subagent-quota'
-  | 'subagent-message-ref'
 
 /** 保存成功但要提醒模型/用户的事：code 稳定、text 可改。 */
 export type SaveWarning = CodedNote<WarningCode>
@@ -265,9 +264,8 @@ type Rejection = { code: RejectCode; subcode?: SaveRejectSubcode; reason: string
  * update 目标能不能改，能改时原样交回：不存在、已删除回 target-missing，定位不到的附上最接近的 id（见 nearestIdHint）；workspace 记忆只能在其所属项目里更新（deps.workspacePath 为 undefined
  * 的无 cwd 会话也落此拦截），global 目标不受限——例行维护全局记忆是设计意图（快照先行兜底）；会话不用全局记忆时，global 目标同样回 cross-workspace。
  * 已被取代的也回 target-missing：它不再带入，改了用不上、也撤不了，原因指出取代它的那条。只有这一支和定位不到的那一支多读一次存储。
- * 子 agent 会话不走这一支：它改不了别人的记录，指路也照做不了，交给归属检查和写入段里的复核。
  */
-async function checkUpdateTarget(id: string | undefined, target: MemoryRecord | undefined, deps: Pick<PipelineDeps, 'store' | 'workspacePath' | 'usesGlobal' | 'delegation'>): Promise<{ target: MemoryRecord } | Rejection> {
+async function checkUpdateTarget(id: string | undefined, target: MemoryRecord | undefined, deps: Pick<PipelineDeps, 'store' | 'workspacePath' | 'usesGlobal'>): Promise<{ target: MemoryRecord } | Rejection> {
   const { workspacePath } = deps
   if (!target || target.status === 'deleted') {
     const reason = `更新目标不存在或已删除：${id ?? '(缺 id)'}`
@@ -280,7 +278,7 @@ async function checkUpdateTarget(id: string | undefined, target: MemoryRecord | 
   if (target.scope === 'workspace' && target.workspacePath !== workspacePath) {
     return { code: 'cross-workspace', reason: `不能跨项目修改其他 workspace 的记忆：目标属于 ${target.workspacePath ?? '(未知项目)'}，当前会话在 ${workspacePath ?? '(无工作目录)'}。请在该项目的会话里更新。` }
   }
-  if (target.status === 'superseded' && deps.delegation === undefined) {
+  if (target.status === 'superseded') {
     return { code: 'target-missing', subcode: 'target-superseded', reason: await supersededGuide(target, deps.store) }
   }
   return { target }
@@ -390,7 +388,7 @@ async function resolveInput(input: SaveInput, deps: PipelineDeps): Promise<{ can
   }
   const read = input.id === undefined ? undefined : await deps.store.get(input.id, { workspacePath: deps.workspacePath })
   // 子 agent 先看能不能改这条，再比对原文：改不了的不回找不到原文、不贴正文让它重试
-  const notWritable = deps.delegation ? subagentTargetProblem(input.id ?? '(缺 id)', read, deps.session.id) : undefined
+  const notWritable = subagentTargetProblem(input.id ?? '(缺 id)', read, input.sourceMode, deps)
   if (notWritable !== undefined) return notWritable
   const checked = await checkUpdateTarget(input.id, read, deps)
   if ('code' in checked) return checked
@@ -418,7 +416,7 @@ const CORROBORATE_IGNORED = ['name', 'type', 'content', 'edits', 'summary', 'tag
  */
 async function resolveCorroboration(input: SaveInput, deps: PipelineDeps): Promise<{ candidate: SaveCandidate; base: MemoryRecord; ignored: string[] } | Rejection> {
   const read = input.id === undefined ? undefined : await deps.store.get(input.id, { workspacePath: deps.workspacePath })
-  const notWritable = deps.delegation ? subagentTargetProblem(input.id ?? '(缺 id)', read, deps.session.id) : undefined
+  const notWritable = subagentTargetProblem(input.id ?? '(缺 id)', read, input.sourceMode, deps)
   if (notWritable !== undefined) return notWritable
   const checked = await checkUpdateTarget(input.id, read, deps)
   if ('code' in checked) return checked
@@ -458,19 +456,19 @@ const PREVIOUS_NOT_FOUND_TEXT = 'previous 要逐字摘自改前的正文。这�
 /** 去掉首尾空白、连续空白并成一个空格：previous 和改前正文按这个口径比，换行、多打的空格不算差别。 */
 const collapseWhitespace = (text: string): string => text.trim().replace(/\s+/g, ' ')
 
-/** 子 agent 能用的依据：它收到的指令来自委派方，用户明说、用户行为、经用户确认的动作都无从谈起。 */
-const SUBAGENT_SOURCE_MODES: readonly SourceMode[] = ['environment-observed', 'agent-inferred']
-/** 子 agent 能写的类型（还要在当前场景里）：事实，和观察到的项目状态。 */
-const SUBAGENT_TYPES = ['knowledge', 'project']
-/** 每个子会话最多新建几条：配置项 subagent.maxSavesPerSession 的缺省值，工具说明照它写。 */
+/** 没有用户本人在说话时能用的依据：用户明说、用户行为、经用户确认的动作都无从谈起。 */
+const UNATTENDED_SOURCE_MODES: readonly SourceMode[] = ['environment-observed', 'agent-inferred']
+/** 子 agent 不新建也不改的类型：说的是用户本人，留给主会话。 */
+const SUBAGENT_BLOCKED_TYPES = ['profile', 'preference']
+/** 每个子会话最多新建几条：配置项 subagent.maxSavesPerSession 的缺省值。 */
 export const SUBAGENT_MAX_SAVES_DEFAULT = 10
 
 /**
  * update 写入那一刻发现目标不在读到时的位置了（被删、归档、取代、提升、移走，或落盘前被不拿锁的手改换掉）：按目标此刻的样子回拒绝。原因会进模型上下文，当前内容按注入的口径遮明确密钥。
- * 子 agent 照旧回 subagent-restricted、带回主会话；主会话回 target-missing。
+ * 子 agent 自行写入时（isUnattended，见 isUnattendedSubagent）回 subagent-restricted、带回主会话；其余回 target-missing。
  */
-function changedAfterRead(id: string, current: MemoryRecord | undefined, isFromSubagent: boolean): PipelineResult {
-  if (isFromSubagent) {
+function changedAfterRead(id: string, current: MemoryRecord | undefined, isUnattended: boolean): PipelineResult {
+  if (isUnattended) {
     return { kind: 'rejected', code: 'subagent-restricted', subcode: 'changed-after-read', reason: `记忆 ${id} 在读取之后被改过（可能已被接受、删除或提升为全局），这次没写；要改的内容带回主会话。` }
   }
   const subcode = 'changed-after-read'
@@ -482,7 +480,23 @@ function changedAfterRead(id: string, current: MemoryRecord | undefined, isFromS
   return { kind: 'rejected', code: 'target-missing', subcode, reason: `${shown}按当前内容重新组织要改的部分，再用 action=update 重发。` }
 }
 
-/** 子 agent 改不了这条记录的原因；是本会话创建、还没升档、还在本项目的返回 undefined。已删除的由调用处先拦。 */
+/**
+ * 子 agent 这一轮里有没有用户本人发来的消息：委派任务、别的 agent 转来的话都不算，读不到就当没有。
+ * 宿主给不出轮起点时证据按整个会话算，说不清是不是这一轮的，也当没有。
+ */
+function isUserInSubagentTurn(deps: Pick<PipelineDeps, 'turn' | 'session'>): boolean {
+  return deps.session.turnStartSeq !== undefined && deps.turn?.evidence?.user === true
+}
+
+/**
+ * 子 agent 自行写入：不是用户本人在它的对话里明说的。这样的写入由主会话审：新建的先待确认，只能改自己存下、还没被接受的。
+ * 用户本人明说的（依据填 user-explicit，这一轮里也确实有用户本人的消息）和主会话一样写，只多 subagentTargetProblem、checkSubagentWrite 里的几条限制。
+ */
+function isUnattendedSubagent(sourceMode: SourceMode, deps: Pick<PipelineDeps, 'turn' | 'delegation' | 'session'>): boolean {
+  return deps.delegation !== undefined && !(sourceMode === 'user-explicit' && isUserInSubagentTurn(deps))
+}
+
+/** 子 agent 自行写入时改不了这条记录的原因；是本会话创建、还没升档、还在本项目的返回 undefined。已删除的由调用处先拦。 */
 function notOwnPending(target: MemoryRecord, sessionId: string): string | undefined {
   if (target.delegation === undefined) return NOT_DELEGATED_REASON
   if (target.delegation.sessionId !== sessionId) return '是别的子会话存的'
@@ -492,28 +506,31 @@ function notOwnPending(target: MemoryRecord, sessionId: string): string | undefi
   return undefined
 }
 
-/** 子 agent 能不能改这条：不存在或已删除的也拒（不交给 target-missing：其间被恢复成主档就会放过去）；能改返回 undefined。 */
-function subagentTargetProblem(id: string, target: MemoryRecord | undefined, sessionId: string): Rejection & { subcode: SaveRejectSubcode } | undefined {
-  if (target === undefined || target.status === 'deleted') {
-    return { code: 'subagent-restricted', subcode: 'subagent-target-gone', reason: `要改的记忆 ${id} 不存在或已删除，带回主会话。` }
+/**
+ * 子 agent 能不能动这条已有记忆（改写、补证、挂关联、换主题、取代），主会话不经过这里；能动返回 undefined。
+ * 自行写入只能动自己待确认的，不存在或已删除的也拒（不交给 target-missing：其间被恢复成主档就会放过去）。
+ * 用户本人明说的不限归属，但全局记忆、用户画像、行为偏好谁说都不动。
+ */
+function subagentTargetProblem(id: string, target: MemoryRecord | undefined, sourceMode: SourceMode, deps: Pick<PipelineDeps, 'turn' | 'delegation' | 'session'>): Rejection & { subcode: SaveRejectSubcode } | undefined {
+  if (deps.delegation === undefined) return undefined
+  if (isUnattendedSubagent(sourceMode, deps)) {
+    if (target === undefined || target.status === 'deleted') {
+      return { code: 'subagent-restricted', subcode: 'subagent-target-gone', reason: `要改的记忆 ${id} 不存在或已删除，带回主会话。` }
+    }
+    const why = notOwnPending(target, deps.session.id)
+    if (why !== undefined) {
+      return { code: 'subagent-restricted', subcode: 'subagent-not-own', reason: `不是用户本人明说的改动，只能改本会话存下、还没被接受的记忆；${id} ${why}。要改的内容带回主会话。` }
+    }
   }
-  const why = notOwnPending(target, sessionId)
-  if (why !== undefined) {
-    return { code: 'subagent-restricted', subcode: 'subagent-not-own', reason: `子 agent 只能改本会话存下、还没被接受的记忆；${id} ${why}。要改的内容带回主会话。` }
-  }
-  return undefined
+  if (target === undefined) return undefined
+  if (target.scope === 'global') return { code: 'subagent-restricted', subcode: 'subagent-global', reason: `${id} 是全局记忆，子 agent 不能改。要改的内容带回主会话。` }
+  return subagentTypeProblem(target.type)
 }
 
 /** 子 agent 写不了这个类型的原因；能写返回 undefined。 */
-function subagentTypeProblem(type: string, registry: TypeRegistry): Rejection & { subcode: SaveRejectSubcode } | undefined {
-  const writable = SUBAGENT_TYPES.filter(t => registry.has(t))
-  if (writable.includes(type)) return undefined
-  const shown = writable.length > 0 ? `当前场景里能写：${writable.join('、')}` : '当前场景里两类都没有'
-  return {
-    code: 'subagent-restricted',
-    subcode: 'subagent-type',
-    reason: `子 agent 只能写 knowledge、project 两类，且要在当前场景里（${shown}）；"${type}" 不行，这件事带回主会话。`,
-  }
+function subagentTypeProblem(type: string): Rejection & { subcode: SaveRejectSubcode } | undefined {
+  if (!SUBAGENT_BLOCKED_TYPES.includes(type)) return undefined
+  return { code: 'subagent-restricted', subcode: 'subagent-type', reason: `子 agent 不能写 ${type} 类记忆，这件事带回主会话。` }
 }
 
 /**
@@ -532,31 +549,32 @@ async function checkSubagentWrite(
     candidate = { ...candidate, scope: 'workspace' }
     warnings.push({ code: 'subagent-scope-local', text: '子 agent 写的记忆只能放本项目，要提全局由主会话决定' })
   }
-  if (!SUBAGENT_SOURCE_MODES.includes(candidate.sourceMode)) {
+  if (!UNATTENDED_SOURCE_MODES.includes(candidate.sourceMode) && !isUserInSubagentTurn(deps)) {
     return {
       code: 'subagent-restricted',
       subcode: 'subagent-source-mode',
-      reason: `sourceMode=${candidate.sourceMode} 子 agent 用不了：子 agent 收到的指令来自委派方，不算用户明说；按观察（environment-observed）或推断（agent-inferred）重发。`,
+      reason: `sourceMode=${candidate.sourceMode} 这一轮用不了：这一轮里没有用户本人发来的消息，委派方转述的不算；按观察（environment-observed）或推断（agent-inferred）重发。`,
     }
   }
-  const typeProblem = subagentTypeProblem(candidate.type, deps.registry)
+  const typeProblem = subagentTypeProblem(candidate.type)
   if (typeProblem !== undefined) return typeProblem
-  if ((candidate.supersedes ?? []).length > 0) {
-    return { code: 'subagent-restricted', subcode: 'subagent-supersedes', reason: '子 agent 不能用 supersedes 替代旧记忆；去掉 supersedes 重发，要替代哪条带回主会话。' }
+  const isUnattended = isUnattendedSubagent(candidate.sourceMode, deps)
+  if (isUnattended && (candidate.supersedes ?? []).length > 0) {
+    return { code: 'subagent-restricted', subcode: 'subagent-supersedes', reason: '这次不是用户本人明说的，不能用 supersedes 替代旧记忆；去掉 supersedes 重发，要替代哪条带回主会话。' }
   }
-  if (candidate.force) {
+  if (isUnattended && candidate.force) {
     return {
       code: 'subagent-restricted',
       subcode: 'subagent-force',
-      reason: '子 agent 不能带 force：和已有记忆几乎一样时，在回复里向委派方说明（带上那条的 id），由它决定。去掉 force 重发。',
+      reason: '这次不是用户本人明说的，不能带 force：和已有记忆几乎一样时，在回复里向委派方说明（带上那条的 id），由它决定。去掉 force 重发。',
     }
   }
   if (candidate.allowSecret) {
     return { code: 'subagent-restricted', subcode: 'subagent-allow-secret', reason: '子 agent 不能带 allowSecret：疑似密钥一律不存，改写成不含密钥的指针再存。去掉 allowSecret 重发。' }
   }
-  // update 只改本会话存下、还没升档的。写入时在写入段里按最新读数再判一次（见下方 commitChange 的 isBlocked），其间被接受、删除、提升的不覆盖
+  // 能不能改这条目标。写入时在写入段里按最新读数再判一次（见下方 commitChange 的 isBlocked），其间被接受、删除、提升的不覆盖
   if (candidate.action === 'update' && candidate.id !== undefined) {
-    const problem = subagentTargetProblem(candidate.id, await deps.store.get(candidate.id, { workspacePath: deps.workspacePath }), deps.session.id)
+    const problem = subagentTargetProblem(candidate.id, await deps.store.get(candidate.id, { workspacePath: deps.workspacePath }), candidate.sourceMode, deps)
     if (problem !== undefined) return problem
   }
   // 新建配额：现数本会话创建的记录（在用含已过期、已取代都算，删了就释放），不加锁、不另存计数。
@@ -574,7 +592,7 @@ async function checkSubagentWrite(
 
 /** 主题输入只在入口遮盖，换行保留给名字校验。 */
 function topicIntent(input: SaveInput, deps: PipelineDeps): TopicIntent | undefined {
-  return input.topic === undefined || deps.delegation !== undefined ? undefined : { kind: 'choose', name: input.topic, about: input.topicAbout, maxTopics: deps.maxTopics ?? INDEX_MAX_TOPICS_DEFAULT }
+  return input.topic === undefined || isUnattendedSubagent(input.sourceMode, deps) ? undefined : { kind: 'choose', name: input.topic, about: input.topicAbout, maxTopics: deps.maxTopics ?? INDEX_MAX_TOPICS_DEFAULT }
 }
 
 function topicNote(code: 'topic-about-ignored' | 'topic-about-alone' | 'topic-deferred-subagent' | 'topic-pending' | 'topic-unreadable' | 'topic-not-indexed' | 'topic-skipped'): SaveWarning[] {
@@ -600,7 +618,7 @@ function topicWarnings(input: SaveInput, files: IndexFiles, maxTopics: number, k
 
 async function saveTopicWarnings(input: SaveInput, deps: PipelineDeps, scope: Scope, id: string): Promise<SaveWarning[]> {
   if (input.topic === undefined) return input.topicAbout === undefined ? [] : topicNote('topic-about-alone')
-  if (deps.delegation) return topicNote('topic-deferred-subagent')
+  if (isUnattendedSubagent(input.sourceMode, deps)) return topicNote('topic-deferred-subagent')
   try {
     const files = await deps.store.readIndex(scope, true) ?? { entry: '# 记忆索引\n', pages: {} }
     const index = readIndex(files)
@@ -612,12 +630,12 @@ async function saveTopicWarnings(input: SaveInput, deps: PipelineDeps, scope: Sc
 async function runTopicOnly(input: SaveInput, deps: PipelineDeps, now: number): Promise<PipelineResult> {
   const { store, log = console } = deps
   const read = input.id === undefined ? undefined : await store.get(input.id, { workspacePath: deps.workspacePath })
-  const notWritable = deps.delegation ? subagentTargetProblem(input.id ?? '(缺 id)', read, deps.session.id) : undefined
+  const notWritable = subagentTargetProblem(input.id ?? '(缺 id)', read, input.sourceMode, deps)
   if (notWritable !== undefined) return { kind: 'rejected', ...notWritable }
   const checked = await checkUpdateTarget(input.id, read, deps)
   if ('code' in checked) return { kind: 'rejected', ...checked }
   const { target } = checked
-  if (deps.delegation) return { kind: 'updated', record: target, warnings: topicNote('topic-deferred-subagent') }
+  if (isUnattendedSubagent(input.sourceMode, deps)) return { kind: 'updated', record: target, warnings: topicNote('topic-deferred-subagent') }
   if (target.scope === 'global' && deps.workspacePath !== undefined) {
     const code = globalConfirmCode(deps.session.id, target)
     if (!isConfirmCodeMatch(input.confirmGlobal, code)) return { kind: 'rejected', code: 'global-update-unconfirmed', reason: globalUpdateGuide(target, code, input.confirmGlobal) }
@@ -625,7 +643,7 @@ async function runTopicOnly(input: SaveInput, deps: PipelineDeps, now: number): 
   const scope = scopeOfMemory(target)!
   return store.writeSection(async () => {
     const current = await store.get(target.id, scope)
-    if (current === undefined || current.status !== 'active') return changedAfterRead(target.id, current, false)
+    if (current === undefined || current.status !== 'active' || subagentTargetProblem(target.id, current, input.sourceMode, deps) !== undefined) return changedAfterRead(target.id, current, false)
     const ignored = LINK_ONLY_IGNORED.filter(k => input[k] !== undefined)
     const result = (warnings: SaveWarning[]): PipelineResult => ({ kind: 'updated', record: current, warnings: [...warnings, ...(ignored.length ? [{ code: 'topic-only-params-ignored' as const, text: topicText.TOPIC_ONLY_IGNORED_LEAD + ignored.join('、') + '。' }] : [])] })
     let files: IndexFiles | undefined
@@ -699,13 +717,13 @@ function linkRejection(problem: string): PipelineResult {
 
 /**
  * 只挂关联、前提的 update：只改元数据，不用填改动性质，不动修改时间、最近一次内容改动和出处，不拍快照。照常经写入段、带提交标记，
- * 新加的 id 记一条回执，撤销时只去掉这些。目标的检查同 update（存在、在本项目、没被取代、子 agent 只改自己待确认的、全局记忆要确认码）；
+ * 新加的 id 记一条回执，撤销时只去掉这些。目标的检查同 update（存在、在本项目、没被取代、子 agent 自行写入时只改自己待确认的、全局记忆要确认码）；
  * 落盘时在写入段里重读目标、核对要挂的 id，追加到最新的那一版上：两个会话同时追加，两次都在。
  */
 async function runLinkOnly(input: SaveInput, deps: PipelineDeps, now: number): Promise<PipelineResult> {
   const { store, session } = deps
   const read = input.id === undefined ? undefined : await store.get(input.id, { workspacePath: deps.workspacePath })
-  const notWritable = deps.delegation ? subagentTargetProblem(input.id ?? '(缺 id)', read, session.id) : undefined
+  const notWritable = subagentTargetProblem(input.id ?? '(缺 id)', read, input.sourceMode, deps)
   if (notWritable !== undefined) return { kind: 'rejected', ...notWritable }
   const checked = await checkUpdateTarget(input.id, read, deps)
   if ('code' in checked) return { kind: 'rejected', ...checked }
@@ -725,8 +743,8 @@ async function runLinkOnly(input: SaveInput, deps: PipelineDeps, now: number): P
   return store.writeSection(async (): Promise<PipelineResult> => {
     const current = await store.get(target.id, scope)
     const isSamePlace = current !== undefined && current.status === 'active' && current.scope === target.scope && current.workspacePath === target.workspacePath
-    if (!isSamePlace || (deps.delegation !== undefined && notOwnPending(current, session.id) !== undefined)) {
-      return changedAfterRead(target.id, current, deps.delegation !== undefined)
+    if (!isSamePlace || subagentTargetProblem(target.id, current, input.sourceMode, deps) !== undefined) {
+      return changedAfterRead(target.id, current, isUnattendedSubagent(input.sourceMode, deps))
     }
     const links = await resolveLinks(store, { id: current.id, scope }, input, deps.usesGlobal)
     if ('problem' in links) return linkRejection(links.problem)
@@ -748,7 +766,7 @@ async function runLinkOnly(input: SaveInput, deps: PipelineDeps, now: number): P
       return latest === undefined || !isSameRecord(latest, current)
     }
     const written = await store.put({ ...current, ...merged.fields }, scope, isChangedSinceRead, op)
-    if (written === undefined) return changedAfterRead(target.id, seen.latest, deps.delegation !== undefined)
+    if (written === undefined) return changedAfterRead(target.id, seen.latest, isUnattendedSubagent(input.sourceMode, deps))
     const notes = input.topic !== undefined && store.hasUnfinishedOwnStep(op.id, INDEX_ROW_STEP) ? topicNote('topic-pending') : warnings
     await store.finishOp(op, written)
     return withNotes({ kind: 'updated', record: written, warnings: notes })
@@ -783,7 +801,7 @@ export async function runSavePipeline(
     log?: MemoryLogger
     /** 这次 memory_save 的工具调用 id，记进撤销记录，对话卡按它认领。 */
     callId?: string
-    /** 子 agent 会话的委派上下文；新建的记录据此带 delegation（待确认）。 */
+    /** 子 agent 会话的委派上下文；新建的记录据此带 delegation，自行写入的先待确认。 */
     delegation?: SaveDelegation
     /** 子会话新建配额（配置 subagent.maxSavesPerSession，调用时现读），缺省 SUBAGENT_MAX_SAVES_DEFAULT。 */
     maxSubagentSaves?: number
@@ -823,8 +841,9 @@ export async function runSavePipeline(
   const subagent = deps.delegation ? await checkSubagentWrite(resolved.candidate, deps) : { candidate: resolved.candidate, warnings: [] }
   if ('code' in subagent) return { kind: 'rejected', ...subagent }
   const { candidate } = subagent
-  // 不是用户本人开的轮（定时任务、别的 agent、插件投递）：用户明说、用户行为、经用户确认的动作都无从谈起，和子 agent 同一口径
-  if (deps.turn !== undefined && !deps.turn.isUserInitiated && !SUBAGENT_SOURCE_MODES.includes(candidate.sourceMode)) {
+  const isUnattended = isUnattendedSubagent(candidate.sourceMode, deps)
+  // 不是用户本人开的轮（定时任务、别的 agent、插件投递）：用户明说、用户行为、经用户确认的动作都无从谈起。子 agent 的依据在上面判过
+  if (deps.delegation === undefined && deps.turn !== undefined && !deps.turn.isUserInitiated && !UNATTENDED_SOURCE_MODES.includes(candidate.sourceMode)) {
     const opener = deps.turn.initiator === undefined ? '读不到是谁开的' : `由 ${deps.turn.initiator} 开启`
     return {
       kind: 'rejected',
@@ -836,7 +855,7 @@ export async function runSavePipeline(
   // 1. 格式校验
   const typeGate = (type: string): Rejection | undefined => {
     if (!registry.has(type)) return { code: 'unknown-type', reason: `未知类型 "${type}"，可用类型见工具说明` }
-    return deps.delegation ? subagentTypeProblem(type, registry) : undefined
+    return deps.delegation ? subagentTypeProblem(type) : undefined
   }
   if (!registry.has(candidate.type)) {
     return { kind: 'rejected', code: 'unknown-type', reason: `未知类型 "${candidate.type}"，可用类型见工具说明` }
@@ -850,9 +869,11 @@ export async function runSavePipeline(
   let change: ChangeKind | undefined
   if (candidate.action === 'update') {
     // 精确修改用算新正文时的那份读数，不再读一次：之后正文被别处改过，写入时在最新正文上重做
-    const checked = resolved.base !== undefined
-      ? { target: resolved.base }
-      : await checkUpdateTarget(candidate.id, candidate.id ? await store.get(candidate.id, { workspacePath: deps.workspacePath }) : undefined, deps)
+    const read = resolved.base ?? (candidate.id ? await store.get(candidate.id, { workspacePath: deps.workspacePath }) : undefined)
+    // 子 agent 能不能改按这份读数再判：上面判过之后记录可能被取代，改不了的不给它指路
+    const notWritable = subagentTargetProblem(candidate.id ?? '(缺 id)', read, candidate.sourceMode, deps)
+    if (notWritable !== undefined) return { kind: 'rejected', ...notWritable }
+    const checked = resolved.base !== undefined ? { target: resolved.base } : await checkUpdateTarget(candidate.id, read, deps)
     if ('code' in checked) return { kind: 'rejected', ...checked }
     target = checked.target
     // scope 不随 update 变更——否则例行内容更新会把用户确认提升过的 global 记忆
@@ -935,7 +956,11 @@ export async function runSavePipeline(
     else if (!isSameScope(old)) {
       hasCrossScopeSupersede = true
       notReplaced.set(oldId, 'cross-scope')
-    } else if (old.status === 'active') replaced.push(old)
+    } else if (old.status === 'active') {
+      const problem = subagentTargetProblem(old.id, old, candidate.sourceMode, deps)
+      if (problem !== undefined) return { kind: 'rejected', ...problem }
+      replaced.push(old)
+    }
     else notReplaced.set(oldId, old.status === 'deleted' ? 'deleted' : 'superseded-elsewhere')
   }
   /**
@@ -959,7 +984,7 @@ export async function runSavePipeline(
   let similar: SimilarMemory[] = []
   if (candidate.action === 'create') {
     let topicMemberIds: readonly string[] | undefined
-    if (input.topic !== undefined && deps.delegation === undefined) {
+    if (input.topic !== undefined && !isUnattended) {
       try {
         const files = await store.readIndex({ kind: 'workspace', workspacePath: deps.workspacePath! }, true)
         const target = files && resolveTopic(files, input.topic, deps.maxTopics ?? INDEX_MAX_TOPICS_DEFAULT)
@@ -972,9 +997,9 @@ export async function runSavePipeline(
       // 有定位不到的接替目标时这次一定拒绝，不先报重复：抄错 id 对应的旧条目正好和新内容相近，报重复会盖住「id 错了」
       workspacePath: deps.workspacePath!, usesGlobal: deps.usesGlobal, skipDuplicate: candidate.force === true || missingSupersedes.length > 0,
       excludeIds: new Set(replaced.map(r => r.id)),
-      ...(deps.delegation ? { subagentSessionId: session.id } : {}),
+      ...(isUnattended ? { subagentSessionId: session.id } : {}),
     }, { store, tokenizer: deps.tokenizer, now: () => now })
-    if (gate.kind === 'duplicate') return { kind: 'duplicate-suspected', existing: gate.existing, ...(deps.delegation ? { isFromSubagent: true as const } : {}) }
+    if (gate.kind === 'duplicate') return { kind: 'duplicate-suspected', existing: gate.existing, ...(isUnattended ? { isFromSubagent: true as const } : {}) }
     similar = gate.similar
   }
 
@@ -985,7 +1010,7 @@ export async function runSavePipeline(
       ? { kind: 'rejected', code: 'message-ref-invalid', reason: '这次核对不了 messageRef，不带 messageRef 保存' }
       : await deps.checkMessageRef(input.messageRef)
     if (checked.kind === 'rejected') {
-      return { kind: 'rejected', code: checked.code, reason: checked.reason, ...(checked.code === 'subagent-restricted' ? { subcode: 'subagent-message-ref' as const } : {}) }
+      return { kind: 'rejected', code: checked.code, reason: checked.reason }
     }
     if (checked.kind === 'quote') quote = { ...checked.quote, sourceMode: candidate.sourceMode }
   }
@@ -1007,7 +1032,10 @@ export async function runSavePipeline(
   // update 要改的字段：怎么落到记录上由改动性质定（change.ts 的落盘行为表），补证只带把握。
   // 按 on 这一版拼：这次没传的都取它的值，所以落盘时拿锁内读到的最新版再拼一遍，预读之后别处改的不会被盖回去
   const inherited = new Set<InheritedKey>(resolved.inherited ?? [])
-  const fieldsOn = (on: MemoryRecord, content: string, valid: { validFrom?: number; validTo?: number }): ChangeFields => isCorroboration ? { confidence } : {
+  const reviewedDelegation = (on: MemoryRecord) => on.delegation && { ...on.delegation, reviewed: on.delegation.reviewed ?? { by: 'main' as const, at: now } }
+  // 用户本人在子 agent 对话里确认了一条待确认的：内容不变，补证也升档
+  const isUserConfirming = deps.delegation !== undefined && !isUnattended
+  const fieldsOn = (on: MemoryRecord, content: string, valid: { validFrom?: number; validTo?: number }): ChangeFields => isCorroboration ? { confidence, ...(isUserConfirming ? { delegation: reviewedDelegation(on) } : {}) } : {
     name: inherited.has('name') ? on.name : candidate.name,
     type: inherited.has('type') ? on.type : candidate.type,
     tags: inherited.has('tags') ? on.tags : candidate.tags,
@@ -1021,11 +1049,11 @@ export async function runSavePipeline(
     factTime: candidate.factTime === undefined ? on.factTime : candidate.factTime === '' ? undefined : candidate.factTime,
     supersedes: supersedesOn(on.supersedes),
     globalCandidate: candidate.scope === 'global' && on.scope === 'workspace' ? true : on.globalCandidate,
-    // 创建者四个字段永不改。子 agent 改写：内容仍是子级写的，reviewed 一律去掉（回到待确认）；
-    // 主会话改写待确认记录即升档：reviewed 缺省时补 main，已有的（用户改过、早先接受过）不动
-    delegation: deps.delegation
+    // 创建者四个字段永不改。子 agent 自行改写：内容仍是子级写的，reviewed 一律去掉（回到待确认）；
+    // 主会话改写、用户本人在子 agent 对话里明说要改的，待确认记录即升档：reviewed 缺省时补 main，已有的（用户改过、早先接受过）不动
+    delegation: isUnattended
       ? on.delegation && { ...on.delegation, reviewed: undefined }
-      : on.delegation && { ...on.delegation, reviewed: on.delegation.reviewed ?? { by: 'main', at: now } },
+      : reviewedDelegation(on),
   }
   let record: MemoryRecord
   if (candidate.action === 'update') {
@@ -1045,10 +1073,10 @@ export async function runSavePipeline(
       factTime: candidate.factTime,
       status: 'active', confidence, supersedes: supersedesOn(undefined),
       globalCandidate,
-      // 子 agent 新建：创建者信息由宿主上下文填，不带 reviewed 即待确认（mode 不落盘）
+      // 子 agent 新建：创建者信息由宿主上下文填（mode 不落盘），不带 reviewed 即待确认；用户本人明说的直接带上，存下即生效
       delegation: deps.delegation && {
         sessionId: session.id, depth: deps.delegation.depth, parentSessionId: deps.delegation.parentSessionId,
-        rootSessionId: deps.delegation.rootSessionId,
+        rootSessionId: deps.delegation.rootSessionId, ...(isUnattended ? {} : { reviewed: { by: 'main' as const, at: now } }),
       },
     }
   }
@@ -1193,10 +1221,10 @@ export async function runSavePipeline(
         // 补证不改内容，没有可撤的
         steps: id => isCorroboration ? [] : ledgerStep('rewrite', id),
         ...(deps.delegation !== undefined
-          ? { isBlocked: (current: MemoryRecord) => current.status !== 'active' || notOwnPending(current, deps.session.id) !== undefined }
+          ? { isBlocked: (current: MemoryRecord) => current.status !== 'active' || subagentTargetProblem(current.id, current, candidate.sourceMode, deps) !== undefined }
           : {}),
       }, { store, snapshots: deps.snapshots, mergeWindowMs: deps.mergeWindowMs, relatedRecheck: deps.relatedRecheck })
-      if (committed.kind === 'changed') return changedAfterRead(target!.id, committed.current, deps.delegation !== undefined)
+      if (committed.kind === 'changed') return changedAfterRead(target!.id, committed.current, isUnattended)
       if (committed.kind === 'stopped') return committed.stop
       if (committed.kind === 'invalid') return { kind: 'rejected', code: 'schema-invalid', reason: `字段校验失败：${committed.reason}` }
       if (committed.isTopicPending) topicNotes = topicNote('topic-pending')

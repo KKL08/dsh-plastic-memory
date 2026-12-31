@@ -125,11 +125,11 @@ it('会话表无此会话或跨项目以及不回看均禁止读取', async () =
   await deps.noReview.mark('s', 1000)
   expect(await executeSource({ messageRef: ref() }, ctx, deps)).toMatchObject({ kind: 'forbidden' })
 })
-it.each(['parent', 'sibling'])('子 agent 读不了 %s 会话，读得了自己的', async other => {
+it.each(['parent', 'sibling'])('子 agent 读得了 %s 会话，也读得了自己的', async other => {
   build(); const deps = await setup()
   // 会话 s 在这里就是那个父会话或兄弟会话；子 agent 自己的会话是 child
   deps.host.listSessions.mockResolvedValue([{ id: 's', cwd: '/proj', parentSessionId: undefined, delegationDepth: other === 'sibling' ? 1 : 0, isSubagent: other === 'sibling', isLive: false }, { id: 'child', cwd: '/proj', parentSessionId: undefined, delegationDepth: 1, isSubagent: true, isLive: true }])
-  expect(await executeSource({ messageRef: ref() }, { ...ctx, delegation: {}, session: { id: 'child' } }, deps)).toMatchObject({ code: 'subagent-restricted' })
+  expect(await executeSource({ messageRef: ref() }, { ...ctx, delegation: {}, session: { id: 'child' } }, deps)).toMatchObject({ kind: 'ok', sessionId: 's' })
   expect(await executeSource({ messageRef: ref() }, { ...ctx, delegation: {}, session: { id: 's' } }, deps)).toMatchObject({ kind: 'ok' })
 })
 it('工具结果开关关着：开头的计数写明略过了几条工具消息', async () => {
@@ -530,7 +530,7 @@ it.each(['tool/result', 'tool/call'])('设置里打开了工具结果、引用�
   expect(deps.host.readSessionLog).toHaveBeenCalledTimes(1)
 })
 
-it.each(['跨项目', '不回看', '子会话', '会话表不完整', '功能关闭', '库未建立'] as const)('日志放行与库路径一致，%s 时不读取日志', async scenario => {
+it.each(['跨项目', '不回看', '会话表不完整', '功能关闭', '库未建立'] as const)('日志放行与库路径一致，%s 时不读取日志', async scenario => {
   if (scenario !== '库未建立') build()
   const deps = await setup()
   deps.host.readSessionLog.mockResolvedValue(sessionLog([user(11, '可读')]))
@@ -538,11 +538,10 @@ it.each(['跨项目', '不回看', '子会话', '会话表不完整', '功能关
   if (scenario === '不回看') await deps.noReview.mark('s', 1000)
   if (scenario === '会话表不完整') deps.host.listSessions.mockRejectedValue(new Error('清单读不全'))
   if (scenario === '功能关闭') deps.isDialogueEnabled = () => false
-  const context = scenario === '子会话' ? { ...ctx, delegation: {}, session: { id: 'child' } } : ctx
-  const expected = scenario === '跨项目' || scenario === '不回看' ? 'forbidden' : scenario === '子会话' ? 'rejected' : 'unavailable'
-  const library = await executeSource({ messageRef: ref() }, context, deps)
+  const expected = scenario === '跨项目' || scenario === '不回看' ? 'forbidden' : 'unavailable'
+  const library = await executeSource({ messageRef: ref() }, ctx, deps)
   expect(library).toMatchObject({ kind: expected })
-  const log = await executeSource({ messageRef: ref(), mode: 'window' }, context, deps)
+  const log = await executeSource({ messageRef: ref(), mode: 'window' }, ctx, deps)
   expect(log).toEqual(library)
   expect(deps.host.readSessionLog).not.toHaveBeenCalled()
 })
@@ -743,7 +742,7 @@ it('引用指向九千字符的工具结果：带 offset: 8000 和 include: all 
   expect(result.notes).toEqual(['（指定消息共 9000 字，这次给的是第 8000–9000 字，已到末尾）'])
 })
 
-it.each(['跨项目', '不回看', '子会话', '会话表不完整', '功能关闭', '库未建立'] as const)('带 offset 接着读和不带时一样过会话放行，%s 时正文一个字不给', async scenario => {
+it.each(['跨项目', '不回看', '会话表不完整', '功能关闭', '库未建立'] as const)('带 offset 接着读和不带时一样过会话放行，%s 时正文一个字不给', async scenario => {
   if (scenario !== '库未建立') build()
   const deps = await setup()
   deps.host.readSessionLog.mockResolvedValue(sessionLog([assistant(11, LONG)]))
@@ -751,11 +750,10 @@ it.each(['跨项目', '不回看', '子会话', '会话表不完整', '功能关
   if (scenario === '不回看') await deps.noReview.mark('s', 1000)
   if (scenario === '会话表不完整') deps.host.listSessions.mockRejectedValue(new Error('清单读不全'))
   if (scenario === '功能关闭') deps.isDialogueEnabled = () => false
-  const context = scenario === '子会话' ? { ...ctx, delegation: {}, session: { id: 'child' } } : ctx
-  const expected = scenario === '跨项目' || scenario === '不回看' ? 'forbidden' : scenario === '子会话' ? 'rejected' : 'unavailable'
-  const plain = await executeSource({ messageRef: ref() }, context, deps)
+  const expected = scenario === '跨项目' || scenario === '不回看' ? 'forbidden' : 'unavailable'
+  const plain = await executeSource({ messageRef: ref() }, ctx, deps)
   expect(plain).toMatchObject({ kind: expected })
-  const continued = await executeSource({ messageRef: ref(), offset: 8000 }, context, deps)
+  const continued = await executeSource({ messageRef: ref(), offset: 8000 }, ctx, deps)
   expect(continued).toEqual(plain)
   expect(renderSourceResult(continued)).not.toMatch(/[甲乙丙]/)
   expect(deps.host.readSessionLog).not.toHaveBeenCalled()

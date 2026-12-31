@@ -85,12 +85,13 @@ export function isOwnEvent(log: SessionLog, event: RawEvent): boolean | 'unknown
 const isDelegated = (header: SessionHeaderLike) => (header.delegationDepth ?? 0) >= 1 || header.origin === 'subagent'
 
 /**
- * 子 agent 会话里委派来的任务：宿主把它标成 user，和用户本人发的分不开，所以按位置认——会话自己的第一条 user 消息。
+ * 子 agent 会话里委派来的任务。DeepSeek Harness 0.2.3 起它的来源是 agent-message，凭来源就认得出；更早的版本标成 user，
+ * 和用户本人发的分不开，只能按位置认：会话自己的第一条 user 消息，并且前面没有 agent-message。
  * 只对确定是这个会话自己的事件调用。
  */
 function isDelegatedTask(log: SessionLog, event: RawEvent): boolean {
   if (!isDelegated(log.header)) return false
-  const first = log.events.find(e => isOwnEvent(log, e) === true && sourceKindOf(e) === 'user')
+  const first = log.events.find(e => isOwnEvent(log, e) === true && ['user', 'agent-message'].includes(sourceKindOf(e) ?? ''))
   return first?.seq === event.seq
 }
 
@@ -361,7 +362,7 @@ export function anchorRangeOf(session: { lastSeq: number; turnStartSeq?: number 
 }
 
 /**
- * 保存时从会话日志读出锚的事实：当轮起点的来源标记原样记下，是不是用户本人另判（委派任务的标记也是 user）。
+ * 保存时从会话日志读出锚的事实：当轮起点的来源标记原样记下，是不是用户本人另判（0.2.3 以前的宿主把委派任务也标成 user）。
  * turnStartSeq 是宿主读到的当轮起点，读不到为 undefined：这时按 lastSeq 找当轮，不拿整会话锚的起点 0 当轮起点。
  * 证据类别和起点时间按 anchorRangeOf 的范围算，和落盘的锚一致。读不到日志（宿主给不出发起方）按非用户发起。
  */

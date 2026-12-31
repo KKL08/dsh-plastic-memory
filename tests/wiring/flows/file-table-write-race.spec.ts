@@ -566,7 +566,7 @@ describe('memory_save update：读到目标之后、写入之前目标被别处�
       { ...saveDeps(store), session: { id: 'child', lastSeq: 42 }, delegation: { depth: 1, parentSessionId: 'root', rootSessionId: 'root', mode: 'one-shot' as const } })
     vi.restoreAllMocks()
     expect(hits).toBeGreaterThanOrEqual(2)
-    expect(r).toMatchObject({ kind: 'rejected', code: 'subagent-restricted', subcode: 'subagent-type' })
+    expect(r).toMatchObject({ kind: 'rejected', code: 'subagent-restricted', subcode: 'changed-after-read' })
     expect(await store.get('mem_race', { workspacePath: '/proj' })).toMatchObject({ content: '端口 3000', type: 'preference' })
   })
 

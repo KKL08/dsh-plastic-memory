@@ -239,6 +239,14 @@ describe('initiatorOf 与 isRealUserMessage：是不是用户本人', () => {
     expect(isRealUserMessage(l, task)).toBe(false)
   })
 
+  it('子 agent 会话：委派任务的来源是 agent-message 时，用户的第一句就算用户本人说的', () => {
+    const task = userMsg(1, '去查一下 CI 为什么挂', { kind: 'agent-message' })
+    const said = userMsg(3, '以后都用 pnpm')
+    const l = log([at(0, 'turn/start'), task, at(2, 'turn/end'), said], { isSeeded: false, delegationDepth: 1, origin: 'subagent' })
+    expect(isRealUserMessage(l, task)).toBe(false)
+    expect(isRealUserMessage(l, said)).toBe(true)
+  })
+
   it('子 agent fork：委派任务按会话自己的第一条认，继承来的父会话用户消息不占这个位置', () => {
     const inherited = userMsg(1, '父会话里用户说的')
     const task = userMsg(4, '委派的任务')

@@ -264,7 +264,7 @@ interface Reader {
 function quoteAnchor(record: MemoryRecord, isExcerpt: boolean, anchor: SourceAnchor, query: string, context: SearchContext, deps: MemoryQuoteDeps, reader: Reader): AnchorOutcome {
   const status = (note: string): AnchorOutcome => ({ kind: 'status', note })
   const checked = checkAnchor(record, anchor.sessionId, context)
-  if (!checked.ok) return checked.kind === 'rejected' ? status(checked.reason) : { kind: 'skip' }
+  if (!checked.ok) return { kind: 'skip' }
   if (!isDshAnchor(anchor)) return status(otherHostSourceNote(anchorHostOf(anchor)))
   const policy = quoteReadPolicy(checked.anchor, reader.table)
   if (!policy.ok) return status(policy.kind === 'gone' ? QUOTE_SESSION_GONE : policy.kind === 'no-review' ? QUOTE_NO_REVIEW : QUOTE_SESSIONS_UNAVAILABLE)

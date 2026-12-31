@@ -132,12 +132,12 @@ it('当前会话不在放行范围时不加未查当前会话的说明', async (
   expect(result.notes).not.toContain(NOTE)
 })
 
-it('子 agent 只搜自己的旧消息，当前上下文和父会话都不参与', async () => {
+it('子 agent 能搜到父会话的消息，自己当前上下文里的照样排除', async () => {
   const { context, dialogue, entries } = await setup()
   context.delegation = { parentSessionId: 'other', agentName: 'helper', task: '查原话' }
   entries[0]!.isSubagent = true
   const result = await searchDialogue({ query: 'alpha beta' }, context, dialogue)
-  expect(result.windows.map(group => group.sessionId)).toEqual(['cur'])
+  expect(result.windows.map(group => group.sessionId)).toEqual(['cur', 'other'])
   expect(result.windows[0]!.messages.map(message => message.seq)).toEqual([1, 12])
 })
 

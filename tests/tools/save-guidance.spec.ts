@@ -245,9 +245,6 @@ describe('memory_save 的参数说明', () => {
     expect(properties.related!.description).toMatch(/追加在已有的后面/)
     expect(properties.edits!.description).toMatch(/不和 content 同传/)
     expect(properties.changeReason!.description).toMatch(/可填/)
-    const subagent = saveTool({ allowSubagent: true }).description
-    expect(subagent).toMatch(/新建的类型只能是当前场景里的 knowledge、project/)
-    expect(subagent).toMatch(/和指令文件矛盾时，也告诉委派方/)
   })
 
   it('messageRef 可选，说明讲清填什么、能用 memory_source 回查；只补出处走补证，由疑似重复的结果讲', () => {

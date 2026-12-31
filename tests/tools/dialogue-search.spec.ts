@@ -166,7 +166,7 @@ it('无参数跟随两路配置，记忆筛选不限制原话', async () => {
   const result = await executeSearch({ query: '部署', source: 'dialogue', types: ['absent'], scope: 'global', match: 'all', limit: 1 }, fakeExec(), deps)
   expect(renderSearchResult(result)).toContain('会话标题')
 })
-it('子会话只搜自身，跨项目、不回看和消失会话不给引用', async () => {
+it('子会话搜得到父会话和兄弟会话，跨项目、不回看和消失会话不给引用', async () => {
   const { deps, host, noReview, add } = await setup()
   for (const id of ['parent', 'sibling', 'hidden', 'gone']) add(id, ['部署'])
   add('foreign', ['部署'], '/other')
@@ -175,11 +175,15 @@ it('子会话只搜自身，跨项目、不回看和消失会话不给引用', a
   await noReview.mark('hidden', 1000)
   host.contextOf.mockResolvedValue({ workspacePath: '/proj', session: { id: 's', lastSeq: 100, ...readsOf({ surface: { nodes: [] } }) }, delegation: {} })
   const text = await search(deps, 'dialogue')
+  const read = (id: string) => executeSource({ messageRef: `${id}#1` }, { workspacePath: '/proj', session: { id: 's' }, delegation: {} }, { store: deps.store, host, noReview, workspacesOf: ownDirectory, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
   expect(text).toContain('s#2')
-  for (const id of ['parent', 'sibling', 'hidden', 'gone', 'foreign']) {
+  for (const id of ['parent', 'sibling']) {
+    expect(text).toContain(`${id}#1`)
+    expect((await read(id)).kind).toBe('ok')
+  }
+  for (const id of ['hidden', 'gone', 'foreign']) {
     expect(text).not.toContain(`${id}#`)
-    const result = await executeSource({ messageRef: `${id}#1` }, { workspacePath: '/proj', session: { id: 's' }, delegation: {} }, { store: deps.store, host, noReview, workspacesOf: ownDirectory, dialogueEvidence: createDialogueEvidence(db), isDialogueEnabled: () => true })
-    expect(result.kind).not.toBe('ok')
+    expect((await read(id)).kind).not.toBe('ok')
   }
 })
 it.each([

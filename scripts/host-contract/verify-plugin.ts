@@ -6,7 +6,7 @@
  * 证据锚悬空降级（H9a 把落盘记录的 sessionId 改成不存在的会话）、真会话下钻（H9b 读回原文）、
  * 当轮锚来自宿主 turnBoundary 投影（H13）、定时任务开的轮只能按观察或推断写且锚记着发起方（H33）、外部直接写进记忆目录的文件出现在新会话第一步的快照消息里（H15）、
  * 宿主 grep 工具搜记忆根目录时顶层命中、.archive/ 不命中（H16）、
- * 带委派 header 的真子会话存入待确认记忆、检索排在主档后、溯源只限自己的会话、父会话接受后进新会话的注入（H19）。
+ * 带委派 header 的真子会话存入待确认记忆、检索排在主档后、能回查父会话的出处、父会话接受后进新会话的注入；用户本人在子会话里明说的存下就进注入，委派任务里转述的不行（H19）。
  * 父会话经 memoryIds 一次接受子会话存的一批待确认记忆，结果的分组和逐条结构过宿主无损 JSON，子会话带 memoryIds 照旧只读（H38）。
  * 无 key 也跑的宿主服务契约：经宿主 commands 服务执行 `/memory` 命令，结果过 GUI 契约 schema；自动体检调度器在宿主计时服务登记了定时器。
  * 对话记录库（H34，无 key）：从真会话的日志建库，用同一套分词搜到用户本人说的话，定时任务发的不收；按宿主的会话清单把库建完。
@@ -1929,7 +1929,8 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
     // H19 真子会话写入待确认记忆：宿主真 Session 带委派 header（delegationDepth 1、parentSession 指向父会话，宿主 childSessionMeta
     // 写的同两项），不经 subagents 服务派发。子会话先落一轮里的一条宿主 tool/result（agent-loop 同款 createToolResultMessage），再存一条：
     // 文件带 delegation、根会话经宿主 sessionQuery 解析到父会话 → 父会话检索时排在主档之后、带待确认标注 → 子会话溯源自己的记录读到
-    // 工具结果原文、溯源父会话的记录回 subagent-restricted → 接受前新会话第一步的快照不带它，父会话 accept-subagent 后带。
+    // 工具结果原文、溯源父会话的记录照常给出 → 接受前新会话第一步的快照不带它，父会话 accept-subagent 后带。
+    // 另起一轮：委派任务（宿主也标成 user，会话自己的第一条）里填用户明说被拒；用户再发一条消息，同样的保存就通过，不用接受就进快照。
     await attempt('H19-SUBAGENT-PENDING-LIFECYCLE', async () => {
       const agents = ctx.get('agents') as Agents | undefined
       if (!agents) return { ok: false, detail: 'agents service unavailable' }
@@ -1976,19 +1977,31 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
       // 子会话的观察在工具结果里，要带上工具调用和结果才看得到
       const own = await call('memory_source', { memoryId: id, include: 'all' }, execOf(child)) as { kind: string; lines?: string[] }
       const ownOk = own.kind === 'ok' && (own.lines ?? []).some(l => l.includes(observed) && l.includes('tool:'))
-      const other = await call('memory_source', { memoryId: settled.record?.id }, execOf(child)) as { kind: string; code?: string }
-      const otherOk = other.kind === 'rejected' && other.code === 'subagent-restricted'
+      const other = await call('memory_source', { memoryId: settled.record?.id }, execOf(child)) as { kind: string; code?: string; lines?: string[] }
+      const otherOk = other.kind === 'ok' && (other.lines ?? []).some(l => l.includes(`记下 ${token}`))
 
       const beforeAccept = await firstStepSnapshot()
       const accepted = await call('memory_confirm', { action: 'accept-subagent', memoryId: id }, execOf(parent)) as { kind: string }
       const reviewedOnDisk = /^delegation:\n(?: {2}.*\n)*? {2}reviewed:\n {4}by: main\n/m.test(readMemoryFile(id) ?? '')
       const afterAccept = await firstStepSnapshot()
       const injectOk = !beforeAccept.includes(id) && afterAccept.includes(id)
+
+      // 委派任务按宿主现在的样子造：来源是 agent-message；用户只说一句就要能存
+      const sayInChild = (text: string, source: { kind: string; [field: string]: unknown }) =>
+        child.append('user/message', createUserMessage({ content: [{ type: 'text', text }], source: source as Parameters<typeof createUserMessage>[0]['source'] }), { surfaceOp: 'append' })
+      const saveStated = () => call('memory_save', { action: 'create', name: 'h19-stated', summary: '发版安排', content: `${token} 每周三发版「用户明说」`, type: 'project', scope: 'workspace', sourceMode: 'user-explicit', tags: [] }, execOf(child)) as Promise<Saved & { code?: string }>
+      child.append('turn/start', { turn: 2 })
+      sayInChild(`用户说每周三发版，记一下 ${token}`, { kind: 'agent-message', form: 'relay', senderSessionId: parent.header.id })
+      const relayed = await saveStated()
+      sayInChild('对，每周三发版', { kind: 'user' })
+      const stated = await saveStated()
+      const statedId = stated.record?.id ?? '(没存成)'
+      const statedOk = relayed.kind === 'rejected' && relayed.code === 'subagent-restricted' && stated.kind === 'saved' && (await firstStepSnapshot()).includes(statedId)
       return {
-        ok: fileOk && searchOk && ownOk && otherOk && accepted.kind === 'accepted' && reviewedOnDisk && injectOk,
+        ok: fileOk && searchOk && ownOk && otherOk && accepted.kind === 'accepted' && reviewedOnDisk && injectOk && statedOk,
         detail: `file.delegation=${JSON.stringify(block.trim())} fileOk=${fileOk} | search order=${JSON.stringify(order)} pendingNote=${pendingHit?.sourceNote} | `
           + `source own=${own.kind} hasToolResult=${ownOk} other=${other.kind}/${other.code} | accept=${accepted.kind} reviewedOnDisk=${reviewedOnDisk} | `
-          + `injected before=${beforeAccept.includes(id)} after=${afterAccept.includes(id)}`,
+          + `injected before=${beforeAccept.includes(id)} after=${afterAccept.includes(id)} | relayed=${relayed.kind}/${relayed.code} stated=${stated.kind} statedOk=${statedOk}`,
       }
     })
 
