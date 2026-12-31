@@ -15,17 +15,12 @@ export async function sessionFacts(
   return { exists: log !== null, log, isMarkedNoReview }
 }
 
-/** 凭记忆的锚读会话：先看会话看不看得见这条记忆，再限制子 agent 只能读自己的出处。 */
+/** 凭记忆的锚读会话：看得见这条记忆就放行，子 agent 和主会话一样。 */
 export function anchorReadPolicy(
   record: Pick<MemoryRecord, 'scope' | 'workspacePath'>,
-  anchorSessionId: string,
-  context: { workspacePath: string | undefined; usesGlobal?: boolean; session?: { id: string }; delegation?: object },
-): { ok: true } | { ok: false; kind: 'forbidden' } | { ok: false; kind: 'rejected'; code: 'subagent-restricted'; reason: string } {
-  if (!isVisible(record, context)) return { ok: false, kind: 'forbidden' }
-  if (context.delegation !== undefined && anchorSessionId !== context.session?.id) {
-    return { ok: false, kind: 'rejected', code: 'subagent-restricted', reason: '这条记忆的出处在别的会话，带回主会话查' }
-  }
-  return { ok: true }
+  context: { workspacePath: string | undefined; usesGlobal?: boolean },
+): { ok: true } | { ok: false; kind: 'forbidden' } {
+  return isVisible(record, context) ? { ok: true } : { ok: false, kind: 'forbidden' }
 }
 
 declare const checkedAnchor: unique symbol
@@ -37,13 +32,13 @@ export interface CheckedAnchor {
   readonly [checkedAnchor]: true
 }
 
-/** 记忆的锚先过 anchorReadPolicy（项目隔离、子 agent 只读自己的出处），过了才给出 CheckedAnchor。 */
+/** 记忆的锚先过 anchorReadPolicy（项目隔离），过了才给出 CheckedAnchor。 */
 export function checkAnchor(
   record: Pick<MemoryRecord, 'id' | 'scope' | 'workspacePath'>,
   anchorSessionId: string,
-  context: { workspacePath: string | undefined; usesGlobal?: boolean; session?: { id: string }; delegation?: object },
+  context: { workspacePath: string | undefined; usesGlobal?: boolean },
 ): { ok: true; anchor: CheckedAnchor } | Exclude<ReturnType<typeof anchorReadPolicy>, { ok: true }> {
-  const policy = anchorReadPolicy(record, anchorSessionId, context)
+  const policy = anchorReadPolicy(record, context)
   if (!policy.ok) return policy
   return { ok: true, anchor: { record, sessionId: anchorSessionId } as CheckedAnchor }
 }
@@ -87,16 +82,14 @@ export async function sessionTable(
   return { isComplete, get: id => entries.get(id), isMarkedNoReview: id => marked.has(id) }
 }
 
-/** 凭会话放行：当前项目、子会话自身、用户允许回看三项都要满足。 */
+/** 凭会话放行：当前项目、用户允许回看两项都要满足，子 agent 和主会话一样。 */
 export function sessionReadPolicy(
   table: SessionTable, sessionId: string,
-  context: { workspacePath: string | undefined; session?: { id: string }; delegation?: object },
-): { ok: true } | { ok: false; kind: 'unavailable'; reason: string } | { ok: false; kind: 'forbidden' } | { ok: false; kind: 'rejected'; code: 'subagent-restricted'; reason: string } {
+  context: { workspacePath: string | undefined },
+): { ok: true } | { ok: false; kind: 'unavailable'; reason: string } | { ok: false; kind: 'forbidden' } {
   if (!table.isComplete) return { ok: false, kind: 'unavailable', reason: '这次读不到会话信息，稍后再试' }
   const entry = table.get(sessionId)
   if (!entry || entry.workspacePath === undefined || entry.workspacePath !== context.workspacePath) return { ok: false, kind: 'forbidden' }
-  // 不回看先于子 agent 限制：标了不回看的会话对谁都是同一个回答，不提示「带回主会话查」
   if (table.isMarkedNoReview(sessionId)) return { ok: false, kind: 'forbidden' }
-  if (context.delegation !== undefined && sessionId !== context.session?.id) return { ok: false, kind: 'rejected', code: 'subagent-restricted', reason: '只能读自己的会话，其他会话带回主会话查' }
   return { ok: true }
 }

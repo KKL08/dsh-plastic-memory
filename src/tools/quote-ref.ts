@@ -25,7 +25,6 @@ export interface QuoteRefDeps {
 export interface QuoteRefContext {
   workspacePath: string | undefined
   session: { id: string; lastSeq: number; turnStartSeq?: number }
-  delegation?: object
 }
 
 const invalid = (reason: string): MessageRefCheck => ({ kind: 'rejected', code: 'message-ref-invalid', reason })
@@ -61,7 +60,6 @@ export async function checkMessageRef(messageRef: string, context: QuoteRefConte
   const policy = sessionReadPolicy(table, ref.sessionId, context)
   if (!policy.ok) {
     if (policy.kind === 'unavailable') return unavailable('这次读不到会话信息，稍后重发')
-    if (policy.kind === 'rejected') return { kind: 'rejected', code: policy.code, reason: '子 agent 只能引用自己会话里的原话，别的会话里的出处带回主会话' }
     return otherRef('这个会话不在能引用的范围里（别的项目、已删除或标了不回看）')
   }
 

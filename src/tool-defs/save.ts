@@ -3,13 +3,6 @@ import { defineMemoryTool } from './tool-definition.ts'
 import { VALIDITY_DATE_FORMAT, VALIDITY_FORMAT } from '../validity.ts'
 import { CHANGE_KINDS } from '../record-schema.ts'
 
-/**
- * 子 agent 会话里的写入规则（工具说明只有一份，各会话共用，所以写成条件段）。
- * 子 agent 收到的是委派方裁剪过的任务，存下的记录先待确认，由委派方决定去留。
- * 只说新建条数有上限、不写数值：改配额不用重注册工具，超额时拒绝原因里带实际上限。
- */
-const SUBAGENT_RULES = '子 agent 会话里：新建的类型只能是当前场景里的 knowledge、project，project 只记观察到的项目状态，不记决定和目标，新建条数有上限。存下的记录待确认，由委派方决定去留，存完在回复里报出 id 和摘要。被判重复或和指令文件矛盾时，也告诉委派方。有疑似密钥的，把密钥换成它的存放位置再存。'
-
 /** topic 参数的说明：参数表里登记成可选字符串，不必填。 */
 export const SAVE_TOPIC_DESCRIPTION = '主题名。和现有主题的名字或曾用名相同就归进去，没有就新建；update 时传它可换主题。memory_search 的 topic 传 * 列出现有主题。'
 
@@ -24,17 +17,16 @@ const UNLISTED_PARAMS = ['confidence']
 
 /**
  * memory_save 的定义，执行逻辑在 tools/save.ts。allowSubagent 是写入门放行子 agent 的条件（随治理开关，见 hosts/dsh/apply.ts），
- * 建定义时放行就在说明里带子 agent 规则段。
+ * 子 agent 多出来的约束不写进说明：多数对话不开子 agent，碰到约束时由结果和拒绝原因说清楚。
  * allowMessageRef 为真时参数带 messageRef：原话检索关着时传了也会被拒，不列出来免得模型白试；开关变了由 hosts/dsh/apply.ts 重注册。
  */
 export function saveDefinition(deps: SaveToolDeps, options: { allowSubagent?: () => boolean; allowMessageRef?: boolean } = {}) {
   const typeNames = deps.registry.all().map(t => t.name)
-  const description = deps.registry.renderSaveDescription()
   return defineMemoryTool({
     name: 'memory_save',
     isGated: true,
     allowSubagent: options.allowSubagent,
-    description: options.allowSubagent?.() ? `${description}\n\n${SUBAGENT_RULES}` : description,
+    description: deps.registry.renderSaveDescription(),
     parameters: {
       // name、type、content、summary 只在整条写入时必填（edits 时可省），scope 只在新建时必填，由管线按 action 校验
       action: { type: 'string', enum: ['create', 'update'], required: true, description: 'create 新建；update 改已有的一条。' },

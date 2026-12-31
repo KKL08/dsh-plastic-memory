@@ -51,7 +51,7 @@ export interface GateText { name: string; summary: string; content: string }
 export interface GateJudgeOptions {
   /** 判重和列相近都不算的 id：新建闸是这次要替代的旧记忆；成组接受是这一批自己和候选里其余的待确认记录。 */
   excludeIds: ReadonlySet<string>
-  /** 子 agent 判重只看主档；相近列表还保留本会话的待确认记录。成组接受不给。 */
+  /** 子 agent 自行写入时才给：判重只看主档；相近列表还保留本会话的待确认记录。成组接受不给。 */
   subagentSessionId?: string
   /**
    * 新记忆要归的现有主题里的成员：调用方已按 runCreateGate 的口径读好、过滤好（在用的主档、没过期、不在 excludeIds 里）。
@@ -127,10 +127,10 @@ export async function runCreateGate(
     skipDuplicate: boolean
     /** 这次要替代的旧记忆，判重和列相近都不算。 */
     excludeIds: ReadonlySet<string>
-    /** 子 agent 判重只看主档；相近列表还保留本会话的待确认记录。 */
+    /** 子 agent 自行写入时才给：判重只看主档；相近列表还保留本会话的待确认记录。 */
     subagentSessionId?: string
     /**
-     * 新记忆要归的现有主题里的成员 id（保存时给了现有主题才有，子 agent 不给）。按新记忆落的那个作用域逐条读，口径同检索候选：
+     * 新记忆要归的现有主题里的成员 id（保存时给了现有主题才有，子 agent 自行写入时不给）。按新记忆落的那个作用域逐条读，口径同检索候选：
      * 在用的主档、没过期的才算，excludeIds 里的不算。它们不过罕见词否决：排在检索候选之后、按和新记忆的字符相似度
      * （比较文字同判重）降序补进相近列表，按 id 去重，合计仍封顶 SIMILAR_LIMIT；接近逐字重复的判定同样对它们做。
      */

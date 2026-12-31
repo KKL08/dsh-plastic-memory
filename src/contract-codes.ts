@@ -21,7 +21,7 @@ export type RejectCode =
   | 'edit-not-found'       // edits 某处的 oldString 在正文里找不到；原因带当前正文
   | 'edit-ambiguous'       // edits 某处的 oldString 命中多处又没带 replaceAll
   | 'change-kind-missing'  // update 改内容却没声明改动性质（change）或取值不认识：回引导（当前内容和判断问题）、不写入，每次都这样；只改关联、主题的不用声明
-  | 'subagent-restricted'  // 子 agent 会话（delegationDepth ≥ 1）越过写入约束：依据、类型、替代、force、allowSecret、改写归属、新建配额，原因按条区分
+  | 'subagent-restricted'  // 子 agent 会话（delegationDepth ≥ 1）越过写入约束：依据、类型、替代、force、allowSecret、改写归属、全局记忆、新建配额，原因按条区分
   | 'link-invalid'         // related、premises 指向的记忆不存在、不在用、越过作用域（全局只能指向全局，项目只能指向本项目和全局）、指向自己，或追加后超过上限
   | 'not-user-initiated'   // 这一轮不是用户本人开的（定时任务、别的 agent，或宿主给不出发起方），sourceMode 只能填 environment-observed、agent-inferred
   | 'message-ref-invalid'      // messageRef 这条引用不能用：原话检索没开、格式不对、指向还不存在的消息、会话不在能引用的范围里、对不上对话记录库里的原话、
@@ -265,7 +265,6 @@ export type ToolGateCode = 'subagent-readonly' // 子 agent 会话（delegationD
 export type SourceRejectCode =
   | 'reference-not-found' // 引用对不上现有原话
   | 'invalid-args' // 下钻参数互斥或出处编号越界
-  | Extract<RejectCode, 'subagent-restricted'> // 子 agent 会话只能回查出处是本会话的记录，码与写入门共用一处定义
 
 /** memory_search 的说明性 note（search.ts）。 */
 export type SearchNoteCode =

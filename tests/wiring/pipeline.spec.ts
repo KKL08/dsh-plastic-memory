@@ -986,27 +986,19 @@ describe('runSavePipeline：子 agent 写入约束', () => {
     }
   })
 
-  it('类型只收当前场景里的 knowledge、project：其他内置、预设、自建类型和不在场景里的 knowledge 回 subagent-restricted', async () => {
+  it('用户画像、行为偏好回 subagent-restricted；其余内置、预设、自建类型都能写，不在场景里的回 unknown-type', async () => {
     const custom = buildTypeRegistry({
       template: 'scene-1',
       customTypes: { regulation: { label: '合规', description: '法规', whenToSave: '出现法规时', recall: 'search', decayDays: null, governancePriority: 'low' } },
-      scenes: { 'scene-1': { label: '写作', types: ['project', 'decision', 'regulation'] } },
+      scenes: { 'scene-1': { label: '写作', types: ['profile', 'preference', 'project', 'decision', 'regulation'] } },
     })
-    const cases: Array<[string, typeof registry, string]> = [
-      ['preference', registry, '当前场景里能写：knowledge、project'],
-      ['procedure', registry, '当前场景里能写：knowledge、project'],   // 编码场景里的预设类型
-      ['decision', custom, '当前场景里能写：project'],
-      ['regulation', custom, '当前场景里能写：project'],               // 自建类型
-      ['knowledge', custom, '当前场景里能写：project'],                // 内置但不在当前场景
-    ]
-    for (const [type, reg, allowed] of cases) {
-      const reason = await restricted(runSavePipeline(childCandidate({ type }), { ...childDeps(), registry: reg }), 'subagent-type')
-      expect(reason, type).toContain(`"${type}"`)
-      expect(reason, type).toContain(allowed)
+    for (const type of ['profile', 'preference']) {
+      expect(await restricted(runSavePipeline(childCandidate({ type }), { ...childDeps(), registry: custom }), 'subagent-type')).toContain(type)
     }
-    const none = buildTypeRegistry({ template: 'scene-1', customTypes: {}, scenes: { 'scene-1': { label: '写作', types: ['preference'] } } })
-    expect(await restricted(runSavePipeline(childCandidate(), { ...childDeps(), registry: none }), 'subagent-type')).toContain('当前场景里两类都没有')
-    expect((await runSavePipeline(childCandidate({ type: 'project' }), { ...childDeps(), registry: custom })).kind).toBe('saved')
+    for (const type of ['project', 'decision', 'regulation']) {
+      expect((await runSavePipeline(childCandidate({ type }), { ...childDeps(), registry: custom })).kind, type).toBe('saved')
+    }
+    expect(await runSavePipeline(childCandidate({ type: 'knowledge' }), { ...childDeps(), registry: custom })).toMatchObject({ kind: 'rejected', code: 'unknown-type' })
   })
 
   it('非空 supersedes 或 force: true 回 subagent-restricted；空 supersedes、force: false 照常', async () => {

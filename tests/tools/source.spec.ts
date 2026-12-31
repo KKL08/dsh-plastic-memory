@@ -239,15 +239,13 @@ describe('连续翻页与关键词', () => {
 
 describe('父子会话追溯与放行', () => {
   const delegation = { sessionId: 'c', parentSessionId: 'p', depth: 1 }
-  it('子会话只能读选中的本会话锚且不能追溯父子会话', async () => {
+  it('子会话读得了别的会话的锚，也能追溯父会话', async () => {
     const store = await storeWith(record({ sourceTrail: [anchor('s'), anchor('c')], delegation }))
     const child = { ...ctx, session: { id: 'c' }, delegation: {} }
-    const host = sourceHost({ c: sessionLog([user(1, '自己')]) })
-    expect(await executeSource(args, child, { store, host })).toMatchObject({ kind: 'rejected', code: 'subagent-restricted', reason: '这条记忆的出处在别的会话，带回主会话查' })
-    expect(host.readSessionLog).not.toHaveBeenCalled()
-    expect(await executeSource({ ...args, anchor: 2, hop: 'parent' }, child, { store, host })).toMatchObject({ kind: 'rejected', code: 'subagent-restricted', reason: '父子会话之间的追溯带回主会话做' })
-    expect(host.readSessionLog).not.toHaveBeenCalled()
-    expect((await executeSource({ ...args, anchor: 2 }, child, { store, host })).kind).toBe('ok')
+    const host = sourceHost({ c: sessionLog([user(1, '自己')]), s: sessionLog([user(1, '别的会话')]), p: sessionLog([user(1, '父会话')]) })
+    expect(ok(await executeSource(args, child, { store, host })).lines[0]).toContain('别的会话')
+    expect(await executeSource({ ...args, anchor: 2, hop: 'parent' }, child, { store, host })).toMatchObject({ kind: 'ok', sessionId: 'p' })
+    expect(ok(await executeSource({ ...args, anchor: 2 }, child, { store, host })).lines[0]).toContain('自己')
   })
   it('无委派或出处已在子会话时给出对应参数错误', async () => {
     const host = sourceHost()
@@ -346,10 +344,10 @@ describe('既有出处行为回归', () => {
     expect(result.name).toBe(`部署 ${SECRET_MASK}`)
     expect(result.lines[0]).toContain(FAKE_SECRET.sk)
   })
-  it('子会话读取无出处记忆仍先返回子会话限制', async () => {
+  it('子会话读取无出处记忆和主会话一样回没有出处', async () => {
     const host = sourceHost()
     const result = await executeSource(args, { ...ctx, session: { id: 'c' }, delegation: {} }, { store: await storeWith(record({ source: undefined, sourceTrail: undefined })), host })
-    expect(result).toMatchObject({ kind: 'rejected', code: 'subagent-restricted' })
+    expect(result).toMatchObject({ kind: 'no-source' })
     expect(host.readSessionLog).not.toHaveBeenCalled()
   })
   it('主会话改写子会话记忆后按选中锚从轮起点往后读', async () => {

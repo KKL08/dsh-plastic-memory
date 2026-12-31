@@ -149,7 +149,7 @@ export const zh = {
   'memory.scrollText': '「{name}」的原文，可滚动',
   'memory.collapse': '收起',
   'memory.delegated.pending': '子 Agent 写入 · 第 {depth} 层 · 待确认',
-  'memory.delegated.main': '子 Agent 写入 · 第 {depth} 层 · 主会话已接受',
+  'memory.delegated.main': '子 Agent 写入 · 第 {depth} 层',
   'memory.delegated.user': '子 Agent 写入 · 第 {depth} 层 · 用户已改',
 
   'advice.label': '建议',
@@ -336,7 +336,7 @@ export const en: Record<LocaleKey, string> = {
   'memory.scrollText': 'Text of “{name}”, scrollable',
   'memory.collapse': 'Collapse',
   'memory.delegated.pending': 'Written by a subagent · level {depth} · pending review',
-  'memory.delegated.main': 'Written by a subagent · level {depth} · accepted by the main session',
+  'memory.delegated.main': 'Written by a subagent · level {depth}',
   'memory.delegated.user': 'Written by a subagent · level {depth} · edited by you',
 
   'advice.label': 'Suggestion',

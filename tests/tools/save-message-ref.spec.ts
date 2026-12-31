@@ -448,19 +448,18 @@ const SUBAGENT: SaveContext = {
   delegation: { depth: 1, parentSessionId: 'A', mode: 'one-shot' },
 }
 function subagentSetup() {
-  const f = setup({ context: SUBAGENT, logs: { S: logS() } })
+  const f = setup({ context: SUBAGENT, logs: { S: logS(), B: logB() } })
   f.host.listSessions.mockResolvedValue([...SESSIONS, { id: 'S', cwd: '/proj', parentSessionId: undefined, delegationDepth: 1, isSubagent: true, isLive: true }])
   return f
 }
 const observed = (extra: Partial<SaveArgs> = {}) => create({ type: 'knowledge', sourceMode: 'environment-observed', ...extra })
 
 describe('子 agent', () => {
-  it('引用别的会话：回子 agent 写入约束，原因说带回主会话', async () => {
+  it('引用别的会话：和主会话一样记成原话出处', async () => {
     ingest([logA(), logB(), logS()])
     const f = subagentSetup()
-    const args = observed({ messageRef: 'B#47' })
-    const result = await expectRejected(f, args, 'subagent-restricted', '子 agent 只能引用自己会话里的原话，别的会话里的出处带回主会话')
-    expect(renderSaveResult(result, args)).not.toContain('重发时带上同一个 messageRef')
+    const record = await saved(await f.save(observed({ messageRef: 'B#47' })))
+    expect(record.sourceTrail![1]).toMatchObject({ sessionId: 'B', kind: 'quote', by: 'subagent' })
   })
 
   it('主会话按记忆回查子 agent 写的记忆：hop 不读选中的锚，原话出处所在会话标了不回看也照常追溯父会话', async () => {

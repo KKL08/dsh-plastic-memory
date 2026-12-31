@@ -313,7 +313,7 @@ describe('权限面：子 agent 调每个工具只触发权限内的副作用', 
     expect(h.globalRecordWrites()).toEqual([])
   })
 
-  it('memory_source：只读自己会话的事件；查出处在别的会话的记录回 subagent-restricted，不读那个会话', async () => {
+  it('memory_source：自己会话和主会话的出处都能回查，各读各的会话', async () => {
     const h = await boot(true)
     const main = h.session('sess-main')
     const child = h.session('sess-child', { delegationDepth: 1, parentSession: 'sess-main' })
@@ -325,9 +325,9 @@ describe('权限面：子 agent 调每个工具只触发权限内的副作用', 
     expect(ok.lines!.join('\n')).toContain('sess-child 的工具输出')
     expect(effects.readEvents).toEqual([{ sessionId: 'sess-child' }])
 
-    const rejected = await h.call(child, 'memory_source', { memoryId: theirs.record!.id })
-    expect(rejected).toMatchObject({ kind: 'rejected', code: 'subagent-restricted' })
-    expect(effects.readEvents).toEqual([])
+    const parent = await h.call(child, 'memory_source', { memoryId: theirs.record!.id, include: 'all' })
+    expect(parent.kind).toBe('ok')
+    expect(effects.readEvents).toEqual([{ sessionId: 'sess-main' }])
   })
 
   it('memory_health：照常可用；不调模型、不写记录', async () => {

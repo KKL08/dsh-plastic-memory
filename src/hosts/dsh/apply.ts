@@ -232,7 +232,7 @@ export async function apply(ctx: Context, config: Config) {
   const writeGate: WriteGateDeps = { host, onSettled: () => { void views?.request() } }
   // memory_save 的类型枚举与说明在注册时从类型表生成：模板或自定义类型热更新后注销重注册。
   // 子 agent 写入随治理开关：待确认记录的接受入口 memory_confirm 随开关注册，关着时子 agent 照旧只读（每次调用现读）；
-  // 说明里的子 agent 段按注册时的开关写，开关热更新时也重注册；messageRef 参数同样按注册时的原话检索开关写
+  // 关着时说明里多一句子 agent 不可用，开关热更新时也重注册；messageRef 参数同样按注册时的原话检索开关写
   const allowSubagentSave = () => config.governance.enabled.get()
   const registerSave = () => ctx.tools.register(toRegistrableTool(
     saveDefinition(toolDeps.save, { allowSubagent: allowSubagentSave, allowMessageRef: isDialogueEnabled() }),
@@ -546,7 +546,7 @@ export async function apply(ctx: Context, config: Config) {
       }
     }
     if (changed('governance.enabled', 'governance.toolLoading')) syncGovernanceTools()
-    // memory_save 重注册：治理开关决定子 agent 段，原话开关决定 messageRef 参数
+    // memory_save 重注册：治理开关决定说明里要不要写子 agent 不可用，原话开关决定 messageRef 参数
     if (changed('governance.enabled', 'search.source', 'search.memoryQuotes')) {
       disposeSave()
       disposeSave = registerSave()

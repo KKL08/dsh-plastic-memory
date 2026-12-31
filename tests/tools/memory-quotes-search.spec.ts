@@ -253,15 +253,12 @@ describe('长消息和引用', () => {
     expect(block).not.toContain('foreign#')
   })
 
-  it('子 agent 不能借别的会话的锚读原话', async () => {
+  it('子 agent 检索时，出处在别的会话的记忆照样附原话', async () => {
     const r = withAnchors([anchor('s1', [10, 14])], { id: 'mem_a', content: '写锁在提交前拿' })
     const { deps } = await setup([r], { context: { session: { id: 'child', lastSeq: 5 }, delegation: {} } })
-    const segments = vi.spyOn(db, 'segmentsOf')
     const block = quoteOf((await run(deps)).result, 'mem_a')
-    expect(block).toContain('这条记忆的出处在别的会话，带回主会话查')
-    expect(segments).not.toHaveBeenCalled()
-    expect(block).not.toContain(DIALOGUE_QUOTE_TAG)
-    expect(block).not.toContain('写锁要在提交前拿')
+    expect(block).toContain(DIALOGUE_QUOTE_TAG)
+    expect(block).toContain('写锁要在提交前拿')
   })
 })
 

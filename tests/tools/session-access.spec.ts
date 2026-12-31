@@ -6,15 +6,11 @@ import { sourceHost, sessionLog, user } from '../helpers/source-host.ts'
 
 describe('出处读取策略', () => {
   it('跨项目记忆先返回禁止访问', () => {
-    expect(anchorReadPolicy({ scope: 'workspace', workspacePath: '/other' }, 's', { workspacePath: '/proj', session: { id: 'child' }, delegation: {} })).toEqual({ ok: false, kind: 'forbidden' })
+    expect(anchorReadPolicy({ scope: 'workspace', workspacePath: '/other' }, { workspacePath: '/proj' })).toEqual({ ok: false, kind: 'forbidden' })
   })
-  it('子会话读其他会话的锚返回固定限制原因', () => {
-    expect(anchorReadPolicy({ scope: 'global' }, 's', { workspacePath: '/proj', session: { id: 'child' }, delegation: {} })).toEqual({ ok: false, kind: 'rejected', code: 'subagent-restricted', reason: '这条记忆的出处在别的会话，带回主会话查' })
-  })
-  it('全局与本项目记忆放行且子会话可以读自己的锚', () => {
+  it('全局与本项目记忆放行', () => {
     for (const record of [{ scope: 'global' as const }, { scope: 'workspace' as const, workspacePath: '/proj' }]) {
-      expect(anchorReadPolicy(record, 's', { workspacePath: '/proj' })).toEqual({ ok: true })
-      expect(anchorReadPolicy(record, 's', { workspacePath: '/proj', session: { id: 's' }, delegation: {} })).toEqual({ ok: true })
+      expect(anchorReadPolicy(record, { workspacePath: '/proj' })).toEqual({ ok: true })
     }
   })
   it('读取事实每次现查并把原日志带回', async () => {

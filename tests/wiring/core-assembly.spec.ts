@@ -44,7 +44,7 @@ it('没有原话来源、没有指令文件的宿主：保存、检索、出处�
   expect([core.dialogueStore, core.dialogueCatchup, core.agentsMd, core.toolDeps.search.dialogue]).toEqual([undefined, undefined, undefined, undefined])
   const { toolDeps } = core
   const save = async (name: string, content: string) => {
-    const saved = await saveDefinition(toolDeps.save, { allowSubagent: () => true, allowMessageRef: false })
+    const saved = await saveDefinition(toolDeps.save, { allowMessageRef: false })
       .execute({ action: 'create', name, type: 'knowledge', scope: 'workspace', content, summary: name, sourceMode: 'agent-inferred' } as never, {})
     if (saved.kind !== 'saved') throw new Error(JSON.stringify(saved))
     return saved.record.id

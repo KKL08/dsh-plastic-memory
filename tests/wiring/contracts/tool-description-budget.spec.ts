@@ -35,7 +35,7 @@ const DEFAULT_LOAD_BUDGET: Record<string, number> = { [GENERAL_SCENE]: 12_000, c
 const SCENES = [GENERAL_SCENE, ...Object.keys(PRESET_SCENES)]
 
 const registryOf = (template: string) => buildTypeRegistry({ template, customTypes: {} })
-function saveTool(registry: TypeRegistry, options: { allowSubagent?: boolean; allowMessageRef?: boolean } = {}) {
+function saveTool(registry: TypeRegistry, options: { allowMessageRef?: boolean } = {}) {
   return createSaveTool({
     store: new MemoryStore(new InMemoryTable(), undefined, new InMemoryBatchKvTable()), registry,
     snapshots: new SnapshotStore(new InMemoryKvTable<MemorySnapshot>()),
@@ -61,8 +61,8 @@ function paramDescChars(node: unknown): number {
 
 type Param = { description?: string; items?: { properties?: Record<string, Param> } }
 const general = registryOf(GENERAL_SCENE)
-/** 通用场景、治理开着（带子 agent 段）、原话开着（带 messageRef）的 save：量的是上界。 */
-const save = saveTool(general, { allowSubagent: true, allowMessageRef: true })
+/** 通用场景、治理开着、原话开着（带 messageRef）的 save：量的是上界。 */
+const save = saveTool(general, { allowMessageRef: true })
 const saveParams = (save.parameters as unknown as { properties: Record<string, Param> }).properties
 const p = (name: string) => saveParams[name]!.description!
 const editField = (name: string) => saveParams.edits!.items!.properties![name]!.description!
@@ -87,7 +87,7 @@ const toolChars = (tool: { name: string; description: string; parameters: unknow
 function defaultLoadedTools(registry: TypeRegistry) {
   const gated = (tool: ReturnType<typeof createForgetTool>) => gateSubagentWrites(tool, {} as never)
   return [
-    saveTool(registry, { allowSubagent: true, allowMessageRef: true }), searchTool(registry),
+    saveTool(registry, { allowMessageRef: true }), searchTool(registry),
     gated(createForgetTool({} as never)), createSourceTool({} as never),
     gated(createConfirmTool({} as never)), createLoadToolsTool(new AgentToolLoads(() => [])),
   ]
@@ -104,7 +104,7 @@ describe('长度预算', () => {
   })
 
   it.each(SCENES)('%s 场景：save 总说明加参数说明不超过 4,250 字符', (scene) => {
-    const tool = saveTool(registryOf(scene), { allowSubagent: true, allowMessageRef: true })
+    const tool = saveTool(registryOf(scene), { allowMessageRef: true })
     const chars = [...tool.description].length + paramDescChars(tool.parameters)
     expect(chars).toBeLessThanOrEqual(SAVE_TEXT_BUDGET)
   })
@@ -310,9 +310,8 @@ describe('保存说明的规则：旧状态、指令文件、子 agent', () => {
     expect(line).toContain('问要不要改指令文件')
   })
 
-  it('子 agent 段只在治理开着时出现', () => {
-    expect(saveTool(general, { allowSubagent: true }).description).toContain('子 agent 会话里：')
-    expect(saveTool(general).description).not.toContain('子 agent 会话里')
+  it('不带子 agent 的规则', () => {
+    expect(saveTool(general).description).not.toContain('子 agent')
   })
 
   it('当前场景每个类型的 name 和 label 都列在说明里', () => {

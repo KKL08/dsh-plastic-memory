@@ -72,6 +72,9 @@ export interface SaveToolDeps {
 
 /** 成功保存、改写时附在第一行末：记录是过程动作，界面已展示写入的记忆，回复里不必再报。 */
 const QUIET_NOTE = '界面已向用户展示这次保存。'
+/** 用户在子 agent 对话里明说、存下即生效的，改附这句：主会话只能从子 agent 的回复里知道存了什么。 */
+const SUBAGENT_SAVED_NOTE = '在回复里告诉委派方存了哪条（带上 id）。'
+const SUBAGENT_UPDATED_NOTE = '在回复里告诉委派方改了哪条（带上 id）。'
 
 /**
  * 把管线结果渲染成给模型看的一段文本，按当前时刻说明是否已生效。开头的「已保存记忆 <id>（<类型>，<作用域>）」「已更新记忆 <id>（<名称>）」
@@ -120,13 +123,13 @@ export function renderSaveResult(result: PipelineResult, args?: Pick<SaveArgs, '
         text = `已保存记忆 ${result.record.id}（${result.record.type}，${result.record.scope}），已存为待确认：${summaryClause(result.record.summary)}。不进主会话注入；在回复里报给委派方（id 和摘要），由它决定接受、改写或丢弃。`
         break
       }
-      text = `已保存记忆 ${result.record.id}（${result.record.type}，${result.record.scope}）。${futureValidityNote || '下个会话注入；本会话若触发上下文压缩，压缩后即生效。'}${QUIET_NOTE}`
+      text = `已保存记忆 ${result.record.id}（${result.record.type}，${result.record.scope}）。${futureValidityNote || '下个会话注入；本会话若触发上下文压缩，压缩后即生效。'}${result.record.delegation === undefined ? QUIET_NOTE : SUBAGENT_SAVED_NOTE}`
       break
     case 'updated':
       // 子 agent 改写自己的待确认记录：仍待确认，同新建一样要它报给委派方
       text = isPendingDelegated(result.record)
         ? `已更新记忆 ${result.record.id}（${shownName(result.record)}）。仍待确认：${summaryClause(result.record.summary)}。不进主会话注入；在回复里报给委派方（id 和摘要），由它决定接受、改写或丢弃。`
-        : `已更新记忆 ${result.record.id}（${shownName(result.record)}）。${futureValidityNote}${QUIET_NOTE}`
+        : `已更新记忆 ${result.record.id}（${shownName(result.record)}）。${futureValidityNote}${result.isFromSubagent ? SUBAGENT_UPDATED_NOTE : QUIET_NOTE}`
       // 另起一行：第一行由对话卡解析，不动它
       if (result.isAppended === true) text += `\n${APPENDED_NOTE}`
       break
@@ -158,9 +161,9 @@ export function renderSaveResult(result: PipelineResult, args?: Pick<SaveArgs, '
     const topicOf = (e: SimilarMemory) => e.topic === undefined ? '' : ` · 主题：${TOPIC_SCOPE_LABEL[e.topic.scope]}「${e.topic.name}」`
     text += `\n相近的已有记忆：\n${result.similar.map(e => `- ${e.id}「${e.name}」${e.scope === 'global' ? '（全局）' : ''}：${e.summary}${topicOf(e)}`).join('\n')}\n${similarGuide(isPendingDelegated(result.record))}`
   }
-  // 子 agent 撞上重复、引用了别的会话时不重发，带回委派方
+  // 子 agent 自行保存撞上重复时不重发，带回委派方
   const isResend = (result.kind === 'duplicate-suspected' && result.isFromSubagent !== true)
-    || (result.kind === 'rejected' && result.code !== 'message-ref-invalid' && result.code !== 'message-ref-unavailable' && result.subcode !== 'subagent-message-ref')
+    || (result.kind === 'rejected' && result.code !== 'message-ref-invalid' && result.code !== 'message-ref-unavailable')
   if (args !== undefined && hasMessageRef(args) && isResend) text += `\n${MESSAGE_REF_RESEND_NOTE}`
   return text
 }
@@ -211,6 +214,7 @@ export async function executeSave(
     turn,
     checkMessageRef: messageRef => checkMessageRef(messageRef, context, quoteDeps),
   })
+  if (result.kind === 'updated' && context.delegation !== undefined) return { ...result, isFromSubagent: true }
   if (result.kind === 'saved') deps.onSaved?.(context.session.id, result.record.id)
   if (result.kind === 'saved' && result.similar !== undefined && result.similar.length > 0) {
     return { ...result, similar: await withTopics(result.similar, deps.store, context.workspacePath) }
