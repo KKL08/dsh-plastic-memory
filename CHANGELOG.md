@@ -27,6 +27,7 @@ Supports DeepSeek Harness v0.2.2-rc.1 through v0.4.1-alpha.1.
 
 - On DeepSeek Harness 0.2.3-alpha.1 and later, past-conversation search now includes the first message you type to a subagent, which was previously left out. Messages sent before the upgrade are not added.
 - When you later relaxed a saved rule for only one case, such as skipping approval in test environments, Session review in Brewing Dreams could replace the rule with that exception, and the requirement for all other cases was lost. It now keeps the original rule and adds the exception.
+- When a search found matches only in past conversations, the tool call shown in the chat could say that nothing was found. It now says that the match was found in past conversations.
 
 ## [0.2.4] - 2026-12-31
 
