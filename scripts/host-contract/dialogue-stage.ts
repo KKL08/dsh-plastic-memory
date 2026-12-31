@@ -173,10 +173,10 @@ export class Talk {
   }
 
   /** 在已经开着的这一轮里搜。 */
-  async searchNow(query: string, source: 'dialogue' | 'both', exec: Exec): Promise<Found> {
+  async searchNow(query: string, source: 'dialogue' | 'both', exec: Exec, conditions: { after?: string; before?: string; role?: 'user' | 'assistant' } = {}): Promise<Found> {
     await this.flush()
     const { call, renderedOf } = this.stage.deps
-    const args = { query, source }
+    const args = { query, source, ...conditions }
     const value = await call('memory_search', args, exec) as { hits?: Found['hits'] }
     return { text: renderedOf('memory_search', args, value), hits: value.hits ?? [] }
   }

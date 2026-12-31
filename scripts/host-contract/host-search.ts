@@ -7,6 +7,7 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import { DIALOGUE_INCOMPLETE_NOTES, DIALOGUE_NO_HIT, QUOTE_SESSION_GONE } from '../../src/search/dialogue-format.ts'
+import { RANGE_NO_HIT } from '../../src/search/search-conditions.ts'
 import {
   clip, DialogueStage, headingOf, longText, pause, RecordsProbe, refsOf, sessionOrder, setDisabled, timesOf, verdict, type DialogueCaseDeps, type HostLoader, type Talk,
 } from './dialogue-stage.ts'
@@ -119,10 +120,20 @@ export async function runHostSearchCases(deps: HostSearchDeps): Promise<void> {
       const waited = await stage.waitForTalk(folder, head, speaker)
       const byTail = await (await stage.talk(folder)).search(tail)
       const rows = records.session(speaker.id)
+      // 没查全时不会说范围外有没有，先等记录库和关键词索引都追平
+      const ready = await stage.waitFor(folder, tail, ({ text }) => quotedSessions(text).includes(speaker.id) && records.isReady())
+      const seeker = await stage.talk(folder)
+      const { within, earlier } = await seeker.turn('以前说过什么', async ({ exec }) => ({
+        within: await seeker.searchNow(tail, 'dialogue', exec, { after: '1h', before: new Date(Date.now() + 3_600_000).toISOString(), role: 'user' }),
+        earlier: await seeker.searchNow(tail, 'dialogue', exec, { before: '1h' }),
+      }))
       return verdict([
         ['宿主有没有搜索服务和版本相符', isExpected, `host=${hostVersion} enabled=${hasService}`],
         ['长消息开头搜得到', waited.isFound, `搜了 ${waited.tries} 次 ${clip(waited.text)}`],
         ['长消息末尾搜得到', quotedSessions(byTail.text).includes(speaker.id) && byTail.text.includes(tail), clip(byTail.text)],
+        ['记录库和关键词索引追平', ready.isFound, `搜了 ${ready.tries} 次 ${clip(ready.text)}`],
+        ['限定最近一小时、用户说的，搜得到', quotedSessions(within.text).includes(speaker.id) && within.text.includes(tail), clip(within.text)],
+        ['限定一小时以前，搜不到，说明范围外有', earlier.text.includes(RANGE_NO_HIT) && !quotedSessions(earlier.text).includes(speaker.id) && earlier.text.includes('范围外有同时含全部关键词的原话'), clip(earlier.text)],
         ['长消息写进自己的关键词索引', rows.segmentIds.length > 1 && rows.indexed > 0, `段=${rows.segmentIds.length} 消息=${rows.indexed}`],
       ])
     })

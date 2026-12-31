@@ -28,9 +28,9 @@ import { guideBlock, lineContaining, lineStartingWith, saveGuideOf } from '../..
 const SAVE_TEXT_BUDGET = 4250
 /**
  * 默认加载的工具（五个工具加入口）合计的上限（码点）：编码、办公场景多一个类型，说明更长，上限放宽一档。
- * 实量通用 11,923、编码 12,193、办公 12,269，留 0.6%～1.7% 余量。
+ * 实量通用 12,076、编码 12,346、办公 12,422，留 0.6%～1.2% 余量。
  */
-const DEFAULT_LOAD_BUDGET: Record<string, number> = { [GENERAL_SCENE]: 12_000, coding: 12_400, office: 12_400 }
+const DEFAULT_LOAD_BUDGET: Record<string, number> = { [GENERAL_SCENE]: 12_200, coding: 12_500, office: 12_500 }
 /** 通用场景加全部出厂场景。 */
 const SCENES = [GENERAL_SCENE, ...Object.keys(PRESET_SCENES)]
 

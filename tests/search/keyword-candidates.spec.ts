@@ -50,7 +50,7 @@ function collect(texts: string[], sessionId = 's', speaker: 'user' | 'tool' = 'u
   expect(index.commitBatch({ ...batch, messages })).toBe(true)
 }
 
-type Options = Partial<Pick<DialogueCandidateInput, 'sessionIds' | 'includeTools' | 'deadline'>> & { excluded?: number[] }
+type Options = Partial<Pick<DialogueCandidateInput, 'sessionIds' | 'includeTools' | 'deadline' | 'conditions'>> & { excluded?: number[] }
 
 async function look(query: string, { excluded = [], ...opts }: Options = {}) {
   const lookup = await createKeywordCandidates({ store: g => {
@@ -606,4 +606,58 @@ it.each<[string, string, Record<string, 'all' | 'substring' | 'partial' | 'none'
   collect([...texts, ...Array<string>(12).fill('无关的背景文字')])
   const tiers = new Map((await find(query)).messages.map(m => [m.seq, m.tier]))
   expect(Object.fromEntries(texts.map((text, i) => [text, tiers.get(i + 1) ?? 'none']))).toEqual(expected)
+})
+
+/** 范围内放 inside，范围外另放一百条不相关的；返回只圈住 inside 的起点。 */
+const beside = (inside: string[], sessionId: string) => {
+  collect([...inside, ...Array(100).fill('无关背景')], sessionId)
+  return { after: 101 }
+}
+
+it('带条件时常见词按范围内的条数算：过了三成又满二十条才剔', async () => {
+  // 「我们」「可以」各 30 条，「灰度」只有 1 条，另外两个词那条里都没有
+  const week = beside([...Array(30).fill('我们可以先看看'), '灰度方案', ...Array(29).fill('别的话题')], 'sixty')
+  const ranked = await find('我们 可以 灰度', { sessionIds: ['sixty'], conditions: week })
+  expect(ranked.relaxation.commonTerms).toEqual(['我们', '可以'])
+  expect(ranked.messages[0]!.seq).toBe(31)
+  const few = beside([...Array(5).fill('发布计划'), '回滚', ...Array(4).fill('别的话题')], 'few')
+  expect((await find('发布 回滚', { sessionIds: ['few'], conditions: few })).relaxation.commonTerms).toEqual([])
+  const at20 = beside([...Array(20).fill('发布计划'), '回滚', ...Array(19).fill('别的话题')], 'at20')
+  expect((await find('发布 回滚', { sessionIds: ['at20'], conditions: at20 })).relaxation.commonTerms).toEqual(['发布'])
+  const at19 = beside([...Array(19).fill('发布计划'), '回滚', ...Array(20).fill('别的话题')], 'at19')
+  expect((await find('发布 回滚', { sessionIds: ['at19'], conditions: at19 })).relaxation.commonTerms).toEqual([])
+})
+
+it('同样十条：不带条件剔掉的常见词，带条件时留着', async () => {
+  collect([...Array(5).fill('发布计划'), '回滚', ...Array(4).fill('别的话题')])
+  expect((await find('发布 回滚')).relaxation.commonTerms).toEqual(['发布'])
+  expect((await find('发布 回滚', { conditions: { after: 1 } })).relaxation.commonTerms).toEqual([])
+})
+
+it('没有时刻的消息：限时间时不出现，也不算范围外的；只限说话人时照常算', async () => {
+  const { revision } = records.startSession(gen, 's', { isSubagent: false, cwd: undefined })!
+  const batch = { sessionId: 's', revision, fromWatermark: -1, watermark: 2 }
+  expect(records.commitBatch({ ...batch, gen, dictionary: '', turns: [{ turnSeq: 0 }], segments: [{ seq: 1, turnSeq: 0, speaker: 'user', segment: 0, text: '灰度比例' }] })).toBe(true)
+  expect(index.commitBatch({ ...batch, messages: [{ seq: 1, speaker: 'user', ...keywordText('灰度比例') }] })).toBe(true)
+  for (const conditions of [{ after: 5 }, { before: 5 }]) {
+    const found = await find('灰度 比例', { conditions })
+    expect(found.messages).toEqual([])
+    expect(found.outside).toEqual({ kind: 'none' })
+  }
+  expect((await find('灰度 比例', { conditions: { role: 'user' } })).messages).toHaveLength(1)
+  expect((await find('灰度 比例', { conditions: { role: 'assistant' } })).outside).toEqual({ kind: 'found', speaker: 'user' })
+})
+
+it('范围外前一百条都核对不上、后面还有时，不下结论', async () => {
+  // 时刻从大到小，离范围最近的在前
+  collect([...Array(100).fill('abc bcd'), 'abcd'])
+  expect((await find('abcd', { conditions: { after: 1000 } })).outside).toBeUndefined()
+  collect([...Array(99).fill('abc bcd'), 'abcd'], 'fit')
+  expect((await find('abcd', { sessionIds: ['fit'], conditions: { after: 1000 } })).outside).toEqual({ kind: 'found', at: 1 })
+})
+
+it('包含工具结果时，只限时间照样收，带 role 时不收也不算条件之外的', async () => {
+  collect(['灰度比例'], 's', 'tool')
+  expect((await find('灰度 比例', { includeTools: true, conditions: { before: 100 } })).messages).toHaveLength(1)
+  expect((await find('灰度 比例', { includeTools: true, conditions: { role: 'user' } })).outside).toEqual({ kind: 'none' })
 })

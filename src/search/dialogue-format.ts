@@ -4,6 +4,7 @@ import { injectionText } from '../text.ts'
 import { formatValidity } from '../validity.ts'
 import type { TermHitCount } from './coverage.ts'
 import type { HostIncompleteReason } from './host-dialogue-hits.ts'
+import { repeatedConditions, type SearchConditions } from './search-conditions.ts'
 import { SEGMENT_MAX_TOKENS } from './segments.ts'
 
 /**
@@ -166,10 +167,10 @@ export function coverageNote(coveredUntil: number): string {
   return `对话记录库覆盖到 ${formatValidity(coveredUntil)}`
 }
 
-/** 最终没有给出命中段的消息数。canContinue：这次给过的段再搜时会跳过，同样的查询接着给后面的。 */
-export function omittedNote(omitted: number, canContinue: boolean): string | undefined {
+/** 最终没有给出命中段的消息数。canContinue：这次给过的段再搜时会跳过，同样的查询和条件接着给后面的。 */
+export function omittedNote(omitted: number, canContinue: boolean, conditions?: SearchConditions): string | undefined {
   if (omitted === 0) return undefined
-  return canContinue ? `另有 ${omitted} 条命中没有列出；要看后面的，原样带上 query、不带 offset 再搜一次，会接着给。` : `另有 ${omitted} 条命中没有列出，原话不翻页。`
+  return canContinue ? `另有 ${omitted} 条命中没有列出；要看后面的，原样带上 query${repeatedConditions(conditions)}不带 offset 再搜一次，会接着给。` : `另有 ${omitted} 条命中没有列出，原话不翻页。`
 }
 
 const DIALOGUE_NOTES: Record<Exclude<DialogueNoteCode, 'dialogue-index-building'>, string> = {
@@ -229,6 +230,7 @@ export const DIALOGUE_INCOMPLETE_NOTES: Record<Exclude<HostIncompleteReason, 'no
   'index-incomplete': 'DeepSeek Harness 的会话索引还没建完，这次原话可能没查全。',
   'session-incomplete': '有会话这次没能查到，原话可能没查全。',
   'timed-out': '这次原话检索没在时限内查完，结果可能不全。',
+  'conditioned': '关键词索引还没建好，按时间或说话人筛时只能看到一部分命中，原话可能没查全。',
 }
 /** 宿主没给工具输出建索引时，只说明本次检索的范围。 */
 export const DIALOGUE_TOOL_OUTPUT_UNINDEXED = '这次没有搜工具输出。'

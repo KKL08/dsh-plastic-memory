@@ -11,7 +11,7 @@ import { MESSAGE_INDEX_MAX_TOKENS } from '../../src/search/segments.ts'
 import { estimateTokens } from '../../src/snapshot.ts'
 import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import { CorpusSearch, type CorpusMessage } from '../helpers/corpus-search.ts'
-import { assistant, event, user } from '../helpers/source-host.ts'
+import { assistant, event, SOURCE_TIME, user } from '../helpers/source-host.ts'
 
 // 把宿主的命中读回成可以交给模型的消息：对话记录库是真的、按真实的收录规则写入，宿主搜索能力是假的
 
@@ -247,5 +247,44 @@ describe('查没查全', () => {
 
   it('到了截止时间：照样交回，说明没查完', async () => {
     expect(await ready(corpus, { deadline: Date.now() - 1 })).toMatchObject({ messages: [], incomplete: ['timed-out'] })
+  })
+})
+
+describe('带时间、说话人条件', () => {
+  const corpus: CorpusMessage[] = [{ sessionId: 's', seq: 1, text: '部署甲' }, { sessionId: 's', seq: 2, text: '部署乙', field: 'response' }, { sessionId: 's', seq: 3, text: '部署丙' }]
+  const save = () => collect('s', [start, user(1, '部署甲'), assistant(2, '部署乙'), user(3, '部署丙')])
+
+  it('按命中那条消息的时刻和说话人筛，一律算没查全', async () => {
+    save()
+    const timed = await ready(corpus, { conditions: { after: SOURCE_TIME + 2, before: SOURCE_TIME + 3 } })
+    expect(refsOf(timed)).toEqual(['s#2'])
+    expect(timed.incomplete).toEqual(['conditioned'])
+    expect(refsOf(await ready(corpus, { conditions: { role: 'user' } }))).toEqual(['s#1', 's#3'])
+    expect((await ready(corpus)).incomplete).toEqual([])
+  })
+
+  it('带 role 时只搜那一方的字段，不搜工具输出', async () => {
+    save()
+    const search = new CorpusSearch(corpus)
+    search.indexedFields = ['prompt', 'response', 'tool-result']
+    await ready(search, { includeTools: true, conditions: { role: 'assistant' } })
+    expect(new Set(search.askedFields.map(String))).toEqual(new Set(['response']))
+    search.indexedFields = ['prompt', 'response']
+    expect((await ready(search, { includeTools: true, conditions: { role: 'assistant' } })).isToolOutputUnindexed).toBe(false)
+  })
+
+  it.each([[60, ['s#61']], [200, []]])('同一会话里范围外有 %i 条更靠前的：宿主给得出就找得到，给不出也说没查全', async (count, refs) => {
+    const texts = Array.from({ length: count + 1 }, (_, i) => ({ sessionId: 's', seq: i + 1, text: `部署${i}` }))
+    collect('s', [start, ...texts.map(m => user(m.seq, m.text))])
+    const found = await ready(texts, { conditions: { after: SOURCE_TIME + count + 1 } })
+    expect(refsOf(found)).toEqual(refs)
+    expect(found.incomplete).toEqual(['conditioned'])
+  })
+
+  it('上下文里的命中也按条件数', async () => {
+    save()
+    const current = { sessionId: 's', inContextSeqs: [1, 2, 3] }
+    expect((await ready(corpus, { current })).inContext.count).toBe(3)
+    expect((await ready(corpus, { current, conditions: { after: SOURCE_TIME + 3 } })).inContext.count).toBe(1)
   })
 })

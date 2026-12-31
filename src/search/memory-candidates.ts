@@ -1,12 +1,13 @@
 import { isPendingDelegated, type MemoryRecord, type PriorStateEntry } from '../record-schema.ts'
 import type { MemoryStore, QueryScope } from '../store.ts'
 import { expandQueryTerms } from '../text.ts'
-import { resolveLiveFirst, type LocatedRecord } from '../storage/table.ts'
+import { isCompleteRead, resolveLiveFirst, type LocatedRecord } from '../storage/table.ts'
 import { isExpired, withinValidity } from '../record-freshness.ts'
 import { tokenizerForQuery, type QueryTokenizerOptions } from './jieba-segmenter.ts'
 import { CJK } from './tokenizer.ts'
 import { anchorTerms, compareRanked, pendingLast, rankRecords, tokenHitsIn, type RankedRecord, type SearchTier } from './ranking.ts'
 import { groupQueryTerms, termHitCounts, type TermGroup, type TermHitCount } from './coverage.ts'
+import { hasTime, isInTime, memoryTimes, type TimeRange } from './search-conditions.ts'
 import type { TopicContext } from './topic-context.ts'
 
 /**
@@ -68,12 +69,22 @@ export interface MemoryCandidateSet {
   /** 这次检索判有效期用的时刻：分词完成后、读盘前取的。调用方算陈旧提示、记召回都用它，不另取一次。 */
   at: number
   diagnostics: MemorySearchDiagnostics
+  /** 查询限了时间才有：范围外同时含全部关键词的（口径同 match: all，含旧状态命中和 id 直达），只用来说明范围外有没有。 */
+  outside?: MemoryOutside
   /** 主题信息：只有带主题的取候选（search/topic-context 的 findTopicCandidates）才有，findMemoryCandidates 不给。 */
   topics?: TopicContext
 }
 
+export interface MemoryOutside {
+  records: readonly MemoryRecord[]
+  /** 这次该读的记忆都读到了，可以下「没有」的结论。 */
+  isComplete: boolean
+}
+
 export interface MemoryCandidateQuery {
   query: string
+  /** 只要这段时间记下、更新或再次提到的记忆。 */
+  time?: TimeRange
   /** 空数组当没填：模型传 [] 表达的是不筛，按字面过滤会把全部记忆滤掉。 */
   types?: readonly string[]
   scope: QueryScope
@@ -143,47 +154,62 @@ export async function findMemoryCandidates(q: MemoryCandidateQuery, deps: Memory
   const read = await deps.store.readRaw(q.scope, { ...typeFilter, ...prefilter })
   const liveOf = (records: readonly LocatedRecord[]) => resolveLiveFirst(records, { workspacePath: hint })
     .filter(l => l.record.status === 'active' && (q.includesNotYetInEffect ? !isExpired(l.record, now) : withinValidity(l.record, now)))
-  const located = liveOf(read.records)
+  const isWanted = (l: LocatedRecord) => !hasTime(q.time) || memoryTimes(l.record).some(at => isInTime(q.time!, at))
+  const live = liveOf(read.records)
+  const located = live.filter(isWanted)
   const records = located.map(l => l.record)
   // 类型缺失：填了 types 而候选为空，才按同一范围再读一次（不带预筛、不带类型过滤）分辨是这几类没有、还是关键词没对上。
   // 首次候选非空就证明这几类有记忆，二次读不推翻它：预筛改变参与取舍的副本，二次读可能选中另一份已过期的副本。
   const typeCounts = hasTypes && records.length === 0
-    ? await missingTypeCounts(q.types!, q.scope, liveOf, deps.store)
+    ? await missingTypeCounts(q.types!, q.scope, found => liveOf(found).filter(isWanted), deps.store)
     : undefined
   // 取舍后同 id 只留一份，命中按 id 取回它的文件绝对路径
-  const filePathOf = new Map(located.map(l => [l.record.id, l.filePath]))
+  const filePathOf = new Map(live.map(l => [l.record.id, l.filePath]))
 
-  let ranked: RankedRecord[]
-  if (tokens.length === 0 && legacyTerms.length === 0) {
-    // 零 token 查询：不做关键词过滤，范围内全部按 confidence、lastConfirmedAt 排
-    ranked = records.map(record => ({ record, tier: 'all' as const, coverage: 0, anchorHits: 0, score: 0, tokenHits: [] }))
-  } else {
-    ranked = rankRecords({ tokens, legacyTerms, anchors: anchorTerms(q.query), records, listedCount: read.listedCount, tokenize })
-  }
-  // 主档在前、待确认在后（深度浅的在前）：主档命中不足时待确认才露出
-  ranked = pendingLast(ranked.sort(compareRanked))
-  // id 直达：查询恰等于某条可见记忆的 id，该条排第一
   const directId = q.query.trim()
-  const direct = ranked.findIndex(e => e.record.id === directId)
-  if (direct > 0) ranked.unshift(...ranked.splice(direct, 1))
+  /** 给一组记录分档、排序、id 置顶，再补旧状态命中。 */
+  const candidatesOf = (records: readonly MemoryRecord[]) => {
+    let ranked: RankedRecord[]
+    if (tokens.length === 0 && legacyTerms.length === 0) {
+      // 零 token 查询：不做关键词过滤，范围内全部按 confidence、lastConfirmedAt 排
+      ranked = records.map(record => ({ record, tier: 'all' as const, coverage: 0, anchorHits: 0, score: 0, tokenHits: [] }))
+    } else {
+      ranked = rankRecords({ tokens, legacyTerms, anchors: anchorTerms(q.query), records, listedCount: read.listedCount, tokenize })
+    }
+    // 主档在前、待确认在后（深度浅的在前）：主档命中不足时待确认才露出
+    ranked = pendingLast(ranked.sort(compareRanked))
+    // id 直达：查询恰等于某条可见记忆的 id，该条排第一
+    const direct = ranked.findIndex(e => e.record.id === directId)
+    if (direct > 0) ranked.unshift(...ranked.splice(direct, 1))
+
+    const candidates: MemoryCandidate[] = ranked.map(e => ({ record: e.record, filePath: filePathOf.get(e.record.id)!, tier: e.tier, tokenHits: e.tokenHits }))
+    if (q.includesPriorState && tokens.length > 0) {
+      const current = new Set(ranked.map(e => e.record))
+      // 旧状态命中的当前内容一个词项都没命中，各条共用这一份全为 false 的命中表（只读）
+      const noCurrentHits = new Array<boolean>(tokens.length).fill(false)
+      candidates.push(...records.filter(r => !current.has(r)).flatMap(record => {
+        // 同一条「之前是什么」覆盖全部有效词项才算：任一词项命中会让「部署脚本」碰上「人事部署调整」
+        const entry = record.changeTrail?.find((c): c is PriorStateEntry =>
+          c.previous !== undefined && tokenHitsIn([c.previous], tokens, tokenize).every(Boolean))
+        return entry === undefined ? [] : [{ record, filePath: filePathOf.get(record.id)!, tier: 'prior-state' as const, tokenHits: noCurrentHits, priorState: entry }]
+      }).sort(comparePriorState))
+    }
+    return { candidates, isDirectHit: direct >= 0 }
+  }
 
   const groups = groupQueryTerms(q.query, tokens, tokenize)
-  const candidates: MemoryCandidate[] = ranked.map(e => ({ record: e.record, filePath: filePathOf.get(e.record.id)!, tier: e.tier, tokenHits: e.tokenHits }))
-  if (q.includesPriorState && tokens.length > 0) {
-    const current = new Set(ranked.map(e => e.record))
-    // 旧状态命中的当前内容一个词项都没命中，各条共用这一份全为 false 的命中表（只读）
-    const noCurrentHits = new Array<boolean>(tokens.length).fill(false)
-    candidates.push(...records.filter(r => !current.has(r)).flatMap(record => {
-      // 同一条「之前是什么」覆盖全部有效词项才算：任一词项命中会让「部署脚本」碰上「人事部署调整」
-      const entry = record.changeTrail?.find((c): c is PriorStateEntry =>
-        c.previous !== undefined && tokenHitsIn([c.previous], tokens, tokenize).every(Boolean))
-      return entry === undefined ? [] : [{ record, filePath: filePathOf.get(record.id)!, tier: 'prior-state' as const, tokenHits: noCurrentHits, priorState: entry }]
-    }).sort(comparePriorState))
-  }
+  const { candidates, isDirectHit } = candidatesOf(records)
+  // 没有可打分的词项时没有「全部关键词」可言
+  const outside = hasTime(q.time) && tokens.length > 0 ? {
+    records: candidatesOf(live.filter(l => !isWanted(l)).map(l => l.record)).candidates
+      .filter(c => c.tier === 'all' || c.tier === 'prior-state' || c.record.id === directId).map(c => c.record),
+    isComplete: isCompleteRead(read),
+  } : undefined
   return {
     candidates,
-    isDirectHit: direct >= 0,
+    isDirectHit,
     at: now,
+    ...outside && { outside },
     diagnostics: {
       listedCount: read.listedCount,
       tokens,

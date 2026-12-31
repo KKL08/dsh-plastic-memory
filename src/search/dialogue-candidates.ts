@@ -5,6 +5,7 @@ import type { DialogueEvidenceRead } from './dialogue-evidence.ts'
 import type { DialogueTokenizer } from './dialogue-tokenizer.ts'
 import type { HostIncompleteReason } from './host-dialogue-hits.ts'
 import type { MessageIdentity } from './message-identity.ts'
+import type { OutsideMatch, SearchConditions } from './search-conditions.ts'
 
 /** 一次检索的上下文快照；SQL 排除和内存过滤使用同一组消息身份。 */
 export interface DialogueContextFilter {
@@ -33,6 +34,8 @@ export interface DialogueCandidateInput {
   contextFilter: DialogueContextFilter
   /** 带不带工具段。 */
   includeTools: boolean
+  /** 只要符合时间和说话人的消息；带 role 时不看工具段。 */
+  conditions?: SearchConditions
   /** 这次检索开的那次读取，挑段要读正文。 */
   evidence: DialogueEvidenceRead
   /** 当前会话；读不出它有哪些消息在上下文里时，contextFilter 里没有它。用宿主搜索的一路要，自建的不用。 */
@@ -71,6 +74,10 @@ export interface DialogueCandidates extends DialogueQueryTerms {
   excludedInContext: number
   /** excludedInContext 没数全，实际可能更多。 */
   isExcludedAtLeast?: boolean
+  /** 带条件时才给：仍在上下文里的消息有没有含全部检索项的。 */
+  hasAllInContext?: boolean
+  /** 带条件、范围内确认没有全中时才给：条件之外有没有全中。下不了结论时不给。 */
+  outside?: OutsideMatch
   /** 分词器降级，只能按基本规则切词。 */
   isTokenizerDegraded: boolean
   /** 这一路自己知道没查全的原因；没给或是空的，就只看对话记录库收没收全。 */
@@ -96,6 +103,8 @@ export function onlyVisible(read: MessageOf, includeTools: boolean, isInContext:
 
 /** 放宽时剔除覆盖三成消息的常见词，避免常见单字占满候选。 */
 export const COMMON_TERM_RATIO = 0.3
+/** 带条件时范围可能很小，比例会把两三条就算成常见：范围内少于这么多条的词不剔。 */
+export const CONDITIONED_COMMON_MIN = 20
 /** 全中查询和放宽查询各取最多这么多条消息。 */
 export const DIALOGUE_CANDIDATE_LIMIT = 100
 /** 消息命中项数排序的项数上限，由基准定。 */

@@ -4,6 +4,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { DIALOGUE_SPEAKERS } from '../contract-codes.ts'
 import type { DialogueSpeaker } from '../contract-codes.ts'
 import { DialogueStoreUnavailable } from './dialogue-records.ts'
+import { hasTime, type TimeRange } from '../search/search-conditions.ts'
 import { DIALOGUE_KEYWORDS_PREFIX } from './paths.ts'
 import { inTransaction, isSqliteBusy, isSqliteCorrupt, loadSqliteQuietly } from './root-lock.ts'
 import { describeError } from './state-files.ts'
@@ -45,6 +46,8 @@ export interface KeywordBatch {
 export interface KeywordScope {
   sessions: ReadonlyArray<{ sessionId: string; revision: number }>
   speakers: readonly DialogueSpeaker[]
+  /** 只看这段时间里的消息，没有时刻的不算。 */
+  time?: TimeRange
 }
 
 /** 一个检索项可以有多种写法，各自指定要查的表和绑定给 MATCH 的表达式。 */
@@ -68,6 +71,10 @@ export interface KeywordMessage {
 // 会话可能很多，用一个参数传入。两处过滤用同一组会话，避免过期会话影响稀有度。
 const allowed = `SELECT session_key FROM json_each(?) j JOIN sessions s
   ON s.session_id = json_extract(j.value, '$.sessionId') AND s.revision = json_extract(j.value, '$.revision')`
+
+// 没有时刻的消息存成 0，给了时间条件就不要它们。
+const timeSql = (time: TimeRange | undefined) => hasTime(time) ? ' AND at >= ? AND at < ?' : ''
+const timeParams = (time: TimeRange | undefined) => hasTime(time) ? [Math.max(time.after ?? 1, 1), time.before ?? Number.MAX_SAFE_INTEGER] : []
 
 /** 一代一个可重建的关键词索引。首次读写才开库，两张全文表只存倒排。 */
 export class DialogueKeywordStore {
@@ -129,8 +136,8 @@ export class DialogueKeywordStore {
       const union = expressions.map(({ table }) => `SELECT rowid FROM ${table} WHERE ${table} MATCH ?`).join(' UNION ')
       // 固定从倒排命中按主键查消息，否则多种写法取并集时可能先遍历放行会话的所有消息。
       const rows = db.prepare(`SELECT doc_id FROM (${union}) hits CROSS JOIN messages ON doc_id = hits.rowid
-        WHERE session_key IN (${allowed}) AND speaker IN (SELECT value FROM json_each(?))`)
-        .all(...expressions.map(e => e.match), JSON.stringify(scope.sessions), JSON.stringify(scope.speakers))
+        WHERE session_key IN (${allowed}) AND speaker IN (SELECT value FROM json_each(?))${timeSql(scope.time)}`)
+        .all(...expressions.map(e => e.match), JSON.stringify(scope.sessions), JSON.stringify(scope.speakers), ...timeParams(scope.time))
       return { docIds: rows.map(r => r.doc_id as number), count: rows.length }
     })
   }
@@ -142,9 +149,15 @@ export class DialogueKeywordStore {
       .all(JSON.stringify(docIds)) as unknown as KeywordMessage[])
   }
 
-  /** 只加会话上的小计，不扫描消息表。 */
+  /** 不限时间时只加会话上的小计，不扫描消息表。 */
   stats(scope: KeywordScope): { total: number; averageLength: number } {
     return this.run(db => {
+      if (hasTime(scope.time)) {
+        const { n, len } = db.prepare(`SELECT count(*) AS n, total(length) AS len FROM messages
+          WHERE session_key IN (${allowed}) AND speaker IN (SELECT value FROM json_each(?))${timeSql(scope.time)}`)
+          .get(JSON.stringify(scope.sessions), JSON.stringify(scope.speakers), ...timeParams(scope.time)) as { n: number; len: number }
+        return { total: n, averageLength: n ? len / n : 0 }
+      }
       const speakers = DIALOGUE_SPEAKERS.filter(s => scope.speakers.includes(s))
       const sum = (field: string) => speakers.map(s => `${s}_${field}`).join(' + ') || '0'
       const row = db.prepare(`SELECT total(${sum('count')}) AS n, total(${sum('length')}) AS len

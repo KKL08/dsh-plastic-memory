@@ -272,8 +272,8 @@ const kept = (args: SearchArgs): SearchArgs => ({ id: 'mem_kept', ...args })
 
 const SAYINGS = {
   // 结果里的提示
-  more: { text: '另有 … 条命中没有列出；要看后面的，原样带上 query、不带 offset 再搜一次，会接着给。', roads: { 原样再搜: go(({ args }) => without(args, 'offset'), newPassages) } },
-  moreCut: { text: '省略的原话，原样带上 query、不带 offset 再搜一次，会接着给。', roads: { 原样再搜: go(({ args }) => without(args, 'offset'), newPassages) } },
+  more: { text: '另有 … 条命中没有列出；要看后面的，原样带上 query…不带 offset 再搜一次，会接着给。', roads: { 原样再搜: go(({ args }) => without(args, 'offset'), newPassages) } },
+  moreCut: { text: '省略的原话，原样带上 query…不带 offset 再搜一次，会接着给。', roads: { 原样再搜: go(({ args }) => without(args, 'offset'), newPassages) } },
   weakDialogue: { text: WEAK_WORDS, seen: /这次给出的是含部分关键词的消息，[^\n]*命中弱/, roads: weakRoads(searched) },
   // 退回只查记忆时来源不换，再搜可能又查得了原话
   weakMemory: { text: WEAK_WORDS, seen: /没有记忆[^\n]*命中弱/, roads: weakRoads(something) },
@@ -339,6 +339,7 @@ const SAYINGS = {
       按类型列记忆: go(({ args }) => ({ ...args, types: ['knowledge'], source: 'memory' }), listed),
     },
   },
+  conditionNoQuery: { text: '… 要配 query 用，请在 query 里填关键词。', roads: { '填 query': go(({ args }) => ({ ...args, query: Q }), passages) } },
   topicSource: { text: 'topic 只查记忆，source 请设为 memory 或不传。', roads: { '设为 memory': go(({ args }) => ({ ...args, source: 'memory' }), listed), 不传: go(({ args }) => without(args, 'source'), listed) } },
   topicBlank: { text: '请在 topic 中填写主题名。', roads: { 填主题名: to({ topic: '锁' }, listed) } },
   badLimit: { text: 'limit 请填写正整数，最大 …。', roads: { 填正整数: go(({ args }) => ({ ...args, limit: 50 }), listed) } },
@@ -354,6 +355,7 @@ const SAYINGS = {
   idAndTypes: { text: 'id 已指定记忆，请去掉 types 后查询历史。', roads: { '去掉 types': go(({ args }) => without(args, 'types'), listed) } },
   idAndTopic: { text: 'id 和 topic 对应历史与按主题浏览两种查询，请选择其中一种。', roads: { 查历史: go(({ args }) => without(args, 'topic'), listed), 按主题浏览: go(({ args }) => without(args, 'id', 'history'), listed) } },
   idAndMatch: { text: 'id 已指定记忆，请去掉 match 后查询历史。', roads: { '去掉 match': go(({ args }) => without(args, 'match'), listed) } },
+  idAndCondition: { text: '按 id 查历史时，请去掉 …。', roads: { 去掉条件: go(({ args }) => without(args, 'after', 'role'), listed) } },
   idAndSource: { text: '按 id 查历史时，source 请设为 memory 或不传。', roads: { '设为 memory': go(({ args }) => ({ ...args, source: 'memory' }), listed), 不传: go(({ args }) => without(args, 'source'), listed) } },
   versionLimit: { text: 'version 每次读取一版全文，请去掉 limit；limit 用于 history 列表。', roads: { '去掉 limit': go(({ args }) => without(args, 'limit'), oneVersion) } },
   versionOffset: { text: 'version 每次读取一版全文，请去掉 offset；offset 用于 history 列表翻页。', roads: { '去掉 offset': go(({ args }) => without(args, 'offset'), oneVersion), 翻历史列表: go(({ args }) => ({ ...without(args, 'version'), history: true }), listed) } },
@@ -446,6 +448,8 @@ const FRESH = roadsOf('noQuery').filter(road => road !== '接着上次再搜')
 const SOURCE_STUCK = { noQuery: { '填 topic': SOURCE_BLOCKS, 列历史: SOURCE_BLOCKS, 读一版: SOURCE_BLOCKS } }
 const OTHER_SCENES: Scene[] = [
   { name: '两路都查翻到第二页', args: { query: Q, offset: 10 }, says: ['pageOnlyMemory'] },
+  { name: '限了谁说的，还能接着给', args: { query: Q, source: 'dialogue', role: 'user' }, says: ['more'] },
+  { name: '限了谁说的，漏了 query', args: { source: 'dialogue', role: 'user' }, says: ['conditionNoQuery'] },
   { name: '主题里的记忆不止一页', shelf: 'topics', args: { topic: '锁' }, says: ['pageTopic'] },
   { name: '主题里按关键词查，不止一页', shelf: 'topics', args: { topic: '锁', query: Q }, says: ['pageTopic'] },
   { name: '历史版本的原因放不下', shelf: 'history', chars: 3000, args: { id: 'mem_talky', history: true }, says: ['reasons'] },
@@ -500,6 +504,7 @@ const OTHER_SCENES: Scene[] = [
     [kept({ history: true, types: ['knowledge'] }), 'idAndTypes'],
     [kept({ history: true, topic: '锁' }), 'idAndTopic'],
     [kept({ history: true, match: 'any' }), 'idAndMatch'],
+    [kept({ history: true, after: '7d', role: 'user' }), 'idAndCondition'],
     [kept({ history: true, source: 'dialogue' }), 'idAndSource'],
     [kept({ version: 'v1', limit: 5 }), 'versionLimit'],
     [kept({ version: 'v1', offset: 1 }), 'versionOffset'],
@@ -639,7 +644,7 @@ describe('原话的连搜名额', () => {
     const cut = await textAfter(used, { query: Q }, long)
     expect(cut).toMatch(/\d+ 段其他原话已省略。\n/)
     expect(cut).not.toContain('再搜')
-    expect(await textAfter(usedBefore, { query: Q }, long)).toContain(`段其他原话已省略。${SAYINGS.moreCut.text}`)
+    expect(await textAfter(usedBefore, { query: Q }, long)).toContain(`段其他原话已省略。${SAYINGS.moreCut.text.replace('…', '、')}`)
 
     expect((await textAfter(used, { query: Q }, {}, true)).split('\n')[0]).toBe('过往对话的原话暂时查不了，这次只查了记忆。')
     expect((await textAfter(usedBefore, { query: Q }, {}, true)).split('\n')[0]).toBe(SAYINGS.slow.text)
@@ -749,7 +754,7 @@ it('节选说明写的取全文方法和工具说明一样：query 填 id、sour
 
 // —— 源码里的句子都登记过 ——
 
-const SOURCES_SCANNED = ['tools/search.ts', 'tools/search-budget.ts', 'tools/search-tool.ts', 'tool-defs/search.ts', 'tools/search-history.ts', 'tools/dialogue-search.ts', 'tools/memory-quotes.ts', 'search/dialogue-format.ts']
+const SOURCES_SCANNED = ['tools/search.ts', 'tools/search-budget.ts', 'tools/search-tool.ts', 'tool-defs/search.ts', 'tools/search-history.ts', 'tools/dialogue-search.ts', 'tools/memory-quotes.ts', 'search/dialogue-format.ts', 'search/search-conditions.ts']
 /** 讲接下来怎么做的句子里常见的词。 */
 const GUIDING = /再搜|接着搜|继续搜|检索一次|重新|重试|source:|match:|填记忆 id|offset|翻页|接着给|换|再查|重搜|query 填|source 传|填进 query|请|改用|可以|配 (?:history|version)|次数/
 /** 含上面这些词、但不在结果里要模型接着调 memory_search 的句子。 */
@@ -768,6 +773,8 @@ const STATEMENTS = [
   '填记忆 id 时取它的当前全文。',
   // 只陈述结果
   '翻页只翻记忆条目。',
+  // 只说哪几样能改，不说怎么改
+  '都可以调整。',
   '另有 … 条命中没有列出，原话不翻页。',
   '共命中 … 条，offset … 之后没有了。',
   'offset … 之后没有了。',

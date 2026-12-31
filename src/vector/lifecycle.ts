@@ -13,7 +13,8 @@ export interface VectorScope {
   memories?: readonly MemoryCopy[]
   dialogue?: {
     gen: number
-    sessions: readonly { sessionId: string; revision: number }[]
+    /** seqs：只看这几条消息，不给就都看。 */
+    sessions: readonly { sessionId: string; revision: number; seqs?: ReadonlySet<number> }[]
     /** 在取前几名之前排除当前上下文里的消息。 */
     excludeMessages?: { sessionId: string; seqs: readonly number[] }
   }
@@ -270,13 +271,13 @@ export class VectorLayer {
         const messages: Scored<{ sessionId: string; seq: number; segment: number }>[] = []
         const dialogue = range.dialogue
         if (dialogue) {
-          for (const { sessionId, revision } of dialogue.sessions) {
+          for (const { sessionId, revision, seqs } of dialogue.sessions) {
             const excluded = sessionId === dialogue.excludeMessages?.sessionId ? new Set(dialogue.excludeMessages.seqs) : undefined
             let seq: number | undefined
             let best = -Infinity
             let segment = 0
             for (const row of current.store.segments(dialogue.gen, sessionId, revision)) {
-              if (excluded?.has(row.seq)) continue
+              if (excluded?.has(row.seq) || seqs?.has(row.seq) === false) continue
               if (row.seq !== seq) {
                 if (seq !== undefined) keep(messages, { sessionId, seq, segment }, best, k)
                 seq = row.seq
