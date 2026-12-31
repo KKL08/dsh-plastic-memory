@@ -43,11 +43,18 @@
 
 ### 在容器中使用
 
-在 Docker 等容器中使用时，请将 `~/.dsh` 挂载到持久化存储。从插件 0.2.5 版本开始，如果只挂载了 `~/.dsh`，并且默认位置还没有记忆（例如全新安装），记忆和对话原文会保存在 `~/.dsh` 中，重建容器后仍然保留。
+在 Docker 等容器中使用时，建议将以下两个目录都挂载到持久化存储：
+
+- `~/.dsh`：DeepSeek Harness 的数据目录。
+- `~/.lightcone/plastic-memory`：Plastic Memory 的默认数据目录，保存记忆和对话原文。
+
+`~` 是容器内运行 DeepSeek Harness 的用户的家目录。
+
+从插件 0.2.5 版本开始，如果只挂载了 `~/.dsh`，并且默认位置还没有记忆（例如全新安装），记忆和对话原文会保存在 `~/.dsh` 中，重建容器后仍然保留。之后再挂载 `~/.lightcone/plastic-memory`，插件仍然使用 `~/.dsh/memories`，记忆不会自动迁移。
 
 以下两种情况需要另外处理：
 
-- 在容器中用 0.2.3 或 0.2.4 保存过记忆，并且没有挂载 `~/.lightcone/plastic-memory`：记忆可能只存在于容器内部。请在重建容器前把 `~/.lightcone/plastic-memory/memories` 复制出来，重建后放到 `~/.dsh/memories`。
+- 在容器中用 0.2.3 或 0.2.4 保存过记忆，并且没有挂载 `~/.lightcone/plastic-memory`：记忆可能只存在于容器内部。请在重建容器前把 `~/.lightcone/plastic-memory/memories` 复制出来。重建时如果挂载了 `~/.lightcone/plastic-memory`，请放回 `~/.lightcone/plastic-memory/memories`；如果只挂载了 `~/.dsh`，请放到 `~/.dsh/memories`。
 - 把电脑上的 `~/.dsh` 挂载进容器：如果电脑上的记忆在 `~/.lightcone/plastic-memory`，请把这个目录也挂载进去。
 
 ### 卸载
