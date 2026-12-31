@@ -3,7 +3,7 @@
  * 命令由宿主按会话执行、每条都记进会话日志；这里按调用方给的会话 id 找到同一个 agent 再调同一个处理器，日志里不留记录。
  * 不 import 框架包运行时：处理函数按宿主 ConnectionRpcHandler 的结构给出，由接线层交给 ctx.connection.rpc.handle。
  */
-import { MEMORY_RPC_PING, MEMORY_RPC_RUN } from './contract.ts'
+import { MEMORY_RPC_ENVIRONMENT, MEMORY_RPC_PING, MEMORY_RPC_RUN, type HostEnvironment } from './contract.ts'
 import type { HostCommandResult, MemoryCommandDefinition } from './commands.ts'
 
 /** 宿主 PeerScope 的结构子集：只看调用方身份。 */
@@ -13,7 +13,7 @@ export interface MemoryRpcPeer {
 
 /** 宿主 ConnectionRpcHandlerResult 的结构子集。 */
 export type MemoryRpcResult =
-  | { ok: true; value: { ok: true } | { result: HostCommandResult } }
+  | { ok: true; value: { ok: true } | { result: HostCommandResult } | HostEnvironment }
   | { ok: false; error: { code: string; message: string; details: object } }
 
 export type MemoryRpcHandler = (endpoint: string, payload: unknown, signal: AbortSignal, peer: MemoryRpcPeer | undefined) => Promise<MemoryRpcResult>
@@ -23,6 +23,8 @@ export interface MemoryRpcDeps {
   command: () => MemoryCommandDefinition['handler'] | undefined
   /** 会话 id → agent，用宿主执行命令时的同一个解析器（会话还没恢复就先恢复，子 agent 的会话拒绝）；解析不到为 undefined 或抛错（宿主的错带 code）。 */
   agentOf: (sessionId: string) => Promise<unknown>
+  /** 宿主版本和操作系统。 */
+  environment: () => HostEnvironment
 }
 
 const fail = (code: string, message: string): MemoryRpcResult => ({ ok: false, error: { code: `plastic-memory/${code}`, message, details: {} } })
@@ -38,6 +40,7 @@ export function createMemoryRpcHandler(deps: MemoryRpcDeps): MemoryRpcHandler {
     // 宿主的通道只核对来源和登录，不看身份；记忆只让本机 owner 读写
     if (peer?.principal?.kind !== 'owner') return fail('forbidden', 'owner only')
     if (endpoint === MEMORY_RPC_PING) return { ok: true, value: { ok: true } }
+    if (endpoint === MEMORY_RPC_ENVIRONMENT) return { ok: true, value: deps.environment() }
     if (endpoint !== MEMORY_RPC_RUN) return fail('bad-request', `unknown endpoint ${endpoint}`)
     const args = runArgs(payload)
     if (args === undefined) return fail('bad-request', 'expected { sessionId, input }')

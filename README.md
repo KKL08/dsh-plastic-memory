@@ -152,6 +152,7 @@ dsh plugin --profile web add dsh-plastic-memory
 - 记忆是本地文件，默认存在 `~/.lightcone/plastic-memory/memories`。从 0.2.2 或更早版本升级时，原 `~/.dsh/memories` 中的记忆会自动迁移到新位置，原位置保留一个指向新位置的链接。
 - 为了检索过往对话，插件会把对话原文复制一份，存进本机的 SQLite 数据库 `dialogue-records.sqlite`，默认存在 `~/.lightcone/plastic-memory/state/` 里。如果不希望检索对话原文，或者只需要检索记忆，可以在设置页把「检索策略」设为「只查记忆」，关掉「记忆附带出处原话」，再到「对话原文记录库」一栏点「删除…」，删掉已存的这份数据。
 - 同一目录下还有索引、体检结果等运行数据，不含记忆正文。
+- 从插件 0.2.5 版本开始，Plastic Memory 支持社区维护的第三方协议 `dsh.dataDirs`，支持这项协议的备份插件可以备份默认位置的记忆。记忆可能包含个人隐私信息，备份前请先阅读[使用条件和注意事项](https://github.com/KKL08/dsh-plastic-memory/blob/main/guide/files.md#备份声明)。
 
 **发给模型的内容**
 

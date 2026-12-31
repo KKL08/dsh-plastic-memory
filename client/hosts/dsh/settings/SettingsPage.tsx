@@ -11,8 +11,10 @@
  * 项的顺序：先放不设就用不了的（模型、入口），再放常调的，实验性的单项放最后。
  */
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import type { MemoryCommand, MemoryCommandResult, ModelChoices, ModelSelection, ModelSelectionKey } from '../../../../src/gui/contract.ts'
+import { version } from '../../../../package.json'
+import type { HostEnvironment, MemoryCommand, MemoryCommandResult, ModelChoices, ModelSelection, ModelSelectionKey } from '../../../../src/gui/contract.ts'
 import { isOutcomeUnknown } from '../../../command/protocol.ts'
+import { bugReportUrl, FEATURE_REQUEST_URL } from '../../../feedback.ts'
 import { useGateway } from '../../../gateway.ts'
 import { formatNumber, useT, type Translate } from '../../../i18n.tsx'
 import type { LocaleKey } from '../../../locales.ts'
@@ -21,6 +23,7 @@ import { ALL_SCOPE, type NavStore, type NavTarget, type SettingsFocus } from '..
 import { isMac } from '../../../path.ts'
 import { Button } from '../../../ui/Button.tsx'
 import { Chip } from '../../../ui/Chip.tsx'
+import { ExternalIcon } from '../../../ui/ExternalIcon.tsx'
 import { SegmentedControl, SegmentedTabs, type SegmentedTab } from '../../../ui/Segmented.tsx'
 import { SettingsCard, SettingsForm, SettingsHinted, SettingsItem, SettingsMore, SettingsSection, SettingsSideItem, SettingsSwitchItem, useSettingsHintId } from '../../../ui/Settings.tsx'
 import { OVERFLOW_MODES, PROMOTE_TARGETS, parsePositiveInt } from '../../../plugin-config.ts'
@@ -478,6 +481,7 @@ export function SettingsPage({ form, onOpenMemoryPage, now, nav }: {
         >
           <Switch id={`${id}-timeline`} checked={f.timelineView} disabled={locked} onChange={(timelineView) => { edit({ timelineView }) }} />
         </SettingsSwitchItem>
+        <FeedbackItem />
       </SettingsCard>
     ),
   }
@@ -1230,6 +1234,28 @@ function MemoryRoot({ configured }: { configured: string }) {
   )
 }
 
+/** 打开 GitHub 表单的两个链接，不是设置：不进草稿，配置只读时也能点。版本信息查到之前、查不到时链接照常可用。 */
+function FeedbackItem() {
+  const t = useT()
+  const gateway = useGateway()
+  const [environment, setEnvironment] = useState<HostEnvironment | undefined>(undefined)
+  useEffect(() => { void gateway.readEnvironment().then(setEnvironment) }, [gateway])
+  // 桌面版的界面里才有 dshDesktop；没有时不写是哪种界面
+  const bugUrl = bugReportUrl({ pluginVersion: version, ...environment, isDesktop: 'dshDesktop' in window })
+  return (
+    <SettingsSideItem label={t('settings.feedback.label')} hint={t('settings.feedback.hint')}>
+      <SettingsHinted>
+        {hintId => (
+          <span className="pm-settings-links">
+            <a className="pm-link pm-settings-link" href={bugUrl} target="_blank" rel="noopener noreferrer" aria-describedby={hintId}>{t('settings.feedback.bug')}<ExternalIcon /></a>
+            <a className="pm-link pm-settings-link" href={FEATURE_REQUEST_URL} target="_blank" rel="noopener noreferrer" aria-describedby={hintId}>{t('settings.feedback.feature')}<ExternalIcon /></a>
+          </span>
+        )}
+      </SettingsHinted>
+    </SettingsSideItem>
+  )
+}
+
 export const settingsPageCss = `
 .pm-settings { display: flex; flex-direction: column; gap: 32px; }
 .pm-dreams-focus { display: grid; align-self: stretch; grid-template-columns: repeat(auto-fill, minmax(192px, 1fr)); gap: 0 16px; }
@@ -1260,7 +1286,9 @@ export const settingsPageCss = `
   color: var(--pm-text-2); overflow-wrap: anywhere; user-select: text;
 }
 .pm-settings-root > .pm-setting-hint { flex-basis: 100%; }
-/* 次文字色的只有三个跳转链接：状态卡「打开记忆页 ›」、「查看最近删除 ›」、「在访达中显示」；别的链接（卡片里的「恢复」、原位确认）照普通链接 */
+/* 次文字色的只有跳转链接：状态卡「打开记忆页 ›」、「查看最近删除 ›」、「在访达中显示」、「反馈与建议」的两个外链这类；别的链接（卡片里的「恢复」、原位确认）照普通链接 */
 .pm-settings .pm-settings-link { font-size: 13px; line-height: 1.5; color: var(--pm-text-2); white-space: nowrap; }
 .pm-settings .pm-settings-link:hover { color: var(--pm-text); text-decoration: none; }
+.pm-settings-links { display: flex; gap: 16px; }
+.pm-settings-links svg { margin-left: 3px; }
 `

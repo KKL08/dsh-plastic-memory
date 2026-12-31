@@ -104,7 +104,27 @@
     },
     "client": {
       "platform": "web"
-    }
+    },
+    "dataDirsVersion": 1,
+    "dataDirs": [
+      {
+        "id": "memories",
+        "path": ".lightcone/plastic-memory/memories",
+        "role": "config",
+        "label": {
+          "zh": "Plastic Memory 记忆",
+          "en": "Plastic Memory memories"
+        },
+        "required": true,
+        "exclude": [
+          ".state/lock",
+          ".state/scan-cache",
+          ".state/activity",
+          ".state/registries",
+          "*.claim"
+        ]
+      }
+    ]
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json && node scripts/build-client.ts",

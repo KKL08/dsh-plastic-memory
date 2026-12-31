@@ -3,7 +3,7 @@
  * 测试设定会话两态与视图内容，断言组件渲染出什么、发出了哪些命令。
  */
 import { useEffect, useRef, useSyncExternalStore } from 'react'
-import { encodeMemoryCommand, memoryCommandResultSchema, parseMemoryCommand, type MemoryCommand, type MemoryCommandResult } from '../src/gui/contract.ts'
+import { encodeMemoryCommand, memoryCommandResultSchema, parseMemoryCommand, type HostEnvironment, type MemoryCommand, type MemoryCommandResult } from '../src/gui/contract.ts'
 import { createDeletionStore } from './deletions.ts'
 import { COMMAND_PREFIX, parseView, viewData } from './gateway.ts'
 import type { BorrowedSession, CurrentWorkspace, HostCredentialState, MemoryGateway, ModelState, PluginConfig, ViewMap, ViewName, ViewState } from './gateway.ts'
@@ -28,6 +28,8 @@ export interface FakeGatewayInit {
   config?: PluginConfig
   /** readFile 能读到的文件（绝对路径 → 全文）。 */
   files?: Record<string, string>
+  /** 宿主版本和操作系统；缺省 undefined（查不到）。 */
+  environment?: HostEnvironment
   /** 借来的会话的模型名；null = 拿不到模型；缺省 = 可用但不知道名字。 */
   model?: string | null
   /** 凭据库里已有的引用名状态；没列的按没设置、能写。null = 宿主没给凭据通道。 */
@@ -253,6 +255,7 @@ export function createFakeGateway(init: FakeGatewayInit = {}): FakeGateway {
     useDeletions() {
       return useSyncExternalStore(deletions.subscribe, deletions.get)
     },
+    async readEnvironment() { return init.environment },
     async openPath(path, action) {
       opened.push(action === 'reveal' ? { path, action } : { path })
       return init.openOk ?? true

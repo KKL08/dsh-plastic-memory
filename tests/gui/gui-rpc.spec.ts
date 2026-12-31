@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { MEMORY_RPC_PING, MEMORY_RPC_RUN } from '../../src/gui/contract.ts'
+import { MEMORY_RPC_ENVIRONMENT, MEMORY_RPC_PING, MEMORY_RPC_RUN } from '../../src/gui/contract.ts'
 import { createMemoryRpcHandler, type MemoryRpcPeer } from '../../src/gui/rpc.ts'
 
 const owner: MemoryRpcPeer = { principal: { kind: 'owner' } }
@@ -14,6 +14,7 @@ function subject(options: { hasCommand?: boolean; agents?: Record<string, unknow
       if (id === 'session-held') throw Object.assign(new Error('session is open in another window'), { code: 'session/writer-held' })
       return (options.agents ?? { 'session-1': { id: 'agent-1' } })[id]
     },
+    environment: () => ({ hostVersion: '0.4.0-rc.1', system: 'Linux (Linux 6.8.0, x64)' }),
   })
   return { run, handler }
 }
@@ -32,10 +33,17 @@ describe('记忆面板的 RPC 通道', () => {
     expect(run).not.toHaveBeenCalled()
   })
 
-  it('调用方不是 owner：拒绝，ping 也不放行', async () => {
+  it('environment：不用会话、不碰命令处理器，只回宿主版本和操作系统', async () => {
+    const { run, handler } = subject({ hasCommand: false })
+    expect(await handler(MEMORY_RPC_ENVIRONMENT, {}, signal, owner))
+      .toEqual({ ok: true, value: { hostVersion: '0.4.0-rc.1', system: 'Linux (Linux 6.8.0, x64)' } })
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('调用方不是 owner：拒绝，ping 和 environment 也不放行', async () => {
     const { run, handler } = subject()
     for (const peer of [{ principal: { kind: 'viewer' } }, {}, undefined]) {
-      for (const endpoint of [MEMORY_RPC_RUN, MEMORY_RPC_PING]) {
+      for (const endpoint of [MEMORY_RPC_RUN, MEMORY_RPC_PING, MEMORY_RPC_ENVIRONMENT]) {
         const result = await handler(endpoint, { sessionId: 'session-1', input: 'forget {}' }, signal, peer as MemoryRpcPeer)
         expect(result).toMatchObject({ ok: false, error: { code: 'plastic-memory/forbidden' } })
       }

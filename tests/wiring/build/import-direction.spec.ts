@@ -467,12 +467,15 @@ describe('import 方向：GUI 两条边', () => {
     expect(violations).toEqual([])
   })
 
-  it('client/ 只 import 本目录与 src/gui/contract', () => {
+  it('client/ 只 import 本目录与 src/gui/contract；包清单只有设置页能引，而且只引版本号', () => {
+    // 整个引进来会把清单全文打进界面
+    const isPluginVersion = (e: ImportEdge) =>
+      e.from === 'client/hosts/dsh/settings/SettingsPage' && pointsTo(e) === 'package.json' && e.names?.join() === 'version'
     // 裸包名由构建的 external 白名单与工厂格式测试把关
     const violations = clientEdges
       .filter((e) => {
         const to = pointsTo(e)
-        return to !== undefined && !to.startsWith('client/') && !CLIENT_ALLOWED_SRC.has(to)
+        return to !== undefined && !to.startsWith('client/') && !CLIENT_ALLOWED_SRC.has(to) && !isPluginVersion(e)
       })
       .map(e => `${e.from} → ${e.spec}`)
     expect(violations).toEqual([])

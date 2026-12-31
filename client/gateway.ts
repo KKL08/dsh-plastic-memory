@@ -7,7 +7,7 @@ import { createContext, useContext } from 'react'
 import {
   GUI_CHECKUP_VIEW_FILE, GUI_PROJECTS_VIEW_FILE, GUI_SESSION_WORKSPACE_MAP_FILE, GUI_VIEW_DIR, GUI_VIEW_FILES, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_COMMAND_NAME, sessionViewFile,
   checkupViewSchema, deletedViewSchema, healthViewSchema, libraryViewSchema, pendingViewSchema, projectsViewSchema, sessionViewSchema, sessionWorkspaceMapViewSchema, workspaceMapViewSchema,
-  type MemoryCommand, type MemoryCommandResult, type ProjectName,
+  type HostEnvironment, type MemoryCommand, type MemoryCommandResult, type ProjectName,
 } from '../src/gui/contract.ts'
 import type { Deletions } from './deletions.ts'
 import { workspaceOf, type BorrowedSession, type WorkspaceMap } from './session-pick.ts'
@@ -100,6 +100,8 @@ export interface MemoryGateway {
   readFile(sessionId: string, path: string): Promise<string | undefined>
   /** 用默认应用打开宿主上的文件，或在文件管理器中显示；宿主接受为 true。 */
   openPath(path: string, action?: 'open' | 'reveal'): Promise<boolean>
+  /** 宿主版本和操作系统，经插件自己的通道查，不借会话；没有连接服务或查询失败时为 undefined。 */
+  readEnvironment(): Promise<HostEnvironment | undefined>
   /** hook：宿主凭据库里一个引用名的状态和写、删（值从不回传，也不经 `/memory` 命令）。 */
   useCredential(ref: string): Credential
 }

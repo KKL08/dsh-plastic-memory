@@ -42,7 +42,7 @@
 | `subagent.maxSavesPerSession`    | `10`              | 每个子 agent 会话最多新建几条记忆（只能在配置文件里改），改了下一次保存生效 |
 | `accent`                         | `'ella'`          | 界面主题色：`ella`（艾拉主题色）/ `blue-whale`（大肥鱼主题色，跟随 DeepSeek Harness 品牌蓝） |
 | `timelineView`                   | `true`            | 实验：记忆查看的分组方式里有没有「按时间线」；设置页「其他设置 › 按时间线查看记忆」 |
-| `memoryRoot`                     | `''`              | 存储根路径，缺省为 `~/.lightcone/plastic-memory/memories`；`DSH_HOME` 指向别处时为 `$DSH_HOME/memories`；改了要重启 DeepSeek Harness 才生效                     |
+| `memoryRoot`                     | `''`              | 存储根路径，缺省为 `~/.lightcone/plastic-memory/memories`；`DSH_HOME` 指向别处时为 `$DSH_HOME/memories`；只有 `~/.dsh` 在单独的磁盘上，并且缺省位置还没有记忆时，为 `~/.dsh/memories`；改了要重启 DeepSeek Harness 才生效                     |
 | `search.source`                  | `'both'`          | 检索查哪里：`both` 记忆和过往对话的原话 / `memory` 只查记忆 / `dialogue` 只查原话；设置页「检索策略」 |
 | `search.memoryQuotes`            | `true`            | 检索结果里排前三、且含全部关键词的记忆附上出处那一轮的一问一答；设置页「记忆附带出处原话」 |
 | `search.dialogueTokenBudget`     | 不设              | 每次检索「其他原话」最多多少 token，按 300 一段向下取整、最少 300。只在配置文件里起作用，不设就不单独限制；在设置页改动并保存「每次检索最多返回」时，这一项会被一并清除 |

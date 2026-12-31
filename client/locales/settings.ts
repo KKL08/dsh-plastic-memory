@@ -31,6 +31,10 @@ export const settingsZh = {
   'settings.accent.blue-whale': '大肥鱼主题色',
   'settings.timeline.label': '按时间线查看记忆',
   'settings.timeline.hint': '记忆页的分组方式里多一个「按时间线」：按主题画出每条记忆什么时候改过、出自哪次对话。',
+  'settings.feedback.label': '反馈与建议',
+  'settings.feedback.hint': '在 GitHub 上提交，反馈问题时会带上版本和系统信息。',
+  'settings.feedback.bug': '反馈问题',
+  'settings.feedback.feature': '提交建议',
 
   'settings.scene.label': '场景',
   'settings.scene.custom': '通用',
@@ -565,6 +569,10 @@ export const settingsEn: Record<keyof typeof settingsZh, string> = {
   'settings.accent.blue-whale': 'Blue Whale',
   'settings.timeline.label': 'View memories by timeline',
   'settings.timeline.hint': 'Adds a By timeline option to grouping on the Memory page, showing by topic when each memory changed and which chat it came from.',
+  'settings.feedback.label': 'Feedback',
+  'settings.feedback.hint': 'Submit on GitHub. Bug reports include version and system details.',
+  'settings.feedback.bug': 'Report a bug',
+  'settings.feedback.feature': 'Suggest a feature',
 
   'settings.scene.label': 'Scene',
   'settings.scene.custom': 'General',

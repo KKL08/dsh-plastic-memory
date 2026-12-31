@@ -40,6 +40,11 @@ export function userDir(): string {
   return resolveEnvDir(process.env[USER_DIR_ENV], defaultUserDir())
 }
 
+/** 用户用环境变量自己指定了用户目录。空白当没设，同 resolveEnvDir。 */
+export function isUserDirChosen(): boolean {
+  return (process.env[USER_DIR_ENV] ?? '').trim() !== ''
+}
+
 /** 用户目录下的记忆根：记忆不跟着某个宿主走时放在这里。 */
 export function userMemoryRoot(): string {
   return join(userDir(), 'memories')
