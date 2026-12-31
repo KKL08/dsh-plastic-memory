@@ -74,10 +74,10 @@ export function createHostCandidates(deps: { search: SessionSearch; tokenizer():
   return {
     prepare: async () => {
       const tokenizer = await deps.tokenizer()
-      return async ({ query: asked, sessionIds, contextFilter: { excludeMessages }, includeTools, evidence, currentSessionId, deadline }) => {
+      return async ({ query: asked, sessionIds, contextFilter: { excludeMessages }, includeTools, conditions, evidence, currentSessionId, deadline }) => {
         if (currentSessionId === undefined || deadline === undefined) throw new Error('用宿主搜索取候选要给当前会话和截止时间')
         const query = [...asked].slice(0, DIALOGUE_QUERY_MAX_CHARS).join('')
-        const found = await readHostMessages({ query, sessionIds, current: { sessionId: currentSessionId, inContextSeqs: excludeMessages?.seqs }, includeTools, deadline }, { search: deps.search, tokenizer, evidence })
+        const found = await readHostMessages({ query, sessionIds, current: { sessionId: currentSessionId, inContextSeqs: excludeMessages?.seqs }, includeTools, conditions, deadline }, { search: deps.search, tokenizer, evidence })
         if (found.kind === 'unavailable') return found
         const words = found.words.map(word => ({ ...word, folded: foldForMatch(word.literal) }))
         const wordsIn = (folded: string) => words.filter(word => folded.includes(word.folded))

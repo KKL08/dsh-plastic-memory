@@ -2,6 +2,7 @@ import { executeSearch, renderSearchResult, type SearchArgs, type SearchToolDeps
 import { defineMemoryTool } from './tool-definition.ts'
 import type { TypeRegistry } from '../type-registry.ts'
 import { SEARCH_SOURCES } from '../contract-codes.ts'
+import { SEARCH_ROLES } from '../search/search-conditions.ts'
 import { DIALOGUE_MAX_WINDOWS } from '../search/dialogue-windows.ts'
 
 /**
@@ -69,6 +70,9 @@ export function searchDefinition(deps: SearchToolDeps) {
       scope: { type: 'string', enum: ['global', 'workspace', 'all-visible'], description: '缺省 all-visible，即全局加当前项目。' },
       limit: { type: 'number', description: `记忆每页最多几条，缺省 10，最大 50。原话一次最多 ${DIALOGUE_MAX_WINDOWS} 组，不归它管。` },
       match: { type: 'string', enum: ['any', 'all'], description: '缺省 any，返回全部命中，按命中程度排；all 只要含全部关键词的记忆。' },
+      after: { type: 'string', description: '只看这个时间起的记忆和原话，配 query 用。可填日期 2026-12-24、带时刻的 2026-12-24 15:00，或往回算的 24h、7d、2w。' },
+      before: { type: 'string', description: '只看这个时间之前的记忆和原话，配 query 用。可填 2026-12-31、2026-12-31 15:00、24h、7d、2w。' },
+      role: { type: 'string', enum: [...SEARCH_ROLES], description: '只看谁说的原话，配 query 用。可填 user（用户）、assistant（助手）。' },
     },
     execute: (args: SearchArgs, call) => executeSearch(args, call, deps),
     render: result => renderSearchResult(result),

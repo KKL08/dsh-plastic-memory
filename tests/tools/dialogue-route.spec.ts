@@ -12,7 +12,7 @@ import type { RawEvent } from '../../src/session-log.ts'
 import { DIALOGUE_RECORDS_FILE } from '../../src/storage/paths.ts'
 import { searchDialogue } from '../../src/tools/dialogue-search.ts'
 import { MEMORY_BRIDGE_DEADLINE_MS } from '../../src/tools/memory-bridge.ts'
-import { executeSearch, renderSearchResult } from '../../src/tools/search.ts'
+import { executeSearch, renderSearchResult, type SearchArgs } from '../../src/tools/search.ts'
 import { VectorBackfill } from '../../src/vector/backfill.ts'
 import { QUERY_TIMEOUT_MS } from '../../src/vector/embedding.ts'
 import { ownDirectory } from '../helpers/attribution.ts'
@@ -75,8 +75,8 @@ function world(talks: Record<string, string[]>, { route, index = route === 'host
   if (route !== undefined) capabilities.hostSearch = { search: corpus, routing: { isAvailable: () => state.route === 'host' } }
   const core = assembleCore(inputs)
   cleanups.push(...core.cleanups)
-  const run = async (query: string) => {
-    const result = await executeSearch({ query }, fakeExec(), core.toolDeps.search)
+  const run = async (query: string, args: Partial<SearchArgs> = {}) => {
+    const result = await executeSearch({ query, ...args }, fakeExec(), core.toolDeps.search)
     return { result, text: renderSearchResult(result) }
   }
   const collect = () => core.dialogueCatchup.beforeSearch({ sessionId: CURRENT, workspacePath: '/proj', isSubagent: false }, 60_000, 60_000)
@@ -579,4 +579,14 @@ describe('已归档的会话', () => {
     expect(sorted.quotes).toEqual(plain.quotes)
     expect(sorted.others).toEqual(['liveShort#11', 'oldShort#11'])
   })
+})
+
+it('走宿主搜索又带条件：说明可能没查全，不下没有全中的结论，也不说范围外', async () => {
+  const { run } = world({ a: ['灰度'], b: ['灰度比例'] }, { route: 'host', source: 'dialogue' })
+  const args = { before: new Date(SOURCE_TIME + 60_000).toISOString().slice(0, 16) + 'Z' }
+  expect((await run('灰度 比例', args)).text).toContain('灰度比例')
+  for (const text of [(await run('灰度 回滚', args)).text, (await run('回滚', args)).text]) {
+    expect(text).toContain(DIALOGUE_INCOMPLETE_NOTES.conditioned)
+    expect(text).not.toMatch(/没有一条消息|范围外|这个范围内没有找到/)
+  }
 })

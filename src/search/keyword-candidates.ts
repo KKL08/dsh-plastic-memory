@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers/promises'
 import type { KeywordMessage, KeywordReader, KeywordScope } from '../storage/dialogue-keywords.ts'
-import { COMMON_TERM_RATIO, COVERAGE_ORDER_MAX_TERMS, DIALOGUE_CANDIDATE_LIMIT, DIALOGUE_EVIDENCE_MAX_TOKENS, DIALOGUE_QUERY_MAX_CHARS, MISSED_HIT_MIN_WORDS, queryTermsOf } from './dialogue-candidates.ts'
+import { COMMON_TERM_RATIO, CONDITIONED_COMMON_MIN, COVERAGE_ORDER_MAX_TERMS, DIALOGUE_CANDIDATE_LIMIT, DIALOGUE_EVIDENCE_MAX_TOKENS, DIALOGUE_QUERY_MAX_CHARS, MISSED_HIT_MIN_WORDS, queryTermsOf } from './dialogue-candidates.ts'
 import type { DialogueCandidateInput, DialogueCandidateLookup, DialogueCandidateProvider } from './dialogue-candidates.ts'
 import { keywordBody, keywordFrequency, keywordHits, keywordTerms, keywordWhole } from './dialogue-keyword-text.ts'
 import type { KeywordBody, KeywordTerm } from './dialogue-keyword-text.ts'
@@ -8,6 +8,7 @@ import { createDialoguePicker, dialogueTermScore, DIALOGUE_TIER_ORDER } from './
 import type { DialogueMessageCandidate, DialogueSegment } from './dialogue-rank.ts'
 import type { DialogueTokenizer } from './dialogue-tokenizer.ts'
 import { identityOf } from './message-identity.ts'
+import { SEARCH_ROLES, isInTime, matchesConditions, nearestTo, type OutsideMatch, type SearchConditions, type SearchRole } from './search-conditions.ts'
 import { CJK } from './tokenizer.ts'
 
 // 扩到四千条对前一百条的召回帮助很小，回读和规整正文却更慢。
@@ -19,6 +20,8 @@ const READ_BATCH = 100
 const SLICE_MS = 20
 // 额外读正文只为给出条数，不能挤掉候选核对的时间。
 const COUNT_LIMIT = 2000
+// 条件之外只问有没有、最近的一条在哪天，回正文核对这么多条。
+const OUTSIDE_LIMIT = 100
 const singleCjk = new RegExp(`^[${CJK}ー]$`, 'u')
 
 interface Word extends KeywordTerm {
@@ -43,8 +46,8 @@ const spreadOf = (word: Word) => word.wholeIds?.size ?? word.direct.size
 const rarityIn = (word: Word, docId: number) => word.wholeIds?.has(docId) ? word.wholeRarity : word.rarity
 
 /** 常见词仍参与全中和标注。全剔光时加回命中最少的一项，同数按查询先后。 */
-function retain(words: Word[], total: number) {
-  const threshold = Math.max(2, Math.ceil(total * COMMON_TERM_RATIO))
+function retain(words: Word[], total: number, atLeast: number) {
+  const threshold = Math.max(atLeast, Math.ceil(total * COMMON_TERM_RATIO))
   const present = words.filter(w => w.ids.size)
   const kept = present.filter(w => spreadOf(w) < threshold)
   if (!kept.length && present.length) kept.push(present.reduce((a, b) => spreadOf(a) <= spreadOf(b) ? a : b))
@@ -180,6 +183,50 @@ function createReader(evidence: DialogueCandidateInput['evidence'], deadline: nu
   return { read, state }
 }
 
+/**
+ * 条件之外有没有含全部检索项的消息，会话的放行和检索一样。先看时间内另一方说的，再看说话人符合、时间在外的，最后是两样都不符合的；
+ * 后两种各按离范围的远近。核对不上又没看完时答 undefined，不下结论。
+ */
+async function findOutside(store: KeywordReader, input: DialogueCandidateInput, conditions: SearchConditions, words: Word[], base: KeywordScope): Promise<OutsideMatch | undefined> {
+  const { evidence, contextFilter, deadline = Infinity } = input
+  const scope: KeywordScope = { sessions: base.sessions, speakers: conditions.role === undefined ? base.speakers : SEARCH_ROLES }
+  let ids: number[] | undefined
+  for (const word of words) {
+    const found = store.search(word.expressions, scope).docIds
+    const known = ids && new Set(ids)
+    ids = known ? found.filter(id => known.has(id)) : found
+    if (!ids.length) return { kind: 'none' }
+    await setImmediate()
+    if (!evidence.isCurrent()) return
+  }
+  const outside: { row: KeywordMessage; order: number; distance: number }[] = []
+  for (let start = 0; start < ids!.length; start += RANK_BATCH) {
+    for (const row of store.messages(ids!.slice(start, start + RANK_BATCH))) {
+      // 索引里没有时刻的记成 0，说不出在范围内还是范围外
+      const at = row.at || undefined
+      const isTimed = isInTime(conditions, at)
+      if (contextFilter.isInContext(row) || matchesConditions(conditions, { at, speaker: row.speaker }) || (!isTimed && at === undefined)) continue
+      const isSpoken = conditions.role === undefined || row.speaker === conditions.role
+      outside.push({ row, order: isTimed ? 0 : isSpoken ? 1 : 2, distance: isTimed ? 0 : nearestTo(conditions, [row.at]).distance })
+    }
+    await setImmediate()
+    if (!evidence.isCurrent()) return
+  }
+  outside.sort((a, b) => a.order - b.order || a.distance - b.distance)
+  const { read, state } = createReader(evidence, deadline)
+  const verified = new Set<number>()
+  const isRead = await read(outside.slice(0, OUTSIDE_LIMIT).map(({ row }) => row), (row, _segments, raw) => {
+    if (keywordHits(raw, words).length === words.length) verified.add(row.docId)
+  })
+  if (!isRead || state.timedOut) return
+  const best = outside.find(({ row }) => verified.has(row.docId) && !state.lost.has(row.sessionId))
+  if (!best) return outside.length > OUTSIDE_LIMIT || state.lost.size ? undefined : { kind: 'none' }
+  return {
+    kind: 'found', ...best.order > 0 && { at: best.row.at },
+    ...best.order !== 1 && { speaker: best.row.speaker as SearchRole },
+  }
+}
+
 async function rank(found: Verified[], kept: Word[], average: number, evidence: DialogueCandidateInput['evidence']) {
   // 条数核完才知道精排的稀有度。词频和整词折扣在读正文时留好，不必重读。
   const ranked = found.map(item => ({
@@ -222,13 +269,14 @@ interface Dependencies {
 }
 
 async function lookup(deps: Dependencies, tokenizer: DialogueTokenizer, input: DialogueCandidateInput): ReturnType<DialogueCandidateLookup> {
-  const { evidence, includeTools, sessionIds, deadline = Infinity } = input
+  const { evidence, includeTools, sessionIds, conditions, deadline = Infinity } = input
   const unavailable = { kind: 'unavailable' } as const
   const query = [...input.query].slice(0, DIALOGUE_QUERY_MAX_CHARS).join('')
   const store = deps.store(evidence.gen)
   const scope: KeywordScope = {
     sessions: evidence.vectorScope(sessionIds).sessions,
-    speakers: includeTools ? ['user', 'assistant', 'tool'] : ['user', 'assistant'],
+    speakers: conditions?.role ? [conditions.role] : includeTools ? ['user', 'assistant', 'tool'] : ['user', 'assistant'],
+    ...conditions && { time: conditions },
   }
   const { total, averageLength } = store.stats(scope)
   const words: Word[] = []
@@ -250,7 +298,8 @@ async function lookup(deps: Dependencies, tokenizer: DialogueTokenizer, input: D
     await setImmediate()
     if (!evidence.isCurrent()) return unavailable
   }
-  let { kept, common } = retain(words, total)
+  const commonAtLeast = conditions ? CONDITIONED_COMMON_MIN : 2
+  let { kept, common } = retain(words, total, commonAtLeast)
   const { read, state } = createReader(evidence, deadline)
   const found: Verified[] = []
   const verified = new Map<number, Word[]>()
@@ -278,7 +327,7 @@ async function lookup(deps: Dependencies, tokenizer: DialogueTokenizer, input: D
   if (!excluded) return unavailable
   // 保留的词其实都没有：和索引里本来就查不到一样，从剔掉的常见词里加回一个
   if (!found.length && !excluded.length && common.length && !state.timedOut && !state.lost.size) {
-    ({ kept, common } = retain(common, total))
+    ({ kept, common } = retain(common, total, commonAtLeast))
     excluded = await check()
     if (!excluded) return unavailable
   }
@@ -292,6 +341,9 @@ async function lookup(deps: Dependencies, tokenizer: DialogueTokenizer, input: D
     if (hits.length === words.length) excludedFull++
     if (hits.some(w => kept.includes(w))) excludedAny++
   })) return unavailable
+  // 数条数时只核对一部分词，有没有全中要在那之前判：索引里的全中都核对过、一条都不成立，才去看条件之外
+  const needsOutside = conditions !== undefined && words.length > 0 && !state.timedOut && !state.lost.size
+    && [...words[0]!.ids].filter(id => words.every(w => w.ids.has(id))).every(id => verified.has(id) && verified.get(id)!.length < words.length)
 
   // 已核对的候选有完整命中项，数长词时只补读其余消息。额度仍按该词的整份倒排扣。
   const counts = words.map(w => w.ids.size)
@@ -328,6 +380,11 @@ async function lookup(deps: Dependencies, tokenizer: DialogueTokenizer, input: D
   const messages = await rank(found.filter(item => !state.lost.has(item.row.sessionId)), kept, averageLength, evidence)
   if (!messages) return unavailable
   const partial = messages.filter(m => m.tier === 'partial').length
+  let outside: OutsideMatch | undefined
+  if (needsOutside && !state.timedOut) {
+    outside = await findOutside(store, input, conditions!, words, scope)
+    if (!evidence.isCurrent()) return unavailable
+  }
   const isRelaxed = words.length > 1 && messages.length === partial
   const missedHit = (segments: readonly DialogueSegment[]) => {
     const hits = keywordHits(segments.map(s => s.text).join(''), words)
@@ -351,6 +408,8 @@ async function lookup(deps: Dependencies, tokenizer: DialogueTokenizer, input: D
     excludedInContext: isRelaxed ? excludedAny : excludedFull,
     isExcludedAtLeast: state.timedOut && checked < excluded.length,
     ...isRelaxed && { missedHit },
+    ...conditions && excludedFull > 0 && { hasAllInContext: true },
+    ...outside && { outside },
     isRereadEmpty: state.lost.size > 0 && messages.length === 0, isTokenizerDegraded: tokenizer.degraded,
     incomplete: state.timedOut ? ['timed-out'] : [],
   }

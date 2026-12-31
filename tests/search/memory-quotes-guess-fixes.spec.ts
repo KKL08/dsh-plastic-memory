@@ -37,6 +37,7 @@ function setup(texts: string[]) {
   const evidence = createDialogueEvidence({
     state: () => db.state(), session: (...args) => db.session(...args), isQueued: (...args) => db.isQueued(...args),
     indexedSegmentsOf: (...args) => db.indexedSegmentsOf(...args), neighborsOf: (...args) => db.neighborsOf(...args),
+    messageSeqsIn: (...args) => db.messageSeqsIn(...args),
     turnsOf: (...args) => { turnReads++; return db.turnsOf(...args) },
     segmentsOf: (...args) => { reads.push([args[2], args[3]]); return db.segmentsOf(...args) },
   })

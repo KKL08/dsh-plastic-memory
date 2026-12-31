@@ -4,6 +4,7 @@ import { isPendingDelegated } from '../record-schema.ts'
 import { pendingLast } from '../search/ranking.ts'
 import { withinValidity } from '../record-freshness.ts'
 import { resolveLiveFirst } from '../storage/table.ts'
+import { isInTime, memoryTimes } from '../search/search-conditions.ts'
 import type { TopicCandidateSet } from '../search/topic-context.ts'
 import type { MemoryCandidate, MemoryCandidateQuery } from '../search/memory-candidates.ts'
 import type { MemoryStore } from '../store.ts'
@@ -22,7 +23,7 @@ function laneItems(keys: readonly string[]) {
 
 /** 向量命中按副本回到本次读取的记忆，接口不可用时保留关键词原序。 */
 export async function semanticMemoryCandidates(
-  { scope, types }: Pick<MemoryCandidateQuery, 'scope' | 'types'>, found: TopicCandidateSet,
+  { scope, types, time }: Pick<MemoryCandidateQuery, 'scope' | 'types' | 'time'>, found: TopicCandidateSet,
   store: MemoryStore, search: VectorSearch,
 ): Promise<readonly MemoryCandidate[]> {
   const byCopy = new Map<string, MemoryCandidate>()
@@ -35,6 +36,7 @@ export async function semanticMemoryCandidates(
     const tokenHits = found.diagnostics.tokens.map(() => false)
     for (const { record, filePath } of resolveLiveFirst(filtered, { workspacePath })) {
       if (selected.has(record.id) || record.status !== 'active' || !withinValidity(record, found.at)) continue
+      if (time && !memoryTimes(record).some(at => isInTime(time, at))) continue
       selected.set(record.id, { record, filePath, tier: 'semantic', tokenHits })
     }
     const memories = [...selected.values()].map(candidate => {

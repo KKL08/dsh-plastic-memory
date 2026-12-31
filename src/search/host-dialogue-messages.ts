@@ -1,12 +1,15 @@
 import { SKIPPED_WATERMARK } from '../storage/dialogue-records.ts'
 import type { DialogueEvidenceRead } from './dialogue-evidence.ts'
 import type { DialogueSegment } from './dialogue-rank.ts'
+import { matchesConditions, type SearchConditions } from './search-conditions.ts'
 import { queryCurrentHostHits, queryHostHits, type HostHit, type HostHitPlace, type HostHits, type HostHitVerdict, type HostHitsDeps, type HostHitsQuery } from './host-dialogue-hits.ts'
 
 /** 和取命中的查询一样，只是搜哪些字段在这里定：用户的话和助手的回复，工具输出看开关和宿主索引没索引。 */
 export interface HostMessagesQuery extends Omit<HostHitsQuery, 'fields'> {
   /** 搜不搜工具输出。 */
   includeTools: boolean
+  /** 只要符合时间和说话人的消息；带 role 时不搜工具输出。 */
+  conditions?: SearchConditions
 }
 
 /** 判断命中由这里按 evidence 给，不用调用方传。 */
@@ -53,8 +56,9 @@ export function foldForMatch(text: string): string {
  * 记忆工具和官方会话工具的结果、超长的工具输出、分叉继承来的、子代理会话里委派来的第一条任务。
  * 宿主给工具输出拼上了错误码和原因，只命中它们、正文里一个词都没有的也不给，免得占掉每个会话取多处的名额。
  */
-function judgeHit(evidence: DialogueEvidenceRead, hit: HostHitPlace, terms: readonly string[]): HostHitVerdict {
+function judgeHit(evidence: DialogueEvidenceRead, hit: HostHitPlace, terms: readonly string[], isWanted: (hit: HostHitPlace) => boolean): HostHitVerdict {
   if (evidence.indexedSegments(hit).segmentCount > 0) {
+    if (!isWanted(hit)) return 'dropped'
     if (hit.field !== 'tool-result') return 'returnable'
     const text = evidence.allSegments(hit).segments.map(segment => foldForMatch(segment.text)).join('')
     return terms.some(term => text.includes(foldForMatch(term))) ? 'returnable' : 'dropped'
@@ -68,21 +72,24 @@ function judgeHit(evidence: DialogueEvidenceRead, hit: HostHitPlace, terms: read
  * 查询是异步的，期间记录库可能换代、会话可能被移出：查完再核一次还是不是开头那一代，不是就不读正文、这一路不可用；
  * 是的话接着现读正文，中间不让出，不用查询途中读到过的。宿主没有搜索服务、查询出错、库读不了都照常抛出。
  */
-export async function readHostMessages({ includeTools, ...query }: HostMessagesQuery, { evidence, ...deps }: HostMessagesDeps): Promise<HostMessages> {
+export async function readHostMessages({ includeTools: wantsTools, conditions, ...query }: HostMessagesQuery, { evidence, ...deps }: HostMessagesDeps): Promise<HostMessages> {
   // 命中是宿主按放行清单过滤的，读正文之前自己再核一次；读不出上下文里有哪些消息时，当前会话整段不参与
   const allowed = new Set(query.sessionIds)
   if (query.current.inContextSeqs === undefined) allowed.delete(query.current.sessionId)
+  const includeTools = wantsTools && conditions?.role === undefined
   const hasToolIndex = deps.search.status().indexedFields.includes('tool-result')
-  const hitsQuery: HostHitsQuery = { ...query, fields: ['prompt', 'response', ...includeTools && hasToolIndex ? ['tool-result' as const] : []] }
+  const hitsQuery: HostHitsQuery = { ...query, fields: conditions?.role === 'user' ? ['prompt'] : conditions?.role === 'assistant' ? ['response'] : ['prompt', 'response', ...includeTools && hasToolIndex ? ['tool-result' as const] : []] }
+  const isWanted = (hit: HostHitPlace) => conditions === undefined || evidence.indexedSegments(hit).segments.slice(0, 1).some(segment => matchesConditions(conditions, segment))
   // 库在查询途中被删掉后再读会重新建出一个空库，所以先看还是不是开头那一代
-  const hitsDeps: HostHitsDeps = { ...deps, judge: (hit, terms) => allowed.has(hit.sessionId) && evidence.isCurrent() ? judgeHit(evidence, hit, terms) : 'dropped' }
+  const hitsDeps: HostHitsDeps = { ...deps, ...conditions && { isCounted: hit => evidence.isCurrent() && isWanted(hit) },
+    judge: (hit, terms) => allowed.has(hit.sessionId) && evidence.isCurrent() ? judgeHit(evidence, hit, terms, isWanted) : 'dropped' }
   const found = await queryHostHits(hitsQuery, hitsDeps)
   const { inContext, hits, incomplete } = found.words.length > 0 && allowed.has(query.current.sessionId)
     ? await queryCurrentHostHits(hitsQuery, found, hitsDeps) : { inContext: { count: 0, hasMore: false }, hits: found.hits, incomplete: [] }
   if (!evidence.isCurrent()) return { kind: 'unavailable' }
   const messages = hits.map(hit => ({ ...hit, ...evidence.allSegments(hit) })).filter(message => message.segmentCount > 0)
   return {
-    terms: found.terms, words: found.words, kind: 'ready', messages, incomplete: [...new Set([...found.incomplete, ...incomplete])],
+    terms: found.terms, words: found.words, kind: 'ready', messages, incomplete: [...new Set([...found.incomplete, ...incomplete, ...conditions ? ['conditioned' as const] : []])],
     lostCount: hits.length - messages.length, isToolOutputUnindexed: includeTools && !hasToolIndex, inContext,
   }
 }

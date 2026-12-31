@@ -4,6 +4,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { inTransaction, isSqliteBusy, isSqliteCorrupt, loadSqliteQuietly, type SqliteModule } from './root-lock.ts'
 import { describeError } from './state-files.ts'
 import type { MemoryLogger } from './table.ts'
+import type { SearchConditions } from '../search/search-conditions.ts'
 
 /**
  * 对话记录库：从会话日志算出来的原话段，供原话检索用。一个 SQLite 库，放在记忆根之外、每台机器一份，删了能从会话日志整份重建。
@@ -353,6 +354,21 @@ export class DialogueRecordStore {
   /** 这一代里收过、没被移出的会话 id。对账时拿它和现有的会话比。 */
   sessionIds(gen: number): string[] {
     return this.run(db => (db.prepare('SELECT session_id FROM sessions WHERE gen = ? AND is_removed = 0 ORDER BY session_id').all(gen) as Array<{ session_id: string }>).map(r => r.session_id))
+  }
+
+  /** 符合时间和说话人的消息，按会话归好。没有时刻的消息不符合任何时间条件。 */
+  messageSeqsIn(gen: number, { after, before, role }: SearchConditions): Map<string, Set<number>> {
+    const wanted = [['at >= ?', after], ['at < ?', before], ['speaker = ?', role]].filter((pair): pair is [string, string | number] => pair[1] !== undefined)
+    return this.run(db => {
+      const found = new Map<string, Set<number>>()
+      const rows = db.prepare(`SELECT session_id, seq FROM segments WHERE gen = ? AND segment = 0${wanted.map(([sql]) => ` AND ${sql}`).join('')}`)
+        .all(gen, ...wanted.map(([, value]) => value)) as Array<{ session_id: string; seq: number }>
+      for (const { session_id: id, seq } of rows) {
+        if (!found.has(id)) found.set(id, new Set())
+        found.get(id)!.add(seq)
+      }
+      return found
+    })
   }
 
   /** 对账只取已收过事件的会话。空轮也有水位，不能从段表反推。 */

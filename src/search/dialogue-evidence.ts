@@ -1,6 +1,7 @@
 import type { DialogueRecordStore, DialogueSearchOptions, DialogueSessionState } from '../storage/dialogue-records.ts'
 import type { DialogueNeighbors, DialogueSegment } from './dialogue-rank.ts'
 import { messageKey, type MessageIdentity } from './message-identity.ts'
+import type { SearchConditions } from './search-conditions.ts'
 import { MESSAGE_INDEX_RULE } from './segments.ts'
 
 /**
@@ -14,7 +15,11 @@ export interface DialogueEvidence {
 }
 
 /** 向量一路要的范围：这次读的那一代，和各会话的修订号。修订号随命中带回，补读前核对。 */
-export interface DialogueVectorScope { gen: number; sessions: Array<{ sessionId: string; revision: number }> }
+export interface DialogueVectorScope {
+  gen: number
+  /** seqs：带条件时只看这几条消息，至少有一条。 */
+  sessions: Array<{ sessionId: string; revision: number; seqs?: ReadonlySet<number> }>
+}
 
 /** 一次读取：各方法读的都是开头定下的那一代。全部同步，读完一组相关的内容之前不让出，中途就不会换代或删库。 */
 export interface DialogueEvidenceRead {
@@ -24,8 +29,8 @@ export interface DialogueEvidenceRead {
   readonly gen: number
   /** 库里现在读的还是不是开头定下的那一代。让出过之后，接着读之前先问。 */
   isCurrent(): boolean
-  /** 这些会话里收过、没被移出的，按传入的先后。 */
-  vectorScope(sessionIds: Iterable<string>): DialogueVectorScope
+  /** 这些会话里收过、没被移出的，按传入的先后。带条件时只留有符合条件的消息的会话。 */
+  vectorScope(sessionIds: Iterable<string>, conditions?: SearchConditions): DialogueVectorScope
   /** 一条消息开头约 6000 token 的各段和它的总段数；消息不在了给空段、总段数 0。同一次读取里每条消息只查一次库。 */
   indexedSegments(message: MessageIdentity): { segments: DialogueSegment[]; segmentCount: number }
   /** 一条消息的全部段；消息不在了给空段、总段数 0。每次现读：同一次读取里让出过之后，会话可能已经被移出。 */
@@ -42,7 +47,7 @@ export interface DialogueEvidenceRead {
   isQueued(sessionId: string): boolean
 }
 
-type EvidenceStore = Pick<DialogueRecordStore, 'state' | 'session' | 'isQueued' | 'indexedSegmentsOf' | 'segmentsOf' | 'neighborsOf' | 'turnsOf'>
+type EvidenceStore = Pick<DialogueRecordStore, 'state' | 'session' | 'isQueued' | 'indexedSegmentsOf' | 'segmentsOf' | 'neighborsOf' | 'turnsOf' | 'messageSeqsIn'>
 
 /** 由对话记录库实现的证据读取：库里会话序号不重用，读的时候只用身份里的会话和序号。 */
 export function createDialogueEvidence(store: EvidenceStore): DialogueEvidence {
@@ -54,13 +59,18 @@ export function createDialogueEvidence(store: EvidenceStore): DialogueEvidence {
         const current = store.state()
         return current.status !== 'none' && current.read.gen === gen
       },
-      vectorScope: sessionIds => ({
-        gen,
-        sessions: [...sessionIds].flatMap(sessionId => {
-          const session = store.session(gen, sessionId)
-          return session !== undefined && !session.isRemoved ? [{ sessionId, revision: session.revision }] : []
-        }),
-      }),
+      vectorScope: (sessionIds, conditions) => {
+        const wanted = conditions && store.messageSeqsIn(gen, conditions)
+        return {
+          gen,
+          sessions: [...sessionIds].flatMap(sessionId => {
+            const seqs = wanted?.get(sessionId)
+            if (wanted && !seqs) return []
+            const session = store.session(gen, sessionId)
+            return session !== undefined && !session.isRemoved ? [{ sessionId, revision: session.revision, ...seqs && { seqs } }] : []
+          }),
+        }
+      },
       indexedSegments: message => {
         const key = messageKey(message)
         let read = indexed.get(key)

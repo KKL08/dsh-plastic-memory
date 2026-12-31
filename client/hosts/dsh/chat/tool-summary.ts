@@ -64,6 +64,15 @@ export function isGlobalConfirmPending(text: string): boolean {
 /** 原话没查成、改查了记忆时，结果开头单独一行的说明（`renderSearchResult` 的 pathNote），后面紧跟记忆检索结果。 */
 const PATH_NOTES = ['当前设置是只查记忆，这次没有查过往对话的原话。', '过往对话的原话暂时查不了，这次只查了记忆。', '过往对话的原话这次没在时限内查完，只查了记忆；需要原话时可以再搜一次。', '这次读不到会话信息，过往对话的原话没查。']
 
+/** 带时间或说话人条件时，结果第一行是这次的范围（服务端 `conditionsNote`），去掉它再照原来的规则读。 */
+function withoutConditions(args: Args, text: string): string {
+  const isConditioned = [args.after, args.before, args.role].some(value => str(value) !== '')
+  return isConditioned ? text.replace(/^(?:只看 |原话只看|这次只查了记忆，role )[^\n]*\n/, '') : text
+}
+
+/** 过往对话一条都没找到的几种写法（服务端 DIALOGUE_NO_HIT、RANGE_NO_HIT、RANGE_NO_HIT_BESIDES_CONTEXT），各自独占一行。 */
+const DIALOGUE_NO_HITS = ['过往对话里没有找到。', '这个范围内没有找到。', '除了还在当前上下文里的，这个范围内没有找到。']
+
 function pathNoteOf(text: string): string | undefined {
   return PATH_NOTES.find(note => text.startsWith(`${note}\n`))
 }
@@ -134,9 +143,9 @@ function searchSummary(args: Args, resultText: string | null): Summary {
   }
   // 结果以路径说明开头时原话没查成、改查了记忆，照关键词检索数
   if (args.source === 'dialogue' && topic === '' && (resultText === null || pathNoteOf(resultText) === undefined)) {
-    // 原话按会话和轮分组，数不出说得清的条数：只说搜了过往对话，说明里有「过往对话里没有找到。」这一行时说没搜到
+    // 原话按会话和轮分组，数不出说得清的条数：只说搜了过往对话，说明里有没找到的那一行时说没搜到
     if (resultText === null) return { key: 'chat.tool.search.dialogue.running', params: { query } }
-    const isNoHit = resultText.split('\n').includes('过往对话里没有找到。')
+    const isNoHit = resultText.split('\n').some(line => DIALOGUE_NO_HITS.includes(line))
     return { key: isNoHit ? 'chat.tool.search.dialogue.none' : 'chat.tool.search.dialogue.done', params: { query } }
   }
   if (query.trim() === '' && types.length > 0) {
@@ -208,7 +217,7 @@ export function toolSummary(toolName: MemoryToolName | typeof DREAM_SUBMIT_TOOL,
       return { key: result === undefined ? notSaved : `chat.tool.save.${result.kind}`, params: { name: str(args.name) || (result?.name ?? name) } }
     }
     case 'memory_search':
-      return searchSummary(args, resultText)
+      return searchSummary(args, resultText === null ? null : withoutConditions(args, resultText))
     case 'memory_forget': {
       if (resultText === null) {
         const ids = list(args.ids).length

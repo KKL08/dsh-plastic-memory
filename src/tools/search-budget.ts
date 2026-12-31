@@ -3,6 +3,7 @@ import type { ToolResultLimit } from '../capabilities/tool-result-limit.ts'
 import type { MemoryRecord } from '../record-schema.ts'
 import { formatIndexLine } from '../index-line.ts'
 import { DIALOGUE_AS_DATA_NOTE, DIALOGUE_QUOTE_TAG, memoryQuoteStatus } from '../search/dialogue-format.ts'
+import { repeatedConditions } from '../search/search-conditions.ts'
 import { finalQuoteBlock, quoteMessageTexts, quoteSegments, renderQuoteBlock, type MemoryQuoteBlock } from './memory-quotes.ts'
 import { renderDialogueSearch, type FinishedDialogue, type FullDialogueSegment } from './dialogue-search.ts'
 import { historyPageNote, type HistoryListing, type HistoryVersionInfo } from './search-history.ts'
@@ -585,7 +586,7 @@ function budgetLine(o: DraftOutcome, st: FitState, budget: SearchBudget, hits: r
   ].filter(x => x !== undefined)
   const sentences = [
     parts.length > 0 ? `${parts.join('，')}。` : undefined,
-    canResumeDialogue && st.dialogueKept < fullDialogueSegments(o) ? '省略的原话，原样带上 query、不带 offset 再搜一次，会接着给。' : undefined,
+    canResumeDialogue && st.dialogueKept < fullDialogueSegments(o) ? `省略的原话，原样带上 query${repeatedConditions(o.dialogue?.conditions)}不带 offset 再搜一次，会接着给。` : undefined,
     excerpted + headOnly > 0 || st.headLevel > 0 ? '要某条的全文，query 填它的 id、source 传 memory，或读头行末尾的路径。' : undefined,
     st.isOver && pinned ? `按 id 查的这条全文照给，超出本次输出上限 ${budget.chars} 字${st.isOverThreshold ? '，DeepSeek Harness 压缩上下文时可能被裁掉中间部分' : ''}。` : undefined,
     st.isChanged && thresholdLimitedLow(budget) !== undefined ? '当前上限偏低，更多条目可能只给节选。' : undefined,

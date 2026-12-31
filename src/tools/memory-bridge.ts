@@ -1,4 +1,5 @@
 import { sessionScopeOf, visibleScope } from '../scope.ts'
+import type { TimeRange } from '../search/search-conditions.ts'
 import { findMemoryCandidates, type MemoryCandidate, type MemoryCandidateDeps } from '../search/memory-candidates.ts'
 
 /** 只查原话时，语义桥取几条记忆候选（同记忆检索缺省返回的条数）。 */
@@ -16,7 +17,7 @@ export const MEMORY_BRIDGE_DEADLINE_MS = 2500
  * scope 为 workspace 而当前会话没有工作目录、或为 global 而会话不用全局记忆时不读，返回空。出错照常抛，由调用方丢掉这一路。
  */
 export async function memoryBridgeCandidates(
-  q: { query: string; types?: readonly string[]; scope?: 'global' | 'workspace' | 'all-visible' },
+  q: { query: string; types?: readonly string[]; scope?: 'global' | 'workspace' | 'all-visible'; time?: TimeRange },
   workspacePath: string | undefined,
   deps: MemoryCandidateDeps,
   /** 这场会话用不用全局记忆；不给按用（见 sessionScopeOf）。 */

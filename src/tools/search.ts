@@ -13,12 +13,13 @@ import { QUERY_TIMEOUT_MS } from '../vector/embedding.ts'
 import type { VectorLayer, VectorSearch } from '../vector/lifecycle.ts'
 import { semanticMemoryCandidates } from './semantic-memory.ts'
 import type { SearchTier } from '../search/ranking.ts'
-import type { MemoryCandidate, MemoryTermHitCount } from '../search/memory-candidates.ts'
+import type { MemoryCandidate, MemoryOutside, MemoryTermHitCount } from '../search/memory-candidates.ts'
 import { memoryLane, mergeLimitOf, quoteMemories, withDialogueSegments, type MemoryQuoteDeps, type MemoryQuotes } from './memory-quotes.ts'
 import { segmentKey } from '../search/message-identity.ts'
 import { memoryLabelOf } from '../search/memory-quotes.ts'
 import type { FullTextLedger, SegmentGiven } from '../search/full-text-ledger.ts'
 import { matchWindows } from '../search/window.ts'
+import { conditionsNote, hasTime, memoryTimes, nearestTo, outsideHint, parseConditions, RANGE_NO_HIT, type OutsideMatch, type SearchConditions, type SearchRole } from '../search/search-conditions.ts'
 import { judgeTopHit, matchedTerms } from '../search/coverage.ts'
 import type { TypeRegistry } from '../type-registry.ts'
 import type { CallerIdentity, ContextHost } from '../capabilities/caller-identity.ts'
@@ -93,6 +94,8 @@ interface SearchRun {
   wasGiven?: SegmentGiven
   /** 这次给出的原话段会登记进账本：没列出的命中，原样带上 query 再搜能接着给。 */
   canContinue: boolean
+  /** 这次只查哪段时间、谁说的。 */
+  conditions?: SearchConditions
   semantic?: { deadline: number; search?: Promise<VectorSearch | undefined> }
 }
 
@@ -129,6 +132,12 @@ export interface SearchArgs {
   topic?: string
   /** 翻页：跳过前面多少条，缺省 0。只收不小于 0 的整数；配 topic、关键词检索、只填 types 的列表都能用，原话不翻页。 */
   offset?: number
+  /** 只看这个时间起的，含这一刻；配 query 用，写法见 parseConditions。 */
+  after?: string
+  /** 只看这个时间之前的，不含这一刻。 */
+  before?: string
+  /** 只看谁说的原话，不管记忆。 */
+  role?: SearchRole
 }
 
 /** 命中依据：这条结果是怎么找到的。开放取值，读的一侧遇到不认识的值照常显示结果。 */
@@ -301,6 +310,8 @@ export const RETRY_HINT = '命中弱，可以换同义词、换成另一种语�
 export const OR_FALLBACK_NOTE = '没有记忆同时含全部关键词，以下按相关性排序。'
 export const LOW_COVERAGE_NOTE = `没有记忆同时含全部关键词，排第一的对上的查询内容不到一半，以下按相关性排序。${RETRY_HINT}`
 export const SUBSTRING_FALLBACK_NOTE = `没有记忆命中关键词，以下只是查询原文的片段字面对上的结果。${RETRY_HINT}`
+/** 限了时间、范围内有同时含全部关键词的（在以前的状态里），但这一页的当前内容都不全时的说明：不说没有。 */
+export const CURRENT_PARTIAL_NOTE = '这次给出的记忆，当前内容最多只含部分关键词，以下按相关性排序。'
 /** 返回列表里只有旧状态命中时的说明（码 prior-state-only）：查询的关键词只在这些记忆以前的内容里，正文给的是现在的内容。 */
 export const PRIOR_STATE_ONLY_NOTE = '查询的关键词只出现在以下记忆以前的状态里，各条头行写了命中的旧状态摘录；正文是现在的内容。'
 
@@ -396,7 +407,8 @@ export function memoryPageNote(page: MemoryPage, shown: number): string | undefi
  * 把命中结果渲染成给模型看的一段文本：有说明先写说明，再列命中（头行末尾带文件绝对路径）。纯函数。
  * 节选条目在头行路径前标字数，路径保持在行末；有节选条目时开头说明最后接节选说明。
  */
-export function renderSearchResult(result: { hits: SearchHit[]; note?: string; moreNote?: string; budgetNote?: string; quoteNote?: string; dialogueText?: string; onlyDialogue?: boolean; pathNote?: string; history?: HistoryListing; version?: HistoryVersionInfo; matchedTopics?: TopicRef[]; catalog?: TopicRef[]; topicNote?: string; browse?: TopicBrowse; isTopicCatalog?: boolean }): string {
+export function renderSearchResult(result: { hits: SearchHit[]; note?: string; moreNote?: string; budgetNote?: string; quoteNote?: string; dialogueText?: string; onlyDialogue?: boolean; pathNote?: string; history?: HistoryListing; version?: HistoryVersionInfo; matchedTopics?: TopicRef[]; catalog?: TopicRef[]; topicNote?: string; browse?: TopicBrowse; isTopicCatalog?: boolean; conditionsNote?: string }): string {
+  if (result.conditionsNote !== undefined) return `${result.conditionsNote}\n${renderSearchResult({ ...result, conditionsNote: undefined })}`
   if (result.history !== undefined) {
     const h = result.history
     return [
@@ -490,7 +502,7 @@ async function executeMemorySearch(
     : a.scope === 'workspace' && workspacePath
       ? { kind: 'workspace', workspacePath }
       : visibleScope(sessionScope)
-  const found = await findTopicCandidates({ query: a.query ?? '', types: a.types, scope: scopeFilter, topic: a.topic, includesPriorState: true }, deps)
+  const found = await findTopicCandidates({ query: a.query ?? '', types: a.types, scope: scopeFilter, topic: a.topic, time: run.conditions, includesPriorState: true }, deps)
   const now = found.at
   const { topics } = found
   // 主题信息按组算一次；关键词预筛与整范围读取可能选中同 id 的不同副本。
@@ -548,7 +560,7 @@ async function executeMemorySearch(
     // 包括整范围读取和融合在内，向量一路超时或出错都不影响已经算完的关键词结果。
     const semantic = await runPath('semantic', async () => {
       const search = await (run.semantic?.search ?? vectors.prepareQuery(a.query!, exec.signal, Date.now() + remainingMs))
-      return search ? semanticMemoryCandidates({ scope: scopeFilter, types: a.types }, found, deps.store, search) : ranked
+      return search ? semanticMemoryCandidates({ scope: scopeFilter, types: a.types, time: run.conditions }, found, deps.store, search) : ranked
     }, remainingMs, Date.now)
     if (semantic.ok) ranked = semantic.value
   }
@@ -580,6 +592,10 @@ async function executeMemorySearch(
   // 优先级（结果只带一个码）：no-workspace（上面已返回）→ types-no-records → all-no-hit → 三码；类型缺失时候选为空，后面几码本就不成立
   let note: { noteCode: SearchNoteCode; note: string } | undefined =
     typesNote === undefined ? undefined : { noteCode: 'types-no-records', note: typesNote }
+  // 限了时间时：范围内有没有全中按全部命中算，不只看这一页；没有时用同一组词看范围外
+  const isTimed = hasTime(run.conditions)
+  const hasAllInRange = isTimed && tokens.length > 0 && allOnly.length > 0
+  const outside = hasAllInRange || isDirect ? undefined : outsideOf(found.outside, run.conditions)
   // 逐词命中那一行单独记下：输出超长时它是可省的说明
   let termLine: string | undefined
   if (note === undefined && (allNoHit || (keywordPage.length > 0 && !hasTier('all') && !isDirect))) {
@@ -594,12 +610,17 @@ async function executeMemorySearch(
     if (allNoHit) note = { noteCode: 'all-no-hit', note: [withCounts(ALL_NO_HIT_NOTE), ANY_MATCH_HINT].join('\n') }
     else if (current.length === 0) note = { noteCode: 'prior-state-only', note: withCounts(hasSemantic
       ? '带旧状态摘录的记忆只在以前的状态里命中了查询词，正文是现在的内容。' : PRIOR_STATE_ONLY_NOTE) }
+    else if (hasAllInRange) note = { noteCode: verdict === undefined ? 'substring-fallback' : verdict.weak ? 'low-coverage' : 'or-fallback', note: withCounts(CURRENT_PARTIAL_NOTE) }
     else if (verdict === undefined) note = { noteCode: 'substring-fallback', note: withCounts(hasSemantic
       ? `没有记忆命中关键词，标有「仅子串命中」的记忆只匹配了查询原文的片段。${RETRY_HINT}` : SUBSTRING_FALLBACK_NOTE) }
     else if (verdict.weak) note = { noteCode: 'low-coverage', note: withCounts(LOW_COVERAGE_NOTE) }
     else if (verdict.missingKeywords.length > 0) note = { noteCode: 'or-fallback', note: withCounts(OR_FALLBACK_NOTE) }
     else note = { noteCode: 'or-fallback', note: OR_FALLBACK_NOTE }
   }
+  // 范围外有全中时不劝换词
+  if (note !== undefined && outside?.kind === 'found') note.note = note.note.replace(RETRY_HINT, '')
+  const hint = run.conditions && outsideHint(run.conditions, outside, '记忆', ranked.length === 0, true)
+  const noteText = [note?.note ?? (isTimed && ranked.length === 0 ? RANGE_NO_HIT : undefined), hint].filter(x => x !== undefined).join('\n')
   // 形态判定按排名逐条做，状态只有两个：已计入的全文字数、级联是否已开始（开始后不再结束）
   let fullChars = 0
   let cascading = false
@@ -607,6 +628,7 @@ async function executeMemorySearch(
   const moreNote = memoryPageNote(page, top.length)
   const result = {
     ...note,
+    ...(noteText !== '' ? { note: noteText } : {}),
     ...(hasTopics && !isTopic && tokens.length > 0 ? { matchedTopics: topics.matched.map(g => groupInfo.get(g)!.ref) } : {}),
     ...(topicNote !== '' ? { topicNote } : {}),
     ...(moreNote !== undefined ? { moreNote } : {}),
@@ -684,7 +706,14 @@ async function executeMemorySearch(
 /** 记忆一路这次返回的候选（和 hits 逐条对应）和会话上下文：记忆带原话从这里取锚，不再按 id 读记忆。 */
 interface MemoryListing { top: readonly MemoryCandidate[]; context: SearchContext }
 
-type SearchOutcome = Awaited<ReturnType<typeof executeMemorySearch>> & { dialogueText?: string; onlyDialogue?: boolean; pathNote?: string; quoteNote?: string; budgetNote?: string; history?: HistoryListing; version?: HistoryVersionInfo }
+type SearchOutcome = Awaited<ReturnType<typeof executeMemorySearch>> & { dialogueText?: string; onlyDialogue?: boolean; pathNote?: string; quoteNote?: string; budgetNote?: string; conditionsNote?: string; history?: HistoryListing; version?: HistoryVersionInfo }
+
+/** 范围外同时含全部关键词的记忆里离得最近的时刻；没读全时不下「没有」的结论。 */
+function outsideOf(outside: MemoryOutside | undefined, conditions: SearchConditions | undefined): OutsideMatch | undefined {
+  if (outside === undefined || conditions === undefined) return undefined
+  if (outside.records.length > 0) return { kind: 'found', at: nearestTo(conditions, outside.records.flatMap(memoryTimes)).at }
+  return outside.isComplete ? { kind: 'none' } : undefined
+}
 
 /**
  * 记忆带原话：先走和原话检索同一个追库入口，再给排名靠前的记忆接上出处原话。用检索开头定下的截止时间剩下的部分，
@@ -758,14 +787,22 @@ async function searchOutcome(args: SearchArgs, exec: CallHandle, deps: SearchToo
     const { topic: _topic, ...rest } = args
     args = rest
   }
+  const now = (deps.now ?? Date.now)()
+  const conditions = parseConditions(args, now)
+  if (typeof conditions === 'string') return { hits: [], noteCode: 'invalid-args', note: conditions }
   // 不合法的组合都落在这几种参数上：只给 query（以及 source、types、scope、match）的老用法不经校验
   if (args.query === undefined || args.id !== undefined || args.history !== undefined || args.version !== undefined || args.topic !== undefined || args.offset !== undefined || args.limit !== undefined) {
     const reason = searchArgsError(args, deps.searchSource?.() ?? 'memory')
     if (reason !== undefined) return { hits: [], noteCode: 'invalid-args', note: reason }
     if (args.id !== undefined) return executeHistorySearch({ ...args, id: args.id }, exec, deps)
   }
-  const deadline = (deps.now ?? Date.now)() + DIALOGUE_PATH_BUDGET_MS
-  return searchSources(args.topic === undefined ? args : { ...args, source: 'memory' }, exec, deps.dialogue === undefined ? deps : { ...deps, dialogue: shareDialogueReads(deps.dialogue) }, deadline, run)
+  run.conditions = conditions
+  const deadline = now + DIALOGUE_PATH_BUDGET_MS
+  const outcome = await searchSources(args.topic === undefined ? args : { ...args, source: 'memory' }, exec, deps.dialogue === undefined ? deps : { ...deps, dialogue: shareDialogueReads(deps.dialogue) }, deadline, run)
+  // 参数不对、没有工作目录、原话次数用完：什么都没查，不写范围
+  const isSearched = outcome.dialogue !== undefined || (outcome.onlyDialogue !== true && outcome.noteCode !== 'invalid-args' && outcome.noteCode !== 'no-workspace')
+  const note = conditions === undefined || !isSearched ? undefined : conditionsNote(conditions, outcome.dialogue !== undefined)
+  return note === undefined ? outcome : { ...outcome, conditionsNote: note }
 }
 
 /**
@@ -847,7 +884,7 @@ async function searchSources(args: SearchArgs, exec: CallHandle, deps: SearchToo
     if (!deps.dialogue) throw new Error('缺少原话依赖')
     const dialogue = { ...deps.dialogue, isEnabled: () => deps.searchSource?.() !== 'memory' }
     const ctx = await contextOf()
-    const retrieval = await retrieveDialogue({ query, hostDeadline }, ctx, dialogue, contextFilter)
+    const retrieval = await retrieveDialogue({ query, conditions: run.conditions, hostDeadline }, ctx, dialogue, contextFilter)
     if (retrieval.kind !== 'ready') return { result: retrieval }
     const semantic = run.semantic && semanticDialogue(run.semantic, retrieval)
     // 记忆一侧自己取分词器，在下面复核换没换代之前取好：复核之后到读库不让出
@@ -856,7 +893,7 @@ async function searchSources(args: SearchArgs, exec: CallHandle, deps: SearchToo
       const remainingMs = bridgeDeadline - now()
       const bridge = retrieval.allowed.size > 0 && remainingMs > 0
         ? await runPath('bridge', async () => {
-          const top = await memoryBridgeCandidates({ query, types: args.types, scope: args.scope }, ctx.workspacePath, deps, ctx.usesGlobal)
+          const top = await memoryBridgeCandidates({ query, types: args.types, scope: args.scope, time: run.conditions }, ctx.workspacePath, deps, ctx.usesGlobal)
           // 取记忆时可能删库或切代，投影读库前先复核。
           if (!retrieval.evidence.isCurrent()) return undefined
           const { lane } = memoryLane(top, query, { evidence: retrieval.evidence, tokenizer, allowed: retrieval.allowed })
@@ -922,7 +959,7 @@ async function semanticDialogue(query: NonNullable<SearchRun['semantic']>, retri
   const result = await runPath('semantic', async () => {
     const search = await query.search
     if (!search) return
-    const scope = retrieval.evidence.vectorScope(retrieval.allowed)
+    const scope = retrieval.evidence.vectorScope(retrieval.allowed, retrieval.conditions)
     const hits = await search({ dialogue: { ...scope, excludeMessages: retrieval.contextFilter.excludeMessages } }, SEMANTIC_MESSAGE_LIMIT)
     if (!hits?.messages.length) return
     const revisions = new Map(scope.sessions.map(s => [s.sessionId, s.revision]))

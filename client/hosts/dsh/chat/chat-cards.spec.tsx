@@ -307,6 +307,18 @@ describe('检索折叠行：按这次调用的参数说清做了什么', () => {
     expect(rowSummary(search({ query: '数据库', source: 'both' }, `${off}\n没有同时命中全部关键词的记忆，以下按相关性排序。\n\n${hit('mem_1')}`))).toBe('搜到 1 条「数据库」')
   })
 
+  it('带时间、说话人条件时，去掉开头那行范围再读', () => {
+    const args = { query: '数据库', after: '7d', role: 'user' }
+    const range = '只看 2026-12-24 12:00 起的内容，原话只看用户说的。'
+    expect(rowSummary(search(args, `${range}\n${hit('mem_1')}\n\n${hit('mem_2')}`))).toBe('搜到 2 条「数据库」')
+    expect(rowSummary(search(args, `${range}\n【记忆条目】\n${hit('mem_1')}\n\n【其他原话】\n这个范围内没有找到。`))).toBe('搜到 1 条「数据库」')
+    expect(rowSummary(search(args, `这次只查了记忆，role 只管原话，没有生效。\n当前设置是只查记忆，这次没有查过往对话的原话。\n${hit('mem_1')}`))).toBe('搜到 1 条「数据库」')
+    expect(rowSummary(search(args, `${range}\n这个范围内没有找到。`))).toBe('没有搜到「数据库」')
+    for (const none of ['这个范围内没有找到。', '除了还在当前上下文里的，这个范围内没有找到。']) {
+      expect(rowSummary(search({ ...args, source: 'dialogue' }, `${range}\n${none}`))).toBe('过往对话里没有搜到「数据库」')
+    }
+  })
+
   it('按类型列：类型显示成界面上的名字，不认识的类型显示原名', () => {
     const types = { types: ['profile', 'preference'] }
     expect(rowSummary(running(types))).toBe('正在列出「用户画像、行为偏好」类的记忆')

@@ -44,6 +44,8 @@ export interface HostHitsDeps {
   tokenizer: DialogueTokenizer
   /** 判断一处命中，terms 是这次查的词。仍在上下文里的已经先排除，不会问到；同一处可能问几次。 */
   judge(place: HostHitPlace, terms: readonly string[]): HostHitVerdict
+  /** 仍在上下文里的一处命中算不算数；不给就都算。 */
+  isCounted?(place: HostHitPlace): boolean
 }
 
 /** 发给宿主的一个词。几个检索项可以是同一个词。 */
@@ -60,8 +62,8 @@ export interface HostHit extends HostHitPlace {
   words: string[]
 }
 
-/** 没查全的原因：宿主索引没建完或读不出；有会话没查成；到截止时间没查完；有命中对话记录库还没收到。 */
-export type HostIncompleteReason = 'indexing' | 'index-incomplete' | 'session-incomplete' | 'timed-out' | 'not-caught-up'
+/** 没查全的原因：宿主索引没建完或读不出；有会话没查成；到截止时间没查完；有命中对话记录库还没收到；带了条件，而宿主只给得出筛之前的一部分命中。 */
+export type HostIncompleteReason = 'indexing' | 'index-incomplete' | 'session-incomplete' | 'timed-out' | 'not-caught-up' | 'conditioned'
 
 export interface HostHits {
   /** 去重后的检索项，按查询先后，各带发给宿主的写法。 */
@@ -263,7 +265,7 @@ export function queryCurrentHostHits(query: HostHitsQuery, { words, hits }: Pick
       pool.add(place, literals)
       room -= 1
     }
-    return { inContext: { count: places.filter(place => queries.isInContext(place)).length, hasMore }, hits: pool.all(), incomplete: [...queries.incomplete] }
+    return { inContext: { count: places.filter(place => queries.isInContext(place) && deps.isCounted?.(place) !== false).length, hasMore }, hits: pool.all(), incomplete: [...queries.incomplete] }
   })
 }
 

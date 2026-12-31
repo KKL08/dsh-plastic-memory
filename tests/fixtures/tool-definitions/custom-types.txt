@@ -312,6 +312,22 @@ change 按顺序问：
         "any",
         "all"
       ]
+    },
+    "after": {
+      "type": "string",
+      "description": "只看这个时间起的记忆和原话，配 query 用。可填日期 2026-12-24、带时刻的 2026-12-24 15:00，或往回算的 24h、7d、2w。"
+    },
+    "before": {
+      "type": "string",
+      "description": "只看这个时间之前的记忆和原话，配 query 用。可填 2026-12-31、2026-12-31 15:00、24h、7d、2w。"
+    },
+    "role": {
+      "type": "string",
+      "description": "只看谁说的原话，配 query 用。可填 user（用户）、assistant（助手）。",
+      "enum": [
+        "user",
+        "assistant"
+      ]
     }
   }
 }

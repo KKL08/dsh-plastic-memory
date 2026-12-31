@@ -131,6 +131,11 @@ export async function findTopicCandidates(q: TopicCandidateQuery, deps: TopicCan
     ...base, topics, candidates,
     // 同一次主题读取给语义召回复用，保证别的主题连向量候选也不进。
     topicMembers: located.filter(l => memberKeys.has(`${scopeOf(l.record)}\0${l.record.id}`)),
+    ...base.outside && { outside: {
+      records: base.outside.records.filter(r => memberKeys.has(`${scopeOf(r)}\0${r.id}`)),
+      // 有主题索引或成员没读到，就不知道漏掉的是不是这个主题的
+      isComplete: base.outside.isComplete && unreadable.length === 0 && browsed.every(g => g.unreadableRows === 0),
+    } },
     isDirectHit: q.query.trim() !== '' && base.isDirectHit && candidates[0] === base.candidates[0],
     diagnostics: { ...diagnostics, termHits: candidateTermHits(diagnostics.groups, diagnostics.tokens, candidates) },
   }
