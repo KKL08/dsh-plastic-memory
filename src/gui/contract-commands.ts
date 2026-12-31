@@ -107,11 +107,16 @@ export const MEMORY_COMMAND_NAME = 'memory'
 /**
  * 面板动作的通道：插件在宿主连接上注册的逻辑通道，不经过会话，不往会话日志里写命令记录。
  * `run` 的参数是 `{ sessionId, input }`，input 是命令名之后的原文（子命令加 JSON 参数，同宿主交给命令处理器的那段），结果的形状同命令执行结果（`{ result: { kind, text } }`）；
- * `ping` 只确认通道通着。
+ * `ping` 只确认通道通着；`environment` 回宿主版本和操作系统，不需要会话。
  */
 export const MEMORY_RPC_CHANNEL = '/plastic-memory'
 export const MEMORY_RPC_RUN = 'run'
 export const MEMORY_RPC_PING = 'ping'
+export const MEMORY_RPC_ENVIRONMENT = 'environment'
+
+/** `environment` 的结果：反馈问题时预填进表单的宿主版本和操作系统。 */
+export const hostEnvironmentSchema = z.object({ hostVersion: z.string(), system: z.string() })
+export type HostEnvironment = z.infer<typeof hostEnvironmentSchema>
 
 /** 「这两条互相矛盾」的补充说明最多几个码点（去首尾空白后）。 */
 export const RAISE_NOTE_MAX = 500

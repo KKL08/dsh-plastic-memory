@@ -23,7 +23,7 @@
  * 前五趟都在全加载配置（governance.toolLoading: eager）下跑；第六趟（HOST_CONTRACT_PHASE=on-demand）改回缺省的按需加载，
  * 在真 agent 上查入口工具：调了之后这个 agent 取得到四个工具、调得通 memory_health 和 memory_snapshot，再调不报错，另一个会话里取不到。
  * 第六趟末尾经宿主改设置、停用再启用插件。第七趟关闭治理，启用自定义类型和记忆目录。
- * 第八趟起网页端，经真实 HTTP 查面板通道：登录后的读写命令、没登录和会话不存在时的拒绝。
+ * 第八趟起网页端，经真实 HTTP 查面板通道：登录后的读写命令、查到的宿主版本等于正在运行的版本、没登录和会话不存在时的拒绝。
  * 第九趟（HOST_CONTRACT_PHASE=search-raise）也起网页端，检索输出上限配成 12000，在按宿主自带预设起的会话里查：
  * 检索一次之后，这个预设里的裁剪阈值调到了够用。
  * 第十趟（HOST_CONTRACT_PHASE=workspaces）用自己的 DSH_HOME，查项目记忆跟着工作区走（workspaces.ts，无 key）；只跑这一趟用 HOST_CONTRACT_ONLY=workspaces。
@@ -51,7 +51,7 @@ import { randomUUID } from 'node:crypto'
 import { snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import { createAssistantMessage, createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
-import { checkupViewSchema, sessionViewFile, libraryViewSchema, memoryCommandResultSchema } from '../../src/gui/contract.ts'
+import { checkupViewSchema, hostEnvironmentSchema, sessionViewFile, libraryViewSchema, memoryCommandResultSchema } from '../../src/gui/contract.ts'
 import { scopeCacheKey } from '../../src/scope.ts'
 import { renderHealthResult } from '../../src/tools/health.ts'
 import type { SingleHealthResult } from '../../src/tools/health.ts'
@@ -543,6 +543,8 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
           const sessionId = handle.agent.id
           const ping = await rpc('ping', {})
           const anonymous = await post('ping', {}, false)
+          const environment = hostEnvironmentSchema.parse((await rpc('environment', {})).value)
+          const isHostVersion = environment.hostVersion === process.env.HOST_CONTRACT_HOST_VERSION
           const missing = await rpc('run', { sessionId: randomUUID(), input: 'info' })
           const run = async (input: string) => {
             const result = await rpc('run', { sessionId, input })
@@ -562,8 +564,8 @@ async function run(ctx: Context, exit: (code: number) => void): Promise<void> {
           const commands = events.filter(e => e.type === 'command/run' || e.type === 'command/done')
           return {
             ok: ping.ok && ping.value?.ok === true && anonymous.status === 401 && missing.ok === false && missing.error?.code === 'session/not-found'
-              && ownSession && write.ok && write.cmd === 'set-model-selection' && persisted === true && commands.length === 0,
-            detail: `ping=${ping.value?.ok} anonymous=${anonymous.status} missing=${missing.error?.code} ownSession=${ownSession} persisted=${persisted} commands=${commands.length}`,
+              && isHostVersion && ownSession && write.ok && write.cmd === 'set-model-selection' && persisted === true && commands.length === 0,
+            detail: `ping=${ping.value?.ok} hostVersion=${environment.hostVersion} expected=${process.env.HOST_CONTRACT_HOST_VERSION} anonymous=${anonymous.status} missing=${missing.error?.code} ownSession=${ownSession} persisted=${persisted} commands=${commands.length}`,
           }
         } finally {
           await handle.dispose()

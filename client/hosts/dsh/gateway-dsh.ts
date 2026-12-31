@@ -10,7 +10,7 @@
  */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
-  MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, encodeMemoryCommand,
+  MEMORY_RPC_CHANNEL, MEMORY_RPC_ENVIRONMENT, MEMORY_RPC_PING, MEMORY_RPC_RUN, encodeMemoryCommand, hostEnvironmentSchema,
   memoryCommandResultSchema, isViewRewrittenAfterFailure,
   type DeletedView, type LibraryView, type MemoryCommandResult,
 } from '../../../src/gui/contract.ts'
@@ -702,6 +702,12 @@ export function createHostGateway(ctx: HostContext): BindGateway {
             return ok
           },
         }), [ref, state])
+      },
+      async readEnvironment() {
+        try {
+          const r = await rpc?.call(MEMORY_RPC_CHANNEL, MEMORY_RPC_ENVIRONMENT, {})
+          return r?.ok === true ? hostEnvironmentSchema.safeParse(r.value).data : undefined
+        } catch { return undefined }
       },
       async openPath(path, action) {
         try {

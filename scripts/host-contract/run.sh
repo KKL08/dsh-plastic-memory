@@ -509,7 +509,7 @@ HOST_ENV=(env -u DEEPSEEK_API_KEY -u TEST_LLM_API_KEY "${HOST_ISOLATION_ENV[@]}"
 host_run panel-add "${HOST_ENV[@]}" "$DSH" plugin --profile web add "$TGZ"
 STEP=panel
 code8=0
-"${HOST_ENV[@]}" HOST_CONTRACT_OUT="$RESULTS8" HOST_CONTRACT_PHASE=panel \
+"${HOST_ENV[@]}" HOST_CONTRACT_OUT="$RESULTS8" HOST_CONTRACT_PHASE=panel HOST_CONTRACT_HOST_VERSION="$PINNED" \
   "$DSH" --profile web --patch "$PANEL_PATCH" --no-open --host 127.0.0.1 --port 0 >/dev/null 2>"$LOGS/panel.log" || code8=$?
 if [ ! -f "$RESULTS8" ]; then
   echo "$HOST_TAG: web host exited ($code8) without results" >&2

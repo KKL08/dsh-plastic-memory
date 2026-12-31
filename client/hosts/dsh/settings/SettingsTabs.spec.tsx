@@ -891,10 +891,10 @@ describe('小节和项的顺序', () => {
     expect(labelsOf('存储')).toEqual(['记忆文件位置', '对话原文记录库', '自动清理 14 天以前的历史版本', '删除的记忆'])
   })
 
-  it('其他设置：主题色、按时间线查看记忆', () => {
+  it('其他设置：主题色、按时间线查看记忆、反馈与建议', () => {
     setup()
     open('其他设置')
-    expect([...panel().querySelectorAll('.pm-setting-label')].map(el => el.textContent)).toEqual(['主题色', '按时间线查看记忆'])
+    expect([...panel().querySelectorAll('.pm-setting-label')].map(el => el.textContent)).toEqual(['主题色', '按时间线查看记忆', '反馈与建议'])
   })
 
   it('哪些类型算重要记忆：复选框网格拉满整行，不挤成一列', () => {

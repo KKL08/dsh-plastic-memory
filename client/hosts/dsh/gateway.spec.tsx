@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
 import { z } from 'zod'
-import { GUI_SESSION_WORKSPACE_MAP_FILE, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_RPC_CHANNEL, MEMORY_RPC_PING, MEMORY_RPC_RUN, type CheckupView, type PendingItem, type PendingView } from '../../../src/gui/contract.ts'
+import { GUI_SESSION_WORKSPACE_MAP_FILE, GUI_VIEW_VERSION, GUI_WORKSPACE_MAP_FILE, MEMORY_RPC_CHANNEL, MEMORY_RPC_ENVIRONMENT, MEMORY_RPC_PING, MEMORY_RPC_RUN, type CheckupView, type PendingItem, type PendingView } from '../../../src/gui/contract.ts'
 import { viewPath, type BorrowedSession } from '../../gateway.ts'
 import { createHostGateway, decodeExecution, fileAddress, MEMORY_ROOT_CONFIG_KEY, MEMORY_ROOT_KEY, PROBE_INCOMPLETE } from './gateway-dsh.ts'
 import { createFakeConfigForm, DEFAULT_SECTION } from './settings/config-form.fake.ts'
@@ -1897,5 +1897,23 @@ describe('面板动作的通道', () => {
     const gateway = createHostGateway(fakeHostContext({ remote: { commands: { execute } } }))(props)
     expect(await gateway.execute('s1', { cmd: 'forget', memoryId: 'm1', layer })).toEqual({ ok: true, cmd: 'forget' })
     expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('宿主版本和操作系统：从通道查一次，不借会话；没有连接服务、查询失败、回应形状不对时都按没有', async () => {
+    const environment = { hostVersion: '0.4.0-rc.1', system: 'macOS (Darwin 25.6.0, arm64)' }
+    const execute = commandExecute()
+    const read = (answer?: () => unknown) => {
+      const call = vi.fn<Call>(async () => answer?.() as RemoteResult<unknown>)
+      const connection = answer === undefined ? {} : { connection: { rpc: { call } } }
+      return { call, result: createHostGateway(fakeHostContext({ remote: { commands: { execute } }, ...connection }))(props).readEnvironment() }
+    }
+    const ready = read(() => ({ ok: true, value: environment }))
+    expect(await ready.result).toEqual(environment)
+    expect(ready.call.mock.calls).toEqual([[MEMORY_RPC_CHANNEL, MEMORY_RPC_ENVIRONMENT, {}]])
+    expect(await read().result).toBeUndefined()
+    expect(await read(() => { throw new Error('offline') }).result).toBeUndefined()
+    expect(await read(() => ({ ok: false, error: { code: 'plastic-memory/bad-request', message: 'unknown endpoint environment' } })).result).toBeUndefined()
+    expect(await read(() => ({ ok: true, value: { hostVersion: 1 } })).result).toBeUndefined()
+    expect(execute).not.toHaveBeenCalled()
   })
 })

@@ -1,4 +1,7 @@
-import { isAbsolute, resolve } from 'node:path'
+import { readdir, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, resolve } from 'node:path'
+import { isUserDirChosen, userDir } from '../../storage/paths.ts'
 import type { RootPair } from '../../storage/relocation-marker.ts'
 import { relocationPlaces, type RelocationPlaces } from '../../storage/relocation-places.ts'
 import { hasPluginData, hasUserContent } from '../../storage/root-content.ts'
@@ -6,11 +9,12 @@ import { assertFormatSupported } from '../../storage/root-contract.ts'
 import type { MemoryLogger } from '../../storage/table.ts'
 import { ensureUserDir } from '../../storage/user-pointer.ts'
 import { defaultDshDataDir, localStateDir, resolveMemoryRoot } from './data-dir.ts'
-import { interruptedMarker, isInterrupted, isUsable, linksTo, moveLegacyRoot, placeOf, resumeMove } from './root-move.ts'
+import { interruptedMarker, isInterrupted, isUsable, linksTo, moveLegacyRoot, placeOf, resumeMove, type Place } from './root-move.ts'
 
 /**
  * 启动时用哪个记忆根和哪个本机状态目录。记忆库以前缺省在 DSH 的数据目录下，现在缺省在不属于任何宿主的用户目录下；
  * 两处都可能有东西，所以按盘上的情况定，在建任何存储对象之前；老用户的就在这时搬过去（见 root-move.ts）。
+ * DSH 的数据目录单独在别的盘上时例外，全新安装的仍放在它下面（见 belongsWithDsh）。
  */
 
 /**
@@ -34,6 +38,10 @@ export async function locateRoots(configured: string, log: MemoryLogger): Promis
   const [oldRoot, newRoot] = [places.legacy.memoryRoot, places.current.memoryRoot]
   const [oldPlace, newPlace] = [await placeOf(oldRoot), await placeOf(newRoot)]
 
+  if (await belongsWithDsh(places, oldPlace, newPlace)) {
+    log.info(`[plastic-memory] ${dirname(oldRoot)} 和家目录不在同一个盘，新位置 ${newRoot} 还没有记过东西，记忆库用 ${oldRoot}`)
+    return places.legacy
+  }
   if (isUsable(newPlace)) {
     // 老位置是真实目录，或者是用户自己接到别处的链接，标记又不是没写完成，才可能是另一份记忆，要比两边有没有用户的东西
     const isSeparate = oldPlace === 'directory' || (oldPlace === 'link' && !(await linksTo(oldRoot, newRoot)))
@@ -65,6 +73,39 @@ export async function locateRoots(configured: string, log: MemoryLogger): Promis
   // 用户自己接到别处的链接
   if (oldPlace === 'link') return places.legacy
   return openCurrent(places, log)
+}
+
+/**
+ * 该不该用老位置：~/.dsh 单独在别的盘上，新位置还没有用户的东西，老位置又能用。容器多半只把 ~/.dsh 存在外面，
+ * 新位置跟着家目录，重建容器就没了。老位置里有没有记忆都一样：不同的盘本来就不搬，照旧用它。
+ * 每次启动都重新看，没记过东西的也要一直选同一处。
+ */
+async function belongsWithDsh(places: RelocationPlaces, oldPlace: Place, newPlace: Place): Promise<boolean> {
+  const [oldRoot, newRoot] = [places.legacy.memoryRoot, places.current.memoryRoot]
+  if (!(await isDshOnOwnDisk(dirname(oldRoot)))) return false
+  // 断链和文件照旧处理：链接指的地方可能只是这次没接上
+  if (![oldPlace, newPlace].every(place => place === 'missing' || isUsable(place))) return false
+  // 以前搬过家的，本机状态目录是通向新位置的链接，那边没带过来时是断的，用不了
+  if (['link', 'broken-link'].includes(await placeOf(places.legacy.localStateDir))) return false
+  if (await linksTo(oldRoot, newRoot) || await isInterrupted(places) || await hasUserContent(newRoot)) return false
+  // 别的程序的目录不混进去
+  return oldPlace === 'missing' || await hasPluginData(oldRoot) || (await readdir(oldRoot)).length === 0
+}
+
+/** ~/.dsh 和家目录不在同一个盘，而缺省的用户目录和家目录在同一个盘。用户自己指定了用户目录的不算。 */
+async function isDshOnOwnDisk(dshDir: string): Promise<boolean> {
+  if (isUserDirChosen()) return false
+  const [dshDisk, homeDisk] = [await diskOf(dshDir), await diskOf(homedir())]
+  if (dshDisk === undefined || dshDisk === homeDisk) return false
+  // 用户目录还没建时，看它会建在哪个盘上
+  let dir = userDir()
+  while (await placeOf(dir) === 'missing') dir = dirname(dir)
+  return await diskOf(dir) === homeDisk
+}
+
+/** 一个目录的盘号；没有目录可用时为 undefined。 */
+async function diskOf(dir: string): Promise<number | undefined> {
+  return isUsable(await placeOf(dir)) ? (await stat(dir)).dev : undefined
 }
 
 /**

@@ -27,7 +27,8 @@ interface ClientPlugin { inject: unknown; apply: (ctx: unknown) => unknown }
 
 let dir: string
 let bundle: string
-const pkgName = (JSON.parse(await readFile(new URL('../../../package.json', import.meta.url), 'utf8')) as { name: string }).name
+const manifest = JSON.parse(await readFile(new URL('../../../package.json', import.meta.url), 'utf8')) as { name: string; version: string; description: string; scripts: Record<string, string> }
+const pkgName = manifest.name
 
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'plastic-memory-client-'))
@@ -61,6 +62,13 @@ describe('lib/client.js 工厂格式', () => {
     const handoffs = evaluate()
     expect(handoffs).toHaveLength(1)
     expect(handoffs[0]!.id).toBe(pkgName)
+  })
+
+  it('产物里带插件版本，不带包清单的其他内容', () => {
+    expect(bundle).toContain(`version = ${JSON.stringify(manifest.version)}`)
+    expect(bundle).not.toContain(manifest.description)
+    expect(bundle).not.toContain(manifest.scripts.build)
+    expect(bundle).not.toContain('peerDependencies')
   })
 
   it('插件页按包名打开本插件详情：PACKAGE_NAME 等于包名', () => {

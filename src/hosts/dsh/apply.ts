@@ -37,6 +37,7 @@ import { createDshDialogueRouting, createDshSessionSearch } from './session-sear
 import { createSessionToolsDetector, recordSessionToolDialogue } from './session-tools.ts'
 import { createDreamAgentHost, installDreamSessionIsolation, isDreamSession } from './dream-session.ts'
 import { createDshWorkspaces } from './workspaces.ts'
+import { readEnvironment } from './environment.ts'
 import type { Config } from './config.ts'
 import type { ProjectAttribution, ProjectAttributor, SessionFacts } from '../../capabilities/project-attribution.ts'
 import type { ReadEventFn } from '../../tools/source.ts'
@@ -316,6 +317,7 @@ export async function apply(ctx: Context, config: Config) {
     scoped.extend({ webServer: scoped.get('webServer') }).connection.rpc.handle(MEMORY_RPC_CHANNEL, createMemoryRpcHandler({
       command: () => guiCommand,
       agentOf: async id => await lookups.get('agent')?.resolve(id),
+      environment: readEnvironment,
     }))
   })
   // 体检（手动、自动）和梦境用的模型：设置里选的，没选或选的用不了时用宿主默认模型（host.defaultLlm），不借会话的模型

@@ -145,6 +145,7 @@ describe('焦点环', () => {
     expect(rules.find(rule => rule.selector.endsWith(':focus-visible'))?.decls).toEqual([
       'outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary))', 'outline-offset: 2px',
     ])
+    expect(rules.find(rule => rule.selector.endsWith(':focus-visible'))?.selector).toContain('a[href]')
     for (const css of [themeCss, buttonCss]) expect(css).not.toMatch(/outline:\s*(none|0)/)
   })
 

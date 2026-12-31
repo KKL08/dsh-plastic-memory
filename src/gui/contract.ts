@@ -108,7 +108,7 @@ export {
 export {
   MAX_BATCH_EDIT, MAX_REVIEW_DRAFTS, memoryDraftSchema, type MemoryDraft, planNoteSchema, type PlanNote, PLAN_ACTIONS, type PlanAction,
   editPlanSchema, type EditPlan, type PlanOp, draftPlanOpSchema, type DraftPlanOp, applyEditOpSchema, type ApplyEditOp, MEMORY_COMMAND_NAME,
-  MEMORY_RPC_CHANNEL, MEMORY_RPC_RUN, MEMORY_RPC_PING, RAISE_NOTE_MAX, DREAMS_RESTORE_NOTE_MAX, RAISE_OUTCOMES, RAISE_SUGGESTIONS,
+  MEMORY_RPC_CHANNEL, MEMORY_RPC_RUN, MEMORY_RPC_PING, MEMORY_RPC_ENVIRONMENT, hostEnvironmentSchema, type HostEnvironment, RAISE_NOTE_MAX, DREAMS_RESTORE_NOTE_MAX, RAISE_OUTCOMES, RAISE_SUGGESTIONS,
   memoryCommandSchema, type MemoryCommand, type CrossWorkspaceCommand, CROSS_WORKSPACE_COMMANDS, OPEN_ITEM_COMMANDS, encodeMemoryCommand,
   parseMemoryCommand, GUI_ERROR_CODES, type GuiErrorCode, VIEW_BEHIND_CODES, RULE_EDIT_COMMANDS, isViewRewrittenAfterFailure,
   droppedLinksSchema, type DroppedLinksEntry, memoryCommandResultSchema, type MemoryCommandResult,

@@ -51,7 +51,7 @@ function forwarded<T>(request: Promise<T>): Promise<T> {
 function chain(e: ReturnType<typeof env>, hasChannel: boolean) {
   const inputs: string[] = []
   const handled: Array<Promise<unknown>> = []
-  const rpc = createMemoryRpcHandler({ command: () => e.command.handler, agentOf: async () => ({}) })
+  const rpc = createMemoryRpcHandler({ command: () => e.command.handler, agentOf: async () => ({}), environment: () => ({ hostVersion: '', system: '' }) })
   const call = (_channel: string, endpoint: string, payload: unknown) => {
     inputs.push((payload as { input?: string }).input ?? endpoint)
     const handling = rpc(endpoint, payload, new AbortController().signal, { principal: { kind: 'owner' } })

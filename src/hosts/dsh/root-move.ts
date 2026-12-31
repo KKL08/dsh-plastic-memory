@@ -33,7 +33,7 @@ import { createPointer, deletePointerCandidate, ensureUserDir, readPointer, read
  * 改名遇到文件被占用时等一会儿再试（retryWhileOccupied），一直占着就和别的改名失败一样处理。
  */
 
-type Place = 'missing' | 'directory' | 'link' | 'broken-link' | 'other'
+export type Place = 'missing' | 'directory' | 'link' | 'broken-link' | 'other'
 
 /** 一个目录的位置上是什么。link 是跟得到目录的链接，other 是文件之类。看不了（「不存在」以外的错）时抛错。 */
 export async function placeOf(path: string): Promise<Place> {

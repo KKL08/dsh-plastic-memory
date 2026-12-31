@@ -48,11 +48,11 @@ ${declarations(schemeTokens.light)}
   line-height: 1.55;
 }
 .pm-root *, .pm-root *::before, .pm-root *::after { box-sizing: border-box; }
-.pm-root :is(button, input[type='checkbox'], [role='option'], [tabindex]):focus-visible {
+.pm-root :is(button, a[href], input[type='checkbox'], [role='option'], [tabindex]):focus-visible {
   outline: var(--pm-focus-width) solid var(--pm-focus);
   outline-offset: 2px;
 }
-.pm-link { padding: 0; border: 0; background: none; font: inherit; font-weight: 600; color: var(--pm-text); cursor: pointer; }
+.pm-link { padding: 0; border: 0; background: none; font: inherit; font-weight: 600; color: var(--pm-text); text-decoration: none; cursor: pointer; }
 .pm-link:hover { text-decoration: underline; }
 /* 退一步的链接：次文字色、常规字重，悬停换正文色、不加下划线（「取消」「详情」「改前 / 改后」这类） */
 .pm-link--muted { font-weight: 400; color: var(--pm-text-2); }
