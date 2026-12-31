@@ -744,7 +744,7 @@ function shownOf(top: readonly MemoryCandidate[], hits: readonly SearchHit[]): A
 function quoteDepsOf(dialogue: DialogueSearchDeps, run: SearchRun): MemoryQuoteDeps {
   const sessionTable = async () => (await (dialogue.sessions?.() ?? listSessionTable(dialogue))).table
   return { evidence: dialogue.evidence, tokenizer: dialogue.tokenizer, sessionTable, isOutOfScope: (id: string) => dialogue.catchup.isOutOfScope(id),
-    wasGiven: run.wasGiven!, ...(run.outputChars === undefined ? {} : { outputChars: run.outputChars }) }
+    wasGiven: run.wasGiven!, ...(run.outputChars === undefined ? {} : { outputChars: run.outputChars }), ...(run.conditions === undefined ? {} : { time: run.conditions }) }
 }
 
 /**

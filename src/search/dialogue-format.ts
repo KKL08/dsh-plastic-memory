@@ -114,6 +114,8 @@ export const QUOTE_UNLOCATED = '定位不到出处是哪一轮'
 export const MEMORY_QUOTES_UNAVAILABLE = '出处原话这次取不到，记忆没附原话。'
 /** 推测出处那一轮前面单独一行：这一轮按内容相近补找，仅供参考。 */
 export const GUESSED_SOURCE_MARK = '【推测出处】下面这一轮是按内容相近补找的，供参考'
+/** 限了时间、这一轮全在范围外时，紧挨着原话的上一行：附的出处不按时间筛。 */
+export const OUT_OF_RANGE_SOURCE_MARK = '【范围外】下面这一轮是这条记忆的出处，不是按时间搜到的原文'
 /** 保存时记下的轮与记忆内容重合少、又没给推测出处时，跟在这一轮后面说明出处待确认。 */
 export const ANCHOR_TURN_MISMATCH_NOTE = '【出处待确认】上面这一轮是保存时记下的，和记忆内容重合少，内容可能出自更早几轮'
 /** 一段原话和记忆正文相同（比较口径见 memory-quotes.ts 的 isSameAsMemory）：正文从略，只留日期和位置。 */

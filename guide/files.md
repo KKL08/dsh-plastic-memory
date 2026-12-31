@@ -54,7 +54,7 @@
 
 记忆和对话原文默认保存在 `~/.lightcone/plastic-memory`，卸载插件或删除 `~/.dsh` 都不会删除它们。如需全部删除，请先退出 DeepSeek Harness，再删除这个目录。删除后无法恢复。
 
-如果记忆保存在 `~/.dsh` 中（见上文「在容器中使用」），需要删除的是 `~/.dsh/memories` 和 `~/.dsh/plastic-memory`。改过记忆目录的位置时，请删除自己设置的记忆目录和 `${DSH_HOME:-~/.dsh}/plastic-memory`。
+如果记忆保存在 `~/.dsh` 中（见上文「在容器中使用」），需要删除的是 `~/.dsh/memories` 和 `~/.dsh/plastic-memory`。记忆目录不在默认位置时（改过记忆目录的位置，或 `DSH_HOME` 指向别处），请删除记忆目录和 `${DSH_HOME:-~/.dsh}/plastic-memory`。
 
 ### 备份声明
 

@@ -7,7 +7,7 @@ import {
 } from '../../src/search/memory-quotes.ts'
 import type { DialogueSegment } from '../../src/search/dialogue-rank.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
-import { DIALOGUE_QUOTE_TAG, foldToLine } from '../../src/search/dialogue-format.ts'
+import { DIALOGUE_QUOTE_TAG, GUESSED_SOURCE_MARK, OUT_OF_RANGE_SOURCE_MARK, foldToLine } from '../../src/search/dialogue-format.ts'
 import { record } from '../helpers/record.ts'
 import { SKIPPED_WATERMARK } from '../../src/storage/dialogue-records.ts'
 
@@ -275,6 +275,18 @@ describe('记忆名称和渲染', () => {
       { seq: 12, segment: 1, speaker: 'assistant', at: undefined, text: '数据库用 PostgreSQL', segmentCount: 3, isSameAsMemory: true },
     ] }] })!
     expect(text).toContain('助手：（和记忆正文相同，不计大小写、空白和全半角，从略）〔引用 s#12〕（节选：这条消息共 3 段，这里只给了一部分，其余没有给出；memory_source 带上这个引用读整条）')
+  })
+
+  it('限了时间：只在范围外的那一轮上面加说明，和前后几轮用空行隔开；推测出处的说明照写', () => {
+    const turn = (seq: number, at: number | undefined, text: string, provenance?: 'guessed') => ({
+      sessionId: 's', isInProject: false, messages: [{ seq, segment: 0, speaker: 'user' as const, at, text, segmentCount: 1, isSameAsMemory: false }], ...(provenance && { provenance }),
+    })
+    const text = renderMemoryQuote({ memoryId: 'mem_a', sameSource: [], time: { after: 1000 }, turns: [turn(1, 2000, '新的'), turn(2, 500, '旧的'), turn(3, 600, '猜的', 'guessed'), turn(4, undefined, '没时间')] })!
+    const blocks = text.split('\n\n').map(block => block.split('\n').filter(line => !line.startsWith('<')))
+    expect(blocks.map(lines => lines.length)).toEqual([1, 2, 3, 1])
+    expect(blocks[1]![0]).toBe(OUT_OF_RANGE_SOURCE_MARK)
+    expect(blocks[1]![1]).toContain('旧的')
+    expect(blocks[2]!.slice(0, 2)).toEqual([GUESSED_SOURCE_MARK, OUT_OF_RANGE_SOURCE_MARK])
   })
 
   it('只有说明、没有原话时不出标签；什么都没有时不出东西', () => {
