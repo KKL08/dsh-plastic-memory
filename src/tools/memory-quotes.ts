@@ -18,6 +18,7 @@ import { checkAnchor, quoteReadPolicy, sessionReadPolicy, type SessionTable } fr
 import { DIALOGUE_CONTEXT_UNAVAILABLE, type DialogueContextFilter } from './dialogue-search.ts'
 import type { MergeLimit } from '../search/dialogue-windows.ts'
 import type { SegmentGiven } from '../search/full-text-ledger.ts'
+import type { TimeRange } from '../search/search-conditions.ts'
 
 /**
  * 记忆带原话的执行器：给 memory_search 排名靠前的记忆取出处那一轮的一问一答。
@@ -36,6 +37,8 @@ export interface MemoryQuoteDeps {
   wasGiven?: SegmentGiven
   /** 这次检索的输出上限，附的出处原话按它的比例限字数；没传时不限。 */
   outputChars?: number
+  /** 这次检索限的时间：附的出处不按它筛，全在范围外的轮渲染时写明。 */
+  time?: TimeRange
 }
 
 /** 附在一条记忆下面的内容，渲染前还能并进原话检索命中的段。turns 里每轮带去重用的键（会话 + 这一轮的开始序号）。 */
@@ -44,6 +47,7 @@ export interface MemoryQuoteBlock {
   turns: Array<{ key: string; view: QuoteTurnView }>
   sameSource: string[]
   status?: string
+  time?: TimeRange
 }
 
 const LAST_SEQ = Number.MAX_SAFE_INTEGER
@@ -53,7 +57,7 @@ export interface MemoryQuotes { quotes: Array<MemoryQuoteBlock | undefined>; not
 
 /** 渲染一条记忆下面附的文字；没有可写的返回 undefined。 */
 export function renderQuoteBlock(block: MemoryQuoteBlock | undefined): string | undefined {
-  return block === undefined ? undefined : renderMemoryQuote({ memoryId: block.memoryId, turns: block.turns.map(t => t.view), sameSource: block.sameSource, ...(block.status !== undefined ? { status: block.status } : {}) })
+  return block === undefined ? undefined : renderMemoryQuote({ memoryId: block.memoryId, turns: block.turns.map(t => t.view), sameSource: block.sameSource, ...(block.status !== undefined ? { status: block.status } : {}), ...(block.time !== undefined ? { time: block.time } : {}) })
 }
 
 /**
@@ -247,6 +251,7 @@ export async function quoteMemories(
         turns,
         sameSource: list.flatMap(item => item.kind === 'same-source' ? [memoryLabelOf(top[item.owner]!.record)] : []),
         ...(plans[i]!.length === 0 && statuses[i] !== undefined ? { status: statuses[i] } : {}),
+        ...(deps.time !== undefined ? { time: deps.time } : {}),
       }
     }),
   }

@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.5] - 2027-01-01
+
+Supports DeepSeek Harness v0.2.2-rc.1 through v0.4.1-alpha.1.
+
+### Added
+
+- Searches can be limited by time and by who said it, so you can ask the agent for things like "only what I said about deployment last week". The time limit applies to memories and past conversations; the speaker limit applies only to past conversations. Conversation quotes attached to memories are not limited by either.
+- Memories can now persist in containers such as Docker. When only `~/.dsh` is mounted and the default folder has no memories yet (for example, on a new installation), memories and conversation text are kept in `~/.dsh` and survive when the container is rebuilt. If you are upgrading from 0.2.3 or 0.2.4, move the memories already inside the container by hand: copy `~/.lightcone/plastic-memory/memories` out before rebuilding it, and put it at `~/.dsh/memories` afterwards.
+- Plastic Memory now supports `dsh.dataDirs`, a community-maintained third-party protocol, so backup plugins that support it can back up and restore memories stored in the default folder. Memories may contain personal information. If your backup plugin is set to back up all plugin data, your memories may be added to its backups after you upgrade.
+- Settings now has **Report a bug** and **Suggest a feature** links that open the GitHub forms. Bug reports are prefilled with the plugin version, the DeepSeek Harness version and the operating system.
+
+### Changed
+
+- Subagents can search past conversations in the current project and look up where a memory came from, in the same way as the main session.
+- When you tell a subagent something in its own conversation, the memory it saves takes effect without waiting for the main session, and the subagent can also use what you told it to update or replace other memories in the project. Anything else a subagent saves, including what the main session relays from you, still waits for the main session to accept it.
+- Subagents can save memories of every type in the current scene, including custom types, except `profile` and `preference`. They cannot change global memories or memories of those two types, even when you ask them to.
+- Memory cards no longer add "accepted by the main session" to memories written by a subagent. Those that took effect directly or were accepted by the main session read "Written by a subagent · level N".
+- Memories that subagents saved before the upgrade and that were never accepted stay pending. The main session can accept them, or you can edit them on the Memory page.
+
+### Fixed
+
+- On DeepSeek Harness 0.2.3-alpha.1 and later, past-conversation search now includes the first message you type to a subagent, which was previously left out. Messages sent before the upgrade are not added.
+- When you later relaxed a saved rule for only one case, such as skipping approval in test environments, Session review in Brewing Dreams could replace the rule with that exception, and the requirement for all other cases was lost. It now keeps the original rule and adds the exception.
+
 ## [0.2.4] - 2026-12-31
 
 Supports DeepSeek Harness v0.2.2-rc.1 through v0.4.1-alpha.1.

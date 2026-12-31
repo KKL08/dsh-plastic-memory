@@ -7,7 +7,7 @@ import { DialogueRecordStore } from '../../src/storage/dialogue-records.ts'
 import { dialogueTokenizer } from '../../src/search/dialogue-tokenizer.ts'
 import { DialogueCatchup } from '../../src/tools/dialogue-catchup.ts'
 import { DIALOGUE_PATH_BUDGET_MS } from '../../src/tools/dialogue-search.ts'
-import { executeSearch, renderSearchResult, type SearchContext, type SearchToolDeps } from '../../src/tools/search.ts'
+import { executeSearch, renderSearchResult, type SearchArgs, type SearchContext, type SearchToolDeps } from '../../src/tools/search.ts'
 import { executeSource, renderSourceResult } from '../../src/tools/source.ts'
 import { checkAnchor, quoteReadPolicy, type CheckedAnchor, type SessionTable } from '../../src/tools/session-access.ts'
 import { NoReviewList } from '../../src/storage/no-review.ts'
@@ -568,5 +568,31 @@ describe('放行', () => {
     expect(quoteOf((await run(deps)).result, 'mem_a')).toContain(QUOTE_NO_REVIEW)
     const source = await executeSource({ memoryId: 'mem_a' }, { workspacePath: '/proj', session: { id: 's1' } }, { store: deps.store, host, noReview })
     expect(source.kind).toBe('ok')
+  })
+})
+
+describe('带时间或说话人条件', () => {
+  const MARK = '【范围外】下面这一轮是这条记忆的出处，不是按时间搜到的原文'
+  const DAY = 86_400_000
+  const search = async (deps: SearchToolDeps, args: Omit<SearchArgs, 'query'>) => renderSearchResult(await executeSearch({ query: '写锁', ...args }, fakeExec(), deps))
+  const iso = (ms: number) => new Date(ms).toISOString()
+
+  it.each(['memory', 'both'] as const)('%s：记忆在范围内、出处更早，说明紧挨着那一轮原话的上一行', async source => {
+    const r = withAnchors([anchor('s1', [10, 14])], { id: 'mem_a', content: '写锁在提交前拿', updatedAt: at(14) + DAY })
+    const { deps } = await setup([r], { context: CURRENT, source })
+    const lines = (await search(deps, { after: iso(at(14) + DAY / 2) })).split('\n')
+    const mark = lines.indexOf(MARK)
+    expect(lines[mark + 1]).toContain('用户：写锁要在提交前拿')
+    expect(lines.filter(line => line === MARK)).toHaveLength(1)
+  })
+
+  it('出处有一句在范围内、只限说话人、不带条件：都不加说明', async () => {
+    const r = withAnchors([anchor('s1', [10, 14])], { id: 'mem_a', content: '写锁在提交前拿', createdAt: at(11), updatedAt: at(14) })
+    const { deps } = await setup([r], { context: CURRENT, source: 'both' })
+    for (const args of [{ after: iso(at(14)) }, { before: iso(at(11) + 1) }, { role: 'user' as const }, {}]) {
+      const text = await search(deps, args)
+      expect(text).toContain('用户：写锁要在提交前拿')
+      expect(text).not.toContain('【范围外】')
+    }
   })
 })
